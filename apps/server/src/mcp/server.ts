@@ -1,0 +1,105 @@
+import { readFileSync } from "node:fs";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
+import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
+import { type Db, verifyApiToken } from "@taskboard/core";
+import { bearerToken, createRequestCtx, requestOrigin } from "../auth";
+import type { EventHub } from "../events";
+import { registerTools } from "./tools";
+
+export const MCP_PATH = "/mcp";
+
+function serverVersion(): string {
+  for (const url of [
+    new URL("./package.json", import.meta.url),
+    new URL("../../../../package.json", import.meta.url),
+  ]) {
+    try {
+      const pkg = JSON.parse(readFileSync(url, "utf8")) as { version?: unknown };
+      if (typeof pkg.version === "string" && pkg.version) return pkg.version;
+    } catch {
+      // Try the next location: bundled image beside the entry or source checkout root.
+    }
+  }
+  return "0.1.0";
+}
+
+const SERVER_INFO = { name: "taskboard", version: serverVersion() };
+
+const INSTRUCTIONS =
+  "Task manager for a single user. Boards (projects) hold stages (kanban columns) and tasks with " +
+  "identifiers like WEB-12. Start with list_boards and list_tasks; use get_task for notes, subtasks, " +
+  "comments and activity. Write @WEB-12 in notes or a comment to link another task. Comment on a task as you make progress, and ask the owner a question " +
+  "(a comment with needs_answer) when you need them. Call complete_task when done.";
+
+const MAX_BODY_BYTES = 1_048_576;
+
+export type McpDeps = {
+  db: Db;
+  now: () => Date;
+  events: EventHub;
+  trustProxy: number;
+};
+
+const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json", "cache-control": "no-store", ...headers },
+  });
+
+const rpcError = (status: number, code: number, message: string, headers: Record<string, string> = {}) =>
+  json(status, { jsonrpc: "2.0", id: null, error: { code, message } }, headers);
+
+/**
+ * Streamable HTTP MCP endpoint, stateless: every POST gets a fresh server and transport so there is
+ * no session state. Auth is bearer API token only (no cookies); each call builds the same per-request
+ * Ctx as REST so change events reach the live UI.
+ */
+export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Response> {
+  const raw = bearerToken(req.headers.get("authorization"));
+  const token = raw ? verifyApiToken(deps.db, raw, deps.now()) : null;
+  if (!token) {
+    return rpcError(401, ErrorCode.InvalidRequest, "unauthorized: invalid or revoked API token", {
+      "www-authenticate": 'Bearer realm="taskboard"',
+    });
+  }
+
+  // Stateless: there is no session to delete and no standalone SSE stream to open. 405 on GET is
+  // what MCP clients expect from servers that do not offer a server-initiated stream.
+  if (req.method !== "POST") {
+    return rpcError(
+      405,
+      ErrorCode.InvalidRequest,
+      "method not allowed: this stateless MCP endpoint accepts POST only",
+      { allow: "POST" },
+    );
+  }
+
+  const ctx = createRequestCtx(
+    deps,
+    `token:${token.name}`,
+    undefined,
+    requestOrigin(req.url, req.headers, deps.trustProxy),
+  );
+  const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
+  registerTools(server, ctx);
+  // Stateless endpoint: tools never change during a session, so do not advertise listChanged.
+  server.server.registerCapabilities({ tools: { listChanged: false } });
+  const transport = new WebStandardStreamableHTTPServerTransport({
+    sessionIdGenerator: undefined,
+    enableJsonResponse: true,
+    maxRequestBodySize: MAX_BODY_BYTES,
+    keepAliveMs: 0,
+  });
+
+  try {
+    await server.connect(transport);
+    const response = await transport.handleRequest(req);
+    const headers = new Headers(response.headers);
+    headers.set("cache-control", "no-store");
+    return new Response(response.body, { status: response.status, headers });
+  } catch (err) {
+    console.error("[mcp] request failed", err);
+    return rpcError(500, ErrorCode.InternalError, "internal error");
+  }
+}

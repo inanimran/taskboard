@@ -1,0 +1,155 @@
+import { type Db, ensureAgentSeenAt, LoginThrottle, startMentionIndexing } from "@taskboard/core";
+import { Hono, type MiddlewareHandler } from "hono";
+import { bodyLimit } from "hono/body-limit";
+import { compress } from "hono/compress";
+import { cors } from "hono/cors";
+import { etag, RETAINED_304_HEADERS } from "hono/etag";
+import { createAuthMiddleware } from "./auth";
+import type { EventHub } from "./events";
+import { type AppEnv, errorBody, mapError } from "./http";
+import { handleMcpRequest } from "./mcp";
+import { activityRoutes } from "./routes/activity";
+import { agentChangeRoutes } from "./routes/agentChanges";
+import { authRoutes } from "./routes/auth";
+import { boardRoutes } from "./routes/boards";
+import { commentRoutes } from "./routes/comments";
+import { eventRoutes } from "./routes/events";
+import { labelRoutes } from "./routes/labels";
+import { propertyRoutes } from "./routes/properties";
+import { settingsRoutes } from "./routes/settings";
+import { stageRoutes } from "./routes/stages";
+import { taskRoutes } from "./routes/tasks";
+import { tokenRoutes } from "./routes/tokens";
+import { trashRoutes } from "./routes/trash";
+import { webUiMiddlewares } from "./static";
+
+const BODY_LIMIT_BYTES = 1_048_576;
+
+export type CreateAppDeps = {
+  db: Db;
+  now?: () => Date;
+  throttle?: LoginThrottle;
+  usernameThrottle?: LoginThrottle;
+  events: EventHub;
+  /** Cookie Secure flag; set when served over HTTPS. */
+  secureCookies?: boolean;
+  /** Number of reverse-proxy hops to trust for client IP, cookies and request origin (0 = none). */
+  trustProxy?: number;
+  /** Allowed origin for a separately deployed web UI (credentials enabled). */
+  corsOrigin?: string;
+  /** Directory with the built web UI to serve from the same origin (optional). */
+  webDist?: string;
+  /** Name shown in the web UI (default "taskboard"). */
+  appName?: string;
+};
+
+export function createApp(deps: CreateAppDeps) {
+  const { db, events } = deps;
+  const now = deps.now ?? (() => new Date());
+  ensureAgentSeenAt(db, now().toISOString());
+  // Index existing notes/comments once after the upgrade without holding up startup.
+  void startMentionIndexing(db);
+  const throttle = deps.throttle ?? new LoginThrottle();
+  const usernameThrottle =
+    deps.usernameThrottle ?? new LoginThrottle({ maxAttempts: 20, windowMs: 15 * 60_000 });
+  const secureCookies = deps.secureCookies ?? false;
+  const trustProxy = deps.trustProxy ?? 0;
+
+  const app = new Hono<AppEnv>();
+
+  app.use("*", async (c, next) => {
+    await next();
+    c.res.headers.set("X-Content-Type-Options", "nosniff");
+  });
+
+  app.use("*", async (c, next) => {
+    const start = performance.now();
+    await next();
+    if (c.req.path === "/healthz") return;
+    const ms = Math.round(performance.now() - start);
+    const status = c.res?.status ?? 500;
+    console.log(`${c.req.method} ${c.req.path} ${status} ${ms}ms`);
+  });
+
+  // API responses are private to the browser and must be revalidated; the SSE stream sets its own.
+  app.use("/api/v1/*", async (c, next) => {
+    await next();
+    if (c.req.path === "/api/v1/events") return;
+    if (!c.res.headers.has("Cache-Control")) c.res.headers.set("Cache-Control", "private, no-cache");
+  });
+
+  if (deps.corsOrigin) {
+    app.use(
+      "*",
+      cors({
+        origin: deps.corsOrigin,
+        credentials: true,
+        allowHeaders: ["Content-Type", "Authorization", "X-Taskboard", "X-Taskboard-Client"],
+        allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+      }),
+    );
+  }
+
+  app.use(
+    "/api/v1/*",
+    bodyLimit({
+      maxSize: BODY_LIMIT_BYTES,
+      onError: (c) =>
+        c.json(errorBody({ status: 413, code: "payload_too_large", message: "Request body too large" }), 413),
+    }),
+  );
+
+  app.use("/api/v1/*", createAuthMiddleware({ db, now, events, secureCookies, trustProxy }));
+
+  // Compress JSON API and static responses. The SSE stream and MCP endpoint must stream untouched.
+  const compressResponses: MiddlewareHandler = compress();
+  app.use("*", (c, next) => {
+    const path = c.req.path;
+    if (path === "/api/v1/events" || path === "/mcp" || path.startsWith("/mcp/")) return next();
+    return compressResponses(c, next);
+  });
+
+  // ETag / 304 for GET /api/v1/*, except the SSE stream. Keep Set-Cookie on 304 responses.
+  const etagResponses: MiddlewareHandler = etag({
+    retainedHeaders: [...RETAINED_304_HEADERS, "set-cookie"],
+  });
+  app.use("/api/v1/*", (c, next) => {
+    if (c.req.path === "/api/v1/events") return next();
+    return etagResponses(c, next);
+  });
+
+  app.get("/healthz", (c) => c.json({ ok: true }));
+
+  app.all("/mcp", (c) => handleMcpRequest(c.req.raw, { db, now, events, trustProxy }));
+
+  app.route(
+    "/api/v1",
+    authRoutes({ db, now, throttle, usernameThrottle, secureCookies, trustProxy, events }),
+  );
+  app.route("/api/v1", boardRoutes);
+  app.route("/api/v1", stageRoutes);
+  app.route("/api/v1", labelRoutes);
+  app.route("/api/v1", propertyRoutes);
+  app.route("/api/v1", taskRoutes);
+  app.route("/api/v1", commentRoutes);
+  app.route("/api/v1", activityRoutes);
+  app.route("/api/v1", agentChangeRoutes);
+  app.route("/api/v1", trashRoutes);
+  app.route("/api/v1", settingsRoutes({ events }));
+  app.route("/api/v1", tokenRoutes({ events }));
+  app.route("/api/v1", eventRoutes({ hub: events, db, now }));
+
+  if (deps.webDist) {
+    for (const middleware of webUiMiddlewares(deps.webDist, deps.appName)) app.use("*", middleware);
+  }
+
+  app.notFound((c) => c.json(errorBody({ status: 404, code: "not_found", message: "Not found" }), 404));
+
+  app.onError((err, c) => {
+    const mapping = mapError(err);
+    if (mapping.status >= 500) console.error("[error]", err);
+    return c.json(errorBody(mapping), mapping.status);
+  });
+
+  return app;
+}

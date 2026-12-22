@@ -1,0 +1,64 @@
+import { bootstrapUser, type LoginThrottle, openDb } from "@taskboard/core";
+import { createApp } from "./app";
+import { EventHub } from "./events";
+
+process.env.TASKBOARD_SCRYPT_COST ??= "1024";
+
+export const TEST_USER = { username: "alex", password: "correct horse" };
+
+export async function setupApp(
+  opts: {
+    throttle?: LoginThrottle;
+    usernameThrottle?: LoginThrottle;
+    trustProxy?: number;
+    secureCookies?: boolean;
+  } = {},
+) {
+  const db = openDb(":memory:");
+  await bootstrapUser(db, TEST_USER);
+  const events = new EventHub();
+  const app = createApp({
+    db,
+    events,
+    throttle: opts.throttle,
+    usernameThrottle: opts.usernameThrottle,
+    trustProxy: opts.trustProxy,
+    secureCookies: opts.secureCookies,
+  });
+
+  async function login(
+    username = TEST_USER.username,
+    password = TEST_USER.password,
+    headers: Record<string, string> = {},
+  ) {
+    const res = await app.request("/api/v1/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Taskboard": "1", ...headers },
+      body: JSON.stringify({ username, password }),
+    });
+    const setCookie = res.headers.get("set-cookie") ?? "";
+    return { res, cookie: setCookie.split(";")[0] ?? "" };
+  }
+
+  return { db, events, app, login };
+}
+
+export function sessionInit(
+  cookie: string,
+  method: string,
+  body?: unknown,
+  opts: { csrf?: boolean } = {},
+): RequestInit {
+  const headers: Record<string, string> = { Cookie: cookie };
+  if (opts.csrf !== false && method !== "GET") headers["X-Taskboard"] = "1";
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  return {
+    method,
+    headers,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  };
+}
+
+export async function json<T = Record<string, unknown>>(res: Response): Promise<T> {
+  return (await res.json()) as T;
+}

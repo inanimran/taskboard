@@ -1,0 +1,302 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { describe, expect, it } from "vitest";
+import type { createApp } from "../app";
+import { json, sessionInit, setupApp } from "../test-util";
+
+type App = ReturnType<typeof createApp>;
+
+function appFetch(app: App): typeof fetch {
+  return async (input, init) => {
+    const url =
+      typeof input === "string" ? new URL(input) : input instanceof URL ? input : new URL(input.url);
+    return app.request(`${url.pathname}${url.search}`, init);
+  };
+}
+
+async function connect(app: App, token: string) {
+  const transport = new StreamableHTTPClientTransport(new URL("http://taskboard.test/mcp"), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } },
+    fetch: appFetch(app),
+  });
+  const client = new Client({ name: "taskboard-test", version: "0.0.0" });
+  await client.connect(transport);
+  return client;
+}
+
+async function createToken(app: App, cookie: string, name: string): Promise<string> {
+  const res = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name }));
+  expect(res.status).toBe(201);
+  return (await json<{ token: string }>(res)).token;
+}
+
+function toolText(result: Awaited<ReturnType<Client["callTool"]>>): string {
+  const content = (result as { content?: unknown }).content;
+  const block = Array.isArray(content)
+    ? (content[0] as { type?: unknown; text?: unknown } | undefined)
+    : undefined;
+  if (block?.type !== "text" || typeof block.text !== "string") {
+    throw new Error("expected a text tool result");
+  }
+  return block.text;
+}
+
+describe("mcp", () => {
+  it("rejects requests without a bearer token (cookies are not accepted)", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const init = {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "test", version: "0.0.0" },
+      },
+    };
+    const headers = {
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    };
+
+    const anonymous = await app.request("/mcp", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(init),
+    });
+    expect(anonymous.status).toBe(401);
+
+    const withCookie = await app.request("/mcp", {
+      method: "POST",
+      headers: { ...headers, Cookie: cookie, "X-Taskboard": "1" },
+      body: JSON.stringify(init),
+    });
+    expect(withCookie.status).toBe(401);
+  });
+
+  it("lists the taskboard tools", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const token = await createToken(app, cookie, "agent");
+    const client = await connect(app, token);
+    try {
+      const { tools } = await client.listTools();
+      expect(tools.map((tool) => tool.name).sort()).toEqual(
+        [
+          "add_comment",
+          "archive_board",
+          "bulk_update_tasks",
+          "calendar",
+          "complete_task",
+          "create_board",
+          "create_label",
+          "create_property",
+          "create_stage",
+          "create_task",
+          "delete_board",
+          "delete_comment",
+          "delete_label",
+          "delete_property",
+          "delete_stage",
+          "delete_task",
+          "duplicate_task",
+          "get_agent_prompt",
+          "get_board",
+          "get_task",
+          "home",
+          "list_activity",
+          "list_boards",
+          "list_comments",
+          "list_properties",
+          "list_tasks",
+          "list_trash",
+          "move_task",
+          "move_task_to_day",
+          "reopen_task",
+          "reorder_stages",
+          "restore_task",
+          "restore_trash",
+          "set_default_board",
+          "unarchive_board",
+          "undo_batch",
+          "update_board",
+          "update_comment",
+          "update_label",
+          "update_property",
+          "update_stage",
+          "update_task",
+        ].sort(),
+      );
+      expect(client.getServerCapabilities()?.tools?.listChanged).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("creates a task by board key, stage name and label name, then reads it by identifier", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const boardRes = await app.request(
+      "/api/v1/boards",
+      sessionInit(cookie, "POST", { name: "Website", key: "WEB" }),
+    );
+    const board = await json<{ id: string }>(boardRes);
+    const labelRes = await app.request(
+      `/api/v1/boards/${board.id}/labels`,
+      sessionInit(cookie, "POST", { name: "urgent" }),
+    );
+    expect(labelRes.status).toBe(201);
+
+    const token = await createToken(app, cookie, "agent");
+    const client = await connect(app, token);
+    try {
+      const created = await client.callTool({
+        name: "create_task",
+        arguments: { title: "Ship it", board: "WEB", stage: "Doing", labels: ["urgent"] },
+      });
+      expect(created.isError).toBeFalsy();
+      const createdBody = JSON.parse(toolText(created)) as {
+        task: { id: string; identifier: string; stage: string; labels: string[] };
+      };
+      expect(createdBody.task.identifier).toBe("WEB-1");
+      expect(createdBody.task.stage).toBe("Doing");
+      expect(createdBody.task.labels).toEqual(["urgent"]);
+
+      const fetched = await client.callTool({
+        name: "get_task",
+        arguments: { task: "WEB-1" },
+      });
+      expect(fetched.isError).toBeFalsy();
+      const fetchedBody = JSON.parse(toolText(fetched)) as {
+        task: {
+          id: string;
+          identifier: string;
+          stage: string;
+          labels: string[];
+          mentionedIn: unknown[];
+          mentionedInTotal: number;
+        };
+        comments: unknown[];
+        activity: unknown[];
+      };
+      expect(fetchedBody.task.id).toBe(createdBody.task.id);
+      expect(fetchedBody.task.stage).toBe("Doing");
+      expect(fetchedBody.task.labels).toEqual(["urgent"]);
+      expect(fetchedBody.task.mentionedIn).toEqual([]);
+      expect(fetchedBody.task.mentionedInTotal).toBe(0);
+      expect(fetchedBody.comments).toEqual([]);
+      expect(fetchedBody.activity.length).toBeGreaterThan(0);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("creates labels and tasks through MCP and deletes a stage after moving its tasks", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const token = await createToken(app, cookie, "agent");
+    const client = await connect(app, token);
+    try {
+      const boardRes = await client.callTool({
+        name: "create_board",
+        arguments: { name: "Website", key: "WEB" },
+      });
+      expect(boardRes.isError).toBeFalsy();
+
+      const labelRes = await client.callTool({
+        name: "create_label",
+        arguments: { board: "WEB", name: "urgent" },
+      });
+      expect(labelRes.isError).toBeFalsy();
+      expect((JSON.parse(toolText(labelRes)) as { label: { name: string } }).label.name).toBe("urgent");
+
+      const missingLabel = await client.callTool({
+        name: "create_task",
+        arguments: { title: "Nope", board: "WEB", labels: ["missing"] },
+      });
+      expect(missingLabel.isError).toBe(true);
+      expect(toolText(missingLabel)).toContain("create_label");
+
+      const created = await client.callTool({
+        name: "create_task",
+        arguments: { title: "Ship it", board: "WEB", stage: "Doing", labels: ["urgent"] },
+      });
+      expect(created.isError).toBeFalsy();
+      const task = (JSON.parse(toolText(created)) as { task: { identifier: string; labels: string[] } }).task;
+      expect(task.identifier).toBe("WEB-1");
+      expect(task.labels).toEqual(["urgent"]);
+
+      const deleted = await client.callTool({
+        name: "delete_stage",
+        arguments: { stage: "Doing", move_to: "Backlog" },
+      });
+      expect(deleted.isError).toBeFalsy();
+      const deletedBody = JSON.parse(toolText(deleted)) as { moved_tasks: number };
+      expect(deletedBody.moved_tasks).toBe(1);
+
+      const fetched = await client.callTool({ name: "get_task", arguments: { task: "WEB-1" } });
+      expect(fetched.isError).toBeFalsy();
+      expect((JSON.parse(toolText(fetched)) as { task: { stage: string } }).task.stage).toBe("Backlog");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("renders custom property values for listed and fetched tasks", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const token = await createToken(app, cookie, "agent");
+    const client = await connect(app, token);
+    try {
+      const boardRes = await client.callTool({
+        name: "create_board",
+        arguments: { name: "Props", key: "PRP" },
+      });
+      expect(boardRes.isError).toBeFalsy();
+      for (const [name, type] of [
+        ["Area", "select"],
+        ["Summary", "text"],
+      ] as const) {
+        const propRes = await client.callTool({
+          name: "create_property",
+          arguments: {
+            board: "PRP",
+            name,
+            type,
+            ...(type === "select" ? { options: [{ name: "Backend" }] } : {}),
+          },
+        });
+        expect(propRes.isError).toBeFalsy();
+      }
+      const created = await client.callTool({
+        name: "create_task",
+        arguments: {
+          title: "With props",
+          board: "PRP",
+          properties: { Area: "Backend", Summary: "Hello" },
+        },
+      });
+      expect(created.isError).toBeFalsy();
+      const listed = await client.callTool({
+        name: "list_tasks",
+        arguments: { board: "PRP", limit: 10 },
+      });
+      expect(listed.isError).toBeFalsy();
+      const listedTasks = (
+        JSON.parse(toolText(listed)) as {
+          tasks: { identifier: string; properties: Record<string, unknown> }[];
+        }
+      ).tasks;
+      expect(listedTasks).toHaveLength(1);
+      expect(listedTasks[0]?.properties).toEqual({ Area: "Backend", Summary: "Hello" });
+      const fetched = await client.callTool({ name: "get_task", arguments: { task: "PRP-1" } });
+      expect(fetched.isError).toBeFalsy();
+      expect(
+        (JSON.parse(toolText(fetched)) as { task: { properties: Record<string, unknown> } }).task.properties,
+      ).toEqual({ Area: "Backend", Summary: "Hello" });
+    } finally {
+      await client.close();
+    }
+  });
+});

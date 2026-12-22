@@ -1,0 +1,441 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { acquireServerLock } from "@taskboard/core";
+import { describe, expect, it } from "vitest";
+import { json, sessionInit, setupApp } from "./test-util";
+
+describe("api", () => {
+  it("round-trips custom properties through REST and filters/sorts tasks by property", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string; key: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Props", key: "PRP" })),
+    );
+    const propertyRes = await app.request(
+      `/api/v1/boards/${board.id}/properties`,
+      sessionInit(cookie, "POST", {
+        name: "Area",
+        type: "select",
+        options: [{ name: "Backend" }, { name: "Frontend" }],
+      }),
+    );
+    expect(propertyRes.status).toBe(201);
+    const property = await json<{ id: string; options: { id: string; name: string }[] }>(propertyRes);
+    const backend = property.options[0];
+    const frontend = property.options[1];
+    if (!backend || !frontend) throw new Error("options missing");
+
+    const taskRes = await app.request(
+      "/api/v1/tasks",
+      sessionInit(cookie, "POST", {
+        title: "API task",
+        boardId: board.id,
+        properties: { Area: "Backend" },
+      }),
+    );
+    expect(taskRes.status).toBe(201);
+    const task = await json<{ id: string; identifier: string; properties: Record<string, unknown> }>(taskRes);
+    expect(task.properties[property.id]).toBe(backend.id);
+
+    const patched = await app.request(
+      `/api/v1/tasks/${task.identifier}`,
+      sessionInit(cookie, "PATCH", { properties: { Area: "Frontend" } }),
+    );
+    expect(patched.status).toBe(200);
+    expect((await json<{ properties: Record<string, unknown> }>(patched)).properties[property.id]).toBe(
+      frontend.id,
+    );
+
+    const boardDetail = await json<{ properties: { id: string; name: string }[] }>(
+      await app.request(`/api/v1/boards/${board.id}`, { headers: { Cookie: cookie } }),
+    );
+    expect(boardDetail.properties.map((item) => item.name)).toEqual(["Area"]);
+
+    const cards = await json<{ columns: { tasks: { id: string; properties: Record<string, unknown> }[] }[] }>(
+      await app.request(
+        `/api/v1/boards/${board.id}/cards?property=Area&propertyOp=equals&propertyValue=Frontend&sortByProperty=Area`,
+        { headers: { Cookie: cookie } },
+      ),
+    );
+    expect(cards.columns.flatMap((column) => column.tasks).map((item) => item.id)).toEqual([task.id]);
+  });
+
+  it("maps an unknown task identifier to 404", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+
+    const res = await app.request("/api/v1/tasks/NOPE-999", { headers: { Cookie: cookie } });
+    expect(res.status).toBe(404);
+    const body = await json<{ error: { code: string } }>(res);
+    expect(body.error.code).toBe("not_found");
+  });
+
+  it("maps an invalid request body to 400", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+
+    const res = await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: 123 }));
+    expect(res.status).toBe(400);
+    const body = await json<{ error: { code: string; details?: unknown } }>(res);
+    expect(body.error.code).toBe("invalid");
+    expect(body.error.details).toBeTruthy();
+  });
+
+  it("runs create board -> create task -> complete -> fetch by KEY-N", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+
+    const boardRes = await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Website" }));
+    expect(boardRes.status).toBe(201);
+    const board = await json<{ id: string; key: string; stages: { id: string }[] }>(boardRes);
+    expect(board.key).toBe("WEB");
+    expect(board.stages).toHaveLength(3);
+
+    const taskRes = await app.request(
+      "/api/v1/tasks",
+      sessionInit(cookie, "POST", { title: "Ship it", boardId: board.id }),
+    );
+    expect(taskRes.status).toBe(201);
+    const task = await json<{ id: string; identifier: string; status: string }>(taskRes);
+    expect(task.identifier).toBe("WEB-1");
+    expect(task.status).toBe("open");
+
+    const completeRes = await app.request(
+      `/api/v1/tasks/${task.id}/complete`,
+      sessionInit(cookie, "POST", {}),
+    );
+    expect(completeRes.status).toBe(200);
+    const completed = await json<{ completedIds: string[] }>(completeRes);
+    expect(completed.completedIds).toContain(task.id);
+
+    const byKey = await app.request(`/api/v1/tasks/${task.identifier}`, {
+      headers: { Cookie: cookie },
+    });
+    expect(byKey.status).toBe(200);
+    const fetched = await json<{ id: string; status: string; completedAt: string | null }>(byKey);
+    expect(fetched.id).toBe(task.id);
+    expect(fetched.status).toBe("done");
+    expect(fetched.completedAt).toBeTruthy();
+  });
+
+  it("accepts a board key in /boards/:key and filters cards by label and q without notes", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+
+    const boardRes = await app.request(
+      "/api/v1/boards",
+      sessionInit(cookie, "POST", { name: "Website", key: "WEB" }),
+    );
+    const board = await json<{ id: string; key: string; stages: { id: string }[] }>(boardRes);
+    const byKey = await app.request("/api/v1/boards/web", { headers: { Cookie: cookie } });
+    expect(byKey.status).toBe(200);
+    expect((await json<{ id: string }>(byKey)).id).toBe(board.id);
+
+    const label = await json<{ id: string }>(
+      await app.request(
+        `/api/v1/boards/${board.key}/labels`,
+        sessionInit(cookie, "POST", { name: "urgent" }),
+      ),
+    );
+    const otherLabel = await json<{ id: string }>(
+      await app.request(`/api/v1/boards/${board.id}/labels`, sessionInit(cookie, "POST", { name: "later" })),
+    );
+    const matching = await app.request(
+      "/api/v1/tasks",
+      sessionInit(cookie, "POST", {
+        title: "Ship it",
+        notes: "contains a needle in the body",
+        boardId: "web",
+        labelIds: [label.id],
+      }),
+    );
+    expect(matching.status).toBe(201);
+    const matchTask = await json<{ id: string; labels: { id: string }[] }>(matching);
+    expect(matchTask.labels.map((l) => l.id)).toEqual([label.id]);
+    await app.request(
+      "/api/v1/tasks",
+      sessionInit(cookie, "POST", { title: "Other", boardId: board.id, labelIds: [otherLabel.id] }),
+    );
+
+    const cardsRes = await app.request(`/api/v1/boards/${board.key}/cards?labelId=${label.id}&q=needle`, {
+      headers: { Cookie: cookie },
+    });
+    expect(cardsRes.status).toBe(200);
+    const cards = await json<{
+      columns: { tasks: { id: string; notes?: unknown; hasNotes: boolean }[] }[];
+    }>(cardsRes);
+    const cardTasks = cards.columns.flatMap((column) => column.tasks);
+    expect(cardTasks.map((task) => task.id)).toEqual([matchTask.id]);
+    expect(cardTasks[0]?.hasNotes).toBe(true);
+    expect(cardTasks[0]).not.toHaveProperty("notes");
+
+    const comma = await app.request(
+      `/api/v1/boards/${board.id}/cards?labelId=${label.id},${otherLabel.id}&q=`,
+      { headers: { Cookie: cookie } },
+    );
+    expect(comma.status).toBe(200);
+    const commaCards = await json<{ columns: { tasks: { id: string }[] }[] }>(comma);
+    expect(commaCards.columns.flatMap((column) => column.tasks)).toHaveLength(2);
+  });
+
+  it("rejects request bodies over 1 MB with a JSON 413 error", async () => {
+    const { app } = await setupApp();
+    const res = await app.request("/api/v1/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
+      body: JSON.stringify({ username: "alex", password: "x".repeat(1_048_577) }),
+    });
+    expect(res.status).toBe(413);
+    const body = await json<{ error: { code: string } }>(res);
+    expect(body.error.code).toBe("payload_too_large");
+  });
+
+  it("returns 409 stale_write with the current task and guards text PATCHes", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Conflicts" })),
+    );
+    const task = await json<{ id: string; title: string; notes: string | null }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(cookie, "POST", { title: "Started", notes: "Old", boardId: board.id }),
+      ),
+    );
+
+    const first = await app.request(
+      `/api/v1/tasks/${task.id}`,
+      sessionInit(cookie, "PATCH", { title: "Agent title", expected: { title: "Started" } }),
+    );
+    expect(first.status).toBe(200);
+
+    const stale = await app.request(
+      `/api/v1/tasks/${task.id}`,
+      sessionInit(cookie, "PATCH", { title: "Mine", expected: { title: "Started" } }),
+    );
+    expect(stale.status).toBe(409);
+    const body = await json<{
+      error: { code: string; message: string; details?: { task: { title: string; notes: string } } };
+    }>(stale);
+    expect(body.error.code).toBe("stale_write");
+    expect(body.error.details?.task).toMatchObject({
+      id: task.id,
+      title: "Agent title",
+      notes: "Old",
+    });
+
+    const current = await json<{ title: string }>(
+      await app.request(`/api/v1/tasks/${task.id}`, { headers: { Cookie: cookie } }),
+    );
+    expect(current.title).toBe("Agent title");
+  });
+
+  it("returns 409 stale_write with the current comment for guarded comment PATCHes", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Comments" })),
+    );
+    const task = await json<{ id: string }>(
+      await app.request("/api/v1/tasks", sessionInit(cookie, "POST", { title: "Task", boardId: board.id })),
+    );
+    const comment = await json<{ id: string; body: string }>(
+      await app.request(
+        `/api/v1/tasks/${task.id}/comments`,
+        sessionInit(cookie, "POST", { body: "Started" }),
+      ),
+    );
+
+    const matched = await app.request(
+      `/api/v1/comments/${comment.id}`,
+      sessionInit(cookie, "PATCH", { body: "Agent", expected: { body: "Started" } }),
+    );
+    expect(matched.status).toBe(200);
+
+    const stale = await app.request(
+      `/api/v1/comments/${comment.id}`,
+      sessionInit(cookie, "PATCH", { body: "Mine", expected: { body: "Started" } }),
+    );
+    expect(stale.status).toBe(409);
+    const body = await json<{
+      error: { code: string; message: string; details?: { comment: { id: string; body: string } } };
+    }>(stale);
+    expect(body.error.code).toBe("stale_write");
+    expect(body.error.details?.comment).toMatchObject({ id: comment.id, body: "Agent" });
+
+    const same = await app.request(
+      `/api/v1/comments/${comment.id}`,
+      sessionInit(cookie, "PATCH", { body: "Agent", expected: { body: "Started" } }),
+    );
+    expect(same.status).toBe(200);
+
+    const unguarded = await app.request(
+      `/api/v1/comments/${comment.id}`,
+      sessionInit(cookie, "PATCH", { body: "Unguarded" }),
+    );
+    expect(unguarded.status).toBe(200);
+  });
+
+  it("round-trips task dependencies through create, add, remove and the waiting filter", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Deps" })),
+    );
+    const a = await json<{ id: string; identifier: string }>(
+      await app.request("/api/v1/tasks", sessionInit(cookie, "POST", { title: "A", boardId: board.id })),
+    );
+    const bRes = await app.request(
+      "/api/v1/tasks",
+      sessionInit(cookie, "POST", { title: "B", boardId: board.id, dependsOn: [a.identifier] }),
+    );
+    expect(bRes.status).toBe(201);
+    const b = await json<{
+      id: string;
+      identifier: string;
+      openDependencies: number;
+      dependsOn: { id: string; identifier: string }[];
+    }>(bRes);
+    expect(b.openDependencies).toBe(1);
+    expect(b.dependsOn.map((dep) => dep.id)).toEqual([a.id]);
+
+    const c = await json<{ id: string; identifier: string }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(cookie, "POST", { title: "C", boardId: board.id, dependsOn: [b.identifier] }),
+      ),
+    );
+    const added = await app.request(
+      `/api/v1/tasks/${c.id}`,
+      sessionInit(cookie, "PATCH", { addDependsOn: [a.identifier] }),
+    );
+    expect(added.status).toBe(200);
+    expect(
+      (await json<{ dependsOn: { id: string }[] }>(added)).dependsOn.map((dep) => dep.id).sort(),
+    ).toEqual([a.id, b.id].sort());
+    const removed = await app.request(
+      `/api/v1/tasks/${c.id}`,
+      sessionInit(cookie, "PATCH", { removeDependsOn: [b.identifier] }),
+    );
+    expect(removed.status).toBe(200);
+    expect((await json<{ dependsOn: { id: string }[] }>(removed)).dependsOn.map((dep) => dep.id)).toEqual([
+      a.id,
+    ]);
+
+    const waiting = await json<{ tasks: { id: string }[] }>(
+      await app.request(`/api/v1/tasks?boardId=${board.id}&waiting=true`, { headers: { Cookie: cookie } }),
+    );
+    expect(waiting.tasks.map((task) => task.id).sort()).toEqual([b.id, c.id].sort());
+    const ready = await json<{ tasks: { id: string }[] }>(
+      await app.request(`/api/v1/tasks?boardId=${board.id}&waiting=false`, { headers: { Cookie: cookie } }),
+    );
+    expect(ready.tasks.map((task) => task.id)).toEqual([a.id]);
+  });
+
+  it("returns mentions on tasks and comments and logs task.mentioned on the target", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string; key: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Mentions", key: "MEN" })),
+    );
+    const target = await json<{ id: string; identifier: string; title: string }>(
+      await app.request("/api/v1/tasks", sessionInit(cookie, "POST", { title: "Target", boardId: board.id })),
+    );
+    const sourceRes = await app.request(
+      "/api/v1/tasks",
+      sessionInit(cookie, "POST", { title: "Source", boardId: board.id, notes: "See @MEN-1" }),
+    );
+    const source = await json<{
+      id: string;
+      mentions: {
+        text: string;
+        id: string;
+        identifier: string;
+        title: string | null;
+        status: string;
+        stageId: string | null;
+        boardId: string;
+        deleted: boolean;
+      }[];
+    }>(sourceRes);
+    expect(source.mentions).toHaveLength(1);
+    expect(source.mentions[0]).toMatchObject({
+      text: "MEN-1",
+      id: target.id,
+      identifier: target.identifier,
+      title: "Target",
+      status: "open",
+      boardId: board.id,
+      deleted: false,
+    });
+
+    const commentRes = await app.request(
+      `/api/v1/tasks/${source.id}/comments`,
+      sessionInit(cookie, "POST", { body: "Comment @MEN-1" }),
+    );
+    expect(commentRes.status).toBe(201);
+    const comment = await json<{ id: string; mentions: { id: string; text: string }[] }>(commentRes);
+    expect(comment.mentions).toEqual([expect.objectContaining({ id: target.id, text: "MEN-1" })]);
+
+    const listed = await json<{ comments: { id: string; mentions: { id: string }[] }[] }>(
+      await app.request(`/api/v1/tasks/${source.id}/comments`, { headers: { Cookie: cookie } }),
+    );
+    expect(listed.comments[0]?.mentions[0]?.id).toBe(target.id);
+
+    const activity = await json<{ action: string; details: Record<string, unknown> }[]>(
+      await app.request(`/api/v1/activity?taskId=${target.id}`, { headers: { Cookie: cookie } }),
+    );
+    const mentions = activity.filter((entry) => entry.action === "task.mentioned");
+    expect(mentions).toHaveLength(2);
+    expect(mentions.find((entry) => entry.details.sourceKind === "description")?.details).toMatchObject({
+      sourceTaskId: source.id,
+      commentId: null,
+      sourceDeleted: false,
+    });
+    expect(mentions.find((entry) => entry.details.sourceKind === "comment")?.details).toMatchObject({
+      sourceTaskId: source.id,
+      commentId: comment.id,
+      sourceDeleted: false,
+    });
+
+    const feed = await json<{ entries: { events: { action: string }[] }[] }>(
+      await app.request("/api/v1/activity", { headers: { Cookie: cookie } }),
+    );
+    expect(
+      feed.entries.some((entry) => entry.events.some((event) => event.action === "task.mentioned")),
+    ).toBe(false);
+  });
+
+  it("sets private no-cache on API responses while keeping ETag 304 and SSE headers", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const res = await app.request("/api/v1/boards", { headers: { Cookie: cookie } });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("cache-control")).toBe("private, no-cache");
+    const tag = res.headers.get("etag");
+    expect(tag).toBeTruthy();
+    const cached = await app.request("/api/v1/boards", {
+      headers: { Cookie: cookie, "If-None-Match": tag ?? "" },
+    });
+    expect(cached.status).toBe(304);
+    expect(cached.headers.get("cache-control")).toBe("private, no-cache");
+    expect(cached.headers.get("etag")).toBe(tag);
+  });
+
+  it("refuses a second server on the same data directory but allows restart after release", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "taskboard-lock-"));
+    try {
+      const first = acquireServerLock(dataDir);
+      try {
+        expect(() => acquireServerLock(dataDir)).toThrow(/already using data directory/i);
+      } finally {
+        first.release();
+      }
+      const restarted = acquireServerLock(dataDir);
+      restarted.release();
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  });
+});

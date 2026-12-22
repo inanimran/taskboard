@@ -1,0 +1,133 @@
+import { describe, expect, it } from "vitest";
+import { json, sessionInit, setupApp } from "./test-util";
+
+describe("SSE", () => {
+  it("delivers a change event to a connected client after a write", async () => {
+    const { app, events, login } = await setupApp();
+    const { cookie } = await login();
+
+    const streamRes = await app.request("/api/v1/events", {
+      headers: { Cookie: cookie, "Accept-Encoding": "gzip" },
+    });
+    expect(streamRes.status).toBe(200);
+    expect(streamRes.headers.get("content-type")).toContain("text/event-stream");
+    expect(streamRes.headers.get("content-encoding")).toBeNull();
+    expect(streamRes.headers.get("cache-control")).toBe("no-cache");
+    const reader = streamRes.body?.getReader();
+    if (!reader) throw new Error("expected an SSE stream body");
+
+    try {
+      const write = await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Events" }));
+      expect(write.status).toBe(201);
+
+      const decoder = new TextDecoder();
+      let received = "";
+      while (!received.includes('"entity":"board"')) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        received += decoder.decode(value, { stream: true });
+      }
+      expect(received).toContain('"entity":"board"');
+      expect(received).toContain('"action":"created"');
+    } finally {
+      await reader.cancel();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(events.size).toBe(0);
+  });
+
+  it("tags change events with a valid client origin and omits it otherwise", async () => {
+    const { app, events, login } = await setupApp();
+    const { cookie } = await login();
+    const observed: { origin?: string }[] = [];
+    const unsubscribe = events.subscribe((event) => {
+      if (!("type" in event) && event.entity === "board") observed.push(event);
+    });
+
+    const createBoardWith = (name: string, clientId?: string) =>
+      app.request("/api/v1/boards", {
+        method: "POST",
+        headers: {
+          Cookie: cookie,
+          "X-Taskboard": "1",
+          "Content-Type": "application/json",
+          ...(clientId !== undefined ? { "X-Taskboard-Client": clientId } : {}),
+        },
+        body: JSON.stringify({ name }),
+      });
+
+    try {
+      expect((await createBoardWith("Valid origin", "tab-1")).status).toBe(201);
+      expect(observed.at(-1)?.origin).toBe("tab-1");
+
+      expect((await createBoardWith("No origin")).status).toBe(201);
+      expect(observed.at(-1)).not.toHaveProperty("origin");
+
+      expect((await createBoardWith("Bad origin", "not a valid id!")).status).toBe(201);
+      expect(observed.at(-1)).not.toHaveProperty("origin");
+
+      expect((await createBoardWith("Too long origin", "a".repeat(65))).status).toBe(201);
+      expect(observed.at(-1)).not.toHaveProperty("origin");
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("closes a token-authenticated SSE stream when that token is revoked", async () => {
+    const { app, events, login } = await setupApp();
+    const { cookie } = await login();
+    const tokenRes = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "streamer" }));
+    const { token, record } = await json<{ token: string; record: { id: string } }>(tokenRes);
+
+    const streamRes = await app.request("/api/v1/events", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(streamRes.status).toBe(200);
+    const reader = streamRes.body?.getReader();
+    if (!reader) throw new Error("expected an SSE stream body");
+
+    try {
+      const initial = await reader.read();
+      expect(initial.done).toBe(false);
+
+      const revoked = await app.request(`/api/v1/tokens/${record.id}`, sessionInit(cookie, "DELETE"));
+      expect(revoked.status).toBe(204);
+
+      const closed = await Promise.race([
+        (async () => {
+          while (true) {
+            const chunk = await reader.read();
+            if (chunk.done) return true;
+          }
+        })(),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stream stayed open")), 1000)),
+      ]);
+      expect(closed).toBe(true);
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(events.size).toBe(0);
+  });
+
+  it("does not crash when the client disconnects and later writes occur", async () => {
+    const { app, events, login } = await setupApp();
+    const { cookie } = await login();
+
+    const streamRes = await app.request("/api/v1/events", {
+      headers: { Cookie: cookie },
+    });
+    expect(streamRes.status).toBe(200);
+    const reader = streamRes.body?.getReader();
+    if (!reader) throw new Error("expected an SSE stream body");
+    await reader.read();
+    await reader.cancel().catch(() => {});
+
+    for (let i = 0; i < 5; i++) {
+      const write = await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: `Events ${i}` }));
+      expect(write.status).toBe(201);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events.size).toBe(0);
+  });
+});

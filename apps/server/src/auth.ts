@@ -1,0 +1,172 @@
+import {
+  type Ctx,
+  type Db,
+  DEFAULT_SESSION_TTL_DAYS,
+  getSettings,
+  validateSessionState,
+  verifyApiToken,
+} from "@taskboard/core";
+import type { Context, MiddlewareHandler } from "hono";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import type { EventHub } from "./events";
+import { ApiError, type AppEnv, type AuthInfo } from "./http";
+
+export const SESSION_COOKIE = "tb_session";
+export const SESSION_MAX_AGE_SECONDS = DEFAULT_SESSION_TTL_DAYS * 24 * 60 * 60;
+const BEARER_PREFIX = "Bearer ";
+const CLIENT_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Accepts the optional X-Taskboard-Client header only when it is 1-64 safe characters. */
+export function parseClientId(value: string | null | undefined): string | undefined {
+  return value && CLIENT_ID_RE.test(value) ? value : undefined;
+}
+
+export function bearerToken(header: string | null | undefined): string | null {
+  if (!header || header.length <= BEARER_PREFIX.length) return null;
+  if (header.slice(0, BEARER_PREFIX.length).toLowerCase() !== BEARER_PREFIX.toLowerCase()) return null;
+  const token = header.slice(BEARER_PREFIX.length).trim();
+  return token || null;
+}
+
+type CookieSecurity = { secureCookies: boolean; trustProxy: number };
+
+type HeadersLike = { get(name: string): string | null };
+
+/**
+ * The protocol appended by the trusted proxy hop in X-Forwarded-Proto, or null when the header is
+ * absent, shorter than the trusted hop count, or not http/https. Entries further left are
+ * client-controlled and ignored, matching the X-Forwarded-For hop handling.
+ */
+function forwardedProto(headers: HeadersLike, trustProxy: number): "http" | "https" | null {
+  if (trustProxy <= 0) return null;
+  const raw = headers.get("x-forwarded-proto");
+  if (!raw) return null;
+  const hops = raw
+    .split(",")
+    .map((part) => part.trim().toLowerCase())
+    .filter(Boolean);
+  if (hops.length < trustProxy) return null;
+  const proto = hops[hops.length - trustProxy];
+  return proto === "http" || proto === "https" ? proto : null;
+}
+
+/** Secure when forced, or when a trusted reverse proxy reports the browser used HTTPS. */
+export function cookiesAreSecure(c: Context, opts: CookieSecurity): boolean {
+  if (opts.secureCookies) return true;
+  return forwardedProto(c.req.raw.headers, opts.trustProxy) === "https";
+}
+
+/**
+ * Public origin for links in prompt text. Only a trusted proxy's X-Forwarded-Proto changes the
+ * scheme; the host still comes from the request URL (Host header). X-Forwarded-Host is ignored, so
+ * a forged Host header can change the link's host but nothing else: the link is only prompt text
+ * shown to the owner, with no secrets or absolute URLs in responses.
+ */
+export function requestOrigin(url: string | URL, headers: HeadersLike, trustProxy: number): string {
+  const parsed = new URL(url);
+  const proto = forwardedProto(headers, trustProxy);
+  return proto ? `${proto}://${parsed.host}` : parsed.origin;
+}
+
+export function setSessionCookie(
+  c: Context,
+  token: string,
+  opts: CookieSecurity & { maxAgeSeconds?: number },
+): void {
+  setCookie(c, SESSION_COOKIE, token, {
+    httpOnly: true,
+    sameSite: "Lax",
+    path: "/",
+    secure: cookiesAreSecure(c, opts),
+    maxAge: opts.maxAgeSeconds ?? SESSION_MAX_AGE_SECONDS,
+  });
+}
+
+export function clearSessionCookie(c: Context, opts: CookieSecurity): void {
+  deleteCookie(c, SESSION_COOKIE, {
+    httpOnly: true,
+    sameSite: "Lax",
+    path: "/",
+    secure: cookiesAreSecure(c, opts),
+  });
+}
+
+export type RequestCtxDeps = {
+  db: Db;
+  now: () => Date;
+  events: EventHub;
+};
+
+export type AuthMiddlewareDeps = RequestCtxDeps & CookieSecurity;
+
+/** Builds the per-request core context shared by REST and MCP. */
+export function createRequestCtx(
+  deps: RequestCtxDeps,
+  actor: string,
+  origin?: string,
+  baseUrl?: string,
+): Ctx {
+  return {
+    db: deps.db,
+    actor,
+    now: deps.now,
+    tz: getSettings(deps.db).timezone,
+    ...(origin ? { origin } : {}),
+    ...(baseUrl ? { baseUrl } : {}),
+    onChange: (event) => deps.events.publish(event),
+  };
+}
+
+export function createAuthMiddleware({
+  db,
+  now,
+  events,
+  secureCookies,
+  trustProxy,
+}: AuthMiddlewareDeps): MiddlewareHandler<AppEnv> {
+  return async (c, next) => {
+    if (c.req.method === "OPTIONS" || c.req.path === "/api/v1/auth/login") {
+      await next();
+      return;
+    }
+
+    const authorization = c.req.header("authorization");
+    let auth: AuthInfo;
+    let actor: string;
+
+    if (authorization?.toLowerCase().startsWith("bearer")) {
+      const raw = bearerToken(authorization);
+      const token = raw ? verifyApiToken(db, raw, now()) : null;
+      if (!token) throw new ApiError(401, "unauthorized", "Invalid or revoked API token");
+      auth = { kind: "token", token };
+      actor = `token:${token.name}`;
+    } else {
+      const sessionToken = getCookie(c, SESSION_COOKIE);
+      const state = sessionToken ? validateSessionState(db, sessionToken, now()) : null;
+      if (!sessionToken || !state) throw new ApiError(401, "unauthorized", "Authentication required");
+
+      const isWrite = !["GET", "HEAD", "OPTIONS"].includes(c.req.method.toUpperCase());
+      if (isWrite && c.req.header("x-taskboard") !== "1") {
+        throw new ApiError(403, "csrf_failed", "Missing X-Taskboard header");
+      }
+      if (state.slid) {
+        const maxAgeSeconds = Math.max(1, Math.round((state.expiresAt.getTime() - now().getTime()) / 1000));
+        setSessionCookie(c, sessionToken, { secureCookies, trustProxy, maxAgeSeconds });
+      }
+      auth = { kind: "session", user: state.user, sessionToken };
+      actor = state.user.username;
+    }
+
+    c.set("auth", auth);
+    c.set(
+      "ctx",
+      createRequestCtx(
+        { db, now, events },
+        actor,
+        parseClientId(c.req.header("x-taskboard-client")),
+        requestOrigin(c.req.url, c.req.raw.headers, trustProxy),
+      ),
+    );
+    await next();
+  };
+}
