@@ -1,0 +1,26 @@
+{
+  "name": "taskboard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Self-hosted task manager for a single user, with a web UI, REST API, MCP endpoint and CLI.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/inanimran/taskboard"
+  },
+  "type": "module",
+  "packageManager": "pnpm@12.11.2",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "lint": "biome check .",
+    "format": "biome format --write ."
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.11"
+  }
+}
