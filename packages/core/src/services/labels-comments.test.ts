@@ -39,8 +39,8 @@ describe("comments", () => {
     expect(listComments(ctx, task.id).map((c) => c.body)).toEqual(["hello", "second"]);
     expect(listComments(ctx, task.id, { limit: 1, offset: 1 }).map((c) => c.body)).toEqual(["second"]);
 
-    const bob = { ...ctx, actor: "bob" };
-    expectError(() => updateComment(bob, first.id, "hijack"), "forbidden");
+    const other = { ...ctx, actor: "token:helper" };
+    expectError(() => updateComment(other, first.id, "hijack"), "forbidden");
     expect(updateComment(ctx, first.id, "edited").body).toBe("edited");
 
     deleteComment(ctx, second.id);
@@ -50,6 +50,21 @@ describe("comments", () => {
     restoreComment(ctx, second.id);
     expect(countComments(ctx, task.id)).toBe(2);
     expect(listComments(ctx, task.id).map((c) => c.body)).toEqual(["edited", "second"]);
+  });
+
+  it("lets the owner edit old comments after a username change but never a token", () => {
+    const ctx = createTestCtx({ actor: "alice" });
+    const board = createBoard(ctx, { name: "Comment authors" });
+    const task = createTask(ctx, { boardId: board.id, title: "Task" });
+    const ownerComment = createComment(ctx, task.id, "Original");
+    const renamed = { ...ctx, actor: "alicia" };
+    expect(updateComment(renamed, ownerComment.id, "Edited after rename").body).toBe("Edited after rename");
+
+    const token = { ...ctx, actor: "token:helper" };
+    expectError(() => updateComment(token, ownerComment.id, "Hijack"), "forbidden");
+    const agentComment = createComment(token, task.id, "Agent note");
+    expectError(() => updateComment(ctx, agentComment.id, "Owner edit"), "forbidden");
+    expect(updateComment(token, agentComment.id, "Agent edit").body).toBe("Agent edit");
   });
 
   it("guards comment edits with expected body values and reports stale writes without side effects", () => {

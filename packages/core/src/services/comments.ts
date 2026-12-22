@@ -176,7 +176,10 @@ export function updateComment(
       .where(and(eq(C.id, id), isNull(C.deletedAt)))
       .get();
     if (!before) throw new ServiceError("not_found", "Comment not found");
-    if (before.authorLabel && before.authorLabel !== ctx.actor) {
+    const actorIsOwner = isOwnerActor(ctx.actor);
+    const commentByOwner = !before.authorLabel || isOwnerActor(before.authorLabel);
+    const mayEdit = actorIsOwner ? commentByOwner : before.authorLabel === ctx.actor;
+    if (!mayEdit) {
       throw new ServiceError("forbidden", "You can only edit your own comments.");
     }
     const text = body.trim();

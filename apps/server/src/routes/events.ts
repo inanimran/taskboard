@@ -21,7 +21,7 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         : { kind: "token" as const, tokenId: auth.token.id };
     const stillValid = () =>
       streamAuth.kind === "session"
-        ? validateSession(db, streamAuth.sessionToken, now()) !== null
+        ? validateSession(db, streamAuth.sessionToken, now(), { slide: false }) !== null
         : isApiTokenActive(db, streamAuth.tokenId);
 
     return streamSSE(c, async (stream) => {

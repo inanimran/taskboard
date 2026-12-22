@@ -64,6 +64,9 @@ function toUser(row: UserRow): User {
 function requireUsername(username: string): string {
   const value = username.trim().toLowerCase();
   if (!value) throw new ServiceError("invalid", "username is required");
+  if (value.startsWith("token:")) {
+    throw new ServiceError("invalid", 'username cannot start with "token:"');
+  }
   return value;
 }
 

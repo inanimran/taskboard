@@ -46,7 +46,12 @@ export type SessionValidation = { user: User; slid: boolean; expiresAt: Date };
  * a day has passed since the session was last seen, using it slides the expiry forward to a full
  * session lifetime from now.
  */
-export function validateSessionState(db: Db, token: string, now: Date): SessionValidation | null {
+export function validateSessionState(
+  db: Db,
+  token: string,
+  now: Date,
+  opts: { slide?: boolean } = {},
+): SessionValidation | null {
   if (!token) return null;
 
   const id = hashToken(token);
@@ -60,7 +65,7 @@ export function validateSessionState(db: Db, token: string, now: Date): SessionV
   let expiresAt = currentExpires;
   let slid = false;
   const lastSeenMs = Date.parse(session.lastSeenAt ?? session.createdAt);
-  if (nowMs - lastSeenMs > SLIDING_UPDATE_MS) {
+  if ((opts.slide ?? true) && nowMs - lastSeenMs > SLIDING_UPDATE_MS) {
     // A session keeps its own lifetime (default 30 days) without storing another field.
     const createdForTtl = Date.parse(session.lastSeenAt ?? session.createdAt);
     const expiresForTtl = Date.parse(session.expiresAt);
@@ -81,9 +86,14 @@ export function validateSessionState(db: Db, token: string, now: Date): SessionV
   return { user, slid, expiresAt };
 }
 
-/** Resolves a session token to its user, sliding the expiry forward when it is due. */
-export function validateSession(db: Db, token: string, now: Date): User | null {
-  return validateSessionState(db, token, now)?.user ?? null;
+/** Resolves a session token to its user, optionally without sliding the expiry forward. */
+export function validateSession(
+  db: Db,
+  token: string,
+  now: Date,
+  opts: { slide?: boolean } = {},
+): User | null {
+  return validateSessionState(db, token, now, opts)?.user ?? null;
 }
 
 export function deleteSession(db: Db, token: string): void {

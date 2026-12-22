@@ -26,7 +26,7 @@ export const CommentItem = memo(function CommentItem({
   taskIdentifier,
   boardId,
   comment,
-  taskDone,
+  boardArchived = false,
   ownUsername,
   time,
   timeTitle,
@@ -36,7 +36,7 @@ export const CommentItem = memo(function CommentItem({
   taskIdentifier: string;
   boardId: string;
   comment: TaskComment;
-  taskDone: boolean;
+  boardArchived?: boolean;
   ownUsername: string | undefined;
   time: string;
   timeTitle?: string;
@@ -84,7 +84,7 @@ export const CommentItem = memo(function CommentItem({
     setEditing(true);
   };
 
-  const isOwn = !comment.authorLabel || (Boolean(ownUsername) && comment.authorLabel === ownUsername);
+  const isOwn = !comment.authorLabel?.startsWith("token:");
   const actor = describeActor(comment.authorLabel ?? "System");
   const authorLabel = comment.authorLabel ? actor.name : (ownUsername ?? actor.name);
 
@@ -275,7 +275,7 @@ export const CommentItem = memo(function CommentItem({
               sourceTaskId={taskId}
               className="text-sm text-ink [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
             />
-            {!taskDone && <QuestionState comment={comment} />}
+            {!boardArchived && <QuestionState comment={comment} />}
           </>
         )}
       </div>
