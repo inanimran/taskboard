@@ -1,0 +1,74 @@
+import type { Task } from "@taskboard/client";
+import { Bell, Check } from "lucide-react";
+import { formatClock, type TimeFormat } from "../../../lib/date";
+import { formatReminderOffset } from "../../../lib/reminder";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../../ui";
+import { type ChipMenuProps, FIELD_INLINE_TRIGGER_CLS } from "./Chip";
+
+const REMINDER_OPTIONS: Array<{ value: number | null; label: string }> = [
+  { value: null, label: "None" },
+  { value: 0, label: "At due time" },
+  { value: 15, label: "15 min before" },
+  { value: 60, label: "1 hour before" },
+  { value: 1440, label: "1 day before" },
+];
+
+/** Only for tasks with a due date, which it counts from. */
+export function ReminderChip({
+  task,
+  timeFormat = "auto",
+  open,
+  onOpenChange,
+  onSelect,
+}: ChipMenuProps & {
+  task: Task;
+  timeFormat?: TimeFormat;
+  onSelect: (remindOffset: number | null) => void;
+}) {
+  const current = REMINDER_OPTIONS.find((r) => r.value === task.remindOffset);
+  const label = current
+    ? current.label
+    : task.remindOffset !== null
+      ? formatReminderOffset(task.remindOffset)
+      : "None";
+
+  const allDay = !task.dueHasTime;
+  const dayStart = formatClock("09:00", timeFormat);
+
+  return (
+    <DropdownMenu open={open} onOpenChange={onOpenChange}>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          aria-label={`Reminder: ${label}`}
+          title={allDay ? `Counts from ${dayStart} for all-day tasks` : undefined}
+          className={FIELD_INLINE_TRIGGER_CLS}
+        >
+          <Bell className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+          {task.remindOffset === null ? (
+            <span className="text-ink-muted">Reminder</span>
+          ) : (
+            <span className="truncate">{label}</span>
+          )}
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-44">
+        {REMINDER_OPTIONS.map((opt) => (
+          <DropdownMenuItem
+            key={String(opt.value)}
+            onSelect={() => onSelect(opt.value)}
+            className="justify-between"
+          >
+            <span>{opt.label}</span>
+            {task.remindOffset === opt.value && (
+              <Check className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
+            )}
+          </DropdownMenuItem>
+        ))}
+        {allDay && (
+          <p className="px-2 pt-1 pb-1.5 text-2xs text-ink-muted">Counts from {dayStart} for all-day tasks</p>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}

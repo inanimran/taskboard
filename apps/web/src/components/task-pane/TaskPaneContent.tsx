@@ -1,0 +1,183 @@
+import type { Task } from "@taskboard/client";
+import { type FormEvent, useEffect, useRef, useState } from "react";
+import { isApiError } from "../../api/client";
+import { useBoard, useBoards, useDuplicateTask, useMoveTask, useTaskBreadcrumb } from "../../api/hooks";
+import { useOpenTask } from "../../lib/useOpenTask";
+import { useTaskActions } from "../../lib/useTaskActions";
+import { useToast } from "../../ui";
+import { usePaneKeys } from "../task-keys/paneKeys";
+import { CommentComposer } from "./CommentComposer";
+import { HistorySection } from "./HistorySection";
+import { MoveTaskDialog } from "./MoveTaskDialog";
+import { SubtasksSection } from "./SubtasksSection";
+import { TaskFields, type TaskFieldsHandle } from "./TaskFields";
+import { TaskNotes } from "./TaskNotes";
+import { TaskPaneHeader } from "./TaskPaneHeader";
+import { TaskTitleEditor } from "./TaskTitleEditor";
+
+export interface TaskPaneContentProps {
+  task: Task;
+  commentId?: string;
+  isPlaceholderData?: boolean;
+  onClose: () => void;
+}
+
+export function TaskPaneContent({
+  task,
+  commentId,
+  isPlaceholderData = false,
+  onClose,
+}: TaskPaneContentProps) {
+  const { openTask } = useOpenTask();
+  const { toast } = useToast();
+
+  const { data: board } = useBoard(task.boardId);
+  const { data: boards = [] } = useBoards();
+  const { data: breadcrumb = [] } = useTaskBreadcrumb(task.id);
+
+  const duplicateTask = useDuplicateTask();
+  const moveTask = useMoveTask();
+  const actions = useTaskActions();
+
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [targetBoardId, setTargetBoardId] = useState("");
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fieldsRef = useRef<TaskFieldsHandle>(null);
+
+  // Only focus the title on open for untitled tasks; otherwise keep focus free so one Esc closes the pane.
+  const isUntitled = !task.title?.trim();
+  useEffect(() => {
+    if (!isUntitled) return;
+    const id = requestAnimationFrame(() => {
+      titleInputRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(id);
+  }, [isUntitled]);
+
+  const handleDuplicate = async () => {
+    try {
+      const res = await duplicateTask.mutateAsync(task.id);
+      toast({ title: `Duplicated as ${res.task.identifier}`, variant: "success" });
+      openTask(res.task.identifier);
+    } catch (err) {
+      toast({
+        title: "Could not duplicate task",
+        description: isApiError(err) ? err.message : "Failed to duplicate task.",
+        variant: "danger",
+      });
+    }
+  };
+
+  const handleDelete = () => {
+    const parent = breadcrumb.at(-1);
+    actions.remove(task, () => openTask(task.identifier));
+    if (parent) openTask(parent.identifier);
+    else onClose();
+  };
+
+  usePaneKeys({
+    taskId: task.id,
+    editTitle: () => {
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    },
+    openField: (kind) => fieldsRef.current?.open(kind),
+    remove: handleDelete,
+  });
+
+  const otherBoards = boards.filter((b) => b.id !== task.boardId && !b.archivedAt);
+
+  const openMoveDialog = () => {
+    setTargetBoardId(otherBoards[0]?.id ?? "");
+    setMoveOpen(true);
+  };
+
+  const handleMoveToBoard = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!targetBoardId) return;
+    try {
+      const moved = await moveTask.mutateAsync({
+        idOrKey: task.id,
+        move: { boardId: targetBoardId },
+      });
+      setMoveOpen(false);
+      toast({ title: `Moved to ${moved.identifier}`, variant: "success" });
+      openTask(moved.identifier);
+    } catch (err) {
+      toast({
+        title: "Could not move task",
+        description: isApiError(err) ? err.message : "Failed to move task.",
+        variant: "danger",
+      });
+    }
+  };
+
+  return (
+    <>
+      <TaskPaneHeader
+        task={task}
+        boardName={board?.name}
+        breadcrumb={breadcrumb}
+        canMoveBoard={!task.parentTaskId && otherBoards.length > 0}
+        onOpenTask={openTask}
+        onDuplicate={() => void handleDuplicate()}
+        onOpenMove={openMoveDialog}
+        onDelete={handleDelete}
+        onClose={onClose}
+      />
+
+      <div
+        ref={scrollRef}
+        data-pane-scroll=""
+        onScroll={(e) => {
+          const pane = e.currentTarget.parentElement;
+          if (pane) pane.dataset.scrolled = String(e.currentTarget.scrollTop > 0);
+        }}
+        className="tb-scroll-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain pl-5 pr-[calc(20px-var(--tb-gutter))] pt-2 [scrollbar-gutter:stable] pb-6"
+      >
+        <div key={task.id} className="tb-pane-switch">
+          <TaskTitleEditor
+            task={task}
+            titleInputRef={titleInputRef}
+            onToggleStatus={() => actions.toggleDone(task, task.status !== "done")}
+            onClose={onClose}
+          />
+          <div className="mt-4">
+            <TaskFields task={task} ref={fieldsRef} />
+          </div>
+          <div className="mt-6">
+            <h3 className="mb-1 flex h-6 items-center text-base font-semibold text-ink">Description</h3>
+            <TaskNotes task={task} isPlaceholderData={isPlaceholderData} />
+          </div>
+          <div className="mt-6">
+            <SubtasksSection task={task} onOpenTask={openTask} />
+          </div>
+          <div className="mt-8">
+            <HistorySection task={task} commentId={commentId} isPlaceholderData={isPlaceholderData} />
+          </div>
+        </div>
+      </div>
+
+      <CommentComposer
+        task={task}
+        onPosted={() => {
+          const scroller = scrollRef.current;
+          if (scroller) scroller.scrollTop = scroller.scrollHeight;
+        }}
+      />
+
+      <MoveTaskDialog
+        task={task}
+        open={moveOpen}
+        onOpenChange={setMoveOpen}
+        otherBoards={otherBoards}
+        targetBoardId={targetBoardId}
+        onTargetBoardChange={setTargetBoardId}
+        isPending={moveTask.isPending}
+        onSubmit={handleMoveToBoard}
+      />
+    </>
+  );
+}

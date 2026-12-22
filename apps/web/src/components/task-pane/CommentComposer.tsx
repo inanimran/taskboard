@@ -1,0 +1,161 @@
+import type { Task } from "@taskboard/client";
+import { CircleQuestionMark } from "lucide-react";
+import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { isApiError } from "../../api/client";
+import { isOpenQuestion, useCreateComment, useLatestComments } from "../../api/hooks";
+import { formatKeys } from "../../lib/platform";
+import { Button, Kbd, useToast } from "../../ui";
+import { describeActor } from "../board/TaskMeta";
+import { useTextareaMentions } from "../mentions/useTextareaMentions";
+import { readDraft, useStoredDraft } from "./drafts";
+import { useAutosize } from "./useAutosize";
+
+/** The comment field at the bottom of the pane, in reach however long the task is. */
+export function CommentComposer({ task, onPosted }: { task: Task; onPosted: () => void }) {
+  const createComment = useCreateComment();
+  const { toast } = useToast();
+  const [composerDraft, setComposerDraft] = useStoredDraft(`${task.id}:comment`);
+  const { comments } = useLatestComments(task.id);
+  const questions = task.status === "done" ? [] : (comments ?? []).filter(isOpenQuestion);
+  const askers = [...new Set(questions.map((c) => describeActor(c.authorLabel ?? "An agent").name))];
+  const asker = askers.join(" and ");
+  const label = asker ? `Answer ${asker}` : "Write a comment";
+  const fieldRef = useRef<HTMLTextAreaElement | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
+  const [questionInView, setQuestionInView] = useState(false);
+  const latestQuestionId = questions.at(-1)?.id;
+  useAutosize(fieldRef, composerDraft ?? "");
+  // The question itself is in History with "Waits for your answer", so do not repeat it above the field
+  // while it is on screen. It comes back when it scrolls away.
+  useEffect(() => {
+    if (!latestQuestionId) {
+      setQuestionInView(false);
+      return;
+    }
+    const scroller = formRef.current
+      ?.closest("[data-task-pane]")
+      ?.querySelector<HTMLElement>("[data-pane-scroll]");
+    if (!scroller) {
+      setQuestionInView(false);
+      return;
+    }
+    let target: HTMLElement | null = null;
+    let observer: IntersectionObserver | null = null;
+    const find = () =>
+      scroller.querySelector<HTMLElement>(`[data-comment-id="${CSS.escape(latestQuestionId)}"]`);
+    const watch = () => {
+      const next = find();
+      if (next === target && observer) return;
+      observer?.disconnect();
+      target = next;
+      if (!target) {
+        setQuestionInView(false);
+        return;
+      }
+      observer = new IntersectionObserver(
+        (entries) => {
+          const entry = entries.find((item) => item.target === target);
+          if (entry) setQuestionInView(entry.isIntersecting);
+        },
+        { root: scroller, threshold: 0 },
+      );
+      observer.observe(target);
+    };
+    watch();
+    const mutation = new MutationObserver(watch);
+    mutation.observe(scroller, { childList: true, subtree: true });
+    return () => {
+      observer?.disconnect();
+      mutation.disconnect();
+    };
+  }, [latestQuestionId]);
+  const mentions = useTextareaMentions({
+    ref: fieldRef,
+    value: composerDraft ?? "",
+    onChangeValue: (next) => setComposerDraft(next || null),
+    currentBoardId: task.boardId,
+    currentTaskId: task.id,
+  });
+
+  const submitNew = async (e?: FormEvent) => {
+    e?.preventDefault();
+    const body = (composerDraft ?? "").trim();
+    if (!body || createComment.isPending) return;
+    setComposerDraft(null);
+    try {
+      await createComment.mutateAsync({ taskIdOrKey: task.id, body });
+      requestAnimationFrame(onPosted);
+    } catch (err) {
+      // Whatever was typed since then stays, below the comment that failed.
+      setComposerDraft([body, readDraft(`${task.id}:comment`)].filter(Boolean).join("\n\n"));
+      toast({
+        title: "Could not post comment",
+        description: isApiError(err) ? err.message : "Failed to save comment.",
+        variant: "danger",
+      });
+    }
+  };
+
+  const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (mentions.handleKeyDown(e)) return;
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      void submitNew();
+    } else if (e.key === "Escape") {
+      e.stopPropagation();
+      e.currentTarget.blur();
+    }
+  };
+
+  return (
+    <form
+      ref={formRef}
+      onSubmit={submitNew}
+      aria-label="New comment"
+      className="shrink-0 border-t border-border px-5 pt-2 pb-[max(16px,env(safe-area-inset-bottom))]"
+    >
+      {asker && !questionInView && (
+        <p className="mb-1.5 flex gap-1 text-xs text-ink-secondary">
+          <CircleQuestionMark className="mt-0.5 h-3 w-3 shrink-0 text-warning" aria-hidden="true" />
+          <span className="line-clamp-2 min-w-0 break-words" title={questions.at(-1)?.body}>
+            <span className="font-medium text-ink">{asker}</span>{" "}
+            {questions.length === 1 ? "asks" : `asked ${questions.length} questions, the latest`}:{" "}
+            {questions.at(-1)?.body}
+          </span>
+        </p>
+      )}
+      <div className="flex items-end rounded-[var(--radius-md)] border border-border-strong/80 bg-surface-subtle transition-colors duration-100 focus-within:border-accent hover:border-border-strong focus-within:hover:border-accent">
+        <textarea
+          ref={fieldRef}
+          aria-label={label}
+          rows={1}
+          placeholder={label}
+          value={composerDraft ?? ""}
+          onChange={(e) => setComposerDraft(e.target.value || null)}
+          onKeyDown={handleComposerKeyDown}
+          {...mentions.textareaProps}
+          className="block max-h-[158px] min-h-[34px] min-w-0 flex-1 resize-none bg-transparent px-3 py-[7px] text-sm text-ink outline-none [field-sizing:content] placeholder:text-ink-muted"
+        />
+        <span className="flex h-[34px] shrink-0 items-center gap-1 pr-1.5">
+          {(composerDraft ?? "").trim() || createComment.isPending ? (
+            <Button
+              type="submit"
+              size="sm"
+              variant="primary"
+              title={formatKeys("mod+enter")}
+              loading={createComment.isPending}
+            >
+              {asker ? "Answer" : "Comment"}
+            </Button>
+          ) : (
+            <Kbd variant="plain" className="pr-1.5 pointer-coarse:hidden">
+              mod+enter
+            </Kbd>
+          )}
+        </span>
+      </div>
+      {mentions.menu}
+    </form>
+  );
+}
