@@ -1,0 +1,241 @@
+# Design guide
+
+Rules for every screen in `apps/web`. The aim is a calm, dense, desktop-first app: few sizes, edges
+that line up, colour only where it means something. If a value is not listed here, use the nearest
+one that is. Do not add new sizes for a single screen.
+
+## Base
+
+- `html` is 16px and Tailwind's `--spacing` is exactly 4px, so `h-7` is 28px. Never scale the root font
+  size.
+- `body` text is 13px. Every height, gap and icon is a whole number of pixels.
+- Font: Inter, self-hosted from the build, so text looks and centres the same on every device.
+
+## Text
+
+| Utility | Size / line | Use |
+|---|---|---|
+| `text-2xs` | 11 / 16 | Pills, counts, keyboard hints, uppercase labels in the sidebar and menus |
+| `text-xs` | 12 / 16 | Secondary text, small buttons, menu hints, timestamps |
+| `text-sm` | 13 / 20 | Default: rows, cards, inputs, menus, buttons, notes |
+| `text-base` | 14 / 20 | Dialog titles, section headings, app name |
+| `text-lg` | 16 / 24 | First-level headings inside notes |
+| `text-xl` | 20 / 28 | Page and board titles, task title in the pane |
+
+Notes are for reading, so they are set in `text-base` with a 22px line. Nothing else uses that line height.
+
+- No half pixels and no `text-[..px]`.
+- Weights: 400 for text, 500 for controls and row titles, 600 for headings. Nothing else.
+- Page headings are in sentence case. Uppercase labels in the sidebar and menus: `text-2xs`, weight 500, letter spacing 0.05em.
+- Numbers that change or line up in columns use `tabular-nums`.
+
+## Spacing
+
+Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14px.
+
+- **Inside** small parts (pills, buttons, rows): 2 to 8px. **Between** parts: 8px or more.
+- Icon to its text: 6px in buttons, 8px in sidebar and menu rows, 4px in pills.
+- Related controls: 8px apart. Separate groups: 16px. Page sections: 24px.
+- More space above a heading than below it: 24px above, 8px below.
+- Cards: 12px sides, 8px top and bottom, 8px between cards. Panels and dialogs: 16px.
+- Page content starts 20px from the sidebar.
+
+## Controls
+
+| Control | Height | Side padding | Text |
+|---|---|---|---|
+| Small button, filter, segmented tab | 24 | 8 | 12 |
+| Default button, input, select | 28 | 12 (inputs 8) | 13 |
+| Icon button | 28 x 28 (24 x 24 inside rows) | 0 | |
+| Sidebar and menu row | 28 | 8 | 13 |
+| List row | 32 | 8 | 13 |
+| Pill | 20, with a 6px dot | 6 | 11 |
+| Property row (task pane) | 24 (28 on touch), 104px name column | 6 (on hover) | 12 |
+| Comment field | 36, grows to 160 | 12 | 13 |
+
+- Text and the icon or dot beside it share a vertical centre, within half a pixel.
+
+- Controls that sit side by side have the same height.
+- Settings: the time format sits under the time zone as a segmented control (Automatic, 12-hour, 24-hour) with a small live example of the current time; choosing one saves at once.
+- Anything clickable is at least 24 x 24, even if it looks smaller.
+- One primary button per view or dialog. The rest are secondary or ghost.
+- Key hints always use `Kbd` with the combo as text (`mod+k`), so Macs get symbols and the rest get `Ctrl K`; one combo is one piece, never a box per key.
+- Inside anything with its own edge (button, field, menu, toast) use `variant="plain"`, on tooltips `inverse`. The soft chip, which has no outline, is only for help text on an open surface.
+
+## Icons
+
+- 16px in the sidebar, 14px in buttons, menus and property rows, 12px in pills. Nothing else.
+- Icons in one column share a size, so the text beside them starts on the same line.
+- Nudge by 1px when an icon looks off-centre although it measures right.
+- `StageIcon` is 14px: dashed empty ring for the first stage, ring with clockwise pie at `index / (count - 1)` for middle stages, full disc for the last; a lone stage stays the empty ring. A task without a stage (a subtask) gets a plain empty ring. A green disc with a check (`done`) replaces it only next to a completed task, never on a stage itself.
+- Next to a task (top left on board cards, far left on List rows) `StageIcon` sits in a 24px complete button: hover or focus shows a faint check inside, click completes or reopens, and it never opens the task or starts a drag. Home keeps its checkboxes.
+- It uses the stage colour or ink-muted (first) or warning (others); pie fills animate 180ms on change, never on mount, and not with reduced motion.
+
+- Menus and pickers open on whole rows, never with cut text. When there is more below, an 8px scrollbar is always visible at
+  the menu's right edge, with no space beside it (`PopoverList`, `tb-menu-scroll`).
+
+## Corners, borders, colour
+
+- Radius: 4px small parts, 6px controls and rows, 8px cards, panels and dialogs, full for pills.
+- Something nested inside a rounded box has a smaller radius than the box.
+- Borders are 1px in `border`. Use `border-strong` only for inputs, hover and raised overlays. Prefer space to lines.
+- Scrollbars are the app's own everywhere: a transparent track, no arrow buttons, a `border-strong` thumb,
+  10px on pages and 8px in board columns, the task pane and menus; sideways bars have the same height. A
+  column reserves its 8px gutter, so its cards keep their width when it starts to scroll.
+- Colour carries meaning: accent for the primary action, today and selection; red for overdue, high
+  priority and delete. Labels stay neutral with a coloured dot. `star` is the one warning-orange mark.
+- Text contrast is at least 4.5:1 in both themes; icons at least 3:1, including on hover.
+
+## Depth
+
+- Lighter means closer. In dark, every step up is lighter: `rail` (sidebar and top bar), `bg` (page),
+  `column` (board columns), `surface` (cards, lists, pane), then `surface-subtle` for popovers, menus,
+  dialogs and toasts, with `border-strong` so they sit above cards. In light, cards and raised overlays
+  stay white over grey columns and page; a card is never darker than its column.
+- Dialogs dim the page with 40% black and no blur, so the page behind stays readable.
+
+## Board and List
+
+- One 44px top bar holds the page: name (`text-base` 600), "17 open", star and menu on the left; Filter, Board/List, New
+  task and Search on the right, all 28px high. There is no title block and no filter row; the first card starts at 100px.
+- When the bar gets narrow, things fold in this order: the `F` hint, the Board/List words, the Filter and New task words,
+  the open count, then star and help. The name is cut last. The task pane sits under the bar and never squeezes it.
+- Filter (`F` or `/`) opens one popover: text on top, the filters below. Filters that cannot match anything are left
+  out. Active filters are 24px chips in a 32px row under the bar, which opens and closes in 120 ms and stays while the page scrolls.
+- Adding is a 24px plus in the stage header, or `C`; the field opens in place, stays for the next task, and goes when left
+  empty. An empty stage shows "Add task"; while filtering, "No matching tasks" on Board and only the header in List.
+- A card reads top to bottom: stage circle, id, then on the right repeat, robot (an agent changed it) and priority; the
+  title, at most three lines; then pills in the order Needs you, due, subtasks, dependencies, labels. With three facts it names
+  two labels, with four the labels fold into one pill of dots.
+- List has one sticky 28px line of column names: Title, Due, properties, Labels. Header and rows share the widths in
+  `COLUMN` (`ListView.tsx`). Due and Labels are as wide as their content; the title gets the rest. A list wider than the
+  page scrolls the page itself sideways, or the names could not stick.
+- Nothing is locked in the interface; the owner and agents edit freely.
+
+## States and motion
+
+- Every control has hover, active, focus-visible and disabled (50% opacity) states.
+- Open and close animations last 100 to 120 ms.
+- What you or an agent changes moves once; refetched data, filters, typing and page changes never move anything.
+  `useSettling` does this for Home, Board, List and Calendar; mutations and events note their tasks in `lib/motion.ts`.
+- Finishing a task: the green check fills in 140 ms and the title goes to `ink-muted`; after 400 ms more the row closes in
+  180 ms. Rows finished meanwhile, in any list, wait and close together. The write starts at once.
+- A row that is leaving is inert, so a second click never lands on it or on the next task.
+- A moved or deleted row closes at once and its new row opens in 180 ms. Undo opens it in its old place. Whatever
+  arrives gets a 600 ms tint.
+- A card slides to its new place: 160 ms by key or menu, 220 ms for an agent, not at all when either end is off screen.
+  Dragging has its own motion and adds none: the held card leans up to 5 degrees towards the side it moves to.
+- More than 20 rows at once only get the tint. The same goes for reduced motion, which keeps the hold.
+- Loading keeps the previous content on screen; no spinner for work under about 300 ms.
+
+## Keys
+
+- One set of keys for the focused task on Home, Board, List, Calendar and in the pane. `lib/taskKeys.ts` is the only
+  definition: `TaskKeys` runs it, and the shortcuts dialog, palette, tooltips, hint line and `aria-keyshortcuts` read it.
+- `Enter` open, `E` complete or reopen, `T` `M` `W` today, tomorrow, next week, `D` date, `S` stage, `P` priority, `B` labels,
+  `F2` title, `Shift+C` copy for agent, `Delete` delete with Undo. `X` selects, only in List.
+- `H J K L` and the arrows only move the focus; the arrows only from a task, elsewhere they scroll. With the pane open it
+  follows.
+- `Shift` with an arrow moves the task: to the next stage or within it, in the calendar by a day or a week. In List,
+  while rows are selected, `Shift` with up or down extends the selection instead.
+- Keys do nothing while typing, with a menu, dialog or popover open, while a card is carried, or with another modifier.
+- Menus open at the task with the first item focused, and give the focus back.
+- The focus is never lost: when the focused task leaves its list it goes to the next one there, else the one before
+  (`useKeptFocus`). A task moved by `S` or `Shift` with an arrow keeps it.
+- New pages with tasks mark rows with `data-task-id` and lists with `data-task-list`, and call `useTaskSurface`.
+- One line at the bottom left teaches four keys, `text-2xs` in `ink-muted`, 600 ms after a task got the keyboard focus.
+  It goes for good once each was used five times, and sits above a sideways board scrollbar while there is one.
+
+## Home
+
+- An agenda, 768px wide. Order: date with the day ring, quick add, reminders, "Needs you", the agent line, then
+  Overdue, Today, Next 7 days, No date, Done today. An empty block is absent, not an empty box.
+- The agent line counts tasks agents changed since the last visit; a task whose only unseen agent change is an open
+  question belongs under "Needs you" instead. The sidebar counts each task once across changes, questions and reminders.
+- The day's headings are `text-base` 600; the blocks above it use `text-sm` 500 in `ink-secondary`, 20px apart, so
+  the day's tasks stay the strongest. Counts are plain `text-xs`, never pills.
+- A row never repeats what its heading says. Overdue shows the age, Today the time, Next 7 days a day only on its
+  first row, Done today the time it was finished. Red stays on the Overdue heading.
+- The checkbox fills green like the stage circle: it completes. Blue checkboxes select.
+- Rows are 32px (40px on touch): checkbox, title, subtask ring, robot, priority, id (64px), date (80px). The board
+  name is the id's tooltip.
+- The row under a moved pointer, or else the focused one, shows its actions over the id and date: 24px, `surface-active`,
+  each with its key. Scrolling never brings them up. Narrow or on touch they are a visible menu button.
+- The task keys act on that same row, and the focus goes there first.
+- A focused row is tinted over its full width, with a 2px `accent` line at its left edge.
+- Blocks that arrive or leave while the page is open take 160 ms, height and opacity. What is there on load just is.
+
+## Rings
+
+- Rings count, pies show stages. The subtask ring and the day ring are rings, `StageIcon` is a pie.
+- The day ring (`DayRing`) is 16px, 2.5px stroke: done today of done plus still due today. Overdue tasks don't count.
+  It grows over 240 ms and turns `success` once for 600 ms when it closes. With nothing due it is full, in `ink-muted`.
+- It is the app's mark: in the sidebar with today's value, on the login page and favicon at a fixed three quarters.
+
+## Toasts
+
+- One at a time, bottom right, one line where possible. While the task pane is open it sits 16px left of the
+  pane, or above the comment field on phones. Similar ones in a row become one, with one Undo for all.
+  An unread error comes back after the toast that covered it.
+- `Ctrl+Z` presses Undo on the toast that is up, except in text fields and dialogs.
+- No toast where the page itself can say it: Home's quick add has a receipt line under the field.
+
+## Task pane
+
+- 440px wide from 1440px windows, 384px below, 304 to 720px by dragging. Content has 20px sides.
+- It reads as a task, not a form: title, properties, notes, subtasks, history. The header and the comment field stay.
+- Properties are a vertical two-column list of 24px rows (28px on touch) with no boxes at rest; hover shows a value is
+  clickable and opens its menu or editor. Quiet names (`ink-muted`) sit in a 104px left column flush with the content
+  edge, values (`ink`) align on the right. Only properties with a value are shown; Stage and Priority share the first
+  row (the row is named Stage on a task, Priority on a subtask), and Due shares its row with Reminder and Repeat. The last row, "+ Add", lists the rest. A link opens on click
+  and its name in the left column edits it.
+- Every date picker is the shared Monday-first calendar in the task's time zone, with a typed `YYYY-MM-DD`
+  field; only a task's due date has a time. "Add" and "Add subtask" share the same icon box, gap and 12px text.
+- Pickers that choose several things share the left checkbox; linked task titles start after a fixed id column.
+- Note hover in dark keeps a code block visible (the tint is lighter, `/25`).
+- "Depends on" and "Required by" share the same two-column grid as the properties, with each linked task on its own
+  borderless row.
+- Notes are edited where they are read. The line with the cursor shows its Markdown, marks in `ink-muted`; code blocks
+  and tables show it as a whole; everything else stays rendered. A click or Enter starts, Escape or leaving ends it.
+  Their box shows a faint `surface-hover` on hover and a 1px `accent` line while editing, and moves nothing. At rest it is invisible.
+- 32px between properties, notes, subtasks and history. Subtask counts come from the task's progress on
+  cards, in List and in the pane, so nested subtasks count the same everywhere.
+- Showing a line's Markdown moves nothing below it, unless the line then needs another row. The ``` lines of a code block get full rows while the cursor is in it. Blank lines share the normal
+  space between two blocks (12px, 16px above a heading, 4px below it, 4px inside a list), however many there are. Only
+  a blank line being written on gets a full row.
+- List text starts at 20px per level, after a dot, number or 14px checkbox. A checkbox fills green, and a click ticks it
+  without editing.
+- Lines an agent wrote since the last visit have a 2px `success` line in the gutter. It never moves the text.
+- History is one list, oldest first: comments in 13px, changes in 12px sentences ("Claude changed Effort from 5 to
+  8"). Agents have the robot icon, the owner a dot. Changes by one actor within 5 minutes are one sentence.
+- Save states ("Saving…", "Saved", "Unsaved") are in the pane header, so nothing in the text moves.
+
+## Mentions
+
+- `@` at the start of a word opens one shared list at the cursor in the description editor, comment fields (new
+  and edit) and answers on Home. It flips near the edges and never covers the line being written.
+- The list follows `PopoverList`: up to eight whole 28px rows, 8px scrollbar at the right edge. Each row shows
+  the 14px stage circle, a fixed-width id column, title and, for another board, the board name, so titles align
+  across boards. Matches rank by id and title as in the palette, then this board first, open before done and
+  recently opened first.
+- Up, Down, Enter and Tab pick; Escape closes only the list and keeps the text; a space after no match closes
+  it; undo removes a picked mention in one step. Focus stays in the field, with combobox roles for screen readers.
+- Rendered mentions are quiet inline links with no box or outer spacing at rest, a 12px stage circle (green check
+  when done), the id in `ink-muted` and the title in `ink` shortened at a word within 60 characters, with the full title in a
+  tooltip. Hover shows a faint fill that moves nothing and keyboard focus shows a ring; they wrap like text and
+  keep the line height and baseline of both 13px and 14px text, so neighbouring lines never touch. Clicking one
+  opens the task without editing. A deleted task stays a muted id with no link. While the cursor is on a note's
+  line, it shows `@WEB-12`.
+- Mentioned tasks carry a timeline line; mentions by the same actor from the same source task that follow each
+  other fold into one line, opening the newest ("alex mentioned this in 3 comments on WEB-1 Rewrite homepage",
+  or "in the description and 2 comments of WEB-2 …"). Clicking it opens that task, expands folded history if
+  needed, scrolls to the comment and tints it once for 600 ms (`tb-row-settled`), and Back returns to the first
+  task. Deleted comments leave no mention line; a deleted comment link shows a calm notice in History. Comment
+  links use `?task=WEB-1&comment=<id>`.
+
+## Deliberate exceptions
+
+- Home rows and board List rows look different: Home is an agenda, List is for working in a board.
+
+Based on published guidance from Atlassian, Carbon, Vercel and notes on Refactoring UI, adjusted for a
+dense desktop app.
