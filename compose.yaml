@@ -1,0 +1,26 @@
+services:
+  taskboard:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: taskboard:local
+    restart: unless-stopped
+    stop_grace_period: 20s
+    env_file:
+      - .env
+    volumes:
+      - ./data:/data
+    ports:
+      # Direct LAN/Tailscale access. Behind a reverse proxy on the same Docker network, remove
+      # this port mapping and attach the service to the proxy's network instead.
+      - "4820:4820"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:' + (process.env.PORT || 4820) + '/healthz').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
