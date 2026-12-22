@@ -1,0 +1,117 @@
+import { Plus, X } from "lucide-react";
+import { cn } from "../../lib/cn";
+import { formatDue } from "../../lib/date";
+import { Kbd } from "../../ui";
+import type { QuickAdd } from "./useQuickAdd";
+
+const PRIORITY_LABELS = { high: "High", normal: "Normal", low: "Low" } as const;
+
+function recurrenceLabel(rule: string): string {
+  if (rule === "weekdays") return "Repeats on weekdays";
+  return `Repeats ${rule}`;
+}
+
+/** The adds that failed in this field, each with its text and ways to get it back. */
+function FailedAdds({ quick }: { quick: QuickAdd }) {
+  const keepFocus = (event: { preventDefault: () => void }) => event.preventDefault();
+  const link = "cursor-pointer rounded-[var(--radius-sm)] px-1 py-0.5 text-ink hover:bg-surface-hover";
+  return (
+    <ul aria-label="Not added" className="w-full space-y-0.5">
+      {quick.failedAdds.map((add) => (
+        <li key={add.id} title={add.message} className="flex min-w-0 items-center gap-1">
+          <span className="min-w-0 truncate">
+            <span className="text-danger">Not added:</span> {add.text}
+          </span>
+          <button
+            type="button"
+            onMouseDown={keepFocus}
+            onClick={() => quick.retryAdd(add)}
+            className={cn("ml-auto font-medium", link)}
+          >
+            Retry
+          </button>
+          {!quick.text && (
+            <button type="button" onMouseDown={keepFocus} onClick={() => quick.editAdd(add)} className={link}>
+              Edit
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label={`Discard ${add.text}`}
+            onMouseDown={keepFocus}
+            onClick={() => quick.dropAdd(add)}
+            className={link}
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Under a quick-add field: what the typed tokens will set, label and board hints, and failed adds. */
+export function QuickAddSummary({ quick, className }: { quick: QuickAdd; className?: string }) {
+  const { parsed, tz, timeFormat, board, defaultDue, unknownLabel } = quick;
+  const ignoredBoard = parsed.boardIgnored ? parsed.tokens.find((t) => t.kind === "board") : undefined;
+  const parts: Array<{ key: string; text: string; tone?: string }> = [];
+  const due = parsed.due ?? defaultDue;
+  if (due) parts.push({ key: "due", text: formatDue(due, { tz, timeFormat })?.replace(", ", " ") ?? "" });
+  if (parsed.priority) {
+    parts.push({
+      key: "priority",
+      text: PRIORITY_LABELS[parsed.priority],
+      ...(parsed.priority === "high" ? { tone: "text-danger" } : {}),
+    });
+  }
+  for (const name of parsed.labelNames) parts.push({ key: `label-${name}`, text: `#${name}` });
+  if (parsed.boardId && board) parts.push({ key: "board", text: board.name });
+  if (parsed.recurrence) parts.push({ key: "recurrence", text: recurrenceLabel(parsed.recurrence) });
+
+  const hasFailed = quick.failedAdds.length > 0;
+  if (parts.length === 0 && !unknownLabel && !ignoredBoard && !hasFailed) return null;
+
+  return (
+    <div
+      className={cn(
+        "tb-fade-in flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-secondary",
+        className,
+      )}
+    >
+      {parts.length > 0 && (
+        <span className="min-w-0">
+          {parts.map((part, i) => (
+            <span key={part.key}>
+              {i > 0 && <span className="px-1.5 text-ink-muted">·</span>}
+              <span className={part.tone}>{part.text}</span>
+            </span>
+          ))}
+        </span>
+      )}
+      {unknownLabel && (
+        <button
+          type="button"
+          tabIndex={-1}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={quick.createUnknownLabel}
+          disabled={quick.creatingLabel}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-1 py-0.5 text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink disabled:opacity-50"
+        >
+          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+          <span>
+            Create label <span className="text-ink">#{unknownLabel.name}</span>
+          </span>
+          <Kbd variant="plain" className="ml-0.5">
+            Tab
+          </Kbd>
+        </button>
+      )}
+      {hasFailed && <FailedAdds quick={quick} />}
+      {ignoredBoard && (
+        <span className="text-ink-muted" title="Quick add in a column always uses that column's board">
+          {ignoredBoard.text} ignored here
+        </span>
+      )}
+    </div>
+  );
+}
