@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { ServiceError } from "../errors";
 import * as schema from "../schema";
 import { logActivity } from "./activity";
-import { requireActiveBoard, resolveBoardId } from "./boards";
+import { firstStage, requireActiveBoard, resolveBoardId } from "./boards";
 import { completeTask, reopenTask } from "./completion";
 import {
   dependencyIds,
@@ -22,19 +22,22 @@ import {
 import { reminderStateFor } from "./reminders";
 import { type BatchOp, type TaskPriority, type TaskRow, validatePriority } from "./shared";
 import { getStage } from "./stages";
-import { allocateTaskNumber } from "./taskIdentifiers";
 import {
   getTaskRow,
   occurrenceEditedSinceSpawn,
   requireTaskRow,
   resolveTaskId,
   taskDescendantIds,
-  taskNumberFree,
 } from "./taskRows";
-import { deleteTask, type TaskPatch, updateTaskInTx } from "./tasks";
+import { deleteTask, type TaskPatch, undoBoardMoveInTx, updateTaskInTx } from "./tasks";
 import { batchIdOf, restoreBatch } from "./trash";
+import { chunks } from "./util";
 
 const A = schema.tasks;
+
+function anyTaskRow(ctx: Ctx, id: string): TaskRow | null {
+  return ctx.db.select().from(A).where(eq(A.id, id)).get() ?? null;
+}
 
 export type BulkPatch = {
   complete?: boolean;
@@ -112,6 +115,21 @@ export function bulkUpdateTasks(
     }
   }
   if (unknown.length) throw new ServiceError("invalid", `ids: unknown task ${unknown.join(", ")}`);
+  if (patch.boardId !== undefined || patch.complete) {
+    const depthOf = (row: TaskRow): number => {
+      let depth = 0;
+      let parentId = row.parentTaskId;
+      const seen = new Set<string>([row.id]);
+      while (parentId && !seen.has(parentId)) {
+        seen.add(parentId);
+        depth += 1;
+        parentId = anyTaskRow(ctx, parentId)?.parentTaskId ?? null;
+      }
+      return depth;
+    };
+    const depths = new Map(rows.map((row) => [row.id, depthOf(row)]));
+    rows.sort((a, b) => (depths.get(a.id) ?? 0) - (depths.get(b.id) ?? 0));
+  }
   const patchBoardId =
     patch.boardId === undefined || patch.boardId === null
       ? patch.boardId
@@ -132,13 +150,23 @@ export function bulkUpdateTasks(
   return tx(ctx, () => {
     const batchId = randomUUID();
     const ops: BatchOp[] = [];
-    const recorded = new Set<string>();
+    const recorded = new Map<string, BatchOp>();
     const record = (taskId: string, field: string, from: unknown, to: unknown) => {
       if (JSON.stringify(from) === JSON.stringify(to)) return;
       const key = `${taskId}:${field}`;
-      if (recorded.has(key)) return;
-      recorded.add(key);
-      ops.push({ taskId, field, from, to });
+      const existing = recorded.get(key);
+      if (existing) {
+        existing.to = to;
+        if (JSON.stringify(existing.from) === JSON.stringify(existing.to)) {
+          const index = ops.indexOf(existing);
+          if (index >= 0) ops.splice(index, 1);
+          recorded.delete(key);
+        }
+        return;
+      }
+      const op: BatchOp = { taskId, field, from, to };
+      recorded.set(key, op);
+      ops.push(op);
     };
     for (const row of rows) {
       if (!getTaskRow(ctx, row.id)) continue;
@@ -149,14 +177,33 @@ export function bulkUpdateTasks(
           from: null,
           to: batchIdOf("task", row.id),
         });
+        const beforeDelete = new Map(
+          [row.id, ...taskDescendantIds(ctx, row.id)].map((id) => [id, anyTaskRow(ctx, id)]),
+        );
         deleteTask(ctx, row.id);
+        for (const [id, before] of beforeDelete) {
+          const after = anyTaskRow(ctx, id);
+          if (!before || !after) continue;
+          record(id, "remindedAt", before.remindedAt, after.remindedAt);
+          record(id, "reminderSeenAt", before.reminderSeenAt, after.reminderSeenAt);
+        }
         continue;
       }
       if (patch.complete) {
+        if (anyTaskRow(ctx, row.id)?.status !== "open") continue;
+        const beforeById = new Map<string, TaskRow | null>(
+          [row.id, ...taskDescendantIds(ctx, row.id)].map((id) => [id, anyTaskRow(ctx, id)]),
+        );
         const result = completeTask(ctx, row.id, { cascade: true });
         for (const id of result.completedIds) {
-          record(id, "status", "open", "done");
-          record(id, "completedAt", null, completedAtOf(ctx, id));
+          const before = beforeById.get(id) ?? null;
+          const after = anyTaskRow(ctx, id);
+          record(id, "status", before?.status ?? "open", after?.status ?? "done");
+          record(id, "completedAt", before?.completedAt ?? null, completedAtOf(ctx, id));
+          if (before && after) {
+            record(id, "remindedAt", before.remindedAt, after.remindedAt);
+            record(id, "reminderSeenAt", before.reminderSeenAt, after.reminderSeenAt);
+          }
         }
         for (const { sourceId, task: occurrence } of result.spawnedOccurrences) {
           ops.push({ taskId: sourceId, field: "__spawned", from: null, to: occurrence.id });
@@ -178,7 +225,7 @@ export function bulkUpdateTasks(
       const structural: TaskRow[] = [];
       if ((patch.stageId !== undefined || patch.boardId !== undefined) && !row.parentTaskId) {
         for (const id of [row.id, ...taskDescendantIds(ctx, row.id)]) {
-          const before = getTaskRow(ctx, id);
+          const before = anyTaskRow(ctx, id);
           if (before) structural.push(before);
         }
       }
@@ -297,7 +344,7 @@ export function bulkUpdateTasks(
         record(row.id, field, row[field], after[field]);
       }
       for (const before of structural) {
-        const nowRow = getTaskRow(ctx, before.id);
+        const nowRow = anyTaskRow(ctx, before.id);
         if (!nowRow) continue;
         record(before.id, "boardId", before.boardId, nowRow.boardId);
         record(before.id, "stageId", before.stageId, nowRow.stageId);
@@ -360,6 +407,8 @@ const INVERSE_FIELDS = new Set([
   "notes",
   "position",
   "parentTaskId",
+  "remindedAt",
+  "reminderSeenAt",
 ]);
 
 /**
@@ -395,9 +444,15 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
     const tasks = new Set<string>();
     const originalNumbers = new Map<string, number>();
     const reminderOps = new Map<string, BatchOp[]>();
+    const boardOpTaskIds = new Set<string>();
+    const boardOpByTask = new Map<string, { from: string; to: unknown }>();
     for (const op of batch.ops) {
       if (op.field === "__board_number" && typeof op.from === "number") {
         originalNumbers.set(op.taskId, op.from);
+      }
+      if (op.field === "boardId" && typeof op.from === "string") {
+        boardOpTaskIds.add(op.taskId);
+        boardOpByTask.set(op.taskId, { from: op.from, to: op.to });
       }
       if (op.field === "remindedAt" || op.field === "reminderSeenAt") {
         const list = reminderOps.get(op.taskId);
@@ -405,13 +460,186 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
         else reminderOps.set(op.taskId, [op]);
       }
     }
+    const deleteBatchIds = new Set<string>();
+    for (const op of batch.ops) {
+      if (op.field === "__trash_batch" && typeof op.to === "string") deleteBatchIds.add(op.to);
+    }
+    const undoneDeleteTasks = new Set<string>();
+    for (const op of batch.ops) {
+      if (op.field !== "__trash_batch" || typeof op.to !== "string") continue;
+      const current = anyTaskRow(ctx, op.taskId);
+      if (!current?.deletedAt) continue;
+      for (const row of ctx.db.select({ id: A.id }).from(A).where(eq(A.deleteBatchId, op.to)).all()) {
+        undoneDeleteTasks.add(row.id);
+      }
+    }
+    const reportedSkipped = new Map<string, Set<string>>();
+    const skipOp = (field: string, taskId: string) => {
+      let seen = reportedSkipped.get(taskId);
+      if (!seen) {
+        seen = new Set();
+        reportedSkipped.set(taskId, seen);
+      }
+      if (seen.has(field)) return;
+      seen.add(field);
+      skipped.push(field);
+    };
+
+    // Snapshot every field an op compares against before any undo changes the database.
+    const rowSnapshot = new Map<string, TaskRow | null>();
+    const snapshotRow = (taskId: string): TaskRow | null => {
+      if (!rowSnapshot.has(taskId)) rowSnapshot.set(taskId, anyTaskRow(ctx, taskId));
+      return rowSnapshot.get(taskId) ?? null;
+    };
+    for (const op of batch.ops) {
+      let parentId = snapshotRow(op.taskId)?.parentTaskId ?? null;
+      const seen = new Set<string>();
+      while (parentId && !seen.has(parentId)) {
+        seen.add(parentId);
+        snapshotRow(parentId);
+        parentId = snapshotRow(parentId)?.parentTaskId ?? null;
+      }
+    }
+    const labelSnapshot = new Map<string, string[]>();
+    const propertySnapshot = new Map<string, Record<string, unknown>>();
+    const dependencySnapshot = new Map<string, string[]>();
+    for (const op of batch.ops) {
+      if (op.field === "labels" && !labelSnapshot.has(op.taskId)) {
+        labelSnapshot.set(op.taskId, taskLabelIds(ctx, op.taskId));
+      }
+      if (op.field === "__properties" && !propertySnapshot.has(op.taskId)) {
+        propertySnapshot.set(op.taskId, taskPropertyValuesRaw(ctx, op.taskId));
+      }
+      if (op.field === "dependsOn" && !dependencySnapshot.has(op.taskId)) {
+        dependencySnapshot.set(op.taskId, dependencyIds(ctx, op.taskId));
+      }
+    }
+
+    const hasBoardOpAncestor = (startParentId: string | null): boolean => {
+      let parentId = startParentId;
+      const seen = new Set<string>();
+      while (parentId && !seen.has(parentId)) {
+        if (boardOpTaskIds.has(parentId)) return true;
+        seen.add(parentId);
+        parentId = snapshotRow(parentId)?.parentTaskId ?? null;
+      }
+      return false;
+    };
+
+    const restoreLabels = (task: TaskRow, labelIds: string[]): void => {
+      const before = taskLabelIds(ctx, task.id);
+      const after = [...new Set(labelIds)].sort();
+      if (before.length === after.length && before.every((id, index) => id === after[index])) return;
+      ctx.db.delete(schema.taskLabels).where(eq(schema.taskLabels.taskId, task.id)).run();
+      for (const labelId of after) {
+        ctx.db.insert(schema.taskLabels).values({ taskId: task.id, labelId }).run();
+      }
+      ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, task.id)).run();
+      emitChange(ctx, { entity: "task", id: task.id, boardId: task.boardId, action: "updated" });
+      logActivity(ctx, {
+        taskId: task.id,
+        boardId: task.boardId,
+        action: "task.labels_set",
+        details: { from: before, to: after },
+      });
+    };
+
+    const touchingDependencies = (
+      taskIds: string[],
+    ): Map<string, { taskId: string; dependsOnId: string }> => {
+      const out = new Map<string, { taskId: string; dependsOnId: string }>();
+      for (const chunk of chunks([...new Set(taskIds)])) {
+        if (!chunk.length) continue;
+        const rows = ctx.db
+          .select({
+            taskId: schema.taskDependencies.taskId,
+            dependsOnId: schema.taskDependencies.dependsOnId,
+          })
+          .from(schema.taskDependencies)
+          .where(
+            or(
+              inArray(schema.taskDependencies.taskId, chunk),
+              inArray(schema.taskDependencies.dependsOnId, chunk),
+            ),
+          )
+          .all();
+        for (const row of rows) out.set(`${row.taskId}>${row.dependsOnId}`, row);
+      }
+      return out;
+    };
+    const removedBoardDependencies = new Map<string, { taskId: string; dependsOnId: string }>();
+    const movedBackTaskIds = new Set<string>();
+    const ancestorSkippedBoards: { taskId: string; from: string }[] = [];
     for (const op of [...batch.ops].reverse()) {
-      if (
-        op.field === "__stage_restore" ||
-        op.field === "__board_number" ||
-        op.field === "remindedAt" ||
-        op.field === "reminderSeenAt"
-      ) {
+      if (op.field !== "boardId" || typeof op.from !== "string") continue;
+      tasks.add(op.taskId);
+      const before = snapshotRow(op.taskId);
+      if (!before) continue;
+      if (hasBoardOpAncestor(before.parentTaskId)) {
+        ancestorSkippedBoards.push({ taskId: op.taskId, from: op.from });
+        continue;
+      }
+      if (JSON.stringify(before.boardId ?? null) !== JSON.stringify(op.to ?? null)) {
+        skipOp(op.field, op.taskId);
+        continue;
+      }
+      const oldBoard = ctx.db
+        .select({ id: schema.boards.id, deletedAt: schema.boards.deletedAt })
+        .from(schema.boards)
+        .where(eq(schema.boards.id, op.from))
+        .get();
+      if (!oldBoard || oldBoard.deletedAt) {
+        skipOp("boardId", op.taskId);
+        continue;
+      }
+      if (before.parentTaskId) {
+        const parent = snapshotRow(before.parentTaskId);
+        if (!parent || parent.boardId !== op.from) {
+          skipOp(op.field, op.taskId);
+          for (const taskId of taskDescendantIds(ctx, op.taskId)) {
+            if (boardOpTaskIds.has(taskId)) skipOp(op.field, taskId);
+          }
+          continue;
+        }
+      }
+      const movedSubtreeIds = [op.taskId, ...taskDescendantIds(ctx, op.taskId)];
+      const dependenciesBefore = touchingDependencies(movedSubtreeIds);
+      const movedRows = undoBoardMoveInTx(ctx, op.taskId, op.from, {
+        originalNumbers,
+        recordedIds: boardOpTaskIds,
+        nowIso,
+      });
+      const dependenciesAfter = touchingDependencies(movedSubtreeIds);
+      for (const [key, edge] of dependenciesBefore) {
+        if (!dependenciesAfter.has(key)) removedBoardDependencies.set(key, edge);
+      }
+      for (const row of movedRows) {
+        tasks.add(row.taskId);
+        movedBackTaskIds.add(row.taskId);
+        emitChange(ctx, {
+          entity: "task",
+          id: row.taskId,
+          boardId: row.toBoardId,
+          action: "updated",
+        });
+        logActivity(ctx, {
+          taskId: row.taskId,
+          boardId: row.toBoardId,
+          action: "task.updated",
+          batchId,
+          details: {
+            changes: {
+              boardId: { from: row.fromBoardId, to: row.toBoardId },
+              number: { from: row.fromNumber, to: row.toNumber },
+            },
+          },
+        });
+      }
+    }
+
+    for (const op of [...batch.ops].reverse()) {
+      if (op.field === "boardId") continue;
+      if (op.field === "__stage_restore" || op.field === "__board_number") {
         continue;
       }
       tasks.add(op.taskId);
@@ -419,21 +647,23 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
       if (op.field === "__stage_delete_move") {
         const from = op.from as { stageId: string; boardId: string; position: number };
         const to = op.to as { stageId: string; position: number };
-        const current = ctx.db.select().from(A).where(eq(A.id, op.taskId)).get();
+        const snap = snapshotRow(op.taskId);
+        const current = anyTaskRow(ctx, op.taskId);
         const targetStage = ctx.db
           .select({ id: schema.boardStages.id })
           .from(schema.boardStages)
           .where(and(eq(schema.boardStages.id, from.stageId), isNull(schema.boardStages.deletedAt)))
           .get();
         if (
+          !snap ||
           !current ||
-          current.deletedAt ||
-          current.boardId !== from.boardId ||
-          current.stageId !== to.stageId ||
-          current.position !== to.position ||
+          snap.deletedAt ||
+          snap.boardId !== from.boardId ||
+          snap.stageId !== to.stageId ||
+          snap.position !== to.position ||
           !targetStage
         ) {
-          skipped.push(targetStage ? op.taskId : "stageId");
+          skipped.push("stageId");
           continue;
         }
         ctx.db
@@ -463,9 +693,9 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
       }
 
       if (op.field === "__trash_batch") {
-        const current = ctx.db.select().from(A).where(eq(A.id, op.taskId)).get();
+        const current = anyTaskRow(ctx, op.taskId);
         if (!current?.deletedAt) {
-          skipped.push(op.field);
+          skipped.push("deletedAt");
           continue;
         }
         if (typeof op.to === "string") restoreBatch(ctx, op.to);
@@ -473,16 +703,16 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
       }
 
       if (op.field === "__spawned") {
-        const row = ctx.db.select().from(A).where(eq(A.id, op.taskId)).get();
+        const row = anyTaskRow(ctx, op.taskId);
         if (!row || row.nextTaskId !== op.to) {
-          skipped.push(op.field);
+          skipped.push("nextTaskId");
           continue;
         }
         if (typeof op.to === "string") {
           const occurrence = getTaskRow(ctx, op.to);
           if (occurrence) {
             if (occurrenceEditedSinceSpawn(ctx, occurrence.id)) {
-              skipped.push(op.field);
+              skipped.push("nextTaskId");
               continue;
             }
             deleteTask(ctx, occurrence.id);
@@ -501,18 +731,24 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
       }
 
       if (op.field === "__properties") {
-        const currentRow = getTaskRow(ctx, op.taskId);
-        if (!currentRow) {
-          skipped.push(op.field);
+        const before = snapshotRow(op.taskId);
+        const currentRow = anyTaskRow(ctx, op.taskId);
+        if (!before || !currentRow) {
+          skipOp("properties", op.taskId);
           continue;
         }
-        const currentValues = taskPropertyValuesRaw(ctx, op.taskId);
+        const boardOp = boardOpByTask.get(op.taskId);
+        if (boardOp && currentRow.boardId !== boardOp.from) {
+          skipOp("properties", op.taskId);
+          continue;
+        }
+        const currentValues = propertySnapshot.get(op.taskId) ?? {};
         const expected =
           op.to && typeof op.to === "object" && !Array.isArray(op.to)
             ? (op.to as Record<string, unknown>)
             : {};
         if (JSON.stringify(currentValues) !== JSON.stringify(expected)) {
-          skipped.push("properties");
+          skipOp("properties", op.taskId);
           continue;
         }
         const rawPrevious =
@@ -535,7 +771,7 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
         for (const propertyId of previousIds) {
           const def = defsById.get(propertyId);
           const value = rawPrevious[propertyId];
-          if (!def) {
+          if (!def || def.boardId !== currentRow.boardId) {
             droppedProperty = true;
             continue;
           }
@@ -554,7 +790,7 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
           }
         }
         replaceTaskPropertyValues(ctx, op.taskId, previous);
-        if (droppedProperty) skipped.push("properties");
+        if (droppedProperty) skipOp("properties", op.taskId);
         const changes = describeTaskPropertyChanges(ctx, currentValues, previous);
         ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, op.taskId)).run();
         emitChange(ctx, {
@@ -578,34 +814,46 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
       }
 
       if (op.field === "dependsOn") {
-        const currentRow = getTaskRow(ctx, op.taskId);
-        if (!currentRow) {
-          skipped.push(op.field);
+        const before = snapshotRow(op.taskId);
+        const currentRow = anyTaskRow(ctx, op.taskId);
+        if (!before || !currentRow) {
+          skipOp(op.field, op.taskId);
           continue;
         }
-        const currentIds = dependencyIds(ctx, op.taskId);
+        const boardOp = boardOpByTask.get(op.taskId);
+        if (boardOp && currentRow.boardId !== boardOp.from) {
+          skipOp(op.field, op.taskId);
+          continue;
+        }
+        const currentIds = dependencySnapshot.get(op.taskId) ?? [];
         const expected = Array.isArray(op.to) ? [...op.to].map(String).sort() : [];
         if (JSON.stringify(currentIds) !== JSON.stringify(expected)) {
-          skipped.push(op.field);
+          skipOp(op.field, op.taskId);
           continue;
         }
         const from = Array.isArray(op.from) ? op.from.map(String) : [];
         const restored = restoreDependencyIds(ctx, currentRow, from);
         writeDependencyChange(ctx, currentRow, restored, { batchId });
-        if (restored.dropped.length) skipped.push(op.field);
+        if (restored.dropped.length) skipOp(op.field, op.taskId);
         continue;
       }
 
       if (op.field === "labels") {
-        const currentRow = getTaskRow(ctx, op.taskId);
-        if (!currentRow) {
-          skipped.push(op.field);
+        const before = snapshotRow(op.taskId);
+        const currentRow = anyTaskRow(ctx, op.taskId);
+        if (!before || !currentRow) {
+          skipOp(op.field, op.taskId);
           continue;
         }
-        const currentLabels = taskLabelIds(ctx, op.taskId);
+        const boardOp = boardOpByTask.get(op.taskId);
+        if (boardOp && currentRow.boardId !== boardOp.from) {
+          skipOp(op.field, op.taskId);
+          continue;
+        }
+        const currentLabels = labelSnapshot.get(op.taskId) ?? [];
         const expected = Array.isArray(op.to) ? [...op.to].map(String).sort() : [];
         if (JSON.stringify(currentLabels) !== JSON.stringify(expected)) {
-          skipped.push(op.field);
+          skipOp(op.field, op.taskId);
           continue;
         }
         const from = Array.isArray(op.from) ? op.from.map(String) : [];
@@ -620,68 +868,44 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
             found.filter((label) => label.boardId === currentRow.boardId).map((label) => label.id),
           );
           targetLabels = from.filter((id) => valid.has(id));
-          if (targetLabels.length !== new Set(from).size) skipped.push(op.field);
+          if (targetLabels.length !== new Set(from).size) skipOp(op.field, op.taskId);
         }
-        setTaskLabels(ctx, op.taskId, targetLabels);
+        restoreLabels(currentRow, targetLabels);
         continue;
       }
 
-      const current = ctx.db.select().from(A).where(eq(A.id, op.taskId)).get();
-      if (!current) continue;
+      const snap = snapshotRow(op.taskId);
+      if (!snap) continue;
       if (!INVERSE_FIELDS.has(op.field)) continue;
-      const currentValue = (current as Record<string, unknown>)[op.field];
-      if (JSON.stringify(currentValue ?? null) !== JSON.stringify(op.to ?? null)) {
-        skipped.push(op.field);
+      if (
+        (op.field === "remindedAt" || op.field === "reminderSeenAt") &&
+        deleteBatchIds.size > 0 &&
+        !undoneDeleteTasks.has(op.taskId)
+      ) {
+        skipOp(op.field, op.taskId);
         continue;
       }
+      const currentValue = (snap as Record<string, unknown>)[op.field];
+      if (JSON.stringify(currentValue ?? null) !== JSON.stringify(op.to ?? null)) {
+        skipOp(op.field, op.taskId);
+        continue;
+      }
+      const current = anyTaskRow(ctx, op.taskId);
+      if (!current) continue;
       if (op.field === "stageId" && typeof op.from === "string") {
         const stage = ctx.db
-          .select({ id: schema.boardStages.id })
+          .select({ id: schema.boardStages.id, boardId: schema.boardStages.boardId })
           .from(schema.boardStages)
           .where(and(eq(schema.boardStages.id, op.from), isNull(schema.boardStages.deletedAt)))
           .get();
-        if (!stage) {
-          skipped.push(op.field);
+        if (!stage || stage.boardId !== current.boardId) {
+          skipOp(op.field, op.taskId);
           continue;
         }
       }
-      if (op.field === "boardId" && typeof op.from === "string") {
-        const original = originalNumbers.get(op.taskId);
-        const number =
-          original !== undefined && taskNumberFree(ctx, op.from, original)
-            ? original
-            : allocateTaskNumber(ctx, op.from);
-        ctx.db
-          .update(A)
-          .set({ boardId: op.from, number, updatedAt: nowIso })
-          .where(eq(A.id, op.taskId))
-          .run();
-        emitChange(ctx, { entity: "task", id: op.taskId, boardId: op.from, action: "updated" });
-        logActivity(ctx, {
-          taskId: op.taskId,
-          boardId: op.from,
-          action: "task.updated",
-          batchId,
-          details: {
-            changes: {
-              boardId: { from: current.boardId, to: op.from },
-              number: { from: current.number, to: number },
-            },
-          },
-        });
-        continue;
-      }
       const restoredReminder: Record<string, unknown> = {};
       if (op.field === "dueAt" || op.field === "remindOffset") {
-        const saved = reminderOps.get(op.taskId);
-        if (saved) {
-          for (const reminderOp of saved) {
-            const field = reminderOp.field as "remindedAt" | "reminderSeenAt";
-            if (JSON.stringify(current[field] ?? null) === JSON.stringify(reminderOp.to ?? null)) {
-              restoredReminder[field] = reminderOp.from ?? null;
-            }
-          }
-        } else {
+        if (!reminderOps.has(op.taskId) && current.status === "open") {
           const nextDue = op.field === "dueAt" ? (op.from as string | null) : current.dueAt;
           const nextOffset = op.field === "remindOffset" ? (op.from as number | null) : current.remindOffset;
           Object.assign(restoredReminder, reminderStateFor(ctx, nextDue, nextOffset, ctx.now()));
@@ -704,6 +928,151 @@ export function undoBatch(ctx: Ctx, batchId: string): BatchUndoResult {
         batchId,
         details: { changes: { [op.field]: { from: currentValue, to: op.from } } },
       });
+    }
+
+    for (const edge of removedBoardDependencies.values()) {
+      const explainedByBatch = batch.ops.some(
+        (op) =>
+          op.taskId === edge.taskId &&
+          op.field === "dependsOn" &&
+          Array.isArray(op.to) &&
+          op.to.map(String).includes(edge.dependsOnId),
+      );
+      if (explainedByBatch) continue;
+      const present = ctx.db
+        .select({ taskId: schema.taskDependencies.taskId })
+        .from(schema.taskDependencies)
+        .where(
+          and(
+            eq(schema.taskDependencies.taskId, edge.taskId),
+            eq(schema.taskDependencies.dependsOnId, edge.dependsOnId),
+          ),
+        )
+        .get();
+      if (!present) skipOp("dependsOn", edge.taskId);
+    }
+
+    for (const { taskId, from } of ancestorSkippedBoards) {
+      const row = ctx.db.select({ boardId: A.boardId }).from(A).where(eq(A.id, taskId)).get();
+      if (row && row.boardId !== from) skipOp("boardId", taskId);
+    }
+
+    for (const taskId of movedBackTaskIds) {
+      const row = anyTaskRow(ctx, taskId);
+      if (!row || row.parentTaskId) continue;
+      const stage = row.stageId
+        ? ctx.db
+            .select({ boardId: schema.boardStages.boardId, deletedAt: schema.boardStages.deletedAt })
+            .from(schema.boardStages)
+            .where(eq(schema.boardStages.id, row.stageId))
+            .get()
+        : null;
+      if (stage && !stage.deletedAt && stage.boardId === row.boardId) continue;
+      const nextStageId = firstStage(ctx, row.boardId)?.id ?? null;
+      if (nextStageId === row.stageId) continue;
+      ctx.db.update(A).set({ stageId: nextStageId, updatedAt: nowIso }).where(eq(A.id, taskId)).run();
+      skipOp("stageId", taskId);
+      emitChange(ctx, { entity: "task", id: taskId, boardId: row.boardId, action: "updated" });
+      logActivity(ctx, {
+        taskId,
+        boardId: row.boardId,
+        action: "task.updated",
+        batchId,
+        details: { changes: { stageId: { from: row.stageId, to: nextStageId } } },
+      });
+    }
+
+    for (const taskId of tasks) {
+      const task = ctx.db.select({ id: A.id, boardId: A.boardId }).from(A).where(eq(A.id, taskId)).get();
+      if (!task) continue;
+      let changed = false;
+      const propertyRows = ctx.db
+        .select({
+          propertyId: schema.taskPropertyValues.propertyId,
+          boardId: schema.boardProperties.boardId,
+        })
+        .from(schema.taskPropertyValues)
+        .innerJoin(
+          schema.boardProperties,
+          eq(schema.boardProperties.id, schema.taskPropertyValues.propertyId),
+        )
+        .where(eq(schema.taskPropertyValues.taskId, taskId))
+        .all();
+      const badProperties = propertyRows
+        .filter((row) => row.boardId !== task.boardId)
+        .map((row) => row.propertyId);
+      if (badProperties.length) {
+        ctx.db
+          .delete(schema.taskPropertyValues)
+          .where(
+            and(
+              eq(schema.taskPropertyValues.taskId, taskId),
+              inArray(schema.taskPropertyValues.propertyId, badProperties),
+            ),
+          )
+          .run();
+        skipOp("properties", taskId);
+        changed = true;
+      }
+      const labelRows = ctx.db
+        .select({ labelId: schema.taskLabels.labelId, boardId: schema.labels.boardId })
+        .from(schema.taskLabels)
+        .innerJoin(schema.labels, eq(schema.labels.id, schema.taskLabels.labelId))
+        .where(eq(schema.taskLabels.taskId, taskId))
+        .all();
+      const badLabels = labelRows.filter((row) => row.boardId !== task.boardId).map((row) => row.labelId);
+      if (badLabels.length) {
+        ctx.db
+          .delete(schema.taskLabels)
+          .where(and(eq(schema.taskLabels.taskId, taskId), inArray(schema.taskLabels.labelId, badLabels)))
+          .run();
+        skipOp("labels", taskId);
+        changed = true;
+      }
+      if (changed) {
+        ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, taskId)).run();
+        emitChange(ctx, { entity: "task", id: taskId, boardId: task.boardId, action: "updated" });
+      }
+    }
+
+    if (movedBackTaskIds.size) {
+      for (const chunk of chunks([...tasks])) {
+        if (!chunk.length) continue;
+        const placeholders = sql.join(
+          chunk.map((id) => sql`${id}`),
+          sql`, `,
+        );
+        const badDependencies = ctx.db.all<{ taskId: string; dependsOnId: string }>(sql`
+          select d.task_id as taskId, d.depends_on_id as dependsOnId
+          from task_dependencies d
+          join tasks a on a.id = d.task_id
+          join tasks b on b.id = d.depends_on_id
+          where a.board_id <> b.board_id
+            and (d.task_id in (${placeholders}) or d.depends_on_id in (${placeholders}))
+        `);
+        for (const edge of badDependencies) {
+          ctx.db
+            .delete(schema.taskDependencies)
+            .where(
+              and(
+                eq(schema.taskDependencies.taskId, edge.taskId),
+                eq(schema.taskDependencies.dependsOnId, edge.dependsOnId),
+              ),
+            )
+            .run();
+          skipOp("dependsOn", edge.taskId);
+          ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, edge.taskId)).run();
+          const owner = ctx.db.select({ boardId: A.boardId }).from(A).where(eq(A.id, edge.taskId)).get();
+          if (owner) {
+            emitChange(ctx, {
+              entity: "task",
+              id: edge.taskId,
+              boardId: owner.boardId,
+              action: "updated",
+            });
+          }
+        }
+      }
     }
     ctx.db
       .update(schema.taskBatches)

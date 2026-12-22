@@ -57,6 +57,7 @@ import {
   resolveTaskId,
   siblingRows,
   taskDescendantIds,
+  taskNumberFree,
 } from "./taskRows";
 import { batchIdOf, restoreBatch, softDelete } from "./trash";
 
@@ -501,6 +502,96 @@ type MoveOutcome = {
   dependencyChanges: DependencyChange[];
 };
 
+export type BoardMoveRow = {
+  taskId: string;
+  fromBoardId: string;
+  fromNumber: number;
+  toBoardId: string;
+  toNumber: number;
+};
+
+/** Moves every task in the subtree to `nextBoardId`, renumbering and recording old identifiers. */
+function reassignBoardSubtree(
+  ctx: Ctx,
+  rootId: string,
+  nextBoardId: string,
+  nowIso: string,
+  opts: { preferredNumbers?: Map<string, number> } = {},
+): { ids: string[]; moved: BoardMoveRow[] } {
+  const ids = [rootId, ...taskDescendantIds(ctx, rootId)];
+  const rows = ctx.db
+    .select({ id: A.id, boardId: A.boardId, number: A.number })
+    .from(A)
+    .where(inArray(A.id, ids))
+    .all();
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const moved: BoardMoveRow[] = [];
+  for (const taskId of [...new Set(ids)]) {
+    const row = byId.get(taskId);
+    if (!row) continue;
+    const preferred = opts.preferredNumbers?.get(taskId);
+    const nextNumber =
+      preferred !== undefined && taskNumberFree(ctx, nextBoardId, preferred)
+        ? preferred
+        : allocateTaskNumber(ctx, nextBoardId);
+    ctx.db
+      .insert(schema.taskOldIdentifiers)
+      .values({
+        boardId: row.boardId,
+        number: row.number,
+        taskId,
+        movedAt: nowIso,
+      })
+      .onConflictDoNothing()
+      .run();
+    ctx.db
+      .update(A)
+      .set({ boardId: nextBoardId, number: nextNumber, updatedAt: nowIso })
+      .where(eq(A.id, taskId))
+      .run();
+    moved.push({
+      taskId,
+      fromBoardId: row.boardId,
+      fromNumber: row.number,
+      toBoardId: nextBoardId,
+      toNumber: nextNumber,
+    });
+  }
+  return { ids: [...new Set(ids)], moved };
+}
+
+/**
+ * Restores a subtree moved by a bulk batch back to the old board. Tasks recorded in the batch keep
+ * their original numbers where free; descendants added or trashed since get fresh numbers and the
+ * normal move's label, property and dependency cleanup.
+ */
+export function undoBoardMoveInTx(
+  ctx: Ctx,
+  rootId: string,
+  targetBoardId: string,
+  opts: { originalNumbers: Map<string, number>; recordedIds: Set<string>; nowIso: string },
+): BoardMoveRow[] {
+  const allIds = [rootId, ...taskDescendantIds(ctx, rootId)];
+  const unrecorded = [...new Set(allIds)].filter((taskId) => !opts.recordedIds.has(taskId));
+  if (unrecorded.length) {
+    ctx.db.delete(schema.taskLabels).where(inArray(schema.taskLabels.taskId, unrecorded)).run();
+  }
+  const preferredNumbers = new Map<string, number>();
+  for (const taskId of [...new Set(allIds)]) {
+    if (!opts.recordedIds.has(taskId)) continue;
+    const original = opts.originalNumbers.get(taskId);
+    if (original !== undefined) preferredNumbers.set(taskId, original);
+  }
+  const { moved } = reassignBoardSubtree(ctx, rootId, targetBoardId, opts.nowIso, {
+    preferredNumbers,
+  });
+  if (unrecorded.length) {
+    migrateTaskPropertyValues(ctx, unrecorded, targetBoardId);
+  }
+  removeCrossBoardDependencies(ctx, [...new Set(allIds)]);
+  return moved;
+}
+
 function moveTaskInTx(
   ctx: Ctx,
   idOrIdentifier: string,
@@ -572,41 +663,16 @@ function moveTaskInTx(
   let dependencyChanges: DependencyChange[] = [];
   const boardChanged = nextBoard !== before.boardId;
   if (boardChanged) {
-    const ids = [id, ...taskDescendantIds(ctx, id)];
-    const rows = ctx.db
-      .select({ id: A.id, boardId: A.boardId, number: A.number })
-      .from(A)
-      .where(inArray(A.id, ids))
-      .all();
-    const moved = new Map(rows.map((row) => [row.id, row]));
-    for (const taskId of ids) {
-      const moveRow = moved.get(taskId);
-      if (!moveRow) continue;
-      const nextNumber = allocateTaskNumber(ctx, nextBoard);
-      ctx.db
-        .insert(schema.taskOldIdentifiers)
-        .values({
-          boardId: moveRow.boardId,
-          number: moveRow.number,
-          taskId,
-          movedAt: nowIso,
-        })
-        .onConflictDoNothing()
-        .run();
-      ctx.db
-        .update(A)
-        .set({ boardId: nextBoard, number: nextNumber, updatedAt: nowIso })
-        .where(eq(A.id, taskId))
-        .run();
-      if (taskId !== id) {
-        emitChange(ctx, {
-          entity: "task",
-          id: taskId,
-          boardId: nextBoard,
-          fromBoardId: moveRow.boardId,
-          action: "updated",
-        });
-      }
+    const { ids, moved: movedRows } = reassignBoardSubtree(ctx, id, nextBoard, nowIso);
+    for (const moveRow of movedRows) {
+      if (moveRow.taskId === id) continue;
+      emitChange(ctx, {
+        entity: "task",
+        id: moveRow.taskId,
+        boardId: nextBoard,
+        fromBoardId: moveRow.fromBoardId,
+        action: "updated",
+      });
     }
     // Labels belong to their board, so a task moved to another board leaves its old labels behind.
     droppedLabelIds = [
@@ -627,8 +693,6 @@ function moveTaskInTx(
       if (taskId === id) {
         propertyChanges = changes;
       } else {
-        const child = moved.get(taskId);
-        if (!child) continue;
         ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, taskId)).run();
         emitChange(ctx, { entity: "task", id: taskId, boardId: nextBoard, action: "updated" });
         logActivity(ctx, {
