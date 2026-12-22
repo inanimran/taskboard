@@ -382,7 +382,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Update task",
       description:
-        "Edit a task's fields, move it between boards/stages/parents, or replace its labels. Only send the fields you mean to change; null clears nullable fields. Use add_depends_on/remove_depends_on to change dependencies without overwriting someone else's change, or depends_on to replace the full list; finish open dependencies first. Pass board when a stage name exists on several boards. Labels must already exist: use create_label first. Use complete_task/reopen_task for status changes. Comment on progress and ask the owner a question when you need them.",
+        "Edit a task's fields, move it between boards/stages/parents, or replace its labels. Only send the fields you mean to change; null clears nullable fields. When changing notes, pass the notes you started from as expected_notes: if they changed since, nothing is saved and the current notes are returned. Use add_depends_on/remove_depends_on to change dependencies without overwriting someone else's change, or depends_on to replace the full list; finish open dependencies first. Pass board when a stage name exists on several boards. Labels must already exist: use create_label first. Use complete_task/reopen_task for status changes. Comment on progress and ask the owner a question when you need them.",
       inputSchema: z
         .object({
           task: taskRef,
@@ -390,6 +390,14 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           notes: taskPatchSchema.shape.notes.describe(
             "New markdown notes; null clears them. Write @WEB-12 to link another task.",
           ),
+          expected_notes: z
+            .string()
+            .max(200_000)
+            .nullable()
+            .optional()
+            .describe(
+              "The notes you started from; if the notes changed since, the edit is refused and the current notes are returned. Pass null when you started from empty notes.",
+            ),
           priority: taskPatchSchema.shape.priority,
           due_at: taskPatchSchema.shape.dueAt.describe(
             "New due date (YYYY-MM-DD) or ISO instant; null clears it.",
@@ -467,10 +475,24 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           dependsOn: args.depends_on,
           addDependsOn: args.add_depends_on,
           removeDependsOn: args.remove_depends_on,
+          expected: args.expected_notes !== undefined ? { notes: args.expected_notes } : undefined,
         });
         const updated = tx(ctx, () => {
-          const next = updateTask(ctx, current.id, patch);
-          return labelIds !== undefined ? setTaskLabels(ctx, current.id, labelIds) : next;
+          try {
+            const next = updateTask(ctx, current.id, patch);
+            return labelIds !== undefined ? setTaskLabels(ctx, current.id, labelIds) : next;
+          } catch (err) {
+            if (err instanceof ServiceError && err.code === "stale_write") {
+              const task = err.details?.task as { notes?: string | null } | undefined;
+              const notes = task?.notes ?? null;
+              throw new ServiceError(
+                "stale_write",
+                `Notes changed since you read them; current notes: ${JSON.stringify(notes)}`,
+                err.details,
+              );
+            }
+            throw err;
+          }
         });
         return { task: renderTaskDetail(ctx, updated) };
       }),

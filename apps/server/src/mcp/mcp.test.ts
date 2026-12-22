@@ -299,4 +299,52 @@ describe("mcp", () => {
       await client.close();
     }
   });
+
+  it("refuses a notes update when expected_notes is stale and returns the current notes", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const token = await createToken(app, cookie, "notes-agent");
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Notes guard" })),
+    );
+    const task = await json<{ id: string; identifier: string }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(cookie, "POST", { title: "Guarded", notes: "Old", boardId: board.id }),
+      ),
+    );
+    const client = await connect(app, token);
+    try {
+      const first = await client.callTool({
+        name: "update_task",
+        arguments: { task: task.identifier, notes: "Agent notes", expected_notes: "Old" },
+      });
+      expect(first.isError).toBeFalsy();
+
+      const owner = await app.request(
+        `/api/v1/tasks/${task.id}`,
+        sessionInit(cookie, "PATCH", { notes: "Owner paragraph" }),
+      );
+      expect(owner.status).toBe(200);
+
+      const stale = await client.callTool({
+        name: "update_task",
+        arguments: { task: task.identifier, notes: "Agent overwrite", expected_notes: "Agent notes" },
+      });
+      expect(stale.isError).toBe(true);
+      expect(toolText(stale)).toContain("Owner paragraph");
+      const current = await json<{ notes: string | null }>(
+        await app.request(`/api/v1/tasks/${task.id}`, { headers: { Cookie: cookie } }),
+      );
+      expect(current.notes).toBe("Owner paragraph");
+
+      const unguarded = await client.callTool({
+        name: "update_task",
+        arguments: { task: task.identifier, notes: "Unguarded" },
+      });
+      expect(unguarded.isError).toBeFalsy();
+    } finally {
+      await client.close();
+    }
+  });
 });
