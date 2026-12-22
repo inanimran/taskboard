@@ -1,0 +1,368 @@
+import { type UseMutationResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  CompleteOptions,
+  NewTask,
+  Task,
+  TaskMove,
+  TaskPatch,
+  TaskQuery,
+  TaskReopenInput,
+  TaskReorderInput,
+} from "@taskboard/client";
+import { composeDueAt, safeTimezone, splitDue } from "../../lib/date";
+import { type MotionKind, noteMotion } from "../../lib/motion";
+import { api, recoverInterval } from "../client";
+import { queryKeys } from "../keys";
+import { expectReorder } from "../ownEvents";
+import { subtasksQuery, taskQuery } from "../queries";
+import { mergePropertyPatch } from "./properties";
+import { useSettings } from "./settings";
+import {
+  addProgress,
+  adjustBoardCounts,
+  type CachedTask,
+  dropDeletedTask,
+  findTaskInCaches,
+  invalidateTaskViews,
+  matchesTask,
+  removeTask,
+  updateDependencyNeighbors,
+} from "./taskCaches";
+import {
+  beginTaskWrite,
+  commitCompleted,
+  commitNewTask,
+  commitTask,
+  endTaskWrite,
+  predictStatus,
+  predictTask,
+  rollBackTaskWrite,
+  type TaskWrite,
+} from "./taskWrites";
+
+export function useTasks(query?: TaskQuery, options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: queryKeys.tasks(query),
+    queryFn: () => api.tasks.list(query),
+    enabled: options?.enabled ?? true,
+    // Search results pile up per keystroke; don't keep them as long as the rest.
+    gcTime: 5 * 60_000,
+  });
+}
+
+/**
+ * One task. Until the server answers, `data` can be a placeholder built from a cached card.
+ *
+ * WARNING: a placeholder has NO notes. While `isPlaceholderData` is true, `data.notes` is null because
+ * it is unknown, not because it is empty (`data.hasNotes` says whether there are any). Don't show or
+ * edit notes then: saving them would overwrite the real ones.
+ */
+export function useTask(idOrKey: string | null | undefined) {
+  const qc = useQueryClient();
+  return useQuery({
+    ...taskQuery(qc, idOrKey ?? ""),
+    enabled: Boolean(idOrKey),
+    refetchInterval: recoverInterval,
+    placeholderData: (): (Task & { hasNotes?: boolean }) | undefined => {
+      const cached = idOrKey ? findTaskInCaches(qc, idOrKey) : undefined;
+      return cached && { ...cached, notes: null };
+    },
+  });
+}
+
+export function useTaskSubtasks(idOrKey: string | null | undefined) {
+  return useQuery({ ...subtasksQuery(idOrKey ?? ""), enabled: Boolean(idOrKey) });
+}
+
+export function useTaskBreadcrumb(idOrKey: string | null | undefined) {
+  return useQuery({
+    queryKey: queryKeys.taskBreadcrumb(idOrKey ?? ""),
+    queryFn: () => api.tasks.breadcrumb(idOrKey as string),
+    enabled: Boolean(idOrKey),
+  });
+}
+
+export function useCreateTask() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: NewTask) => api.tasks.create(input),
+    onSuccess: (created) => endTaskWrite(qc, undefined, !commitNewTask(qc, created)),
+    onError: () => invalidateTaskViews(qc),
+  });
+}
+
+/**
+ * A mutation that changes one task and answers with it: `predict` shows the expected result at once,
+ * the answer replaces it everywhere, and a failure puts the task back and refetches. `motion` is how the
+ * task may leave one list for another.
+ */
+function useTaskWrite<TVars extends { idOrKey: string; motion?: MotionKind }>(
+  mutationFn: (vars: TVars) => Promise<Task>,
+  predict: (task: CachedTask, vars: TVars) => CachedTask,
+): UseMutationResult<Task, Error, TVars, TaskWrite> {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn,
+    onMutate: (vars) => {
+      const write = beginTaskWrite(qc, vars.idOrKey);
+      if (write.before) {
+        noteMotion(write.key, vars.motion ?? "move");
+        const predicted = { ...predict(write.before, vars), updatedAt: new Date().toISOString() };
+        predictTask(qc, write, predicted);
+        updateDependencyNeighbors(qc, predicted, { predicted: true });
+      }
+      return write;
+    },
+    onError: (error, _vars, write) => rollBackTaskWrite(qc, write, error),
+    onSettled: (task, _error, _vars, write) =>
+      endTaskWrite(qc, write, !(task && write && commitTask(qc, task, write))),
+  });
+}
+
+/** A task that changes column goes to the end of the new one, as on the server. */
+const movedTo = (task: CachedTask, { boardId, stageId }: Pick<TaskPatch, "boardId" | "stageId">) => {
+  const next = { boardId: boardId ?? task.boardId, stageId: stageId === undefined ? task.stageId : stageId };
+  const moved = next.boardId !== task.boardId || next.stageId !== task.stageId;
+  return moved ? { ...next, position: Number.MAX_SAFE_INTEGER } : {};
+};
+
+export function useUpdateTask() {
+  return useTaskWrite(
+    ({ idOrKey, patch }: { idOrKey: string; patch: TaskPatch; motion?: MotionKind }) =>
+      api.tasks.update(idOrKey, patch),
+    (t, { patch }) => {
+      const nextDue = patch.dueAt !== undefined ? (patch.dueAt ?? null) : t.dueAt;
+      return {
+        ...t,
+        ...(patch.title !== undefined ? { title: patch.title ?? null } : {}),
+        ...(patch.notes !== undefined ? { notes: patch.notes ?? null } : {}),
+        ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+        ...(patch.dueAt !== undefined ? { dueAt: nextDue, dueHasTime: nextDue?.includes("T") ?? false } : {}),
+        ...(patch.remindOffset !== undefined ? { remindOffset: patch.remindOffset ?? null } : {}),
+        ...(patch.recurrence !== undefined ? { recurrence: patch.recurrence || null } : {}),
+        ...(patch.dueAt !== undefined && !nextDue
+          ? { remindOffset: null, remindAt: null, recurrence: null }
+          : {}),
+        ...(patch.properties !== undefined
+          ? { properties: mergePropertyPatch(t.properties, patch.properties) }
+          : {}),
+        ...movedTo(t, patch),
+      };
+    },
+  );
+}
+
+export function useMoveTask() {
+  return useTaskWrite(
+    ({ idOrKey, move }: { idOrKey: string; move: TaskMove; predictedPosition?: number }) =>
+      api.tasks.move(idOrKey, move),
+    (t, { move, predictedPosition }) => ({
+      ...t,
+      ...movedTo(t, move),
+      ...(predictedPosition !== undefined ? { position: predictedPosition } : {}),
+      ...(move.parentTaskId !== undefined ? { parentTaskId: move.parentTaskId ?? null } : {}),
+    }),
+  );
+}
+
+export function useMoveTaskToDay() {
+  const { data: settings } = useSettings();
+  const tz = safeTimezone(settings?.timezone);
+  return useTaskWrite(
+    ({ idOrKey, day }: { idOrKey: string; day: string; motion?: MotionKind }) =>
+      api.tasks.moveToDay(idOrKey, day),
+    (t, { day }) => ({ ...t, dueAt: composeDueAt(day, splitDue(t.dueAt, tz)?.time ?? "", tz) }),
+  );
+}
+
+export function useSetTaskLabels() {
+  return useTaskWrite(
+    ({ idOrKey, labelIds }: { idOrKey: string; labelIds: string[]; optimisticLabels?: Task["labels"] }) =>
+      api.tasks.setLabels(idOrKey, labelIds),
+    (t, { optimisticLabels }) => ({ ...t, labels: optimisticLabels ?? t.labels }),
+  );
+}
+
+/**
+ * Adds or removes dependencies with `addDependsOn` / `removeDependsOn`, so an agent's concurrent
+ * change to the same list is never overwritten. `optimisticDependsOn` is what the caches show at once.
+ */
+export function useUpdateDependencies() {
+  return useTaskWrite(
+    ({
+      idOrKey,
+      patch,
+    }: {
+      idOrKey: string;
+      patch: Pick<TaskPatch, "addDependsOn" | "removeDependsOn">;
+      optimisticDependsOn?: Task["dependsOn"];
+    }) => api.tasks.update(idOrKey, patch),
+    (t, { optimisticDependsOn }) => {
+      const dependsOn = optimisticDependsOn ?? t.dependsOn;
+      return {
+        ...t,
+        dependsOn,
+        openDependencies: dependsOn.filter((dep) => dep.status === "open").length,
+      };
+    },
+  );
+}
+
+export function useReorderTasks() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: TaskReorderInput) => api.tasks.reorder(input),
+    onMutate: async ({ ids, parentTaskId }) => {
+      if (!parentTaskId) return {};
+      const key = queryKeys.taskSubtasks(parentTaskId);
+      await qc.cancelQueries({ queryKey: key });
+      const prev = qc.getQueryData<Task[]>(key);
+      if (!prev || prev.length !== ids.length) return {};
+      const byId = new Map(prev.map((t) => [t.id, t]));
+      // The server numbers the list the same way.
+      const reordered = ids.flatMap((id, i) => {
+        const task = byId.get(id);
+        return task ? [{ ...task, position: (i + 1) * 1000 }] : [];
+      });
+      if (reordered.length !== prev.length) return {};
+      expectReorder(ids);
+      qc.setQueryData(key, reordered);
+      return { key, prev };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.key) qc.setQueryData(ctx.key, ctx.prev);
+    },
+    onSettled: (_data, error, _vars, ctx) => {
+      if (error || !ctx?.key) invalidateTaskViews(qc);
+      else void qc.invalidateQueries({ queryKey: queryKeys.activity() });
+    },
+  });
+}
+
+export function useCompleteTask() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ idOrKey, opts }: { idOrKey: string; opts?: CompleteOptions }) =>
+      api.tasks.complete(idOrKey, opts),
+    onMutate: ({ idOrKey }) => {
+      const write = beginTaskWrite(qc, idOrKey);
+      noteMotion(write.key, "complete");
+      predictStatus(qc, write, "done");
+      return write;
+    },
+    onError: (error, _vars, write) => rollBackTaskWrite(qc, write, error),
+    onSettled: (result, _error, _vars, write) => {
+      // Completing a task settles its open questions.
+      void qc.invalidateQueries({ predicate: ({ queryKey }) => queryKey[2] === "comments" });
+      // Completed subtasks and a recurring task's next occurrence aren't in the answer in full.
+      const simple = result?.completedIds.length === 1 && !result.spawned;
+      if (result && !simple) {
+        noteMotion(result.completedIds, "complete");
+        if (result.spawned) noteMotion(result.spawned.id, "move");
+      }
+      endTaskWrite(qc, write, !(write && simple && commitCompleted(qc, write)));
+    },
+  });
+}
+
+export function useReopenTask() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ idOrKey, opts }: { idOrKey: string; opts?: TaskReopenInput }) =>
+      api.tasks.reopen(idOrKey, opts),
+    onMutate: ({ idOrKey }) => {
+      const write = beginTaskWrite(qc, idOrKey);
+      noteMotion(write.key, "move");
+      predictStatus(qc, write, "open");
+      return write;
+    },
+    onError: (error, _vars, write) => rollBackTaskWrite(qc, write, error),
+    onSettled: (tasks, _error, { opts }, write) => {
+      if (tasks && tasks.length > 1)
+        noteMotion(
+          tasks.map(({ id }) => id),
+          "move",
+        );
+      const task = tasks?.length === 1 ? tasks[0] : undefined;
+      // Undoing a recurring completion also trashes the next occurrence.
+      const simple = task && write && !(opts?.undoCompletion && task.recurrence);
+      const covered =
+        simple &&
+        commitTask(qc, task, write) &&
+        (write.before?.status !== "done" || addProgress(qc, task.parentTaskId, { done: -1, total: 0 }));
+      endTaskWrite(qc, write, !covered);
+      if (opts?.undoCompletion) void qc.invalidateQueries({ queryKey: queryKeys.trash() });
+    },
+  });
+}
+
+export function useDuplicateTask() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (idOrKey: string) => api.tasks.duplicate(idOrKey),
+    // Copied subtasks aren't in the answer, and Home or the calendar may show them.
+    onSuccess: ({ task, subtasks }) => endTaskWrite(qc, undefined, !commitNewTask(qc, task) || subtasks > 0),
+    onError: () => invalidateTaskViews(qc),
+  });
+}
+
+export function useDeleteTask() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (idOrKey: string) => api.tasks.delete(idOrKey),
+    onMutate: (idOrKey) => {
+      const write = beginTaskWrite(qc, idOrKey);
+      noteMotion(write.key, "move");
+      if (write.before) removeTask(qc, write.before, { predicted: true });
+      return write;
+    },
+    onSuccess: (_data, idOrKey, write) => {
+      const task = write.before;
+      let covered = false;
+      if (task) {
+        dropDeletedTask(qc, task, { rowsRemoved: true });
+        adjustBoardCounts(qc, task, null);
+        const { done, total } = task.progress;
+        const parentUpdated = addProgress(qc, task.parentTaskId, {
+          done: -done - (task.status === "done" ? 1 : 0),
+          total: -total - 1,
+        });
+        covered = parentUpdated && total === 0;
+      }
+      // The pane still shows the task for a moment; refetching it would only answer 404.
+      void qc.invalidateQueries({
+        predicate: ({ queryKey, state }) =>
+          queryKey[0] === "task" &&
+          (queryKey[1] === idOrKey || (task ? matchesTask(task, String(queryKey[1])) : false)) &&
+          state.data !== undefined,
+        refetchType: "none",
+      });
+      if (!covered) {
+        void qc.invalidateQueries({
+          predicate: ({ queryKey }) =>
+            ["boards", "home", "calendar"].includes(String(queryKey[0])) || queryKey[2] === "cards",
+        });
+        if (task?.parentTaskId) void qc.invalidateQueries({ queryKey: queryKeys.task(task.parentTaskId) });
+      }
+      void qc.invalidateQueries({ queryKey: queryKeys.tasks() });
+      void qc.invalidateQueries({ queryKey: queryKeys.trash() });
+      endTaskWrite(qc, write, false);
+    },
+    onError: (error, _idOrKey, write) => {
+      rollBackTaskWrite(qc, write, error);
+      endTaskWrite(qc, write, true);
+    },
+  });
+}
+
+export function useRestoreTask() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (idOrKey: string) => api.tasks.restore(idOrKey),
+    onSettled: (_result, _error, idOrKey) => {
+      noteMotion(idOrKey, "move");
+      invalidateTaskViews(qc);
+      void qc.invalidateQueries({ queryKey: queryKeys.trash() });
+    },
+  });
+}

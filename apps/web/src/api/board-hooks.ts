@@ -1,0 +1,262 @@
+import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type {
+  BoardCards,
+  BoardCardsQuery,
+  LabelPatch,
+  NewLabelInput,
+  NewStageInput,
+  StagePatch,
+  TaskBulkInput,
+  TaskMove,
+} from "@taskboard/client";
+import { useCallback } from "react";
+import { noteMotion } from "../lib/motion";
+import { api, recoverInterval } from "./client";
+import { resolveBoardKeys } from "./hooks/taskCaches";
+import {
+  beginTaskWrite,
+  commitTask,
+  endTaskWrite,
+  rollBackTaskWrite,
+  type TaskWrite,
+} from "./hooks/taskWrites";
+import { queryKeys } from "./keys";
+import { cardsQuery, labelsQuery, stagesQuery } from "./queries";
+
+/** Everything a board edit can make stale: the board's own caches plus the cross-board views. */
+export function invalidateBoardViews(qc: QueryClient, boardId?: string) {
+  const boards = boardId ? resolveBoardKeys(qc, boardId).map(queryKeys.board) : [["board"]];
+  for (const queryKey of boards) void qc.invalidateQueries({ queryKey });
+  for (const root of ["boards", "tasks", "home", "calendar", "activity"]) {
+    void qc.invalidateQueries({ queryKey: [root] });
+  }
+  void qc.invalidateQueries({
+    predicate: ({ queryKey }) => queryKey[0] === "task" && queryKey[2] !== "comments",
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Queries
+// ---------------------------------------------------------------------------
+
+/**
+ * Card columns for the board page, filtered on the server by `query`. Changing the filters keeps the
+ * previous columns on screen until the new ones arrive.
+ */
+export function useBoardCardsView(boardId: string, query: BoardCardsQuery) {
+  const options = cardsQuery(boardId, query);
+  const result = useQuery({
+    ...options,
+    enabled: Boolean(boardId),
+    refetchInterval: recoverInterval,
+    placeholderData: (previous, previousQuery) =>
+      previousQuery?.queryKey[1] === boardId ? previous : undefined,
+  });
+  return { ...result, queryKey: options.queryKey };
+}
+
+export function useBoardStages(boardId: string) {
+  return useQuery({ ...stagesQuery(boardId), enabled: Boolean(boardId) });
+}
+
+export function useBoardLabels(boardId: string) {
+  return useQuery({ ...labelsQuery(boardId), enabled: Boolean(boardId) });
+}
+
+// ---------------------------------------------------------------------------
+// Board actions
+// ---------------------------------------------------------------------------
+
+export function useBoardAction() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      id,
+      action,
+    }: {
+      id: string;
+      action: "archive" | "unarchive" | "setDefault" | "delete" | "restore";
+    }) => {
+      if (action === "archive") await api.boards.archive(id);
+      else if (action === "unarchive") await api.boards.unarchive(id);
+      else if (action === "setDefault") await api.boards.setDefault(id);
+      else if (action === "delete") await api.boards.delete(id);
+      else await api.boards.restore(id);
+    },
+    onSettled: (_data, err, { id, action }) => {
+      if (action === "delete" && !err) {
+        // The board page is leaving; refetching the deleted board's own queries would only 404.
+        void qc.invalidateQueries({ queryKey: queryKeys.boards() });
+        void qc.invalidateQueries({ queryKey: queryKeys.tasks() });
+        void qc.invalidateQueries({ queryKey: queryKeys.home() });
+        void qc.invalidateQueries({ queryKey: queryKeys.calendar() });
+        void qc.invalidateQueries({ queryKey: ["task"] });
+        void qc.invalidateQueries({ queryKey: queryKeys.board(id), refetchType: "none" });
+      } else {
+        invalidateBoardViews(qc, id);
+      }
+      void qc.invalidateQueries({ queryKey: queryKeys.trash() });
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Tasks on a board
+// ---------------------------------------------------------------------------
+
+export type MoveCardVars = {
+  boardId: string;
+  idOrKey: string;
+  move: TaskMove;
+  /** The board state to show until the server answers, written to `queryKey` before the request. */
+  optimistic?: { queryKey: readonly unknown[]; data: BoardCards };
+};
+
+type MoveCardCallbacks = { onError?: (error: unknown) => void };
+
+/**
+ * Moves a card within or across boards. The optimistic write happens synchronously in `move`: a
+ * render between the drop and the write would show the card back where it came from.
+ */
+export function useMoveCard() {
+  const qc = useQueryClient();
+  const mutation = useMutation({
+    mutationFn: ({ idOrKey, move }: MoveCardVars & { write: TaskWrite }) => api.tasks.move(idOrKey, move),
+    onError: (error, { write }) => rollBackTaskWrite(qc, write, error),
+    onSettled: (task, _error, { write }) => endTaskWrite(qc, write, !(task && commitTask(qc, task, write))),
+  });
+  const { mutate } = mutation;
+
+  const move = useCallback(
+    (vars: MoveCardVars, callbacks: MoveCardCallbacks = {}) => {
+      const write = beginTaskWrite(qc, vars.idOrKey);
+      if (vars.optimistic) qc.setQueryData(vars.optimistic.queryKey, vars.optimistic.data);
+      mutate({ ...vars, write }, { onError: callbacks.onError });
+    },
+    [qc, mutate],
+  );
+
+  return { move, isPending: mutation.isPending };
+}
+
+export function useBulkTasks() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: TaskBulkInput) => api.tasks.bulk(input),
+    onSettled: (_result, _error, { ids, complete }) => {
+      noteMotion(ids, complete ? "complete" : "move");
+      invalidateBoardViews(qc);
+      void qc.invalidateQueries({ queryKey: queryKeys.trash() });
+    },
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Stages
+// ---------------------------------------------------------------------------
+
+export function useCreateStage(boardId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: NewStageInput) => api.stages.create(boardId, input),
+    onSettled: () => invalidateBoardViews(qc, boardId),
+  });
+}
+
+export function useUpdateStage(boardId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: StagePatch }) => api.stages.update(id, patch),
+    onMutate: async ({ id, patch }) => {
+      await qc.cancelQueries({ queryKey: queryKeys.boardCards(boardId) });
+      const previous = qc.getQueriesData<BoardCards>({ queryKey: queryKeys.boardCards(boardId) });
+      qc.setQueriesData<BoardCards>({ queryKey: queryKeys.boardCards(boardId) }, (prev) =>
+        prev
+          ? {
+              ...prev,
+              columns: prev.columns.map((col) =>
+                col.stageId === id
+                  ? {
+                      ...col,
+                      ...(patch.name !== undefined && patch.name !== null ? { name: patch.name } : {}),
+                      ...(patch.color !== undefined ? { color: patch.color } : {}),
+                    }
+                  : col,
+              ),
+            }
+          : prev,
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, ctx) => {
+      for (const [key, data] of ctx?.previous ?? []) qc.setQueryData(key, data);
+    },
+    onSettled: () => invalidateBoardViews(qc, boardId),
+  });
+}
+
+export function useDeleteStage(boardId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, moveTo }: { id: string; moveTo?: string | null }) =>
+      api.stages.delete(id, moveTo ? { moveTo } : {}),
+    onSettled: () => invalidateBoardViews(qc, boardId),
+  });
+}
+
+export function useReorderStages(boardId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (ids: string[]) => api.stages.reorder(boardId, ids),
+    onMutate: async (ids) => {
+      await qc.cancelQueries({ queryKey: queryKeys.boardCards(boardId) });
+      const previous = qc.getQueriesData<BoardCards>({ queryKey: queryKeys.boardCards(boardId) });
+      const order = new Map(ids.map((id, index) => [id, index]));
+      qc.setQueriesData<BoardCards>({ queryKey: queryKeys.boardCards(boardId) }, (prev) =>
+        prev
+          ? {
+              ...prev,
+              columns: [...prev.columns].sort(
+                (a, b) =>
+                  (a.stageId === null ? ids.length : (order.get(a.stageId) ?? ids.length)) -
+                  (b.stageId === null ? ids.length : (order.get(b.stageId) ?? ids.length)),
+              ),
+            }
+          : prev,
+      );
+      return { previous };
+    },
+    onError: (_err, _vars, ctx) => {
+      for (const [key, data] of ctx?.previous ?? []) qc.setQueryData(key, data);
+    },
+    onSettled: () => invalidateBoardViews(qc, boardId),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Labels
+// ---------------------------------------------------------------------------
+
+export function useCreateBoardLabel(boardId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (input: NewLabelInput) => api.labels.create(boardId, input),
+    onSettled: () => invalidateBoardViews(qc, boardId),
+  });
+}
+
+export function useUpdateLabel(boardId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, patch }: { id: string; patch: LabelPatch }) => api.labels.update(id, patch),
+    onSettled: () => invalidateBoardViews(qc, boardId),
+  });
+}
+
+export function useDeleteLabel(boardId: string) {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => api.labels.delete(id),
+    onSettled: () => invalidateBoardViews(qc, boardId),
+  });
+}

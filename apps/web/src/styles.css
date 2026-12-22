@@ -1,0 +1,682 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * Design tokens for taskboard:
+ * Calm neutral slate/zinc surface hierarchy with a single cobalt-indigo accent.
+ * 13px base, compact density, 6-8px radii, subtle 1px borders over drop shadows.
+ */
+:root {
+  color-scheme: light;
+  --tb-rail: #f1f3f6;
+  --tb-bg: #f8f9fb;
+  --tb-column: #f1f3f6;
+  --tb-surface: #ffffff;
+  --tb-surface-subtle: #f1f3f6;
+  --tb-surface-hover: #eceff4;
+  --tb-surface-active: #e4e8f0;
+  --tb-ink: #16181d;
+  --tb-ink-secondary: #4c5260;
+  --tb-ink-muted: #626977;
+  --tb-border: #e3e6ec;
+  --tb-border-strong: #cdd2dc;
+  --tb-accent: #4654d8;
+  --tb-accent-hover: #3b47c2;
+  --tb-accent-solid: #4654d8;
+  --tb-accent-solid-hover: #3b47c2;
+  --tb-accent-ink: #ffffff;
+  --tb-accent-soft: color-mix(in srgb, #4654d8 10%, transparent);
+  --tb-danger: #b82929;
+  --tb-danger-hover: #9f2222;
+  --tb-danger-solid: #b82929;
+  --tb-danger-solid-hover: #9f2222;
+  --tb-danger-soft: color-mix(in srgb, #b82929 11%, transparent);
+  --tb-warning: #924d09;
+  --tb-warning-soft: color-mix(in srgb, #924d09 12%, transparent);
+  --tb-star: #b47600;
+  --tb-success: #176e49;
+  --tb-success-soft: color-mix(in srgb, #176e49 11%, transparent);
+  --tb-shadow-pop: 0 8px 24px -6px rgb(16 18 24 / 0.12);
+  --tb-font-sans:
+    "Inter Variable", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial,
+    sans-serif;
+  --tb-font-mono:
+    ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  --tb-anim-in: 110ms;
+  --tb-anim-out: 100ms;
+}
+
+.dark {
+  color-scheme: dark;
+  --tb-rail: #0b0d10;
+  --tb-bg: #101217;
+  --tb-column: #14171d;
+  --tb-surface: #1b1f27;
+  --tb-surface-subtle: #222731;
+  --tb-surface-hover: #262b36;
+  --tb-surface-active: #2e3441;
+  --tb-ink: #eceef2;
+  --tb-ink-secondary: #a8afbd;
+  --tb-ink-muted: #8a92a1;
+  --tb-border: #282e39;
+  --tb-border-strong: #3a4252;
+  --tb-accent: #8995ff;
+  --tb-accent-hover: #9aa5ff;
+  --tb-accent-solid: #4c5adc;
+  --tb-accent-solid-hover: #5b69e6;
+  --tb-accent-ink: #ffffff;
+  --tb-accent-soft: color-mix(in srgb, #8995ff 16%, transparent);
+  --tb-danger: #f27c7c;
+  --tb-danger-hover: #f59191;
+  --tb-danger-solid: #c83737;
+  --tb-danger-solid-hover: #d84545;
+  --tb-danger-soft: color-mix(in srgb, #f27c7c 16%, transparent);
+  --tb-warning: #e09a43;
+  --tb-warning-soft: color-mix(in srgb, #e09a43 16%, transparent);
+  --tb-star: #e09a43;
+  --tb-success: #44b583;
+  --tb-success-soft: color-mix(in srgb, #44b583 16%, transparent);
+  --tb-shadow-pop: 0 12px 32px -6px rgb(0 0 0 / 0.45);
+}
+
+@theme inline {
+  --color-rail: var(--tb-rail);
+  --color-bg: var(--tb-bg);
+  --color-column: var(--tb-column);
+  --color-surface: var(--tb-surface);
+  --color-surface-subtle: var(--tb-surface-subtle);
+  --color-surface-hover: var(--tb-surface-hover);
+  --color-surface-active: var(--tb-surface-active);
+  --color-ink: var(--tb-ink);
+  --color-ink-secondary: var(--tb-ink-secondary);
+  --color-ink-muted: var(--tb-ink-muted);
+  --color-border: var(--tb-border);
+  --color-border-strong: var(--tb-border-strong);
+  --color-accent: var(--tb-accent);
+  --color-accent-hover: var(--tb-accent-hover);
+  --color-accent-solid: var(--tb-accent-solid);
+  --color-accent-solid-hover: var(--tb-accent-solid-hover);
+  --color-accent-ink: var(--tb-accent-ink);
+  --color-accent-soft: var(--tb-accent-soft);
+  --color-danger: var(--tb-danger);
+  --color-danger-hover: var(--tb-danger-hover);
+  --color-danger-solid: var(--tb-danger-solid);
+  --color-danger-solid-hover: var(--tb-danger-solid-hover);
+  --color-danger-soft: var(--tb-danger-soft);
+  --color-warning: var(--tb-warning);
+  --color-warning-soft: var(--tb-warning-soft);
+  --color-star: var(--tb-star);
+  --color-success: var(--tb-success);
+  --color-success-soft: var(--tb-success-soft);
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+
+  --font-sans: var(--tb-font-sans);
+  --font-mono: var(--tb-font-mono);
+
+  --shadow-pop: var(--tb-shadow-pop);
+}
+
+@theme {
+  --spacing: 4px;
+  --text-2xs: 11px;
+  --text-2xs--line-height: 16px;
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 14px;
+  --text-base--line-height: 20px;
+  --text-lg: 16px;
+  --text-lg--line-height: 24px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+}
+
+@layer base {
+  html {
+    font-family: var(--tb-font-sans);
+    font-size: 16px;
+    line-height: 20px;
+    background-color: var(--tb-bg);
+    color: var(--tb-ink);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    font-size: 13px;
+    line-height: 20px;
+    background-color: var(--tb-bg);
+    color: var(--tb-ink);
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--tb-accent);
+    outline-offset: 2px;
+  }
+}
+
+@keyframes tb-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes tb-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes tb-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tb-pop-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.97);
+  }
+}
+
+@keyframes tb-drawer-in {
+  from {
+    opacity: 0;
+    transform: translateX(-16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tb-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tb-toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.97);
+  }
+}
+
+@keyframes tb-check-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.7);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes tb-row-open {
+  from {
+    height: 0;
+    opacity: 0;
+  }
+  to {
+    height: var(--home-row, 32px);
+    opacity: 1;
+  }
+}
+
+@keyframes tb-row-close {
+  from {
+    height: var(--home-row, 32px);
+    opacity: 1;
+  }
+  to {
+    height: 0;
+    opacity: 0;
+  }
+}
+
+@keyframes tb-page-in {
+  from {
+    opacity: 0.86;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tb-pane-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes tb-pane-out {
+  from {
+    opacity: 1;
+    transform: translateX(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateX(12px);
+  }
+}
+
+@keyframes tb-pane-switch {
+  from {
+    opacity: 0.72;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tb-row-settled {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+.tb-overlay-anim[data-state="open"] {
+  animation: tb-fade-in var(--tb-anim-in) ease-out;
+}
+
+.tb-overlay-anim[data-state="closed"] {
+  animation: tb-fade-out var(--tb-anim-out) ease-in forwards;
+}
+
+.tb-pop-anim[data-state="open"] {
+  animation: tb-pop-in var(--tb-anim-in) cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tb-pop-anim[data-state="closed"] {
+  animation: tb-pop-out var(--tb-anim-out) ease-in forwards;
+}
+
+.tb-select-pop {
+  transform-origin: var(--radix-select-content-transform-origin);
+}
+
+.tb-tooltip-pop {
+  transform-origin: var(--radix-tooltip-content-transform-origin);
+}
+
+.tb-drawer-in {
+  animation: tb-drawer-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tb-toast-in {
+  animation: tb-toast-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tb-toast-out {
+  animation: tb-toast-out 100ms ease-in forwards;
+}
+
+.tb-check-pop {
+  animation: tb-check-pop 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tb-row-open {
+  animation: tb-row-open 150ms ease-out;
+  overflow: hidden;
+}
+
+.tb-row-close {
+  animation: tb-row-close 140ms ease-in forwards;
+  overflow: hidden;
+}
+
+/* Actions that take the place of a row's details. */
+.tb-row-actions {
+  animation: tb-fade-in 80ms ease-out;
+}
+
+/*
+ * A row that a change takes away or brings (see lib/useSettling.ts): it makes room, or fills it, by height.
+ * Its own height comes from the list, so every one has it.
+ */
+.tb-row {
+  transition:
+    height 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    border-width 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    margin 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 180ms ease-out,
+    background-color 80ms;
+}
+
+.tb-row-leaving {
+  height: 0;
+  margin-block: 0;
+  border-width: 0;
+  opacity: 0;
+}
+
+.tb-row-arriving {
+  @starting-style {
+    height: 0;
+    margin-block: 0;
+    border-width: 0;
+    opacity: 0;
+  }
+}
+
+/* The box that completes a task fills like the stage circle does: green with a check. */
+.tb-done-box[data-state="checked"] {
+  border-color: var(--tb-success);
+  background-color: var(--tb-success);
+  color: var(--tb-surface);
+}
+
+.tb-row-fade-in {
+  animation: tb-fade-in 140ms ease-out;
+}
+
+.tb-row-fade-out {
+  animation: tb-fade-out 120ms ease-in forwards;
+}
+
+.tb-page-in {
+  animation: tb-page-in 110ms ease-out;
+}
+
+.tb-fade-in {
+  animation: tb-fade-in 110ms ease-out;
+}
+
+.tb-pane-in {
+  animation: tb-pane-in 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tb-pane-out {
+  animation: tb-pane-out 100ms ease-in forwards;
+}
+
+.tb-pane-switch {
+  animation: tb-pane-switch 110ms ease-out;
+}
+
+.tb-row-settled {
+  position: relative;
+}
+
+.tb-row-settled::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--tb-accent-soft);
+  pointer-events: none;
+  animation: tb-row-settled 600ms ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --tb-anim-in: 0.01ms;
+    --tb-anim-out: 0.01ms;
+  }
+
+  :root *,
+  :root *::before,
+  :root *::after {
+    animation-duration: 0.01ms;
+    animation-iteration-count: 1;
+    transition-duration: 0.01ms;
+    scroll-behavior: auto;
+  }
+
+  /* A tint doesn't move, and here it is all that says where a task went. */
+  :root .tb-row-settled::before {
+    animation-duration: 600ms;
+  }
+}
+
+/*
+ * Checkboxes in Markdown fill like the ones that complete a task. In the notes a click on one ticks it.
+ */
+.tb-note-check,
+.tb-notes li > input[type="checkbox"] {
+  appearance: none;
+  position: relative;
+  display: inline-block;
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  margin: 0 6px 0 0;
+  vertical-align: -2px;
+  border: 1px solid var(--tb-ink-muted);
+  border-radius: var(--radius-sm);
+}
+
+.tb-notes li > input[type="checkbox"] {
+  float: left;
+  margin: 4px 6px 0 -20px;
+}
+
+.tb-note-check {
+  cursor: pointer;
+  transition: background-color 100ms;
+}
+
+.tb-note-check:hover {
+  background-color: var(--tb-surface-hover);
+}
+
+/* 24px to click on, also where it looks smaller. */
+.tb-note-check::before {
+  content: "";
+  position: absolute;
+  inset: -5px -6px;
+}
+
+.tb-note-check[aria-checked="true"],
+.tb-notes li > input[type="checkbox"]:checked {
+  border-color: var(--tb-success);
+  background-color: var(--tb-success);
+}
+
+.tb-note-check[aria-checked="true"]::after,
+.tb-notes li > input[type="checkbox"]:checked::after {
+  content: "";
+  position: absolute;
+  top: 1px;
+  left: 4px;
+  width: 4px;
+  height: 8px;
+  border: solid var(--tb-surface);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+
+/*
+ * The rendered notes until their editor is loaded. It takes over in place, so what it does differently from
+ * other Markdown is done here too: every line break shows, and list text starts at one edge.
+ */
+.tb-notes :is(p, li:not(:has(> :is(p, ul, ol, pre, blockquote)))) {
+  white-space: pre-line;
+}
+
+.tb-notes br {
+  display: none;
+}
+
+.tb-notes .contains-task-list {
+  padding-left: 20px;
+}
+
+.tb-notes .contains-task-list > li:not(.task-list-item) {
+  list-style-type: disc;
+}
+
+.tb-notes :is(li:has(> p) + li, li > p + *) {
+  margin-top: 4px;
+}
+
+.tb-notes blockquote > :first-child {
+  margin-top: 0;
+}
+
+.tb-notes blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* Inline task mentions shared by MarkdownContent and the CodeMirror notes editor. */
+.tb-mention.tb-mention {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background-color: transparent;
+  color: var(--tb-ink);
+  font: inherit;
+  line-height: inherit;
+  text-align: left;
+  text-decoration: none;
+  vertical-align: baseline;
+  cursor: pointer;
+  box-decoration-break: clone;
+  transition: background-color 100ms;
+}
+
+.tb-mention.tb-mention:hover {
+  background-color: var(--tb-surface-hover);
+  text-decoration: none;
+}
+
+.tb-mention:focus-visible {
+  outline: 2px solid var(--tb-accent);
+  outline-offset: 1px;
+}
+
+.tb-mention-icon {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+  line-height: 0;
+  vertical-align: -2px;
+}
+
+.tb-mention-icon > svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+
+.tb-mention-id {
+  color: var(--tb-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tb-mention-id:not(:last-child) {
+  margin-right: 4px;
+}
+
+.tb-mention-title {
+  color: inherit;
+}
+
+.tb-mention-deleted {
+  display: inline;
+  padding: 0;
+  border-radius: 3px;
+  color: var(--tb-ink-muted);
+  font: inherit;
+  line-height: inherit;
+  font-variant-numeric: tabular-nums;
+  vertical-align: baseline;
+  cursor: default;
+}
+
+/*
+ * One scrollbar look for every scroller: transparent track, no arrow buttons, a border-strong thumb.
+ * Pages use 10px; columns, the pane and menus use 8px (`.tb-scroll-thin`, `.tb-menu-scroll`).
+ */
+:root {
+  --tb-scrollbar-size: 10px;
+}
+.tb-scroll-thin,
+.tb-menu-scroll {
+  --tb-scrollbar-size: 8px;
+  /* What the reserved scrollbar takes from the padding beside it, so both sides look the same. */
+  --tb-gutter: 8px;
+}
+::-webkit-scrollbar {
+  width: var(--tb-scrollbar-size);
+  height: var(--tb-scrollbar-size);
+  background: transparent;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: var(--tb-border-strong) content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--tb-ink-muted);
+}
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-color: var(--tb-border-strong) transparent;
+    scrollbar-width: thin;
+  }
+  /* Its width isn't known here, and can be none. */
+  .tb-scroll-thin,
+  .tb-menu-scroll {
+    --tb-gutter: 4px;
+  }
+}

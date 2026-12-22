@@ -1,0 +1,44 @@
+import { TaskboardApiError } from "@taskboard/client";
+import { describe, expect, it } from "vitest";
+import { classifySession, isServerUnreachable, isUnauthorizedError } from "./sessionState";
+
+const user = { id: "u1", username: "alex", createdAt: "2026-01-01T00:00:00.000Z" };
+const token = { id: "t1", name: "agent", prefix: "tb_" };
+
+describe("session state", () => {
+  it("treats a confirmed user or token as signed in", () => {
+    expect(classifySession({ user, token: null }, null)).toBe("authenticated");
+    expect(classifySession({ user: null, token }, null)).toBe("authenticated");
+  });
+
+  it("treats a local sign-out as signed out", () => {
+    expect(classifySession(null, null)).toBe("signed-out");
+    expect(classifySession({ user: null, token: null }, null)).toBe("signed-out");
+  });
+
+  it("shows login only for a real 401", () => {
+    const unauthorized = new TaskboardApiError(401, "unauthorized", "Authentication required");
+    expect(isUnauthorizedError(unauthorized)).toBe(true);
+    expect(isServerUnreachable(unauthorized)).toBe(false);
+    expect(classifySession(undefined, unauthorized)).toBe("unauthorized");
+  });
+
+  it("tells a missing server apart from a 401", () => {
+    const offline = new TaskboardApiError(0, "network", "Failed to fetch");
+    const serverError = new TaskboardApiError(503, "unavailable", "Service unavailable");
+    expect(isUnauthorizedError(offline)).toBe(false);
+    expect(isUnauthorizedError(serverError)).toBe(false);
+    expect(isServerUnreachable(offline)).toBe(true);
+    expect(classifySession(undefined, offline)).toBe("unreachable");
+    expect(classifySession(undefined, serverError)).toBe("unreachable");
+  });
+
+  it("keeps a confirmed session when a refetch fails", () => {
+    const offline = new TaskboardApiError(0, "network", "Failed to fetch");
+    expect(classifySession({ user, token: null }, offline)).toBe("authenticated");
+  });
+
+  it("is still checking before any answer", () => {
+    expect(classifySession(undefined, null)).toBe("checking");
+  });
+});

@@ -1,0 +1,122 @@
+import { useQueryClient } from "@tanstack/react-query";
+import type { Task } from "@taskboard/client";
+import { isApiError } from "../api/client";
+import { useDeleteTask, useMoveTask, useRestoreTask, useSettings, useUpdateTask } from "../api/hooks";
+import { findTaskInCaches } from "../api/hooks/taskCaches";
+import { useMoveToDay } from "../components/home/useMoveToDay";
+import { useToast } from "../ui";
+import { formatDue, safeTimezone, timeFormatOf } from "./date";
+import { useTaskCompletion } from "./useTaskCompletion";
+
+type Named = Pick<Task, "id" | "identifier" | "title">;
+const nameOf = ({ title, identifier }: Named) => title ?? identifier;
+
+/** What keys, menus and the palette do to one task: at once on screen, with Undo in the toast. */
+export function useTaskActions() {
+  const qc = useQueryClient();
+  const { data: settings } = useSettings();
+  const { toast, dismiss } = useToast();
+  const toggleDone = useTaskCompletion();
+  const tz = safeTimezone(settings?.timezone);
+  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const toDay = useMoveToDay(tz);
+  const update = useUpdateTask();
+  const move = useMoveTask();
+  const remove = useDeleteTask();
+  const restore = useRestoreTask();
+
+  const failed = (title: string) => (error: unknown) =>
+    toast({ title, description: isApiError(error) ? error.message : undefined, variant: "danger" });
+
+  /** Runs a change with its toast. `undo` starts once the change itself has reached the server. */
+  const run = (change: Promise<unknown>, title: string, undo: () => Promise<unknown>, problem: string) => {
+    const toastId = toast({
+      title,
+      action: { label: "Undo", onClick: () => void change.then(undo).catch(failed("Could not undo")) },
+    });
+    change.catch((error: unknown) => {
+      dismiss(toastId);
+      failed(problem)(error);
+    });
+  };
+  /** Undo gives up when the task was changed again since, here or by an agent. */
+  const unlessChanged = <K extends "priority" | "stageId">(
+    id: string,
+    field: K,
+    value: Task[K],
+    undo: () => Promise<unknown>,
+  ) => {
+    const current = findTaskInCaches(qc, id);
+    return current && current[field] !== value ? Promise.resolve() : undo();
+  };
+
+  return {
+    toggleDone,
+    moveToDay: toDay.moveOne,
+    /** A date as it was written, maybe with a time; `moveToDay` keeps the time a task has. */
+    setDue: (task: Named & Pick<Task, "dueAt">, dueAt: string) => {
+      const { id, dueAt: before } = task;
+      if (dueAt === before) return;
+      run(
+        update.mutateAsync({ idOrKey: id, patch: { dueAt } }),
+        `Moved ${nameOf(task)} to ${formatDue(dueAt, { tz, timeFormat }) ?? dueAt}`,
+        () => update.mutateAsync({ idOrKey: id, patch: { dueAt: before } }),
+        "Could not set the date",
+      );
+    },
+    clearDay: (task: Named) => {
+      const { id } = task;
+      // Without a date there is no repeat or reminder either, so Undo brings those back too.
+      const { dueAt, recurrence, remindOffset } = findTaskInCaches(qc, id) ?? {};
+      if (!dueAt) return;
+      run(
+        update.mutateAsync({ idOrKey: id, patch: { dueAt: null } }),
+        `Cleared the date of ${nameOf(task)}`,
+        () => update.mutateAsync({ idOrKey: id, patch: { dueAt, recurrence, remindOffset } }),
+        "Could not clear the date",
+      );
+    },
+    setPriority: (task: Named & Pick<Task, "priority">, priority: Task["priority"], label: string) => {
+      const { id, priority: before } = task;
+      if (priority === before) return;
+      run(
+        update.mutateAsync({ idOrKey: id, patch: { priority } }),
+        `Priority of ${nameOf(task)}: ${label}`,
+        () =>
+          unlessChanged(id, "priority", priority, () =>
+            update.mutateAsync({ idOrKey: id, patch: { priority: before } }),
+          ),
+        "Could not set the priority",
+      );
+    },
+    setStage: (task: Named & Pick<Task, "stageId">, stageId: string, stageName: string) => {
+      const { id, stageId: before } = task;
+      if (stageId === before) return;
+      const { position: at = Number.MAX_SAFE_INTEGER } = findTaskInCaches(qc, id) ?? {};
+      // Still being moved there by an earlier change, so its place isn't known.
+      const position = at === Number.MAX_SAFE_INTEGER ? undefined : at;
+      run(
+        move.mutateAsync({ idOrKey: id, move: { stageId } }),
+        `Moved ${nameOf(task)} to ${stageName}`,
+        () =>
+          unlessChanged(id, "stageId", stageId, () =>
+            move.mutateAsync({
+              idOrKey: id,
+              move: { stageId: before, position },
+              predictedPosition: position,
+            }),
+          ),
+        "Could not move the task",
+      );
+    },
+    remove: (task: Named, onRestored?: () => void) =>
+      run(
+        remove.mutateAsync(task.id),
+        `Deleted ${nameOf(task)}`,
+        () => restore.mutateAsync(task.id).then(onRestored),
+        "Could not delete the task",
+      ),
+  };
+}
+
+export type TaskActions = ReturnType<typeof useTaskActions>;

@@ -1,0 +1,104 @@
+import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
+import { createClient, TaskboardApiError } from "@taskboard/client";
+import { queryKeys } from "./keys";
+import { clientId } from "./ownEvents";
+
+export const api = createClient({ baseUrl: "", clientId });
+
+type UnauthorizedHandler = () => void;
+let unauthorizedHandler: UnauthorizedHandler | null = null;
+
+export function setUnauthorizedHandler(handler: UnauthorizedHandler | null) {
+  unauthorizedHandler = handler;
+}
+
+export function isApiError(error: unknown): error is TaskboardApiError {
+  return error instanceof TaskboardApiError;
+}
+
+function isUnauthorized(error: unknown): boolean {
+  return isApiError(error) && error.status === 401;
+}
+
+function shouldRetry(failureCount: number, error: unknown): boolean {
+  if (
+    isApiError(error) &&
+    (error.status === 401 || error.status === 403 || error.status === 404 || error.status === 429)
+  ) {
+    return false;
+  }
+  return failureCount < 2;
+}
+
+const RECOVERY_MS = 5000;
+
+/**
+ * A `refetchInterval` that keeps asking while a query's last fetch failed. Nothing else would: the
+ * event stream can stay open through it, and only announces changes.
+ */
+export function recoverInterval({ state: { error } }: { state: { error: unknown } }): number | false {
+  const isFinal = isApiError(error) && [401, 403, 404].includes(error.status);
+  return error && !isFinal ? RECOVERY_MS : false;
+}
+
+const signOutListeners = new Set<() => void>();
+
+/** Runs `listener` whenever this browser is found or made signed out. */
+export function onSignOut(listener: () => void): void {
+  signOutListeners.add(listener);
+}
+
+/** Forgets everything loaded for the user, in memory and on disk. */
+export function signOutLocally() {
+  queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0] });
+  queryClient.setQueryData(queryKeys.auth, null);
+  for (const listener of signOutListeners) listener();
+}
+
+function handleUnauthorized() {
+  signOutLocally();
+  unauthorizedHandler?.();
+}
+
+let liveUpdates = false;
+
+/** While the event stream is open, changes announce themselves and refocusing needs no refetch. */
+export function setLiveUpdates(open: boolean) {
+  liveUpdates = open;
+}
+
+/** Long enough that a page visited in the last day still opens from cache. */
+export const CACHE_GC_MS = 24 * 60 * 60_000;
+
+export const queryClient = new QueryClient({
+  queryCache: new QueryCache({
+    onError: (error) => {
+      if (isUnauthorized(error)) handleUnauthorized();
+    },
+  }),
+  mutationCache: new MutationCache({
+    onError: (error, _variables, _context, mutation) => {
+      if (mutation.options.meta?.ignoreUnauthorized) return;
+      if (isUnauthorized(error)) handleUnauthorized();
+    },
+  }),
+  defaultOptions: {
+    queries: {
+      staleTime: 60_000,
+      gcTime: CACHE_GC_MS,
+      retry: shouldRetry,
+      refetchOnWindowFocus: () => !liveUpdates,
+    },
+    mutations: {
+      retry: false,
+    },
+  },
+});
+
+declare module "@tanstack/react-query" {
+  interface Register {
+    mutationMeta: {
+      ignoreUnauthorized?: boolean;
+    };
+  }
+}
