@@ -1,3 +1,4 @@
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import {
   archiveBoard,
@@ -31,6 +32,7 @@ import {
   setTaskLabels,
   taskBreadcrumb,
   taskDescendantIds,
+  tasks as tasksTable,
   taskTree,
   updateBoard,
   updateProperty,
@@ -85,6 +87,28 @@ describe("task identifiers and boards", () => {
     expectError(() => createBoard(ctx, { name: "Other", key: "SITE" }), "conflict");
     const suggested = createBoard(ctx, { name: "Website" });
     expect(suggested.key).toBe("WEB2");
+  });
+
+  it("resolves old identifiers after a board move and prefers current tasks over old ones", () => {
+    const ctx = createTestCtx();
+    const alpha = createBoard(ctx, { name: "Alpha old" });
+    const beta = createBoard(ctx, { name: "Beta old" });
+    const task = createTask(ctx, { boardId: alpha.id, title: "Moved" });
+    const oldIdentifier = task.identifier;
+    moveTask(ctx, task.id, { boardId: beta.id });
+
+    expect(getTask(ctx, oldIdentifier)?.id).toBe(task.id);
+    expect(findTaskByIdentifier(ctx, oldIdentifier)?.id).toBe(task.id);
+    expect(updateTask(ctx, oldIdentifier, { title: "Updated via old id" }).id).toBe(task.id);
+
+    const current = createTask(ctx, { boardId: alpha.id, title: "Current" });
+    ctx.db.update(tasksTable).set({ number: 1 }).where(eq(tasksTable.id, current.id)).run();
+    expect(getTask(ctx, oldIdentifier)?.id).toBe(current.id);
+    expect(findTaskByIdentifier(ctx, oldIdentifier)?.id).toBe(current.id);
+
+    deleteTask(ctx, current.id);
+    expect(getTask(ctx, oldIdentifier)).toBeNull();
+    expect(findTaskByIdentifier(ctx, oldIdentifier)).toBeNull();
   });
 
   it("lists starred boards first, excludes archived unless asked, and keeps exactly one default", () => {
@@ -152,7 +176,7 @@ describe("tasks", () => {
     expect(movedChild.boardId).toBe(beta.id);
     expect(movedChild.identifier).toBe("BET-2");
     expect(movedChild.stageId).toBeNull();
-    expect(findTaskByIdentifier(ctx, "ALP-1")).toBeNull();
+    expect(findTaskByIdentifier(ctx, "ALP-1")?.id).toBe(parent.id);
     expect(findTaskByIdentifier(ctx, "BET-1")?.id).toBe(parent.id);
 
     const nextOnAlpha = createTask(ctx, { boardId: alpha.id });

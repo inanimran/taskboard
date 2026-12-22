@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { type Ctx, emitChange } from "../ctx";
 import { ServiceError } from "../errors";
 import { parseTaskIdentifier } from "../identifiers";
@@ -32,12 +32,30 @@ export function findTaskRowByIdentifier(
   const row = ctx.db
     .select()
     .from(A)
+    .where(and(eq(A.boardId, boardId), eq(A.number, parsed.number)))
+    .get();
+  if (row) {
+    if (row.deletedAt && !opts.includeTrashed) return null;
+    return row;
+  }
+  const old = ctx.db
+    .select({ taskId: schema.taskOldIdentifiers.taskId })
+    .from(schema.taskOldIdentifiers)
     .where(
-      and(eq(A.boardId, boardId), eq(A.number, parsed.number), ...(opts.includeTrashed ? [] : [liveTask])),
+      and(
+        eq(schema.taskOldIdentifiers.boardId, boardId),
+        eq(schema.taskOldIdentifiers.number, parsed.number),
+      ),
     )
     .get();
-  if (!row) return null;
-  return row;
+  if (!old) return null;
+  return (
+    ctx.db
+      .select()
+      .from(A)
+      .where(and(eq(A.id, old.taskId), ...(opts.includeTrashed ? [] : [liveTask])))
+      .get() ?? null
+  );
 }
 
 /**
@@ -209,15 +227,54 @@ export function positionAfterRow(ctx: Ctx, rows: TaskRow[], afterId: string): nu
   return (at + 1) * POSITION_STEP * 2 + POSITION_STEP;
 }
 
-/** True when anything changed the occurrence after its spawn created it. */
+function isCopiedCreation(details: Record<string, unknown> | null): boolean {
+  return typeof details?.from === "string";
+}
+
+/**
+ * True when anything changed the occurrence or its subtree after the spawn created it: an edit or
+ * comment on a descendant, a task added or moved in, an outside dependency pointing into the
+ * subtree, or a board change (including one inherited from a moved parent). The copied subtasks'
+ * own creation and dependencies inside the subtree are part of the spawn, not edits.
+ */
 export function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): boolean {
-  return Boolean(
-    ctx.db
-      .select({ id: schema.taskActivity.id })
-      .from(schema.taskActivity)
-      .where(and(eq(schema.taskActivity.taskId, id), sql`${schema.taskActivity.action} <> 'task.spawned'`))
-      .get(),
-  );
+  const subtree = [id, ...taskDescendantIds(ctx, id)];
+  const subtreeSet = new Set(subtree);
+  const createdOn = new Map<string, string | null>();
+  const activity = ctx.db
+    .select({
+      taskId: schema.taskActivity.taskId,
+      action: schema.taskActivity.action,
+      boardId: schema.taskActivity.boardId,
+      details: schema.taskActivity.details,
+    })
+    .from(schema.taskActivity)
+    .where(inArray(schema.taskActivity.taskId, subtree))
+    .all();
+  for (const row of activity) {
+    if (!row.taskId) continue;
+    const isSpawn =
+      (row.taskId === id && row.action === "task.spawned") ||
+      (row.action === "task.created" && isCopiedCreation(row.details));
+    if (!isSpawn) return true;
+    if (!createdOn.has(row.taskId)) createdOn.set(row.taskId, row.boardId);
+  }
+  const rows = ctx.db.select({ id: A.id, boardId: A.boardId }).from(A).where(inArray(A.id, subtree)).all();
+  for (const row of rows) {
+    if (createdOn.has(row.id) && createdOn.get(row.id) !== row.boardId) return true;
+  }
+  const incoming = ctx.db
+    .select({
+      taskId: schema.taskDependencies.taskId,
+      dependsOnId: schema.taskDependencies.dependsOnId,
+    })
+    .from(schema.taskDependencies)
+    .where(inArray(schema.taskDependencies.dependsOnId, subtree))
+    .all();
+  for (const edge of incoming) {
+    if (!subtreeSet.has(edge.taskId)) return true;
+  }
+  return false;
 }
 
 /** Whether `number` has never been handed out on a board (trashed tasks still count). */
