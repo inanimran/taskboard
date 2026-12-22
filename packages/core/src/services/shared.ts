@@ -1,0 +1,377 @@
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { TASK_TITLE_MAX } from "../constants";
+import type { Ctx } from "../ctx";
+import { ServiceError } from "../errors";
+import { taskIdentifierOf } from "../identifiers";
+import { parseRecurrence, reminderInstant } from "../recurrence";
+import * as schema from "../schema";
+import { loadAgentChangedTaskIds } from "./agentActivity";
+import { loadTaskMentions, type TaskMentionRef } from "./mentions";
+import { openQuestionTaskIds } from "./questions";
+import { chunks } from "./util";
+
+export const POSITION_STEP = 1000;
+export const MAX_DUPLICATE_SUBTREE = 1000;
+
+export type TaskRow = typeof schema.tasks.$inferSelect;
+export type TaskPriority = (typeof schema.TASK_PRIORITIES)[number];
+export type TaskStatus = (typeof schema.TASK_STATUSES)[number];
+export type TaskProgress = { done: number; total: number };
+export type BatchOp = { taskId: string; field: string; from: unknown; to: unknown };
+export type TaskLabelRef = { id: string; name: string; color: string | null };
+export type TaskDependencyRef = {
+  id: string;
+  identifier: string;
+  title: string | null;
+  status: TaskStatus;
+  stageId: string | null;
+};
+/** Board card DTO: the task without its notes body, with a flag so the UI can show an indicator. */
+export type TaskCard = Omit<Task, "notes"> & { hasNotes: boolean };
+
+export type ReminderEvent = { type: "reminder"; task: Task };
+
+export type Task = {
+  id: string;
+  title: string | null;
+  notes: string | null;
+  number: number;
+  boardId: string;
+  identifier: string;
+  stageId: string | null;
+  status: TaskStatus;
+  priority: TaskPriority;
+  dueAt: string | null;
+  dueHasTime: boolean;
+  remindOffset: number | null;
+  remindAt: string | null;
+  remindedAt: string | null;
+  reminderSeenAt: string | null;
+  recurrence: string | null;
+  recurrenceDay: number | null;
+  recurrenceClock: string | null;
+  parentTaskId: string | null;
+  position: number;
+  completedAt: string | null;
+  createdBy: string | null;
+  nextTaskId: string | null;
+  labels: TaskLabelRef[];
+  /** Tasks this one waits for; open ones first, trashed targets left out. */
+  dependsOn: TaskDependencyRef[];
+  /** Tasks waiting for this one; open ones first, trashed dependents left out. */
+  requiredBy: TaskDependencyRef[];
+  /** Tasks mentioned as `@WEB-12` in the notes; target fixed when first written. */
+  mentions?: TaskMentionRef[];
+  /** Number of entries in dependsOn that are open (not done). */
+  openDependencies: number;
+  /** Values keyed by property id; definitions are on the board. */
+  properties?: Record<string, unknown>;
+  /** True while the task has unseen visible agent changes; always sent by the server. */
+  agentChanged?: boolean;
+  /** True while at least one open question comment waits on this task. */
+  needsYou?: boolean;
+  progress: TaskProgress;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export const EMPTY_PROGRESS: TaskProgress = { done: 0, total: 0 };
+
+export function validateTitle(title: string | null | undefined): string | null {
+  const text = title?.trim() || null;
+  if (text && text.length > TASK_TITLE_MAX) {
+    throw new ServiceError("invalid", `Title: at most ${TASK_TITLE_MAX} characters`);
+  }
+  return text;
+}
+
+export const normalizeNotes = (notes: string | null | undefined): string | null => notes?.trim() || null;
+
+export function validatePriority(priority: string | undefined | null): TaskPriority {
+  if (priority === undefined) return "none";
+  const found = (["none", "low", "normal", "high"] as const).find((p) => p === priority);
+  if (!found) throw new ServiceError("invalid", "priority: choose none, low, normal or high");
+  return found;
+}
+
+export function validateRecurrence(
+  recurrence: string | null | undefined,
+  dueAt: string | null,
+): string | null {
+  const rule = parseRecurrence(recurrence);
+  if (rule && !dueAt) {
+    throw new ServiceError(
+      "invalid",
+      "A recurring task needs a due date: set dueAt, or clear the recurrence",
+    );
+  }
+  return rule || null;
+}
+
+/** Field-level changes between two rows; `updatedAt` is bookkeeping, not a change. */
+export function diff(before: object, after: object): Record<string, { from: unknown; to: unknown }> {
+  const b = before as Record<string, unknown>;
+  const a = after as Record<string, unknown>;
+  const out: Record<string, { from: unknown; to: unknown }> = {};
+  for (const key of Object.keys(a)) {
+    if (key === "updatedAt") continue;
+    const from = b[key] ?? null;
+    const to = a[key] ?? null;
+    if (!Object.is(from, to)) out[key] = { from, to };
+  }
+  return out;
+}
+
+export type TaskReadContext = {
+  tz: string;
+  boardKeys: Map<string, string>;
+  labels: Map<string, TaskLabelRef[]>;
+  dependsOn: Map<string, TaskDependencyRef[]>;
+  requiredBy: Map<string, TaskDependencyRef[]>;
+  mentions: Map<string, TaskMentionRef[]>;
+  properties: Map<string, Record<string, unknown>>;
+  progress: Map<string, TaskProgress>;
+  agentChanged: Set<string>;
+  needsYou: Set<string>;
+};
+
+function loadLabels(ctx: Ctx, taskIds: string[]): Map<string, TaskLabelRef[]> {
+  const out = new Map<string, TaskLabelRef[]>();
+  for (const chunk of chunks([...new Set(taskIds)])) {
+    if (!chunk.length) continue;
+    const rows = ctx.db
+      .select({
+        taskId: schema.taskLabels.taskId,
+        id: schema.labels.id,
+        name: schema.labels.name,
+        color: schema.labels.color,
+      })
+      .from(schema.taskLabels)
+      .innerJoin(schema.labels, eq(schema.labels.id, schema.taskLabels.labelId))
+      .where(inArray(schema.taskLabels.taskId, chunk))
+      .orderBy(asc(schema.labels.position), asc(schema.labels.name), asc(schema.labels.id))
+      .all();
+    for (const row of rows) {
+      const list = out.get(row.taskId);
+      const label = { id: row.id, name: row.name, color: row.color };
+      if (list) list.push(label);
+      else out.set(row.taskId, [label]);
+    }
+  }
+  return out;
+}
+
+type DependencyJoinRow = {
+  ownerId: string;
+  id: string;
+  number: number;
+  title: string | null;
+  status: string;
+  stageId: string | null;
+  key: string;
+};
+
+function dependencyRefs(rows: DependencyJoinRow[]): Map<string, TaskDependencyRef[]> {
+  const out = new Map<string, TaskDependencyRef[]>();
+  const sorted = [...rows].sort(
+    (a, b) =>
+      (a.status === "open" ? 0 : 1) - (b.status === "open" ? 0 : 1) ||
+      a.number - b.number ||
+      a.id.localeCompare(b.id),
+  );
+  for (const row of sorted) {
+    const ref: TaskDependencyRef = {
+      id: row.id,
+      identifier: taskIdentifierOf(row.key, row.number),
+      title: row.title,
+      status: row.status === "done" ? "done" : "open",
+      stageId: row.stageId,
+    };
+    const list = out.get(row.ownerId);
+    if (list) list.push(ref);
+    else out.set(row.ownerId, [ref]);
+  }
+  return out;
+}
+
+function loadTaskDependencies(
+  ctx: Ctx,
+  taskIds: string[],
+): { dependsOn: Map<string, TaskDependencyRef[]>; requiredBy: Map<string, TaskDependencyRef[]> } {
+  const dependsOn = new Map<string, TaskDependencyRef[]>();
+  const requiredBy = new Map<string, TaskDependencyRef[]>();
+  for (const chunk of chunks([...new Set(taskIds)])) {
+    if (!chunk.length) continue;
+    const outgoing = ctx.db
+      .select({
+        ownerId: schema.taskDependencies.taskId,
+        id: schema.tasks.id,
+        number: schema.tasks.number,
+        title: schema.tasks.title,
+        status: schema.tasks.status,
+        stageId: schema.tasks.stageId,
+        key: schema.boards.key,
+      })
+      .from(schema.taskDependencies)
+      .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskDependencies.dependsOnId))
+      .innerJoin(schema.boards, eq(schema.boards.id, schema.tasks.boardId))
+      .where(and(inArray(schema.taskDependencies.taskId, chunk), isNull(schema.tasks.deletedAt)))
+      .all();
+    for (const [ownerId, list] of dependencyRefs(outgoing)) dependsOn.set(ownerId, list);
+    const incoming = ctx.db
+      .select({
+        ownerId: schema.taskDependencies.dependsOnId,
+        id: schema.tasks.id,
+        number: schema.tasks.number,
+        title: schema.tasks.title,
+        status: schema.tasks.status,
+        stageId: schema.tasks.stageId,
+        key: schema.boards.key,
+      })
+      .from(schema.taskDependencies)
+      .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskDependencies.taskId))
+      .innerJoin(schema.boards, eq(schema.boards.id, schema.tasks.boardId))
+      .where(and(inArray(schema.taskDependencies.dependsOnId, chunk), isNull(schema.tasks.deletedAt)))
+      .all();
+    for (const [ownerId, list] of dependencyRefs(incoming)) requiredBy.set(ownerId, list);
+  }
+  return { dependsOn, requiredBy };
+}
+
+export function descendantProgress(ctx: Ctx, rootIds: string[]): Map<string, TaskProgress> {
+  const out = new Map<string, TaskProgress>();
+  for (const chunk of chunks([...new Set(rootIds)])) {
+    if (!chunk.length) continue;
+    const rows = ctx.db.all<{ root: string; total: number; done: number }>(sql`
+      with recursive d(root, id, done) as (
+        select parent_task_id, id, case when status = 'done' then 1 else 0 end
+        from tasks
+        where parent_task_id in (${sql.join(
+          chunk.map((id) => sql`${id}`),
+          sql`, `,
+        )})
+          and deleted_at is null
+        union
+        select d.root, t.id, case when t.status = 'done' then 1 else 0 end
+        from tasks t join d on t.parent_task_id = d.id
+        where t.deleted_at is null
+      )
+      select root, count(*) as total, coalesce(sum(done), 0) as done from d group by root
+    `);
+    for (const row of rows) {
+      out.set(row.root, { done: Number(row.done), total: Number(row.total) });
+    }
+  }
+  return out;
+}
+
+function loadTaskProperties(ctx: Ctx, taskIds: string[]): Map<string, Record<string, unknown>> {
+  const out = new Map<string, Record<string, unknown>>();
+  for (const chunk of chunks([...new Set(taskIds)])) {
+    if (!chunk.length) continue;
+    // One query for every value on these tasks, not one query per card.
+    const rows = ctx.db
+      .select({
+        taskId: schema.taskPropertyValues.taskId,
+        propertyId: schema.taskPropertyValues.propertyId,
+        value: schema.taskPropertyValues.value,
+      })
+      .from(schema.taskPropertyValues)
+      .where(inArray(schema.taskPropertyValues.taskId, chunk))
+      .all();
+    for (const row of rows) {
+      let map = out.get(row.taskId);
+      if (!map) {
+        map = {};
+        out.set(row.taskId, map);
+      }
+      map[row.propertyId] = row.value;
+    }
+  }
+  return out;
+}
+
+export function loadReadContext(ctx: Ctx, rows: Pick<TaskRow, "id" | "boardId">[]): TaskReadContext {
+  const boardIds = [...new Set(rows.map((r) => r.boardId))];
+  const boardKeys = new Map<string, string>();
+  for (const chunk of chunks(boardIds)) {
+    if (!chunk.length) continue;
+    const found = ctx.db
+      .select({ id: schema.boards.id, key: schema.boards.key })
+      .from(schema.boards)
+      .where(inArray(schema.boards.id, chunk))
+      .all();
+    for (const board of found) boardKeys.set(board.id, board.key);
+  }
+  const ids = rows.map((r) => r.id);
+  const dependencies = loadTaskDependencies(ctx, ids);
+  return {
+    tz: ctx.tz,
+    boardKeys,
+    labels: loadLabels(ctx, ids),
+    dependsOn: dependencies.dependsOn,
+    requiredBy: dependencies.requiredBy,
+    mentions: loadTaskMentions(ctx, ids),
+    properties: loadTaskProperties(ctx, ids),
+    progress: descendantProgress(ctx, ids),
+    agentChanged: rows.length ? loadAgentChangedTaskIds(ctx) : new Set(),
+    needsYou: rows.length ? openQuestionTaskIds(ctx, ids) : new Set(),
+  };
+}
+
+export function toTask(ctx: Ctx, row: TaskRow, rc: TaskReadContext): Task {
+  const key = rc.boardKeys.get(row.boardId);
+  if (!key) throw new ServiceError("not_found", "Board not found");
+  const status = row.status === "done" ? "done" : "open";
+  const priority = (["none", "low", "normal", "high"] as const).find((p) => p === row.priority) ?? "none";
+  return {
+    id: row.id,
+    title: row.title,
+    notes: row.notes,
+    number: row.number,
+    boardId: row.boardId,
+    identifier: taskIdentifierOf(key, row.number),
+    stageId: row.stageId,
+    status,
+    priority,
+    dueAt: row.dueAt,
+    dueHasTime: Boolean(row.dueHasTime),
+    remindOffset: row.remindOffset,
+    remindAt: reminderInstant(row.dueAt, row.remindOffset, ctx.tz)?.toISOString() ?? null,
+    remindedAt: row.remindedAt,
+    reminderSeenAt: row.reminderSeenAt,
+    recurrence: row.recurrence,
+    recurrenceDay: row.recurrenceDay,
+    recurrenceClock: row.recurrenceClock,
+    parentTaskId: row.parentTaskId,
+    position: row.position,
+    completedAt: row.completedAt,
+    createdBy: row.createdBy,
+    nextTaskId: row.nextTaskId,
+    labels: rc.labels.get(row.id) ?? [],
+    dependsOn: rc.dependsOn.get(row.id) ?? [],
+    requiredBy: rc.requiredBy.get(row.id) ?? [],
+    mentions: rc.mentions.get(row.id) ?? [],
+    openDependencies: (rc.dependsOn.get(row.id) ?? []).filter((dep) => dep.status === "open").length,
+    properties: rc.properties.get(row.id) ?? {},
+    agentChanged: rc.agentChanged.has(row.id),
+    needsYou: rc.needsYou.has(row.id),
+    progress: rc.progress.get(row.id) ?? { ...EMPTY_PROGRESS },
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+export function toTaskCard(ctx: Ctx, row: TaskRow, rc: TaskReadContext): TaskCard {
+  const { notes, ...rest } = toTask(ctx, row, rc);
+  return { ...rest, hasNotes: Boolean(notes?.trim()) };
+}
+
+export function taskDto(ctx: Ctx, row: TaskRow): Task {
+  return toTask(ctx, row, loadReadContext(ctx, [row]));
+}
+
+export function tasksDto(ctx: Ctx, rows: TaskRow[]): Task[] {
+  const rc = loadReadContext(ctx, rows);
+  return rows.map((row) => toTask(ctx, row, rc));
+}

@@ -1,0 +1,348 @@
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import type { Ctx } from "../ctx";
+import { ServiceError } from "../errors";
+import { taskIdentifierOf } from "../identifiers";
+import * as schema from "../schema";
+import { enrichActivityDetails } from "./activity";
+import {
+  agentDisplayName,
+  isEffectiveAgentActivity,
+  listUnseenAgentActivity,
+  openQuestionOnlyRoots,
+  taskLineage,
+} from "./agentActivity";
+import { resolveBoardId } from "./boards";
+import { openQuestionTaskIds } from "./questions";
+import { chunks } from "./util";
+
+const A = schema.taskActivity;
+const T = schema.tasks;
+const B = schema.boards;
+const GROUP_WINDOW_MS = 5 * 60_000;
+const FETCH_BATCH = 100;
+
+export type ActivityFeedActorKind = "all" | "everyone" | "agents" | "owner" | "me";
+
+export type ActivityFeedQuery = {
+  boardId?: string;
+  actor?: ActivityFeedActorKind;
+  cursor?: string;
+  limit?: number;
+};
+
+export type ActivityFeedTask = {
+  id: string;
+  identifier: string | null;
+  title: string | null;
+  boardId: string | null;
+  boardName: string | null;
+  deleted: boolean;
+};
+
+export type ActivityFeedEvent = {
+  id: string;
+  taskId: string | null;
+  boardId: string | null;
+  action: string;
+  actor: string | null;
+  details: Record<string, unknown> | null;
+  batchId: string | null;
+  at: string;
+};
+
+export type ActivityFeedEntry = {
+  id: string;
+  task: ActivityFeedTask;
+  actor: string | null;
+  actorKind: "agent" | "owner";
+  actorName: string;
+  /** Newest event time in this group. */
+  at: string;
+  /** Oldest event time in this group. */
+  earliestAt: string;
+  events: ActivityFeedEvent[];
+};
+
+export type ActivityUnseenCounts = {
+  /** Distinct top-level tasks counted once across the three categories. */
+  count: number;
+  agentChanges: number;
+  questions: number;
+  reminders: number;
+};
+
+export type ActivityFeedResult = {
+  entries: ActivityFeedEntry[];
+  nextCursor: string | null;
+  hasMore: boolean;
+  /** Newest event id on this page, suitable for POST /agent-changes/seen { eventId }. */
+  latestEventId: string | null;
+  unseen: ActivityUnseenCounts;
+};
+
+type Cursor = { at: string; rowId: number };
+
+function encodeCursor(cursor: Cursor): string {
+  return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
+}
+
+function decodeCursor(raw: string): Cursor {
+  try {
+    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof (parsed as { at?: unknown }).at === "string" &&
+      Number.isInteger((parsed as { rowId?: unknown }).rowId)
+    ) {
+      return { at: (parsed as Cursor).at, rowId: (parsed as Cursor).rowId };
+    }
+  } catch {
+    // fall through to the validation error
+  }
+  throw new ServiceError("invalid", "cursor: invalid page cursor");
+}
+
+type FeedRow = {
+  id: string;
+  taskId: string | null;
+  boardId: string | null;
+  action: string;
+  actor: string | null;
+  details: Record<string, unknown> | null;
+  batchId: string | null;
+  at: string;
+  rowId: number;
+};
+
+function toEvent(row: FeedRow, ctx: Ctx): ActivityFeedEvent {
+  return {
+    id: row.id,
+    taskId: row.taskId,
+    boardId: row.boardId,
+    action: row.action,
+    actor: row.actor,
+    details: enrichActivityDetails(ctx, row.action, row.details),
+    batchId: row.batchId,
+    at: row.at,
+  };
+}
+
+function actorKindOf(actor: string | null): "agent" | "owner" {
+  return actor?.startsWith("token:") ? "agent" : "owner";
+}
+
+/**
+ * Activity feed across all boards, newest first, in cursor pages. Consecutive visible changes to
+ * one task by one actor within five minutes form one entry. The cursor points at the last event of
+ * the last group, so later inserts never shift a page and groups are never split or repeated.
+ */
+export function getActivityFeed(ctx: Ctx, query: ActivityFeedQuery = {}): ActivityFeedResult {
+  const limit = Math.max(1, Math.floor(query.limit ?? 30));
+  const rawActor = query.actor ?? "all";
+  const actorKind = rawActor === "everyone" ? "all" : rawActor === "me" ? "owner" : rawActor;
+  const boardId = query.boardId ? (resolveBoardId(ctx, query.boardId) ?? query.boardId) : undefined;
+  let cursor: Cursor | null = query.cursor ? decodeCursor(query.cursor) : null;
+
+  const where = [
+    isNotNull(A.taskId),
+    sql`${A.action} not in ('task.reordered', 'task.reminded', 'task.bulk_updated', 'task.batch_undone', 'task.mentioned')`,
+    ...(boardId ? [eq(A.boardId, boardId)] : []),
+    ...(actorKind === "agents" ? [sql`substr(${A.actor}, 1, 6) = 'token:'`] : []),
+    ...(actorKind === "owner" ? [sql`coalesce(substr(${A.actor}, 1, 6), '') <> 'token:'`] : []),
+  ];
+
+  type RawGroup = { taskId: string; actor: string | null; rows: FeedRow[] };
+  const groups: RawGroup[] = [];
+  let stoppedAtNextGroup = false;
+
+  const joinable = (group: RawGroup | undefined, row: FeedRow): boolean => {
+    if (!group) return false;
+    const newest = group.rows[0];
+    const oldest = group.rows[group.rows.length - 1];
+    if (!newest || !oldest) return false;
+    return (
+      group.taskId === row.taskId &&
+      (group.actor ?? null) === (row.actor ?? null) &&
+      Date.parse(oldest.at) - Date.parse(row.at) <= GROUP_WINDOW_MS &&
+      Date.parse(row.at) <= Date.parse(newest.at)
+    );
+  };
+
+  while (!stoppedAtNextGroup) {
+    const older = cursor
+      ? sql`(${A.at} < ${cursor.at} or (${A.at} = ${cursor.at} and task_activity.rowid < ${cursor.rowId}))`
+      : undefined;
+    const batch = ctx.db
+      .select({
+        id: A.id,
+        taskId: A.taskId,
+        boardId: A.boardId,
+        action: A.action,
+        actor: A.actor,
+        details: A.details,
+        batchId: A.batchId,
+        at: A.at,
+        rowId: sql<number>`task_activity.rowid`,
+      })
+      .from(A)
+      .where(and(...where, ...(older ? [older] : [])))
+      .orderBy(sql`${A.at} desc`, sql`task_activity.rowid desc`)
+      .limit(FETCH_BATCH)
+      .all()
+      .map((row) => ({ ...row, rowId: Number(row.rowId) }));
+    if (!batch.length) break;
+
+    for (const raw of batch) {
+      if (raw.taskId === null) continue;
+      if (!isEffectiveAgentActivity(raw.action, raw.details)) continue;
+      const taskId = raw.taskId;
+      const row: FeedRow & { taskId: string } = { ...raw, taskId };
+      const last = groups[groups.length - 1];
+      if (groups.length >= limit) {
+        if (!joinable(last, row)) {
+          stoppedAtNextGroup = true;
+          break;
+        }
+        last?.rows.push(row);
+        continue;
+      }
+      if (joinable(last, row) && last) {
+        last.rows.push(row);
+      } else {
+        groups.push({ taskId, actor: row.actor, rows: [row] });
+      }
+    }
+    if (stoppedAtNextGroup) break;
+    const tail = batch[batch.length - 1];
+    if (!tail) break;
+    cursor = { at: tail.at, rowId: tail.rowId };
+    if (batch.length < FETCH_BATCH) break;
+  }
+
+  // Load task and board snapshots (trashed tasks stay readable by title).
+  const taskIds = [...new Set(groups.map((group) => group.taskId))];
+  const taskRows = new Map<string, typeof T.$inferSelect>();
+  for (const chunk of chunks(taskIds)) {
+    for (const row of ctx.db.select().from(T).where(inArray(T.id, chunk)).all()) {
+      taskRows.set(row.id, row);
+    }
+  }
+  const boardIds = new Set<string>();
+  for (const row of taskRows.values()) boardIds.add(row.boardId);
+  for (const group of groups) {
+    for (const row of group.rows) if (row.boardId) boardIds.add(row.boardId);
+  }
+  const boardRows = new Map<string, typeof B.$inferSelect>();
+  for (const chunk of chunks([...boardIds])) {
+    for (const row of ctx.db.select().from(B).where(inArray(B.id, chunk)).all()) {
+      boardRows.set(row.id, row);
+    }
+  }
+
+  const entries: ActivityFeedEntry[] = groups.map((group) => {
+    const newest = group.rows[0];
+    const oldest = group.rows[group.rows.length - 1];
+    if (!newest || !oldest) throw new Error("Empty activity group");
+    const taskRow = taskRows.get(group.taskId);
+    const fallbackBoardId = taskRow?.boardId ?? newest.boardId ?? null;
+    const board = fallbackBoardId ? boardRows.get(fallbackBoardId) : undefined;
+    const fallbackTitle = (() => {
+      for (const row of group.rows) {
+        if (
+          (row.action === "task.created" || row.action === "task.spawned") &&
+          row.details &&
+          typeof row.details.title === "string"
+        ) {
+          return row.details.title;
+        }
+      }
+      return null;
+    })();
+    const task: ActivityFeedTask = taskRow
+      ? {
+          id: taskRow.id,
+          identifier: taskIdentifierOf(board?.key ?? "TSK", taskRow.number),
+          title: taskRow.title,
+          boardId: taskRow.boardId,
+          boardName: board?.name ?? null,
+          deleted: Boolean(taskRow.deletedAt),
+        }
+      : {
+          id: group.taskId,
+          identifier: null,
+          title: fallbackTitle,
+          boardId: fallbackBoardId,
+          boardName: board?.name ?? null,
+          deleted: true,
+        };
+    const kind = actorKindOf(group.actor);
+    return {
+      id: newest.id,
+      task,
+      actor: group.actor,
+      actorKind: kind,
+      actorName: agentDisplayName(group.actor) ?? "Unknown",
+      at: newest.at,
+      earliestAt: oldest.at,
+      events: group.rows.map((row) => toEvent(row, ctx)),
+    };
+  });
+
+  const lastGroup = groups[groups.length - 1];
+  const lastRow = lastGroup?.rows[lastGroup.rows.length - 1];
+  const hasMore = stoppedAtNextGroup;
+  const nextCursor = hasMore && lastRow ? encodeCursor({ at: lastRow.at, rowId: lastRow.rowId }) : null;
+
+  return {
+    entries,
+    nextCursor,
+    hasMore,
+    latestEventId: entries[0]?.events[0]?.id ?? null,
+    unseen: activityUnseenCounts(ctx),
+  };
+}
+
+/** Sidebar number: unseen agent changes, open questions and unconfirmed reminders, once per task. */
+export function activityUnseenCounts(ctx: Ctx): ActivityUnseenCounts {
+  const rows = listUnseenAgentActivity(ctx);
+  const questionOnlyRoots = openQuestionOnlyRoots(ctx, rows);
+  const agentIds = [...new Set(rows.map((row) => row.taskId))];
+  const questionIds = [...openQuestionTaskIds(ctx)];
+  const reminderRows = ctx.db
+    .select({ id: T.id })
+    .from(T)
+    .where(
+      and(
+        isNull(T.deletedAt),
+        sql`not exists (select 1 from boards b where b.id = ${T.boardId} and b.archived_at is not null)`,
+        eq(T.status, "open"),
+        isNotNull(T.remindedAt),
+        isNull(T.reminderSeenAt),
+      ),
+    )
+    .all();
+  const reminderIds = reminderRows.map((row) => row.id);
+
+  const allIds = [...new Set([...agentIds, ...questionIds, ...reminderIds])];
+  const lineage = allIds.length ? taskLineage(ctx, allIds) : new Map<string, string[]>();
+  const roots = (ids: string[]): Set<string> => {
+    const out = new Set<string>();
+    for (const id of ids) {
+      const chain = lineage.get(id) ?? [id];
+      out.add(chain[chain.length - 1] ?? id);
+    }
+    return out;
+  };
+  const agentRoots = roots(agentIds);
+  for (const root of questionOnlyRoots) agentRoots.delete(root);
+  const questionRoots = roots(questionIds);
+  const reminderRoots = roots(reminderIds);
+  const union = new Set([...agentRoots, ...questionRoots, ...reminderRoots]);
+  return {
+    count: union.size,
+    agentChanges: agentRoots.size,
+    questions: questionRoots.size,
+    reminders: reminderRoots.size,
+  };
+}

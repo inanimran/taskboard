@@ -1,0 +1,92 @@
+import { describe, expect, it } from "vitest";
+import {
+  countComments,
+  createBoard,
+  createComment,
+  createTask,
+  createTestCtx,
+  deleteComment,
+  listActivity,
+  listComments,
+  listTrash,
+  restoreComment,
+  ServiceError,
+  updateComment,
+} from "../index";
+
+function expectError(fn: () => unknown, code: string): void {
+  try {
+    fn();
+  } catch (error) {
+    expect(error).toBeInstanceOf(ServiceError);
+    expect((error as ServiceError).code).toBe(code);
+    return;
+  }
+  throw new Error(`expected ServiceError ${code}`);
+}
+
+describe("comments", () => {
+  it("creates, pages, edits as author, soft deletes and restores", () => {
+    const ctx = createTestCtx({ actor: "alice" });
+    const board = createBoard(ctx, { name: "Comments" });
+    const task = createTask(ctx, { boardId: board.id, title: "Task" });
+    const first = createComment(ctx, task.id, "  hello  ");
+    expect(first.body).toBe("hello");
+    expect(first.authorLabel).toBe("alice");
+    const second = createComment(ctx, task.id, "second");
+
+    expect(countComments(ctx, task.id)).toBe(2);
+    expect(listComments(ctx, task.id).map((c) => c.body)).toEqual(["hello", "second"]);
+    expect(listComments(ctx, task.id, { limit: 1, offset: 1 }).map((c) => c.body)).toEqual(["second"]);
+
+    const bob = { ...ctx, actor: "bob" };
+    expectError(() => updateComment(bob, first.id, "hijack"), "forbidden");
+    expect(updateComment(ctx, first.id, "edited").body).toBe("edited");
+
+    deleteComment(ctx, second.id);
+    expect(countComments(ctx, task.id)).toBe(1);
+    const trash = listTrash(ctx);
+    expect(trash.items[0]).toMatchObject({ type: "comment", id: second.id, label: "second" });
+    restoreComment(ctx, second.id);
+    expect(countComments(ctx, task.id)).toBe(2);
+    expect(listComments(ctx, task.id).map((c) => c.body)).toEqual(["edited", "second"]);
+  });
+
+  it("guards comment edits with expected body values and reports stale writes without side effects", () => {
+    const events: unknown[] = [];
+    const ctx = createTestCtx({ actor: "alice", onChange: (event) => events.push(event) });
+    const board = createBoard(ctx, { name: "Comment conflicts" });
+    const task = createTask(ctx, { boardId: board.id, title: "Task" });
+    const comment = createComment(ctx, task.id, "Started");
+
+    // Matching expected succeeds.
+    const updated = updateComment(ctx, comment.id, {
+      body: "Mine",
+      expected: { body: "Started" },
+    });
+    expect(updated.body).toBe("Mine");
+
+    // Mismatching expected changes nothing, emits no event and records no activity.
+    const eventsBefore = events.length;
+    const activityBefore = listActivity(ctx, { taskId: task.id, limit: 50 }).length;
+    let stale: ServiceError | undefined;
+    try {
+      updateComment(ctx, comment.id, { body: "Theirs", expected: { body: "Started" } });
+    } catch (err) {
+      stale = err as ServiceError;
+    }
+    expect(stale).toBeInstanceOf(ServiceError);
+    expect(stale?.code).toBe("stale_write");
+    expect(stale?.details?.comment).toMatchObject({ id: comment.id, body: "Mine" });
+    expect(listComments(ctx, task.id).map((c) => c.body)).toEqual(["Mine"]);
+    expect(events.length).toBe(eventsBefore);
+    expect(listActivity(ctx, { taskId: task.id, limit: 50 }).length).toBe(activityBefore);
+
+    // Saving the stored text is not a conflict even with a stale expected value.
+    expect(updateComment(ctx, comment.id, { body: "Mine", expected: { body: "Started" } }).body).toBe("Mine");
+    // The older string-plus-options service form works too.
+    expect(updateComment(ctx, comment.id, "Later", { expected: { body: "Mine" } }).body).toBe("Later");
+    // Omitting expected keeps the old behaviour.
+    expect(updateComment(ctx, comment.id, "Unguarded").body).toBe("Unguarded");
+  });
+});
