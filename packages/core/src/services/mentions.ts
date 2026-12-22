@@ -548,8 +548,6 @@ function ensureStateRow(ctx: Ctx): IndexState {
     .where(eq(schema.mentionIndexState.id, 1))
     .get();
   if (existing) return existing;
-  const nowIso = ctx.now().toISOString();
-  void nowIso;
   ctx.db.insert(schema.mentionIndexState).values({ id: 1 }).run();
   const inserted = ctx.db
     .select()
