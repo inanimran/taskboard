@@ -17,11 +17,15 @@ function inOtherMonth(day: string, delta: number): string {
 }
 
 /** A day written as in quick add: "28 dec", "fri", "tomorrow", "2027-01-04". Null when it says anything else too. */
-function readDay(text: string, today: string): string | null {
+export function readDay(text: string, today: string): string | null {
   const typed = text.trim();
   if (isDateString(typed)) return typed;
-  const { due, title } = parseQuickAdd(typed, { now: new Date(`${today}T12:00:00Z`), tz: "UTC" });
-  return typeof due === "string" && isDateString(due) && !title.trim() ? due : null;
+  const { due, title, tokens } = parseQuickAdd(typed, {
+    now: new Date(`${today}T12:00:00Z`),
+    tz: "UTC",
+  });
+  const onlyDate = tokens.length === 1 && tokens[0]?.kind === "date";
+  return onlyDate && typeof due === "string" && isDateString(due) && !title.trim() ? due : null;
 }
 
 /** One month to pick a day from. Arrow keys move, Page Up and Down change the month, Enter picks, or type a date. */

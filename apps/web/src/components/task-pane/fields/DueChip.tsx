@@ -1,16 +1,17 @@
 import type { Task } from "@taskboard/client";
 import { Calendar } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { cn } from "../../../lib/cn";
 import {
   composeDueAt,
   dayKey,
   dueState,
-  formatClock,
   formatDue,
+  formatInputClock,
   safeTimezone,
   splitDue,
   type TimeFormat,
+  zonedParts,
 } from "../../../lib/date";
 import { parseTimeText } from "../../../lib/quickAdd";
 import { Button, Input, Popover, PopoverContent, PopoverTrigger } from "../../../ui";
@@ -48,62 +49,94 @@ export function DueChip({
   onSave: (dueAt: string | null) => void;
 }) {
   const parsed = splitDue(task.dueAt, tz);
-  const showTime = (clock: string | undefined) => (clock ? formatClock(clock, timeFormat) : "");
+  const initialTime = parsed?.time ?? "";
   const [dateInput, setDateInput] = useState(parsed?.date ?? "");
-  const [timeInput, setTimeInput] = useState(showTime(parsed?.time));
+  const [timeInput, setTimeInput] = useState(() =>
+    initialTime ? formatInputClock(initialTime, timeFormat) : "",
+  );
+  const [timeClock, setTimeClock] = useState(initialTime);
+  const [timeEdited, setTimeEdited] = useState(false);
+  const lastCommittedRef = useRef<string | null>(null);
 
   useEffect(() => {
     const next = splitDue(task.dueAt, tz);
+    const clock = next?.time ?? "";
     setDateInput(next?.date ?? "");
-    setTimeInput(next?.time ? formatClock(next.time, timeFormat) : "");
+    setTimeInput(clock ? formatInputClock(clock, timeFormat) : "");
+    setTimeClock(clock);
+    setTimeEdited(false);
+    lastCommittedRef.current = null;
   }, [task.dueAt, tz, timeFormat]);
 
   const trimmedDate = dateInput.trim();
   const trimmedTime = timeInput.trim();
-  const parsedTime = trimmedTime === "" ? "" : parseTimeText(trimmedTime);
-  const isTimeInvalid = parsedTime === null;
+  const isTimeInvalid =
+    timeEdited && trimmedTime !== "" && parseTimeText(trimmedTime, { allowDot: true }) === null;
   const hasInvalid = isTimeInvalid;
+
+  const originalSubMinuteMs = (() => {
+    if (!parsed?.time || !task.dueAt) return 0;
+    const at = new Date(task.dueAt);
+    if (Number.isNaN(at.getTime())) return 0;
+    const parts = zonedParts(at, safeTimezone(tz));
+    return parts.ss * 1000 + at.getUTCMilliseconds();
+  })();
 
   const summary = formatDue(task.dueAt, { tz, timeFormat });
   const state = task.status === "open" ? dueState(task.dueAt, { tz }) : "none";
   const today = dayKey(new Date(), safeTimezone(tz));
 
-  const commitIfValid = (d: string, canonicalTime: string): boolean => {
+  const composeForSave = (date: string, clock: string, keepSeconds: boolean): string | null => {
+    const base = composeDueAt(date, clock, tz);
+    if (!base) return null;
+    if (!keepSeconds || !originalSubMinuteMs) return base;
+    return new Date(new Date(base).getTime() + originalSubMinuteMs).toISOString();
+  };
+
+  const commitIfValid = (d: string, canonicalTime: string, keepSeconds: boolean): boolean => {
     const cleanDate = d.trim();
     if (!cleanDate) return false;
-    const next = composeDueAt(cleanDate, canonicalTime, tz);
+    const next = composeForSave(cleanDate, canonicalTime, keepSeconds);
     if (!next) return false;
-    if (next !== task.dueAt) {
+    if (next !== task.dueAt && next !== lastCommittedRef.current) {
+      lastCommittedRef.current = next;
       onSave(next);
     }
     return true;
   };
 
-  const commitFromText = (d: string, text: string): boolean => {
-    const trimmed = text.trim();
-    if (trimmed === "") return commitIfValid(d, "");
-    const time = parseTimeText(trimmed);
-    return time === null ? false : commitIfValid(d, time);
+  const editedClock = (): string | null => {
+    if (trimmedTime === "") return "";
+    return parseTimeText(trimmedTime, { allowDot: true });
   };
+
+  const currentClock = (): string | null => (timeEdited ? editedClock() : timeClock);
 
   const resetToServer = () => {
     const next = splitDue(task.dueAt, tz);
+    const clock = next?.time ?? "";
     setDateInput(next?.date ?? "");
-    setTimeInput(next?.time ? formatClock(next.time, timeFormat) : "");
+    setTimeInput(clock ? formatInputClock(clock, timeFormat) : "");
+    setTimeClock(clock);
+    setTimeEdited(false);
   };
 
   const stepTime = (deltaMinutes: number) => {
-    const base = parsedTime || parsed?.time || "00:00";
+    const base = (timeEdited ? editedClock() : null) || timeClock || "00:00";
     const nextCanonical = stepClock(base, deltaMinutes);
-    setTimeInput(formatClock(nextCanonical, timeFormat));
+    setTimeInput(formatInputClock(nextCanonical, timeFormat));
+    setTimeClock(nextCanonical);
+    setTimeEdited(true);
     if (trimmedDate) {
-      commitIfValid(trimmedDate, nextCanonical);
+      commitIfValid(trimmedDate, nextCanonical, false);
     }
   };
 
   const clearExplicitly = () => {
     setDateInput("");
     setTimeInput("");
+    setTimeClock("");
+    setTimeEdited(false);
     if (task.dueAt !== null) {
       onSave(null);
     }
@@ -117,8 +150,9 @@ export function DueChip({
         if (!next) {
           if (hasInvalid || !trimmedDate) {
             resetToServer();
-          } else {
-            commitFromText(trimmedDate, trimmedTime);
+          } else if (timeEdited) {
+            const clock = editedClock();
+            if (clock !== null) commitIfValid(trimmedDate, clock, false);
           }
         }
         setOpen(next);
@@ -146,7 +180,8 @@ export function DueChip({
           today={today}
           onPick={(day) => {
             setDateInput(day);
-            commitFromText(day, timeInput);
+            const clock = currentClock();
+            if (clock !== null) commitIfValid(day, clock, !timeEdited);
           }}
         />
 
@@ -167,8 +202,18 @@ export function DueChip({
             onChange={(e) => {
               const nextTime = e.target.value;
               setTimeInput(nextTime);
-              if (trimmedDate && parseTimeText(nextTime.trim()) !== null) {
-                commitFromText(trimmedDate, nextTime);
+              setTimeEdited(true);
+              if (!trimmedDate) return;
+              const trimmed = nextTime.trim();
+              if (trimmed === "") {
+                setTimeClock("");
+                commitIfValid(trimmedDate, "", false);
+                return;
+              }
+              const clock = parseTimeText(trimmed, { allowDot: true });
+              if (clock !== null) {
+                setTimeClock(clock);
+                commitIfValid(trimmedDate, clock, false);
               }
             }}
             onKeyDown={(e) => {
@@ -203,7 +248,10 @@ export function DueChip({
               onClick={() => {
                 if (hasInvalid) return;
                 if (trimmedDate) {
-                  commitFromText(trimmedDate, trimmedTime);
+                  if (timeEdited) {
+                    const clock = editedClock();
+                    if (clock !== null) commitIfValid(trimmedDate, clock, false);
+                  }
                 } else {
                   resetToServer();
                 }

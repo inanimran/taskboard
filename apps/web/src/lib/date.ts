@@ -41,6 +41,18 @@ export function timeFormatOf(value: TimeFormat | null | undefined): TimeFormat {
   return value === "12h" || value === "24h" ? value : "auto";
 }
 
+/** The fixed 12- or 24-hour form for a time field; auto follows the browser's hour cycle. */
+export function fixedTimeFormat(timeFormat: TimeFormat, locale?: string): "12h" | "24h" {
+  if (timeFormat === "12h" || timeFormat === "24h") return timeFormat;
+  const hourCycle = new Intl.DateTimeFormat(locale, { hour: "numeric" }).resolvedOptions().hourCycle;
+  return hourCycle === "h11" || hourCycle === "h12" ? "12h" : "24h";
+}
+
+/** Formats a wall clock for a time field as parseable "HH:mm" or "h:mm AM/PM". */
+export function formatInputClock(time: string, timeFormat: TimeFormat, locale?: string): string {
+  return formatClock(time, fixedTimeFormat(timeFormat, locale), locale);
+}
+
 export type DueState = "overdue" | "today" | "upcoming" | "none";
 
 export type DueOptions = {

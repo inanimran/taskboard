@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatInputClock } from "./date";
 import { parseQuickAdd, parseTimeText, type QuickAddOptions } from "./quickAdd";
 
 // Tuesday 22 December 2026, 10:00 UTC.
@@ -28,6 +29,29 @@ describe("parseTimeText", () => {
     expect(parseTimeText("24:00")).toBeNull();
     expect(parseTimeText("13pm")).toBeNull();
     expect(parseTimeText("soon")).toBeNull();
+  });
+
+  it("accepts dot clocks and dotted meridiem only in the time field", () => {
+    expect(parseTimeText("17.30")).toBeNull();
+    expect(parseTimeText("17.30", { allowDot: true })).toBe("17:30");
+    expect(parseTimeText("5:30 p.m.", { allowDot: true })).toBe("17:30");
+    expect(parseTimeText("5:30 a.m.", { allowDot: true })).toBe("05:30");
+    expect(parseTimeText("5.30 p.m.", { allowDot: true })).toBe("17:30");
+    expect(parseTimeText("12 a.m.", { allowDot: true })).toBe("00:00");
+  });
+});
+
+describe("formatInputClock", () => {
+  it("always gives text the time field parses back across locales and settings", () => {
+    for (const locale of ["da", "en-CA", "ko", "ar"]) {
+      for (const format of ["auto", "12h", "24h"] as const) {
+        for (const time of ["00:00", "05:30", "12:00", "17:30", "23:45"]) {
+          const text = formatInputClock(time, format, locale);
+          expect(parseTimeText(text)).toBe(time);
+          expect(text).not.toContain(".");
+        }
+      }
+    }
   });
 });
 
@@ -166,6 +190,15 @@ describe("parseQuickAdd", () => {
     expect(r.title).toBe("Watch tomorrow never dies #bills");
     expect(r.due).toBe("2026-12-22");
     expect(r.labelIds).toEqual([]);
+  });
+
+  it("does not read dotted clocks like a version number as a time", () => {
+    expect(parse("Update to version 1.30")).toMatchObject({
+      title: "Update to version 1.30",
+      due: undefined,
+      tokens: [],
+    });
+    expect(parse("Fix 17.30")).toMatchObject({ title: "Fix 17.30", due: undefined, tokens: [] });
   });
 
   it("leaves ambiguous words alone", () => {

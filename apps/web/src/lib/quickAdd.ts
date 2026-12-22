@@ -159,21 +159,25 @@ function clock(hour: string, minute: string | undefined, meridiem: string | unde
   if (m > 59) return null;
   if (meridiem) {
     if (h < 1 || h > 12) return null;
-    h = (h % 12) + (meridiem.toLowerCase() === "pm" ? 12 : 0);
+    h = (h % 12) + (meridiem.toLowerCase().startsWith("p") ? 12 : 0);
   } else if (h > 23) return null;
   return `${pad(h)}:${pad(m)}`;
 }
 
-const TIME_TEXT = /^(?:at\s+)?(?:(\d{1,2})(?::(\d{2}))?\s*(am|pm)|(\d{1,2}):(\d{2})|(\d{2})(\d{2}))$/i;
+const TIME_TEXT =
+  /^(?:at\s+)?(?:(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.?m\.?|p\.?m\.?)|(\d{1,2}):(\d{2})|(\d{2})(\d{2}))$/i;
+const TIME_DOT_TEXT =
+  /^(?:at\s+)?(?:(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm|a\.?m\.?|p\.?m\.?)|(\d{1,2})[:.](\d{2})|(\d{2})(\d{2}))$/i;
 
 /**
  * Parses one time the ways people type it: "3pm", "3:30 pm", "15:30", "1530" (with an optional
- * leading "at"). Returns the wall clock as `HH:MM`, or null when it is not a real time.
+ * leading "at"). Returns the wall clock as `HH:MM`, or null when it is not a real time. The time
+ * field also accepts a dot separator ("17.30") with `allowDot`, which quick add must not.
  */
-export function parseTimeText(text: string): string | null {
+export function parseTimeText(text: string, { allowDot = false } = {}): string | null {
   const value = text.trim();
   if (!value) return null;
-  const m = TIME_TEXT.exec(value);
+  const m = (allowDot ? TIME_DOT_TEXT : TIME_TEXT).exec(value);
   if (!m) return null;
   if (m[1] !== undefined) return clock(m[1], m[2], m[3]);
   if (m[4] !== undefined) return clock(m[4], m[5], undefined);
