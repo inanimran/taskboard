@@ -6,6 +6,7 @@ import * as schema from "../schema";
 import { addDays, isDateString, zonedTimeToUtc } from "../time";
 import { requireBoard, resolveBoardId } from "./boards";
 import { type BoardProperty, type PropertyValue, parsePropertyFilterValue } from "./properties";
+import { hasOpenQuestionSql } from "./questions";
 import { loadReadContext, type Task, type TaskCard, type TaskPriority, toTask, toTaskCard } from "./shared";
 import { resolveBoardIdForKey } from "./taskIdentifiers";
 import { resolveTaskId } from "./taskRows";
@@ -190,7 +191,7 @@ export function taskQueryWhere(ctx: Ctx, filters: TaskFilters): SQL[] {
     where.push(filters.waiting ? waitingExpr : sql`not (${waitingExpr})`);
   }
   if (filters.needsYou !== undefined) {
-    const questionExpr = sql`exists (select 1 from task_comments qc where qc.task_id = ${A.id} and qc.needs_answer = 1 and qc.answered_at is null and qc.dismissed_at is null and qc.deleted_at is null)`;
+    const questionExpr = hasOpenQuestionSql(A.id);
     where.push(filters.needsYou ? questionExpr : sql`not (${questionExpr})`);
   }
   const propertyWhere = propertyFilterWhere(ctx, filters);

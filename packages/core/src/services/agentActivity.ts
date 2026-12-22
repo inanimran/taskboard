@@ -2,6 +2,7 @@ import { and, asc, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
 import * as schema from "../schema";
 import { getAgentSeenCursor } from "../settings";
+import { openQuestionWhere } from "./questions";
 import { chunks, isDict } from "./util";
 
 const A = schema.taskActivity;
@@ -248,19 +249,11 @@ export function openQuestionOnlyRoots(ctx: Ctx, rows: AgentActivityRow[]): Set<s
   const open = new Set<string>();
   for (const chunk of chunks([...commentIds])) {
     for (const comment of ctx.db
-      .select({
-        id: schema.taskComments.id,
-        needsAnswer: schema.taskComments.needsAnswer,
-        answeredAt: schema.taskComments.answeredAt,
-        dismissedAt: schema.taskComments.dismissedAt,
-        deletedAt: schema.taskComments.deletedAt,
-      })
+      .select({ id: schema.taskComments.id })
       .from(schema.taskComments)
-      .where(inArray(schema.taskComments.id, chunk))
+      .where(and(inArray(schema.taskComments.id, chunk), openQuestionWhere()))
       .all()) {
-      if (comment.needsAnswer && !comment.answeredAt && !comment.dismissedAt && !comment.deletedAt) {
-        open.add(comment.id);
-      }
+      open.add(comment.id);
     }
   }
   const onlyQuestionByRoot = new Map<string, boolean>();

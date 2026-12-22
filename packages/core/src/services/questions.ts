@@ -1,12 +1,25 @@
-import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
+import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import type { Ctx } from "../ctx";
 import * as schema from "../schema";
 import { chunks } from "./util";
 
 const C = schema.taskComments;
 
+/** An open question on a live task whose board is not archived. */
 export function openQuestionWhere() {
-  return and(eq(C.needsAnswer, true), isNull(C.answeredAt), isNull(C.dismissedAt), isNull(C.deletedAt));
+  return and(
+    eq(C.needsAnswer, true),
+    isNull(C.answeredAt),
+    isNull(C.dismissedAt),
+    isNull(C.deletedAt),
+    sql`exists (select 1 from tasks t join boards b on b.id = t.board_id where t.id = ${C.taskId} and t.deleted_at is null and b.archived_at is null)`,
+  );
+}
+
+/** Correlated predicate for a task having at least one open question. */
+export function hasOpenQuestionSql(taskId: SQL | AnySQLiteColumn): SQL {
+  return sql`exists (select 1 from task_comments qc join tasks t on t.id = qc.task_id join boards b on b.id = t.board_id where qc.task_id = ${taskId} and qc.needs_answer = 1 and qc.answered_at is null and qc.dismissed_at is null and qc.deleted_at is null and t.deleted_at is null and b.archived_at is null)`;
 }
 
 export type QuestionRow = typeof C.$inferSelect;
@@ -118,14 +131,7 @@ export function newestOpenQuestionsByTask(
     .select({ comment: C, task: schema.tasks })
     .from(C)
     .innerJoin(schema.tasks, eq(schema.tasks.id, C.taskId))
-    .where(
-      and(
-        openQuestionWhere(),
-        isNull(schema.tasks.deletedAt),
-        eq(schema.tasks.status, "open"),
-        sql`not exists (select 1 from boards b where b.id = ${schema.tasks.boardId} and b.archived_at is not null)`,
-      ),
-    )
+    .where(openQuestionWhere())
     .orderBy(desc(C.createdAt), sql`task_comments.rowid desc`)
     .all();
   const seen = new Set<string>();

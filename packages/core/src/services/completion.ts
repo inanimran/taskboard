@@ -174,9 +174,33 @@ export function reopenTask(
     for (const row of rows) {
       ctx.db
         .update(A)
-        .set({ status: "open", completedAt: null, updatedAt: at })
+        .set({
+          status: "open",
+          completedAt: null,
+          ...(opts.undoCompletion &&
+          row.completedAt &&
+          row.remindedAt &&
+          row.reminderSeenAt === row.completedAt
+            ? { reminderSeenAt: null }
+            : {}),
+          updatedAt: at,
+        })
         .where(eq(A.id, row.id))
         .run();
+      if (opts.undoCompletion && row.completedAt) {
+        ctx.db
+          .update(schema.taskComments)
+          .set({ answeredAt: null })
+          .where(
+            and(
+              eq(schema.taskComments.taskId, row.id),
+              sql`${schema.taskComments.needsAnswer} = 1`,
+              eq(schema.taskComments.answeredAt, row.completedAt),
+              isNull(schema.taskComments.deletedAt),
+            ),
+          )
+          .run();
+      }
       emitChange(ctx, { entity: "task", id: row.id, boardId: row.boardId, action: "reopened" });
       logActivity(ctx, { taskId: row.id, boardId: row.boardId, action: "task.reopened" });
     }

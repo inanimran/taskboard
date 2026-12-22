@@ -57,6 +57,7 @@ const SECTIONS: ReadonlyArray<{ key: HomeSectionKey; title: string }> = [
 ];
 const SECTION_LIMIT = 12;
 const NO_TASKS: HomeTask[] = [];
+const NO_QUESTIONS: NonNullable<HomeTaskGroups["needsYou"]> = [];
 const NO_SECTIONS = {};
 
 const dateTitle = (now: Date, tz: string) =>
@@ -239,10 +240,7 @@ function HomeContents({
       NO_TASKS,
     [home?.reminders],
   );
-  const questions = useMemo(
-    () => home?.needsYou?.filter((q) => q.task.status === "open") ?? [],
-    [home?.needsYou],
-  );
+  const questions = useMemo(() => home?.needsYou ?? NO_QUESTIONS, [home?.needsYou]);
 
   const moveToQuickDay = (task: HomeTask, day: QuickDay) => {
     if (task.status !== "done") move.moveOne(task, quickDueDay(day, new Date(), tz));

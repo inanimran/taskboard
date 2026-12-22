@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
+  activityUnseenCounts,
+  archiveBoard,
   buildAgentPrompt,
   completeTask,
   confirmReminders,
@@ -88,6 +90,34 @@ describe("missed reminders", () => {
 });
 
 describe("needs you", () => {
+  it("shows a question asked on a completed task everywhere and excludes archived boards", () => {
+    const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+    const agent = { ...ctx, actor: "token:helper" };
+    const board = createBoard(ctx, { name: "Done questions" });
+    const task = createTask(ctx, { boardId: board.id, title: "Finished" });
+    completeTask(ctx, task.id);
+    const question = createComment(agent, task.id, "Which report?", { needsAnswer: true });
+
+    expect(getTask(ctx, task.id)?.status).toBe("done");
+    expect(getTask(ctx, task.id)?.needsYou).toBe(true);
+    expect(listOpenQuestions(ctx, [task.id]).map((comment) => comment.id)).toEqual([question.id]);
+    expect(listTasks(ctx, { needsYou: true }).tasks.map((item) => item.id)).toContain(task.id);
+    expect(homeTaskGroups(ctx).needsYou.map((item) => item.comment.id)).toEqual([question.id]);
+    expect(homeTaskGroups(ctx).needsYou[0]?.task.id).toBe(task.id);
+    expect(activityUnseenCounts(ctx).questions).toBe(1);
+
+    const archived = createBoard(ctx, { name: "Archived questions" });
+    const archivedTask = createTask(ctx, { boardId: archived.id, title: "Archived" });
+    createComment(agent, archivedTask.id, "Old question?", { needsAnswer: true });
+    archiveBoard(ctx, archived.id, true);
+
+    expect(getTask(ctx, archivedTask.id)?.needsYou).toBe(false);
+    expect(listOpenQuestions(ctx).map((comment) => comment.id)).toEqual([question.id]);
+    expect(listTasks(ctx, { boardId: archived.id, needsYou: true }).tasks).toEqual([]);
+    expect(homeTaskGroups(ctx).needsYou.map((item) => item.comment.id)).toEqual([question.id]);
+    expect(activityUnseenCounts(ctx).questions).toBe(1);
+  });
+
   it("opens on a question and closes on owner reply, dismiss, complete, trash and delete", () => {
     const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
     const agent = { ...ctx, actor: "token:helper" };

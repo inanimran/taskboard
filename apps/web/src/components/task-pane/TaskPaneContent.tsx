@@ -162,6 +162,7 @@ export function TaskPaneContent({
 
       <CommentComposer
         task={task}
+        boardArchived={Boolean(board?.archivedAt)}
         onPosted={() => {
           const scroller = scrollRef.current;
           if (scroller) scroller.scrollTop = scroller.scrollHeight;

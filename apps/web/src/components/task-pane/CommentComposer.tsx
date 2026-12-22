@@ -11,12 +11,20 @@ import { readDraft, useStoredDraft } from "./drafts";
 import { useAutosize } from "./useAutosize";
 
 /** The comment field at the bottom of the pane, in reach however long the task is. */
-export function CommentComposer({ task, onPosted }: { task: Task; onPosted: () => void }) {
+export function CommentComposer({
+  task,
+  boardArchived = false,
+  onPosted,
+}: {
+  task: Task;
+  boardArchived?: boolean;
+  onPosted: () => void;
+}) {
   const createComment = useCreateComment();
   const { toast } = useToast();
   const [composerDraft, setComposerDraft] = useStoredDraft(`${task.id}:comment`);
   const { comments } = useLatestComments(task.id);
-  const questions = task.status === "done" ? [] : (comments ?? []).filter(isOpenQuestion);
+  const questions = boardArchived ? [] : (comments ?? []).filter(isOpenQuestion);
   const askers = [...new Set(questions.map((c) => describeActor(c.authorLabel ?? "An agent").name))];
   const asker = askers.join(" and ");
   const label = asker ? `Answer ${asker}` : "Write a comment";

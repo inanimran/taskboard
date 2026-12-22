@@ -2,13 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   completeTask,
   createBoard,
+  createComment,
   createLabel,
   createProperty,
   createTask,
   createTestCtx,
   getTask,
   listActivity,
+  listOpenQuestions,
   listSubtasks,
+  moveTask,
   reopenTask,
   ServiceError,
   setTaskLabels,
@@ -54,6 +57,19 @@ describe("completion and recurrence", () => {
     expect(getTask(ctx, openChild.id)?.status).toBe("done");
     expect(getTask(ctx, doneChild.id)?.status).toBe("done");
     expect(completeTask(ctx, parent.id).completedIds).toEqual([]);
+  });
+
+  it("reopens questions answered by a completion when that completion is undone", () => {
+    const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-11-01T10:00:00.000Z") });
+    const agent = { ...ctx, actor: "token:helper" };
+    const board = createBoard(ctx, { name: "Question undo" });
+    const task = createTask(ctx, { boardId: board.id, title: "Task" });
+    const question = createComment(agent, task.id, "Which option?", { needsAnswer: true });
+    completeTask(ctx, task.id);
+    expect(listOpenQuestions(ctx, [task.id])).toEqual([]);
+
+    reopenTask(ctx, task.id, undefined, { undoCompletion: true });
+    expect(listOpenQuestions(ctx, [task.id]).map((comment) => comment.id)).toEqual([question.id]);
   });
 
   it("spawns a recurring task's next occurrence exactly once and copies subtasks open", () => {
@@ -201,6 +217,49 @@ describe("completion and recurrence", () => {
     expect(getTask(ctx, second.id)?.nextTaskId).toBeNull();
     expect(getTask(ctx, occurrenceA as string)).toBeNull();
     expect(getTask(ctx, occurrenceB as string)).toBeNull();
+  });
+
+  it("refuses undo completion for edits under a spawned occurrence or a move with its parent", () => {
+    for (const kind of ["copied subtask edited", "moved board with its parent"] as const) {
+      const ctx = createTestCtx({ now: () => new Date("2026-11-01T10:00:00.000Z") });
+      const alpha = createBoard(ctx, { name: `Alpha ${kind}` });
+      const beta = createBoard(ctx, { name: `Beta ${kind}` });
+      const parent = createTask(ctx, { boardId: alpha.id, title: "Parent" });
+      const source = createTask(ctx, {
+        boardId: alpha.id,
+        title: "Daily",
+        parentTaskId: parent.id,
+        dueAt: "2026-11-01",
+        recurrence: "daily",
+      });
+      createTask(ctx, {
+        boardId: alpha.id,
+        title: "Step",
+        parentTaskId: source.id,
+        dueAt: "2026-11-01",
+      });
+      const result = completeTask(ctx, source.id);
+      const occurrenceId = must(result.spawned).id;
+      const copied = must(listSubtasks(ctx, occurrenceId)[0]);
+      if (kind === "copied subtask edited") {
+        updateTask(ctx, copied.id, { title: "Edited copy" });
+      } else {
+        moveTask(ctx, parent.id, { boardId: beta.id });
+      }
+      expectError(
+        () => reopenTask(ctx, source.id, result.completedIds, { undoCompletion: true }),
+        "conflict",
+      );
+      expect(getTask(ctx, source.id)?.status, kind).toBe("done");
+      expect(getTask(ctx, source.id)?.nextTaskId, kind).toBe(occurrenceId);
+      expect(getTask(ctx, occurrenceId), kind).toMatchObject({ title: "Daily" });
+      expect(getTask(ctx, copied.id), kind).not.toBeNull();
+      if (kind === "copied subtask edited") {
+        expect(getTask(ctx, copied.id)?.title, kind).toBe("Edited copy");
+      } else {
+        expect(getTask(ctx, occurrenceId)?.boardId, kind).toBe(beta.id);
+      }
+    }
   });
 
   it("refuses undo once a spawned occurrence was completed", () => {

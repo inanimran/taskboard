@@ -3,6 +3,7 @@ import type { Task } from "@taskboard/client";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   useActivity,
+  useBoard,
   useBoards,
   useLabels,
   useLatestComments,
@@ -67,6 +68,8 @@ export function HistorySection({
   const { data: stages = [] } = useStages(task.boardId);
   const { data: labels = [] } = useLabels(task.boardId);
   const { data: boards = [] } = useBoards();
+  const { data: board } = useBoard(task.boardId);
+  const boardArchived = Boolean(board?.archivedAt);
   const { data: me } = useMe();
   const { data: settings } = useSettings();
   const tz = safeTimezone(settings?.timezone);
@@ -281,7 +284,7 @@ export function HistorySection({
               taskIdentifier={task.identifier}
               boardId={task.boardId}
               comment={item.comment}
-              taskDone={task.status === "done"}
+              boardArchived={boardArchived}
               ownUsername={me?.user?.username}
               time={historyTime(item.at, tz, now, timeFormat)}
               timeTitle={formatDateTime(item.at, tz, timeFormat)}
