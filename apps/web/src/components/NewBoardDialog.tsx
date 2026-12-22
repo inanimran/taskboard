@@ -1,0 +1,130 @@
+import { useNavigate } from "@tanstack/react-router";
+import type { BoardCreated } from "@taskboard/client";
+import { type FormEvent, useState } from "react";
+import { isApiError } from "../api/client";
+import { useCreateBoard } from "../api/hooks";
+import {
+  Button,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+  Input,
+  useToast,
+} from "../ui";
+
+export interface NewBoardDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCreated?: (board: BoardCreated) => void;
+}
+
+export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialogProps) {
+  const [name, setName] = useState("");
+  const [key, setKey] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const createBoard = useCreateBoard();
+  const navigate = useNavigate();
+  const { toast } = useToast();
+
+  const reset = () => {
+    setName("");
+    setKey("");
+    setError(null);
+  };
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next) reset();
+    onOpenChange(next);
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setError("Board name is required.");
+      return;
+    }
+
+    const trimmedKey = key.trim().toUpperCase();
+    if (trimmedKey && !/^[A-Z][A-Z0-9]{1,4}$/.test(trimmedKey)) {
+      setError("Key must be 2–5 uppercase letters or digits, starting with a letter.");
+      return;
+    }
+
+    try {
+      const created = await createBoard.mutateAsync({
+        name: trimmedName,
+        ...(trimmedKey ? { key: trimmedKey } : {}),
+      });
+      toast({ title: `Created board "${created.name}"`, description: `Key: ${created.key}` });
+      handleOpenChange(false);
+      onCreated?.(created);
+      void navigate({ to: "/boards/$boardId", params: { boardId: created.id } });
+    } catch (err) {
+      setError(isApiError(err) ? err.message : "Could not create board.");
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>New board</DialogTitle>
+          <DialogDescription>
+            Boards organize tasks into stages. A short key is used for task IDs like{" "}
+            <span className="font-mono text-ink">KEY-1</span>.
+          </DialogDescription>
+        </DialogHeader>
+        <form onSubmit={handleSubmit} className="space-y-3">
+          <div>
+            <label htmlFor="new-board-name" className="mb-1 block text-xs font-medium text-ink">
+              Name
+            </label>
+            <Input
+              id="new-board-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Website, Personal, Home"
+              autoFocus
+              maxLength={200}
+            />
+          </div>
+          <div>
+            <label htmlFor="new-board-key" className="mb-1 block text-xs font-medium text-ink">
+              Key <span className="font-normal text-ink-muted">(optional)</span>
+            </label>
+            <Input
+              id="new-board-key"
+              value={key}
+              onChange={(e) => setKey(e.target.value.toUpperCase())}
+              placeholder="e.g. WEB"
+              maxLength={5}
+              className="font-mono uppercase"
+            />
+            <p className="mt-1 text-xs text-ink-muted">
+              2–5 letters or digits starting with a letter. Generated automatically if left blank.
+            </p>
+          </div>
+          {error && (
+            <p role="alert" className="text-xs text-danger">
+              {error}
+            </p>
+          )}
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => handleOpenChange(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="primary" loading={createBoard.isPending}>
+              Create board
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
