@@ -35,6 +35,7 @@ import { useHotkey } from "../../lib/hotkeys";
 import type { Entry, SettledView } from "../../lib/settling";
 import { currentSurface, type Direction, useKeptFocus, useTaskSurface } from "../../lib/taskFocus";
 import { ariaKeysFor } from "../../lib/taskKeys";
+import { useCoarsePointer } from "../../lib/useMediaQuery";
 import { useSettling } from "../../lib/useSettling";
 import { useTaskActions } from "../../lib/useTaskActions";
 import { useStableTaskCompletion } from "../../lib/useTaskCompletion";
@@ -70,16 +71,16 @@ const NEST_ANIMATION_MS = 150;
 
 /** Widths the header and the rows share, so a column name always stands over its values. */
 const COLUMN = {
-  select: "w-4 shrink-0",
-  chevron: "hidden w-4 shrink-0 sm:flex",
-  stage: "w-6 shrink-0",
+  select: "w-4 shrink-0 pointer-coarse:w-10 pointer-coarse:justify-center",
+  chevron: "hidden w-4 shrink-0 sm:flex pointer-coarse:w-10 pointer-coarse:justify-center",
+  stage: "w-6 shrink-0 pointer-coarse:w-10 pointer-coarse:justify-center",
   id: "hidden w-16 shrink-0 sm:block",
   title: "flex min-w-0 flex-1 items-center gap-2",
-  marks: "flex shrink-0 items-center justify-end sm:w-10",
+  marks: "flex shrink-0 items-center justify-end sm:w-10 pointer-coarse:min-w-10",
   due: "flex shrink-0 items-center",
   labels: "hidden min-w-0 shrink-0 items-center gap-1.5 overflow-hidden @min-[720px]/list:flex",
 };
-const ROW_LINE = "flex items-center gap-1.5 px-2 sm:gap-2";
+const ROW_LINE = "flex items-center gap-1.5 px-2 sm:gap-2 pointer-coarse:gap-0 pointer-coarse:px-1";
 const TITLE_MIN_WIDTH = 320;
 
 /** Scrolls the page up or down until the row is clear of the sticky header; never sideways. */
@@ -88,7 +89,7 @@ function revealRow(row: HTMLElement) {
   if (!scroller) return;
   const view = scroller.getBoundingClientRect();
   const rect = row.getBoundingClientRect();
-  const above = rect.top - (view.top + ROW_HEIGHT);
+  const above = rect.top - (view.top + (rect.height || ROW_HEIGHT));
   const below = rect.bottom - view.bottom;
   if (above < 0) scroller.scrollTop += above;
   else if (below > 0) scroller.scrollTop += below;
@@ -449,6 +450,12 @@ export const ListView = memo(function ListView({
 
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [bulkHeight, setBulkHeight] = useState<number | null>(null);
+  const onBulkHeight = useCallback(
+    (height: number | null) => setBulkHeight((prev) => (prev === height ? prev : height)),
+    [],
+  );
+  const coarse = useCoarsePointer();
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const openTaskKey = useRouterState({
     select: (state) => (state.location.search as { task?: string } | undefined)?.task,
@@ -783,19 +790,19 @@ export const ListView = memo(function ListView({
 
   const listMinWidth = useMemo(() => {
     const columns = [
-      16, // select
-      16, // chevron
-      24, // stage circle
+      coarse ? 40 : 16, // select
+      coarse ? 40 : 16, // chevron
+      coarse ? 40 : 24, // stage circle
       64, // identifier
       TITLE_MIN_WIDTH + maxDepth * NEST_INDENT,
-      32, // robot and priority
+      coarse ? 40 : 32, // robot and priority
       dueWidth,
       ...listProps.map((property) => propertyColumnPixels(property.type)),
       ...(labelsWidth ? [labelsWidth] : []),
     ];
-    const gaps = (columns.length - 1) * 8;
-    return columns.reduce((sum, width) => sum + width, gaps + 18); // borders and side padding
-  }, [labelsWidth, dueWidth, listProps, maxDepth]);
+    const gaps = coarse ? 0 : (columns.length - 1) * 8;
+    return columns.reduce((sum, width) => sum + width, gaps + (coarse ? 10 : 18)); // borders and side padding
+  }, [coarse, labelsWidth, dueWidth, listProps, maxDepth]);
 
   return (
     <div
@@ -803,7 +810,14 @@ export const ListView = memo(function ListView({
       data-list-root
       className={cn("@container/list flex flex-col pb-20", hasProps ? "-mr-5 pr-5" : "max-sm:-mx-2")}
       // Wider than the page scrolls the page itself sideways, which is what lets the header stick.
-      style={hasProps ? { width: `max(calc(100% + 20px), ${listMinWidth + 20}px)` } : undefined}
+      style={{
+        ...(hasProps ? { width: `max(calc(100% + 20px), ${listMinWidth + 20}px)` } : {}),
+        ...(anySelected && bulkHeight !== null
+          ? {
+              paddingBottom: `max(80px, calc(${bulkHeight}px + max(16px, env(safe-area-inset-bottom)) + 12px))`,
+            }
+          : {}),
+      }}
     >
       {total === 0 && filtered && !searching ? (
         <PageState title="No matching tasks" description="Try a different search or clear the filters." />
@@ -847,6 +861,7 @@ export const ListView = memo(function ListView({
         selected={visibleSelection}
         dueOpts={dueOpts}
         onClear={clearSelection}
+        onHeightChange={onBulkHeight}
       />
       <TaskMenu
         menu={cellMenu}
@@ -940,20 +955,27 @@ const GroupSection = memo(function GroupSection({
       aria-label={`${group.name} stage`}
       className="rounded-[var(--radius-lg)] border border-border bg-surface"
     >
-      <header className={cn("flex h-8 items-center px-2", hasBody && "border-b border-border")}>
+      <header
+        className={cn(
+          "flex h-8 items-center px-2 pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:px-1",
+          hasBody && "border-b border-border",
+        )}
+      >
         {/* Stays in view while the columns scroll sideways. Sticky insets start inside the page padding. */}
-        <div className="sticky left-[9px] flex max-sm:left-px min-w-0 items-center gap-1.5 sm:gap-2">
-          <Checkbox
-            checked={allSelected ? true : groupSelected > 0 ? "indeterminate" : false}
-            onCheckedChange={(checked) => onSelectGroup(selectable, checked)}
-            disabled={selectable.length === 0}
-            aria-label={`Select all tasks in ${group.name}`}
-          />
+        <div className="sticky left-[9px] flex max-sm:left-px min-w-0 items-center gap-1.5 sm:gap-2 pointer-coarse:gap-0">
+          <span className="inline-flex shrink-0 items-center justify-center pointer-coarse:w-10">
+            <Checkbox
+              checked={allSelected ? true : groupSelected > 0 ? "indeterminate" : false}
+              onCheckedChange={(checked) => onSelectGroup(selectable, checked)}
+              disabled={selectable.length === 0}
+              aria-label={`Select all tasks in ${group.name}`}
+            />
+          </span>
           <button
             type="button"
             onClick={() => onCollapse(group.key, !collapsed)}
             aria-expanded={!collapsed}
-            className="flex h-6 min-w-0 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] text-left"
+            className="flex h-6 min-w-0 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] text-left pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:pr-2"
           >
             <span className="flex w-4 shrink-0 justify-center">
               <ChevronRight
@@ -975,8 +997,12 @@ const GroupSection = memo(function GroupSection({
                 />
               )}
             </span>
-            <h2 className="truncate text-sm font-semibold text-ink">{group.name}</h2>
-            <span className="text-xs tabular-nums text-ink-muted">{group.tasks.length}</span>
+            <h2 className="truncate text-sm font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-body)]">
+              {group.name}
+            </h2>
+            <span className="text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+              {group.tasks.length}
+            </span>
           </button>
           {group.stageId && <QuickAddButton stageName={group.name} onClick={startAdding} />}
         </div>
@@ -1116,13 +1142,18 @@ function ListHeader({
             listProps.length > 0 ? "-mx-5 px-5" : "-mx-3 px-3 sm:-mx-5 sm:px-5",
           )}
         >
-          <div className={cn(ROW_LINE, "mx-px h-7 select-none text-xs text-ink-muted")}>
+          <div
+            className={cn(
+              ROW_LINE,
+              "mx-px h-7 select-none text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]",
+            )}
+          >
             <span className={COLUMN.select} aria-hidden="true" />
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 sm:gap-2 pointer-coarse:gap-0">
               <span className={COLUMN.chevron} aria-hidden="true" />
               <span className={COLUMN.stage} aria-hidden="true" />
               <span className={COLUMN.id} aria-hidden="true" />
-              <span className={COLUMN.title}>Title</span>
+              <span className={cn(COLUMN.title, "pointer-coarse:pl-1")}>Title</span>
             </div>
             <span className={COLUMN.marks} aria-hidden="true" />
             <span className={COLUMN.due} style={{ width: dueWidth }}>
@@ -1338,7 +1369,7 @@ function ListLabels({ labels, width }: { labels: Task["labels"]; width: number }
 }
 
 const LIST_CELL_TRIGGER =
-  "flex h-8 w-full min-w-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/30";
+  "flex h-8 w-full min-w-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/30 pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-body)]";
 
 function ListCellEmpty() {
   return (
@@ -1388,14 +1419,16 @@ function VirtualRows({
   const anchorRef = useRef<HTMLDivElement>(null);
   const [scrollMargin, setScrollMargin] = useState(0);
   const getScrollElement = useCallback(() => anchorRef.current?.closest("main") ?? null, []);
+  const rowHeight =
+    typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 44 : ROW_HEIGHT;
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement,
     // Rows that leave give up their height while they fade.
-    estimateSize: (index) => (rows[index]?.state === "closing" ? 0 : ROW_HEIGHT),
+    estimateSize: (index) => (rows[index]?.state === "closing" ? 0 : rowHeight),
     overscan: 12,
     scrollMargin,
-    scrollPaddingStart: ROW_HEIGHT,
+    scrollPaddingStart: rowHeight,
   });
 
   const moving = rows.some((row) => row.state === "closing" || row.state === "opening");
@@ -1536,7 +1569,7 @@ const ListRow = memo(function ListRow({
     <div
       inert={state === "held" || state === "closing"}
       className={cn(
-        "tb-row h-8 overflow-hidden",
+        "tb-row h-8 overflow-hidden pointer-coarse:h-[var(--tb-row-h)]",
         state === "closing" && (virtualized ? "opacity-0" : "tb-row-leaving"),
         state === "opening" && (virtualized ? "starting:opacity-0" : "tb-row-arriving"),
         animation,
@@ -1559,7 +1592,7 @@ const ListRow = memo(function ListRow({
         onFocus={(event) => event.target === event.currentTarget && onFocusRow(task.id)}
         className={cn(
           ROW_LINE,
-          "group h-8 cursor-pointer text-sm outline-none",
+          "group h-8 cursor-pointer text-sm outline-none pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-body)]",
           "hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:shadow-[inset_2px_0_0_var(--tb-accent)]",
           isSelected && "bg-accent-soft hover:bg-accent-soft",
           closing && "pointer-events-none",
@@ -1570,7 +1603,7 @@ const ListRow = memo(function ListRow({
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: the checkbox inside handles its own keys */}
         <span
           className={cn(
-            "flex w-4 shrink-0 transition-opacity",
+            "flex w-4 shrink-0 transition-opacity pointer-coarse:w-10 pointer-coarse:justify-center",
             isSelected || anySelected ? "opacity-100" : "opacity-100 sm:opacity-0 sm:group-hover:opacity-100",
             "sm:group-focus-visible:opacity-100",
           )}
@@ -1583,7 +1616,7 @@ const ListRow = memo(function ListRow({
           />
         </span>
         <div
-          className="relative flex h-full min-w-0 flex-1 items-center gap-1.5 sm:gap-2"
+          className="relative flex h-full min-w-0 flex-1 items-center gap-1.5 sm:gap-2 pointer-coarse:gap-0"
           style={{ paddingLeft: depth * NEST_INDENT }}
         >
           {depth > 0 && (
@@ -1629,7 +1662,7 @@ const ListRow = memo(function ListRow({
                   onToggleOpen(task);
                 }}
                 onKeyDown={(event) => event.stopPropagation()}
-                className="relative z-10 -mx-1 inline-flex h-6 w-6 max-w-none shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted outline-none transition-colors duration-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30"
+                className="relative z-10 -mx-1 inline-flex h-6 w-6 max-w-none shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted outline-none transition-colors duration-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30 pointer-coarse:mx-0 pointer-coarse:h-10 pointer-coarse:w-10"
               >
                 <ChevronRight
                   aria-hidden="true"
@@ -1641,9 +1674,18 @@ const ListRow = memo(function ListRow({
               </button>
             )}
           </span>
-          <StageCompleteButton task={task} stage={stage} onToggle={() => onToggleDone(task, !done)} />
-          <span className={cn(COLUMN.id, "text-xs tabular-nums text-ink-muted")}>{task.identifier}</span>
-          <div className={COLUMN.title}>
+          <span className="inline-flex shrink-0 items-center justify-center pointer-coarse:w-10">
+            <StageCompleteButton task={task} stage={stage} onToggle={() => onToggleDone(task, !done)} />
+          </span>
+          <span
+            className={cn(
+              COLUMN.id,
+              "text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]",
+            )}
+          >
+            {task.identifier}
+          </span>
+          <div className={cn(COLUMN.title, "pointer-coarse:pl-1")}>
             <span
               title={task.title ?? undefined}
               className={cn(
@@ -1677,7 +1719,7 @@ const ListRow = memo(function ListRow({
             }}
             className={cn(
               LIST_CELL_TRIGGER,
-              "group/cell relative w-3.5 shrink-0 justify-center before:absolute before:inset-y-0 before:-inset-x-1.5",
+              "group/cell relative w-3.5 shrink-0 justify-center before:absolute before:inset-y-0 before:-inset-x-1.5 pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:w-[var(--tb-hit-sm)] pointer-coarse:before:hidden",
             )}
           >
             {task.priority === "none" ? <ListCellEmpty /> : <PriorityIcon priority={task.priority} />}

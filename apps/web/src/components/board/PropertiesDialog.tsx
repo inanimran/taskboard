@@ -78,7 +78,8 @@ export function PropertiesDialog({ boardId, boardName, open, onOpenChange }: Pro
             newPropertyInputRef.current?.focus();
           }
         }}
-        className="max-h-[calc(100dvh-32px)] max-w-lg! overflow-y-auto pl-7 pr-5 py-4"
+        className="max-w-lg!"
+        bodyClassName="pl-7 pr-5 py-4"
       >
         <DialogHeader className="mb-3">
           <DialogTitle>Board properties</DialogTitle>
@@ -313,9 +314,11 @@ function PropertyManagerRow({
           maxLength={PROPERTY_NAME_MAX}
           ariaLabel={`Property name: ${property.name}`}
           onSave={(text) => patch({ name: text }, "Could not rename the property")}
-          className="h-7 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-transparent bg-transparent px-1.5 text-sm text-ink outline-none hover:border-border focus:border-accent focus:bg-surface"
+          className="h-7 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-transparent bg-transparent px-1.5 text-sm text-ink outline-none hover:border-border focus:border-accent focus:bg-surface pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-input)]"
         />
-        <span className="shrink-0 px-1.5 text-2xs text-ink-muted">{propertyTypeLabel(property.type)}</span>
+        <span className="shrink-0 px-1.5 text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+          {propertyTypeLabel(property.type)}
+        </span>
         <Tooltip content={property.showInList ? "Shown in List" : "Hidden in List"}>
           <button
             type="button"
@@ -323,14 +326,20 @@ function PropertyManagerRow({
             aria-pressed={property.showInList}
             onClick={() => void patch({ showInList: !property.showInList }, "Could not update the property")}
             className={cn(
-              "flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)]",
+              "flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]",
               property.showInList ? "bg-accent-soft text-accent" : "text-ink-muted hover:bg-surface-hover",
             )}
           >
             {property.showInList ? (
-              <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+              <Eye
+                className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+                aria-hidden="true"
+              />
             ) : (
-              <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+              <EyeOff
+                className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+                aria-hidden="true"
+              />
             )}
           </button>
         </Tooltip>
@@ -340,18 +349,18 @@ function PropertyManagerRow({
             aria-label={`${expanded ? "Hide" : "Show"} options for ${property.name}`}
             aria-expanded={expanded}
             onClick={() => onExpandChange(!expanded)}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-surface-hover hover:text-ink"
+            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
           >
             <ChevronRight
               className={cn(
-                "h-3.5 w-3.5 transition-transform duration-120 ease-out",
+                "h-3.5 w-3.5 transition-transform duration-120 ease-out pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]",
                 expanded && "rotate-90",
               )}
               aria-hidden="true"
             />
           </button>
         ) : (
-          <span className="h-6 w-6 shrink-0" aria-hidden="true" />
+          <span className="h-6 w-6 shrink-0 pointer-coarse:hidden" aria-hidden="true" />
         )}
         {confirming ? (
           <Button
@@ -370,9 +379,12 @@ function PropertyManagerRow({
             type="button"
             aria-label={`Delete ${property.name}`}
             onClick={() => setConfirming(true)}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-danger-soft hover:text-danger"
+            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-danger-soft hover:text-danger pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
           >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <Trash2
+              className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+              aria-hidden="true"
+            />
           </button>
         )}
       </div>
@@ -549,7 +561,7 @@ function PropertyOptionsEditor({
           saveOptions={saveOptions}
         />
       ))}
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1.5 max-sm:flex-col max-sm:items-stretch max-sm:gap-2">
         <Input
           ref={inputRef}
           value={newOption}
@@ -558,7 +570,7 @@ function PropertyOptionsEditor({
           aria-label={`Add option to ${property.name}`}
           maxLength={100}
           disabled={atMax}
-          className="h-7 flex-1 text-sm"
+          className="h-7 flex-1 text-sm max-sm:flex-none"
           onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return;
             if (event.key === "Enter") {
@@ -567,7 +579,13 @@ function PropertyOptionsEditor({
             }
           }}
         />
-        <Button size="md" variant="secondary" disabled={atMax || !trimmedNew} onClick={addOption}>
+        <Button
+          size="md"
+          variant="secondary"
+          disabled={atMax || !trimmedNew}
+          onClick={addOption}
+          className="max-sm:w-full"
+        >
           Add
         </Button>
       </div>
@@ -648,23 +666,23 @@ function OptionRow({
   };
 
   return (
-    <div className="group/opt flex h-7 items-center gap-1.5">
+    <div className="group/opt flex h-7 items-center gap-1.5 pointer-coarse:h-[var(--tb-control-h)]">
       <Popover open={picking} onOpenChange={setPicking}>
         <PopoverTrigger asChild>
           <button
             type="button"
             aria-label={`Color of ${option.name}`}
             aria-expanded={picking}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] hover:bg-surface-hover"
+            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] hover:bg-surface-hover pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
           >
             <span
               aria-hidden="true"
-              className="h-3 w-3 rounded-full bg-ink-muted"
+              className="h-3 w-3 rounded-full bg-ink-muted pointer-coarse:h-4 pointer-coarse:w-4"
               style={option.color ? { backgroundColor: option.color } : undefined}
             />
           </button>
         </PopoverTrigger>
-        <PopoverContent align="start" className="w-36 p-2">
+        <PopoverContent align="start" className="w-36 p-2 pointer-coarse:w-64">
           <ColorSwatches value={option.color} onChange={recolor} allowNone />
         </PopoverContent>
       </Popover>
@@ -673,7 +691,7 @@ function OptionRow({
         maxLength={100}
         ariaLabel={`Option name: ${option.name}`}
         onSave={rename}
-        className="h-7 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-transparent bg-transparent px-1.5 text-sm hover:border-border focus:border-accent focus:bg-surface"
+        className="h-7 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-transparent bg-transparent px-1.5 text-sm hover:border-border focus:border-accent focus:bg-surface pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-input)]"
       />
       <button
         type="button"
@@ -697,9 +715,12 @@ function OptionRow({
         type="button"
         aria-label={`Remove option ${option.name}`}
         onClick={remove}
-        className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-danger-soft hover:text-danger"
+        className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-danger-soft hover:text-danger pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
       >
-        <X className="h-3.5 w-3.5" aria-hidden="true" />
+        <X
+          className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+          aria-hidden="true"
+        />
       </button>
     </div>
   );
@@ -748,7 +769,7 @@ function AddPropertyForm({
   return (
     <form
       onSubmit={(event) => void submit(event)}
-      className="mt-3 flex items-center gap-2 border-t border-border pt-3"
+      className="mt-3 flex items-center gap-2 border-t border-border pt-3 pointer-coarse:flex-wrap max-sm:flex-col max-sm:items-stretch"
     >
       <Input
         ref={inputRef}
@@ -757,26 +778,28 @@ function AddPropertyForm({
         placeholder="New property name"
         aria-label="New property name"
         maxLength={PROPERTY_NAME_MAX}
-        className="min-w-0 flex-1"
+        className="min-w-0 flex-1 max-sm:flex-none"
       />
-      <div className="w-32 shrink-0">
-        <Select
-          value={type}
-          onValueChange={(value) => setType(value as PropertyType)}
-          options={PROPERTY_TYPE_OPTIONS}
-          aria-label="New property type"
-        />
+      <div className="contents max-sm:flex max-sm:items-center max-sm:gap-2">
+        <div className="w-32 shrink-0 max-sm:w-auto max-sm:min-w-0 max-sm:flex-1">
+          <Select
+            value={type}
+            onValueChange={(value) => setType(value as PropertyType)}
+            options={PROPERTY_TYPE_OPTIONS}
+            aria-label="New property type"
+          />
+        </div>
+        <Checkbox checked={showInList} onCheckedChange={setShowInList} label="List" />
+        <Button
+          size="md"
+          variant="primary"
+          type="submit"
+          loading={create.isPending}
+          disabled={atMax || !name.trim()}
+        >
+          Add
+        </Button>
       </div>
-      <Checkbox checked={showInList} onCheckedChange={setShowInList} label="List" />
-      <Button
-        size="md"
-        variant="primary"
-        type="submit"
-        loading={create.isPending}
-        disabled={atMax || !name.trim()}
-      >
-        Add
-      </Button>
     </form>
   );
 }

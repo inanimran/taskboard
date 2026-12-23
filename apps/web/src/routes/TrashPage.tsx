@@ -68,19 +68,21 @@ export function TrashPage() {
     <div className="mx-auto flex max-w-3xl flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight text-ink">Trash</h1>
-          <p className="mt-0.5 text-sm text-ink-secondary">
+          <h1 className="text-xl font-semibold tracking-tight text-ink pointer-coarse:text-[length:var(--tb-text-title)] pointer-coarse:leading-7">
+            Trash
+          </h1>
+          <p className="mt-0.5 text-sm text-ink-secondary pointer-coarse:text-[length:var(--tb-text-body)]">
             Items in Trash are permanently purged after 30 days.
           </p>
         </div>
         {data && (
-          <span className="text-xs text-ink-muted tabular-nums">
+          <span className="text-xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
             {data.total} {data.total === 1 ? "item" : "items"}
           </span>
         )}
       </div>
 
-      <fieldset className="m-0 inline-flex h-7 shrink-0 self-start rounded-[var(--radius-md)] border border-border-strong/80 bg-surface p-px">
+      <fieldset className="m-0 inline-flex h-7 max-w-full shrink-0 self-start overflow-x-auto rounded-[var(--radius-md)] border border-border-strong/80 bg-surface p-px [scrollbar-width:none] pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:border-0 pointer-coarse:p-0 pointer-coarse:ring-1 pointer-coarse:ring-inset pointer-coarse:ring-border-strong/80">
         <legend className="sr-only">Filter trash by type</legend>
         {(
           [
@@ -102,7 +104,7 @@ export function TrashPage() {
                 setPage(0);
               }}
               className={cn(
-                "h-6 cursor-pointer rounded-[var(--radius-sm)] px-2 text-xs transition-colors duration-100",
+                "h-6 shrink-0 cursor-pointer rounded-[var(--radius-sm)] px-2 text-xs transition-colors duration-100 pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:min-w-[var(--tb-control-h)] pointer-coarse:rounded-[var(--radius-md)] pointer-coarse:px-2.5 pointer-coarse:text-[length:var(--tb-text-secondary)]",
                 active ? "bg-surface-active font-medium text-ink" : "text-ink-secondary hover:text-ink",
               )}
             >
@@ -139,13 +141,16 @@ export function TrashPage() {
               const meta = TYPE_META[item.type];
               const Icon = meta.icon;
               return (
-                <li key={item.batchId} className="flex items-center justify-between gap-2 px-2 py-1 text-sm">
+                <li
+                  key={item.batchId}
+                  className="flex items-center justify-between gap-2 px-2 py-1 text-sm pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:px-3 pointer-coarse:py-2 pointer-coarse:text-[length:var(--tb-text-body)]"
+                >
                   <div className="flex min-w-0 flex-1 items-center gap-2">
                     <Icon className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
                     <div className="min-w-0 flex-1">
                       <span className="block truncate font-medium text-ink">{item.label}</span>
                       <span
-                        className="block text-xs text-ink-muted sm:hidden"
+                        className="block text-xs text-ink-muted sm:hidden pointer-coarse:text-[length:var(--tb-text-secondary)]"
                         title={formatDateTime(item.deletedAt, tz, timeFormat)}
                       >
                         Deleted {formatRelativeTime(item.deletedAt)}
@@ -158,7 +163,7 @@ export function TrashPage() {
 
                   <div className="flex shrink-0 items-center gap-2">
                     <span
-                      className="hidden text-xs text-ink-muted sm:inline"
+                      className="hidden text-xs text-ink-muted sm:inline pointer-coarse:text-[length:var(--tb-text-secondary)]"
                       title={formatDateTime(item.deletedAt, tz, timeFormat)}
                     >
                       Deleted {formatRelativeTime(item.deletedAt)}

@@ -52,12 +52,12 @@ export function LabelsDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+      <DialogContent scrollable={false}>
         <DialogHeader className="mb-2">
           <DialogTitle>Labels</DialogTitle>
           <DialogDescription>Renaming or recoloring a label changes it on every task.</DialogDescription>
         </DialogHeader>
-        <ul className="tb-menu-scroll -ml-2 -mr-4 max-h-[round(down,50vh,32px)] overflow-y-auto [scrollbar-gutter:stable]">
+        <ul className="tb-menu-scroll -ml-2 -mr-4 min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
           {labels.length === 0 && (
             <li className="px-2 py-2 text-xs text-ink-muted">No labels on this board yet.</li>
           )}
@@ -79,7 +79,7 @@ export function LabelsDialog({
               }}
               placeholder="New label"
               aria-label="New label name"
-              className="h-7 min-w-0 flex-1 rounded-[var(--radius-md)] border border-border-strong/80 bg-surface px-2 text-sm text-ink outline-none placeholder:text-ink-muted focus:border-accent focus:ring-2 focus:ring-accent/25"
+              className="h-7 min-w-0 flex-1 rounded-[var(--radius-md)] border border-border-strong/80 bg-surface px-2 text-sm text-ink outline-none placeholder:text-ink-muted focus:border-accent focus:ring-2 focus:ring-accent/25 pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-input)]"
             />
             <Button
               size="sm"
@@ -141,10 +141,10 @@ function LabelRow({
           aria-label={`Change color of ${label.name}`}
           aria-expanded={picking}
           onClick={() => setPicking((open) => !open)}
-          className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] hover:bg-surface-hover"
+          className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] hover:bg-surface-hover pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
         >
           <span
-            className="h-3 w-3 rounded-full bg-ink-muted"
+            className="h-3 w-3 rounded-full bg-ink-muted pointer-coarse:h-4 pointer-coarse:w-4"
             style={label.color ? { backgroundColor: label.color } : undefined}
           />
         </button>
@@ -154,7 +154,7 @@ function LabelRow({
           onBlur={(event) => rename(event.currentTarget.value)}
           onKeyDown={onKeyDown}
           aria-label={`Label name: ${label.name}`}
-          className="h-7 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-transparent bg-transparent px-1.5 text-sm text-ink outline-none hover:border-border focus:border-accent focus:bg-surface"
+          className="h-7 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-transparent bg-transparent px-1.5 text-sm text-ink outline-none hover:border-border focus:border-accent focus:bg-surface pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-input)]"
         />
         {confirming ? (
           <Button
@@ -172,9 +172,12 @@ function LabelRow({
             type="button"
             aria-label={`Delete ${label.name}`}
             onClick={() => setConfirming(true)}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-danger-soft hover:text-danger"
+            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-danger-soft hover:text-danger pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
           >
-            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <Trash2
+              className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+              aria-hidden="true"
+            />
           </button>
         )}
       </div>

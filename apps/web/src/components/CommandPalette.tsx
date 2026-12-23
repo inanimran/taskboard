@@ -280,7 +280,7 @@ function PaletteItem({
       onKeyDown={(event) => {
         if (event.key === "Enter") onActivate(id);
       }}
-      className={`flex cursor-pointer items-center gap-2 rounded-[var(--radius-md)] px-2 text-sm text-ink transition-colors duration-100 ${
+      className={`flex cursor-pointer items-center gap-2 rounded-[var(--radius-md)] px-2 text-sm text-ink transition-colors duration-100 pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2.5 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)] ${
         className ?? "h-7"
       } ${active ? "bg-surface-hover" : ""}`}
     >
@@ -290,7 +290,11 @@ function PaletteItem({
 }
 
 function GroupHeading({ children }: { children: ReactNode }) {
-  return <div className="px-2 pb-1 pt-2 text-xs font-medium text-ink-muted">{children}</div>;
+  return (
+    <div className="px-2 pb-1 pt-2 text-xs font-medium text-ink-muted pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-secondary)]">
+      {children}
+    </div>
+  );
 }
 
 function Highlighted({ text, query }: { text: string; query: string }) {
@@ -627,10 +631,14 @@ export function CommandPalette({
         >
           <Highlighted text={task.title ?? "Untitled task"} query={trimmedQuery} />
         </span>
-        <span className="shrink-0 text-2xs text-ink-muted tabular-nums">
+        <span className="shrink-0 text-2xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
           <Highlighted text={task.identifier} query={trimmedQuery} />
         </span>
-        {fact && <span className="shrink-0 text-xs tabular-nums text-ink-muted">{fact}</span>}
+        {fact && (
+          <span className="shrink-0 max-sm:hidden text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            {fact}
+          </span>
+        )}
       </>
     );
   };
@@ -1002,6 +1010,8 @@ export function CommandPalette({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         showClose={false}
+        scrollable={false}
+        bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden"
         onEscapeKeyDown={(event) => {
           if (page !== "root") {
             event.preventDefault();
@@ -1012,28 +1022,34 @@ export function CommandPalette({
           event.preventDefault();
           if (document.activeElement === document.body) onClosed?.();
         }}
-        className="top-[15vh]! max-w-[640px]! translate-y-0! overflow-hidden p-0!"
+        className="top-[15vh]! max-w-[640px]! translate-y-0! p-0! pointer-coarse:top-[8vh]!"
       >
         <DialogTitle className="sr-only">Command palette</DialogTitle>
         <DialogDescription className="sr-only">
           Search tasks by text or KEY-N, switch boards, and run actions
         </DialogDescription>
-        <div className="flex flex-col text-ink">
-          <div className="flex h-9 items-center gap-2 border-b border-border px-3">
+        <div className="flex min-h-0 flex-1 flex-col text-ink">
+          <div className="flex h-9 items-center gap-2 border-b border-border px-3 pointer-coarse:h-[var(--tb-bar-h)] pointer-coarse:px-2">
             {page !== "root" ? (
               <button
                 type="button"
                 aria-label="Back"
                 onClick={back}
-                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-surface-hover hover:text-ink"
+                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:w-[var(--tb-control-h)]"
               >
-                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                <ArrowLeft
+                  className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+                  aria-hidden="true"
+                />
               </button>
             ) : (
-              <Search className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+              <Search
+                className="h-4 w-4 shrink-0 text-ink-muted pointer-coarse:ml-1 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+                aria-hidden="true"
+              />
             )}
             {page !== "root" && actionTask && (
-              <span className="max-w-40 shrink-0 truncate text-xs text-ink-muted">
+              <span className="max-w-40 shrink-0 truncate text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
                 {actionTask.title ?? actionTask.identifier} /
               </span>
             )}
@@ -1053,16 +1069,18 @@ export function CommandPalette({
               aria-activedescendant={
                 activeId ? `palette-${activeId.replace(/[^a-zA-Z0-9_-]/g, "-")}` : undefined
               }
-              className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-ink-muted focus:outline-none"
+              className="min-w-0 flex-1 bg-transparent text-sm text-ink placeholder:text-ink-muted focus:outline-none pointer-coarse:h-full pointer-coarse:text-[length:var(--tb-text-input)]"
             />
-            <Kbd variant="plain">Esc</Kbd>
+            <Kbd variant="plain" className="pointer-coarse:hidden">
+              Esc
+            </Kbd>
           </div>
 
           <div
             id="command-palette-list"
             role="listbox"
             aria-label="Command palette results"
-            className="tb-menu-scroll max-h-[min(round(down,62vh,32px),448px)] scroll-py-1 overflow-y-auto p-1"
+            className="tb-menu-scroll min-h-0 flex-1 max-h-[min(round(down,62vh,32px),448px)] scroll-py-1 overflow-y-auto p-1 pointer-coarse:max-h-[min(round(down,62vh,44px),440px)]"
           >
             {flatIds.length === 0 && (
               <div className="py-8 text-center text-sm text-ink-muted">
@@ -1177,7 +1195,7 @@ export function CommandPalette({
                         >
                           <Plus className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
                           <span>New task</span>
-                          <Kbd variant="plain" className="ml-auto">
+                          <Kbd variant="plain" className="ml-auto pointer-coarse:hidden">
                             N
                           </Kbd>
                         </PaletteItem>
@@ -1266,7 +1284,7 @@ export function CommandPalette({
               </div>
             )}
           </div>
-          <div className="flex h-8 items-center gap-4 border-t border-border px-3 text-2xs text-ink-muted">
+          <div className="flex h-8 items-center gap-4 border-t border-border px-3 text-2xs text-ink-muted pointer-coarse:hidden">
             <span>
               <Kbd variant="plain" className="mr-0.5 text-ink-secondary!">
                 arrowup+arrowdown

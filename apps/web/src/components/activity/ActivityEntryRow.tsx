@@ -61,7 +61,7 @@ export const ActivityEntryRow = memo(function ActivityEntryRow({
           <span className="sr-only">New</span>
         </span>
       )}
-      <div className="flex h-5 items-center gap-2 text-sm">
+      <div className="flex h-5 items-center gap-2 text-sm pointer-coarse:h-auto pointer-coarse:min-h-6 pointer-coarse:text-[length:var(--tb-text-body)]">
         <button
           type="button"
           data-activity-row={rowKey}
@@ -78,10 +78,16 @@ export const ActivityEntryRow = memo(function ActivityEntryRow({
           {title}
         </button>
         {task.identifier && (
-          <span className="shrink-0 text-2xs text-ink-muted tabular-nums">{task.identifier}</span>
+          <span className="shrink-0 text-2xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            {task.identifier}
+          </span>
         )}
-        {task.deleted && <span className="shrink-0 text-2xs text-ink-muted">In the trash</span>}
-        <span className="ml-auto flex shrink-0 items-center gap-3 pl-2 text-xs text-ink-muted">
+        {task.deleted && (
+          <span className="shrink-0 text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            In the trash
+          </span>
+        )}
+        <span className="ml-auto flex shrink-0 items-center gap-3 pl-2 text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
           {showBoard && task.boardName && (
             <span className="hidden max-w-40 truncate sm:block">{task.boardName}</span>
           )}
@@ -94,7 +100,7 @@ export const ActivityEntryRow = memo(function ActivityEntryRow({
           </time>
         </span>
       </div>
-      <div className="flex gap-1.5 text-xs leading-5 text-ink-secondary [&_button]:relative">
+      <div className="flex gap-1.5 text-xs leading-5 text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)] [&_button]:relative">
         <ActorIcon agent={entry.actorKind === "agent"} />
         <div className="min-w-0 flex-1">
           <ChangeSummary
@@ -157,7 +163,7 @@ function Comments({
           type="button"
           aria-expanded={showAll}
           onClick={() => setShowAll((current) => !current)}
-          className="h-6 cursor-pointer rounded-[var(--radius-sm)] text-xs text-ink-muted hover:text-ink"
+          className="h-6 cursor-pointer rounded-[var(--radius-sm)] text-xs text-ink-muted hover:text-ink pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:text-[length:var(--tb-text-secondary)]"
         >
           {showAll ? "Show less" : "Show more"}
         </button>

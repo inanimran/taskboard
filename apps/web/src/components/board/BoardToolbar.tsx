@@ -26,7 +26,8 @@ import type { FilterDef } from "./filterDefs";
 import type { BoardFilters } from "./search";
 
 /** A labelled top bar button that folds to its icon on a narrow bar. */
-export const BAR_BUTTON = "px-1.5! @min-[700px]/bar:px-2.5!";
+export const BAR_BUTTON =
+  "px-1.5! @min-[700px]/bar:px-2.5! pointer-coarse:min-w-[var(--tb-control-h)] pointer-coarse:px-0! @min-[700px]/bar:pointer-coarse:px-3! pointer-coarse:[&>svg]:h-[var(--tb-icon)] pointer-coarse:[&>svg]:w-[var(--tb-icon)]";
 
 type FilterMenuProps = {
   /** The active filters, with `q` as it is being typed. */
@@ -37,7 +38,7 @@ type FilterMenuProps = {
 };
 
 const ROW =
-  "flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink outline-none hover:bg-surface-hover focus-visible:bg-surface-hover aria-expanded:bg-surface-hover";
+  "flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink outline-none hover:bg-surface-hover focus-visible:bg-surface-hover aria-expanded:bg-surface-hover pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2.5 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)]";
 
 export interface BoardFilterButtonProps extends FilterMenuProps {
   open: boolean;
@@ -95,7 +96,7 @@ export function BoardFilterButton({
         align="end"
         collisionPadding={8}
         aria-label="Filter tasks"
-        className="w-64 p-1"
+        className="w-64 p-1 pointer-coarse:w-76"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           const active = document.activeElement;
@@ -121,7 +122,7 @@ export function BoardFilterButton({
       >
         <div className="relative border-b border-border pb-1">
           <Search
-            className="pointer-events-none absolute left-2 top-3.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
+            className="pointer-events-none absolute left-2 top-3.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted pointer-coarse:left-2.5 pointer-coarse:top-5.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
             aria-hidden="true"
           />
           <input
@@ -141,7 +142,7 @@ export function BoardFilterButton({
             }}
             placeholder="Title, description, label or id"
             aria-label="Filter tasks by text"
-            className="h-7 w-full bg-transparent pl-7 pr-2 text-sm text-ink outline-none placeholder:text-ink-muted [&::-webkit-search-cancel-button]:hidden"
+            className="h-7 w-full bg-transparent pl-7 pr-2 text-sm text-ink outline-none placeholder:text-ink-muted [&::-webkit-search-cancel-button]:hidden pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:pl-9 pointer-coarse:text-[length:var(--tb-text-input)]"
           />
         </div>
         <div ref={listRef} className="pt-1">
@@ -236,7 +237,10 @@ export function BoardFilterChips({
       )}
     >
       <div className="min-h-0 overflow-hidden">
-        <div ref={rowRef} className="flex h-8 items-end gap-2 px-5">
+        <div
+          ref={rowRef}
+          className="flex h-8 items-end gap-2 px-5 pointer-coarse:h-13 pointer-coarse:items-center"
+        >
           <ul
             aria-label="Active filters"
             className="flex min-w-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none]"
@@ -286,7 +290,7 @@ export function BoardFilterChips({
             Clear
           </Button>
           <span
-            className="ml-auto flex h-6 shrink-0 items-center whitespace-nowrap text-xs tabular-nums text-ink-muted"
+            className="ml-auto flex h-6 shrink-0 items-center whitespace-nowrap text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]"
             aria-live="polite"
           >
             {view.shown} {view.shown === 1 ? "task" : "tasks"}
@@ -322,16 +326,16 @@ function FilterChip({
   return (
     <li
       data-filter-chip
-      className="inline-flex h-6 shrink-0 items-center rounded-[var(--radius-md)] border border-border bg-surface text-xs text-ink-secondary"
+      className="inline-flex h-6 shrink-0 items-center rounded-[var(--radius-md)] border border-border bg-surface text-xs text-ink-secondary pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:text-[length:var(--tb-text-secondary)]"
     >
       {children}
       <button
         type="button"
         aria-label={`Remove filter ${name}${value ? `: ${value}` : ""}`}
         onClick={onRemove}
-        className="inline-flex h-full w-6 shrink-0 cursor-pointer items-center justify-center rounded-r-[inherit] text-ink-muted outline-none hover:bg-surface-hover hover:text-ink focus-visible:bg-surface-hover focus-visible:text-ink"
+        className="inline-flex h-full w-6 shrink-0 cursor-pointer items-center justify-center rounded-r-[inherit] text-ink-muted outline-none hover:bg-surface-hover hover:text-ink focus-visible:bg-surface-hover focus-visible:text-ink pointer-coarse:w-[var(--tb-hit-sm)]"
       >
-        <X className="h-3 w-3" aria-hidden="true" />
+        <X className="h-3 w-3 pointer-coarse:h-4 pointer-coarse:w-4" aria-hidden="true" />
       </button>
     </li>
   );

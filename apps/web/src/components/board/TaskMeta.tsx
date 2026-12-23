@@ -43,7 +43,7 @@ export function ColorSwatches({
   allowNone?: boolean;
 }) {
   return (
-    <fieldset className="m-0 flex min-w-0 flex-wrap gap-1.5 border-0 p-0">
+    <fieldset className="m-0 flex min-w-0 flex-wrap gap-1.5 border-0 p-0 pointer-coarse:gap-2">
       <legend className="sr-only">Color</legend>
       {allowNone && (
         <button
@@ -52,7 +52,7 @@ export function ColorSwatches({
           aria-label="No color"
           onClick={() => onChange(null)}
           className={cn(
-            "h-5 w-5 cursor-pointer rounded-full border border-border-strong bg-[linear-gradient(135deg,transparent_45%,var(--tb-border-strong)_45%,var(--tb-border-strong)_55%,transparent_55%)]",
+            "h-5 w-5 cursor-pointer rounded-full border border-border-strong bg-[linear-gradient(135deg,transparent_45%,var(--tb-border-strong)_45%,var(--tb-border-strong)_55%,transparent_55%)] pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]",
             value === null && "ring-2 ring-accent ring-offset-1 ring-offset-surface",
           )}
         />
@@ -66,7 +66,7 @@ export function ColorSwatches({
           title={color.name}
           onClick={() => onChange(color.value)}
           className={cn(
-            "h-5 w-5 cursor-pointer rounded-full",
+            "h-5 w-5 cursor-pointer rounded-full pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]",
             value?.toLowerCase() === color.value && "ring-2 ring-accent ring-offset-1 ring-offset-surface",
           )}
           style={{ backgroundColor: color.value }}
@@ -288,7 +288,7 @@ export function SubtaskProgressButton({
       onMouseDown={(event) => event.stopPropagation()}
       onKeyDown={(event) => event.stopPropagation()}
       className={cn(
-        "inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-0.5 text-2xs tabular-nums text-ink-muted outline-none transition-colors duration-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30",
+        "tb-hit-40 inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] px-0.5 text-2xs tabular-nums text-ink-muted outline-none transition-colors duration-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30 pointer-coarse:text-[length:var(--tb-text-secondary)]",
         complete && "text-success hover:text-success",
         className,
       )}
@@ -315,7 +315,8 @@ export function AgentChangedMark({ changed, className }: { changed?: boolean; cl
       title="Changed by an agent"
       className={cn("relative inline-flex shrink-0 text-ink-muted", className)}
     >
-      <Bot className="h-3 w-3" aria-hidden="true" />
+      {/* At 16px the robot is as tall as the 14px priority icon, so their tops and bottoms line up. */}
+      <Bot className="-m-px h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
       <span className="sr-only">Changed by an agent</span>
     </span>
   );

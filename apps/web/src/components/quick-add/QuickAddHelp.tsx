@@ -48,11 +48,14 @@ export function QuickAddHelp({ className }: { className?: string }) {
         aria-label="Quick add syntax"
         onMouseDown={(event) => event.preventDefault()}
         className={cn(
-          "inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink",
+          "inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]",
           className,
         )}
       >
-        <CircleHelp className="h-3.5 w-3.5" aria-hidden="true" />
+        <CircleHelp
+          className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+          aria-hidden="true"
+        />
       </PopoverTrigger>
       <PopoverContent
         align="end"

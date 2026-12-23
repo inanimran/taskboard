@@ -246,8 +246,10 @@ export function HistorySection({
 
   return (
     <section ref={sectionRef} aria-label="History" className="space-y-2">
-      <div className="flex h-6 items-center justify-between gap-2">
-        <h3 className="text-base font-semibold text-ink">History</h3>
+      <div className="flex h-6 items-center justify-between gap-2 pointer-coarse:h-auto pointer-coarse:min-h-[var(--tb-control-h)]">
+        <h3 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)]">
+          History
+        </h3>
         {hasEarlier && (
           <Button
             size="sm"
@@ -263,13 +265,13 @@ export function HistorySection({
       {missingCommentId && (
         <div
           role="status"
-          className="tb-fade-in flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border bg-surface-subtle px-2.5 py-1.5 text-xs text-ink-secondary"
+          className="tb-fade-in flex items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border bg-surface-subtle px-2.5 py-1.5 text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]"
         >
           <span>That comment was deleted or is no longer on this task.</span>
           <button
             type="button"
             onClick={() => setMissingCommentId(null)}
-            className="shrink-0 cursor-pointer rounded-[var(--radius-sm)] px-1 text-ink-muted hover:text-ink"
+            className="shrink-0 cursor-pointer rounded-[var(--radius-sm)] px-1 text-ink-muted hover:text-ink pointer-coarse:min-h-[var(--tb-hit-sm)] pointer-coarse:px-2"
           >
             Dismiss
           </button>
@@ -342,7 +344,10 @@ const MentionTimelineItem = memo(function MentionTimelineItem({
   const preposition = mentionPreposition(item);
 
   return (
-    <li data-mention-event={item.id} className="flex gap-2 text-xs leading-5 text-ink-secondary">
+    <li
+      data-mention-event={item.id}
+      className="flex gap-2 text-xs leading-5 text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]"
+    >
       <ActorIcon agent={agent} />
       <div className="min-w-0 flex-1">
         <div className="flex gap-3">
@@ -387,7 +392,7 @@ const ChangesItem = memo(function ChangesItem({
 }) {
   const { agent, name } = group.actor ? describeActor(group.actor) : { agent: false, name: "Taskboard" };
   return (
-    <li className="flex gap-2 text-xs leading-5 text-ink-secondary">
+    <li className="flex gap-2 text-xs leading-5 text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]">
       <ActorIcon agent={agent} />
       <ChangeSummary
         name={name}

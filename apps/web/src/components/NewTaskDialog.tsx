@@ -66,7 +66,9 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
       <DialogContent className="max-w-md!">
         <DialogHeader>
           <DialogTitle>New task</DialogTitle>
-          <DialogDescription>Add details inline, like “tomorrow 5pm !high #bug”.</DialogDescription>
+          <DialogDescription className="pointer-coarse:-mr-10 pointer-coarse:mt-2">
+            Add details inline, like “tomorrow 5pm !high #bug”.
+          </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-3">
           <div className="space-y-1.5">
@@ -80,7 +82,7 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
                 onKeyDown={quick.onKeyDown}
                 tokens={quick.parsed.tokens}
                 unknownLabels={quick.parsed.unknownLabels}
-                textClassName="h-7 px-2 text-sm"
+                textClassName="h-7 px-2 text-sm pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-input)]"
                 maxLength={500}
                 autoFocus
               />
@@ -90,7 +92,10 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
           </div>
           {boards.length > 0 && (
             <div>
-              <label htmlFor="new-task-board" className="mb-1 block text-xs font-medium text-ink">
+              <label
+                htmlFor="new-task-board"
+                className="mb-1 block text-xs font-medium text-ink pointer-coarse:text-[length:var(--tb-text-secondary)]"
+              >
                 Board
               </label>
               <Select
@@ -103,7 +108,7 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
             </div>
           )}
           <DialogFooter>
-            <p className="mr-auto hidden items-center gap-1 whitespace-nowrap text-xs text-ink-muted sm:flex">
+            <p className="mr-auto hidden items-center gap-1 whitespace-nowrap text-xs text-ink-muted sm:flex pointer-coarse:hidden">
               <Kbd>shift+enter</Kbd>
               <span>to add another</span>
             </p>

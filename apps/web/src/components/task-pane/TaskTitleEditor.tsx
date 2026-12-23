@@ -38,14 +38,14 @@ export function TaskTitleEditor({ task, titleInputRef, onToggleStatus, onClose }
         />
       )}
 
-      <div className="flex items-start">
+      <div className="flex items-start pointer-coarse:gap-1">
         <CompleteButton
           task={task}
           stage={
             stage && { index: stageIndex, count: stages.length, color: stage.color ?? null, name: stage.name }
           }
           onToggle={onToggleStatus}
-          className="-ml-[5px] mt-0.5"
+          className="-ml-[5px] mt-0.5 pointer-coarse:-ml-2 pointer-coarse:-mt-1.5"
         />
         <textarea
           ref={titleInputRef}
@@ -79,7 +79,7 @@ export function TaskTitleEditor({ task, titleInputRef, onToggleStatus, onClose }
             }
           }}
           className={cn(
-            "-mr-1 -ml-px block min-w-0 flex-1 resize-none overflow-hidden rounded-[var(--radius-md)] bg-transparent px-1 text-xl font-semibold tracking-[-0.01em] [field-sizing:content]",
+            "-mr-1 -ml-px block min-w-0 flex-1 resize-none overflow-hidden rounded-[var(--radius-md)] bg-transparent px-1 text-xl font-semibold tracking-[-0.01em] [field-sizing:content] pointer-coarse:text-[length:var(--tb-text-title)] pointer-coarse:leading-7",
             "transition-colors duration-100 placeholder:font-normal placeholder:text-ink-muted hover:bg-surface-hover/60",
             "focus:bg-transparent focus:shadow-[0_0_0_1px_var(--tb-accent)] focus:outline-none",
             isDone ? "text-ink-muted" : "text-ink",

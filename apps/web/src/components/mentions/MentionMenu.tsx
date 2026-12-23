@@ -16,7 +16,6 @@ const SIDE_OFFSET = 6;
 const MAX_WIDTH = 340;
 const ROW_HEIGHT = 28;
 const ROW_GAP = 2;
-const ROW_STEP = ROW_HEIGHT + ROW_GAP;
 const MAX_ROWS = 8;
 const LIST_PAD_BOTTOM = 8;
 
@@ -141,6 +140,9 @@ type MenuPlacement = {
 };
 
 function computePlacement(anchor: CaretAnchorRect, itemCount: number): MenuPlacement {
+  const coarse = typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches;
+  const rowHeight = coarse ? 44 : ROW_HEIGHT;
+  const rowStep = rowHeight + ROW_GAP;
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const width = Math.min(MAX_WIDTH, vw - EDGE_PAD * 2);
@@ -150,14 +152,14 @@ function computePlacement(anchor: CaretAnchorRect, itemCount: number): MenuPlace
   const spaceAbove = anchor.top - SIDE_OFFSET - EDGE_PAD;
   const targetRows = Math.min(MAX_ROWS, Math.max(1, itemCount));
 
-  // Container has 8px top + 8px bottom padding; N rows occupy N*28 + (N-1)*2 = N*30 - 2.
-  const rowsFit = (space: number) => Math.max(1, Math.min(MAX_ROWS, Math.floor((space - 14) / ROW_STEP)));
+  // Container has 8px top + 8px bottom padding; N rows occupy N*rowHeight + (N-1)*2.
+  const rowsFit = (space: number) => Math.max(1, Math.min(MAX_ROWS, Math.floor((space - 14) / rowStep)));
   const rowsBelow = rowsFit(spaceBelow);
   const rowsAbove = rowsFit(spaceAbove);
 
-  const openBelow = spaceBelow >= Math.min(targetRows, 4) * ROW_STEP + 14 || spaceBelow >= spaceAbove;
+  const openBelow = spaceBelow >= Math.min(targetRows, 4) * rowStep + 14 || spaceBelow >= spaceAbove;
   const visibleRows = openBelow ? rowsBelow : rowsAbove;
-  const listMaxHeight = visibleRows * ROW_STEP - ROW_GAP + LIST_PAD_BOTTOM;
+  const listMaxHeight = visibleRows * rowStep - ROW_GAP + LIST_PAD_BOTTOM;
 
   return openBelow
     ? { left, width, top: Math.round(anchor.bottom + SIDE_OFFSET), listMaxHeight }
@@ -284,7 +286,7 @@ export function MentionMenu({
                 onMouseMove={() => onHover(index)}
                 onClick={() => onPick(task)}
                 className={cn(
-                  "flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink transition-colors duration-100",
+                  "flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink transition-colors duration-100 pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2.5 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]",
                   isActive ? "bg-surface-hover" : "hover:bg-surface-hover",
                 )}
               >
@@ -295,7 +297,7 @@ export function MentionMenu({
                   empty={!stage}
                   done={done}
                 />
-                <span className="w-20 shrink-0 truncate text-2xs tabular-nums text-ink-muted">
+                <span className="w-20 shrink-0 truncate text-2xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
                   <Highlighted text={task.identifier} query={trimmed} />
                 </span>
                 <span
@@ -305,7 +307,9 @@ export function MentionMenu({
                   <Highlighted text={task.title?.trim() || "Untitled task"} query={trimmed} />
                 </span>
                 {showBoard && (
-                  <span className="max-w-24 shrink-0 truncate text-xs text-ink-muted">{showBoard}</span>
+                  <span className="max-w-24 shrink-0 truncate text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                    {showBoard}
+                  </span>
                 )}
               </button>
             );

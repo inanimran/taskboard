@@ -96,7 +96,7 @@ function ScalarChip(props: EditorProps) {
             onBlur={scalar.onBlur}
             onKeyDown={scalar.onKeyDown}
             className={cn(
-              "-mx-1.5 block h-6 pointer-coarse:h-7 w-[calc(100%+12px)] rounded-[var(--radius-md)] bg-transparent px-1.5 text-xs text-ink outline-none placeholder:text-ink-muted",
+              "-mx-1.5 block h-6 w-[calc(100%+12px)] rounded-[var(--radius-md)] bg-transparent px-1.5 text-xs text-ink outline-none placeholder:text-ink-muted pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-input)]",
               scalar.invalid ? "shadow-[0_0_0_1px_var(--tb-danger)]" : "shadow-[0_0_0_1px_var(--tb-accent)]",
               isNumber &&
                 "tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none",
@@ -144,7 +144,7 @@ function ScalarChip(props: EditorProps) {
           target="_blank"
           rel="noopener noreferrer"
           title={href}
-          className="inline-flex h-6 pointer-coarse:h-7 max-w-full items-center text-xs text-accent hover:underline"
+          className="inline-flex h-6 max-w-full items-center text-xs text-accent hover:underline pointer-coarse:h-auto pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-body)]"
         >
           <span className="truncate">{stripUrlScheme(text)}</span>
         </a>
@@ -351,7 +351,7 @@ function MultiSelectChip({ task, property, open, onOpenChange: setOpen }: Editor
                   role="checkbox"
                   aria-checked={checked}
                   onClick={() => toggle(option.id)}
-                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink hover:bg-surface-hover"
+                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink hover:bg-surface-hover pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2.5 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]"
                 >
                   <span
                     aria-hidden="true"
@@ -374,7 +374,7 @@ function MultiSelectChip({ task, property, open, onOpenChange: setOpen }: Editor
                 type="button"
                 onClick={() => void createOption()}
                 disabled={updateProperty.isPending}
-                className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50"
+                className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2.5 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]"
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                 <span className="truncate">Create "{trimmedQuery}"</span>
@@ -464,7 +464,7 @@ function CheckboxChip({ task, property }: EditorProps) {
         <span
           aria-hidden="true"
           className={cn(
-            "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border",
+            "flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border pointer-coarse:h-5 pointer-coarse:w-5",
             checked ? "border-accent-solid bg-accent-solid text-accent-ink" : "border-border-strong",
           )}
         >

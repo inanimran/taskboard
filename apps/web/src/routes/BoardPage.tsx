@@ -252,7 +252,7 @@ export function BoardPage() {
         <Button
           variant="primary"
           aria-label="New task"
-          className={BAR_BUTTON}
+          className={`${BAR_BUTTON} pointer-coarse:relative pointer-coarse:mx-1 pointer-coarse:border-0 pointer-coarse:bg-transparent pointer-coarse:hover:bg-transparent pointer-coarse:before:absolute pointer-coarse:before:inset-1 pointer-coarse:before:rounded-[var(--radius-md)] pointer-coarse:before:bg-accent-solid pointer-coarse:hover:before:bg-accent-solid-hover pointer-coarse:[&>span]:relative pointer-coarse:[&>span]:z-10 pointer-coarse:[&>svg]:relative pointer-coarse:[&>svg]:z-10`}
           onClick={() => setNewTaskOpen(true)}
         >
           <Plus className="h-3.5 w-3.5" aria-hidden="true" />

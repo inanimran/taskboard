@@ -22,12 +22,16 @@ const variantClasses: Record<ButtonVariant, string> = {
 
 const sizeClasses: Record<ButtonSize, { default: string; iconOnly: string }> = {
   sm: {
-    default: "h-6 px-2 text-xs gap-1.5 rounded-[var(--radius-md)]",
-    iconOnly: "h-6 w-6 p-0 rounded-[var(--radius-md)]",
+    default:
+      "h-6 px-2 text-xs gap-1.5 rounded-[var(--radius-md)] pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:gap-2 pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)]",
+    iconOnly:
+      "h-6 w-6 p-0 rounded-[var(--radius-md)] pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:w-[var(--tb-control-h)] pointer-coarse:[&>svg]:h-[var(--tb-icon)] pointer-coarse:[&>svg]:w-[var(--tb-icon)]",
   },
   md: {
-    default: "h-7 px-3 text-sm gap-1.5 rounded-[var(--radius-md)]",
-    iconOnly: "h-7 w-7 p-0 rounded-[var(--radius-md)]",
+    default:
+      "h-7 px-3 text-sm gap-1.5 rounded-[var(--radius-md)] pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-4 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:gap-2 pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)]",
+    iconOnly:
+      "h-7 w-7 p-0 rounded-[var(--radius-md)] pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:w-[var(--tb-control-h)] pointer-coarse:[&>svg]:h-[var(--tb-icon)] pointer-coarse:[&>svg]:w-[var(--tb-icon)]",
   },
 };
 

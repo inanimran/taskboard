@@ -40,7 +40,7 @@ export function PopoverList({ className, ...props }: ComponentPropsWithoutRef<"d
   return (
     <div
       className={cn(
-        "tb-menu-scroll -mr-2 max-h-[min(246px,calc(round(down,var(--radix-popover-content-available-height)-54px,30px)+6px))] space-y-0.5 overflow-y-auto [scrollbar-gutter:stable] last:-mb-2 last:pb-2",
+        "tb-menu-scroll -mr-2 max-h-[min(246px,calc(round(down,var(--radix-popover-content-available-height)-54px,30px)+6px))] space-y-0.5 overflow-y-auto [scrollbar-gutter:stable] last:-mb-2 last:pb-2 pointer-coarse:max-h-[min(374px,calc(round(down,var(--radix-popover-content-available-height)-68px,46px)+6px))]",
         className,
       )}
       {...props}

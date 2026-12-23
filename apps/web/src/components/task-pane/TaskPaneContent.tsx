@@ -135,7 +135,7 @@ export function TaskPaneContent({
           const pane = e.currentTarget.parentElement;
           if (pane) pane.dataset.scrolled = String(e.currentTarget.scrollTop > 0);
         }}
-        className="tb-scroll-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain pl-5 pr-[calc(20px-var(--tb-gutter))] pt-2 [scrollbar-gutter:stable] pb-6"
+        className="tb-scroll-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain pl-[max(20px,env(safe-area-inset-left))] pr-[max(calc(20px-var(--tb-gutter)),env(safe-area-inset-right))] pt-2 [scrollbar-gutter:stable] pb-6"
       >
         <div key={task.id} className="tb-pane-switch">
           <TaskTitleEditor
@@ -148,7 +148,9 @@ export function TaskPaneContent({
             <TaskFields task={task} ref={fieldsRef} />
           </div>
           <div className="mt-6">
-            <h3 className="mb-1 flex h-6 items-center text-base font-semibold text-ink">Description</h3>
+            <h3 className="mb-1 flex h-6 items-center text-base font-semibold text-ink pointer-coarse:h-auto pointer-coarse:min-h-7 pointer-coarse:text-[length:var(--tb-text-heading)]">
+              Description
+            </h3>
             <TaskNotes task={task} isPlaceholderData={isPlaceholderData} />
           </div>
           <div className="mt-6">

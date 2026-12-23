@@ -28,7 +28,7 @@ export function CompleteButton({
       aria-pressed={done}
       onClick={onToggle}
       className={cn(
-        "group/stage relative inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-transform duration-100 focus-visible:ring-2 focus-visible:ring-accent/30 active:scale-90",
+        "tb-hit-40 group/stage relative inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-transform duration-100 focus-visible:ring-2 focus-visible:ring-accent/30 active:scale-90 pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]",
         className,
       )}
     >
@@ -38,7 +38,10 @@ export function CompleteButton({
         color={stage?.color}
         empty={!stage}
         done={done}
-        className={done ? "tb-check-pop" : undefined}
+        className={cn(
+          done && "tb-check-pop",
+          "pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]",
+        )}
       />
       {!done && (
         <Check

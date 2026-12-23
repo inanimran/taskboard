@@ -15,7 +15,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       type={type}
       aria-invalid={invalid || undefined}
       className={cn(
-        "h-7 w-full rounded-[var(--radius-md)] border bg-surface px-2 text-sm text-ink dark:bg-surface-hover",
+        "h-7 w-full rounded-[var(--radius-md)] border bg-surface px-2 text-sm text-ink dark:bg-surface-hover pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-input)]",
         "placeholder:text-ink-muted transition-colors",
         "hover:border-border-strong focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/30",
         "disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:opacity-50",

@@ -10,7 +10,7 @@ export function SaveStatusSlot() {
     <span
       id={SLOT_ID}
       role="status"
-      className="shrink-0 px-1 text-2xs text-ink-muted [&>*:not(:last-child)]:hidden"
+      className="shrink-0 px-1 text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)] [&>*:not(:last-child)]:hidden"
     />
   );
 }

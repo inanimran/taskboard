@@ -128,28 +128,30 @@ export function NeedsYou({
                             type="button"
                             title={title}
                             onClick={() => onOpen(task)}
-                            className="min-w-0 cursor-pointer truncate rounded-[var(--radius-sm)] text-sm font-medium text-ink hover:underline hover:underline-offset-2"
+                            className="min-w-0 cursor-pointer truncate rounded-[var(--radius-sm)] text-sm font-medium text-ink hover:underline hover:underline-offset-2 pointer-coarse:min-h-[var(--tb-hit-sm)] pointer-coarse:text-[length:var(--tb-text-body)]"
                           >
                             {title}
                           </button>
                           <span
                             title={task.boardName}
-                            className="ml-auto shrink-0 text-xs text-ink-muted tabular-nums"
+                            className="ml-auto shrink-0 text-xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]"
                           >
                             {task.identifier}
                           </span>
-                          <span className="min-w-14 shrink-0 text-right text-xs text-ink-secondary tabular-nums">
+                          <span className="min-w-14 shrink-0 text-right text-xs text-ink-secondary tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
                             {historyTime(comment.createdAt, tz, now, timeFormat)}
                           </span>
                         </div>
                         <div className="mt-1.5 ml-6">
                           <div className="border-l-2 border-star pl-3">
-                            <p className="text-xs text-ink-muted">{name} asks</p>
+                            <p className="text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                              {name} asks
+                            </p>
                             <MarkdownView
                               value={comment.body}
                               mentions={comment.mentions}
                               sourceTaskId={task.id}
-                              className="max-h-60 overflow-y-auto text-sm text-ink [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
+                              className="max-h-60 overflow-y-auto text-sm text-ink pointer-coarse:text-[length:var(--tb-text-body)] [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
                             />
                           </div>
                           <div className="mt-2 flex items-start gap-1">
@@ -168,7 +170,7 @@ export function NeedsYou({
                             <Button
                               variant="ghost"
                               onClick={() => onDismiss(question)}
-                              className="mt-0.5 -mr-1 px-2 text-xs pointer-coarse:h-9"
+                              className="mt-0.5 -mr-1 px-2 text-xs pointer-coarse:mt-0 pointer-coarse:px-2.5"
                             >
                               Dismiss
                             </Button>
@@ -183,23 +185,23 @@ export function NeedsYou({
                           setFocusChosen(true);
                           setChosenId(id);
                         }}
-                        className="flex min-h-9 w-full cursor-pointer items-center gap-2 px-2 py-1.5 text-left transition-colors duration-100 hover:bg-surface-hover focus-visible:-outline-offset-2"
+                        className="flex min-h-9 w-full cursor-pointer items-center gap-2 px-2 py-1.5 text-left transition-colors duration-100 hover:bg-surface-hover focus-visible:-outline-offset-2 pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:px-3 pointer-coarse:py-2"
                       >
                         <span className="flex w-4 shrink-0 justify-center text-ink-muted">
                           {isDone ? <DoneMark /> : <Bot className="h-3.5 w-3.5" aria-hidden="true" />}
                         </span>
                         <span className="flex min-w-0 flex-1 items-center gap-2 @max-md/home:block">
-                          <span className="block min-w-0 max-w-full shrink-0 truncate text-sm font-medium text-ink @md/home:max-w-[60%]">
+                          <span className="block min-w-0 max-w-full shrink-0 truncate text-sm font-medium text-ink @md/home:max-w-[60%] pointer-coarse:text-[length:var(--tb-text-body)]">
                             {title}
                           </span>
-                          <span className="block min-w-0 truncate text-xs text-ink-secondary">
+                          <span className="block min-w-0 truncate text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]">
                             {name} asks: “{plainText(comment.body)}”
                           </span>
                         </span>
-                        <span className="hidden shrink-0 text-xs text-ink-muted tabular-nums @md/home:inline">
+                        <span className="hidden shrink-0 text-xs text-ink-muted tabular-nums @md/home:inline pointer-coarse:text-[length:var(--tb-text-secondary)]">
                           {task.identifier}
                         </span>
-                        <span className="min-w-14 shrink-0 text-right text-xs text-ink-secondary tabular-nums">
+                        <span className="min-w-14 shrink-0 text-right text-xs text-ink-secondary tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
                           {historyTime(comment.createdAt, tz, now, timeFormat)}
                         </span>
                       </button>

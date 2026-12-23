@@ -66,7 +66,9 @@ export function ReminderChip({
           </DropdownMenuItem>
         ))}
         {allDay && (
-          <p className="px-2 pt-1 pb-1.5 text-2xs text-ink-muted">Counts from {dayStart} for all-day tasks</p>
+          <p className="px-2 pt-1 pb-1.5 text-2xs text-ink-muted pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            Counts from {dayStart} for all-day tasks
+          </p>
         )}
       </DropdownMenuContent>
     </DropdownMenu>

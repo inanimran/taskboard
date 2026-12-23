@@ -17,7 +17,7 @@ export function LabelChips({ task, open, onOpenChange: setOpen }: ChipMenuProps 
             ref={triggerRef}
             type="button"
             aria-label={labelNames ? `Labels: ${labelNames}` : "Edit labels"}
-            className={`${FIELD_BLOCK_TRIGGER_CLS} flex-wrap gap-x-3 gap-y-1`}
+            className={`${FIELD_BLOCK_TRIGGER_CLS} flex-wrap gap-x-3 gap-y-1 pointer-coarse:gap-x-5 pointer-coarse:gap-y-2`}
           >
             {task.labels.length > 0 ? (
               task.labels.map((label) => (

@@ -432,9 +432,9 @@ export function AppShell() {
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <header
             inert={restInert}
-            className="@container/bar flex h-11 shrink-0 items-center justify-between gap-1 bg-rail px-3 shadow-[inset_0_-1px_0_0_var(--tb-border)] @min-[480px]/bar:gap-3 md:px-4"
+            className="@container/bar flex h-11 shrink-0 items-center justify-between gap-1 bg-rail px-3 shadow-[inset_0_-1px_0_0_var(--tb-border)] @min-[480px]/bar:gap-3 md:px-4 pointer-coarse:h-[calc(var(--tb-bar-h)+env(safe-area-inset-top))] pointer-coarse:gap-0 pointer-coarse:pt-[env(safe-area-inset-top)] pointer-coarse:pr-[env(safe-area-inset-right)] pointer-coarse:pl-[env(safe-area-inset-left)]"
           >
-            <div className="flex min-w-0 flex-1 items-center gap-1 @min-[480px]/bar:gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-1 @min-[480px]/bar:gap-2 pointer-coarse:gap-0">
               <Button
                 size="sm"
                 variant="ghost"
@@ -445,7 +445,7 @@ export function AppShell() {
               >
                 <Menu className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
-              <div className="flex h-5 min-w-0 items-center gap-2 text-sm font-medium text-ink">
+              <div className="flex h-5 min-w-0 items-center gap-2 text-sm font-medium text-ink pointer-coarse:h-auto pointer-coarse:gap-1 pointer-coarse:text-[length:var(--tb-text-heading)]">
                 <div ref={setTitleContainer} className="peer contents" />
                 <span className="truncate peer-[:not(:empty)]:hidden">{meta.title}</span>
                 {streamStatus === "reconnecting" && (
@@ -462,8 +462,11 @@ export function AppShell() {
             </div>
 
             {isAuthed && (
-              <div className="flex shrink-0 items-center gap-1 @min-[480px]/bar:gap-2">
-                <div ref={setActionsContainer} className="flex items-center gap-1 @min-[480px]/bar:gap-2" />
+              <div className="flex shrink-0 items-center gap-1 @min-[480px]/bar:gap-2 pointer-coarse:gap-0">
+                <div
+                  ref={setActionsContainer}
+                  className="flex items-center gap-1 @min-[480px]/bar:gap-2 pointer-coarse:gap-0"
+                />
                 <SearchButton
                   onOpen={() => openCommandPalette(true)}
                   onPreload={() => void loadCommandPalette()}
@@ -488,7 +491,11 @@ export function AppShell() {
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <div className="relative flex min-w-0 flex-1 flex-col">
               <div ref={setRowContainer} inert={restInert} />
-              <main ref={mainRef} inert={restInert} className="min-h-0 flex-1 overflow-y-auto p-5">
+              <main
+                ref={mainRef}
+                inert={restInert}
+                className="min-h-0 flex-1 overflow-y-auto p-5 pointer-coarse:pr-[max(20px,env(safe-area-inset-right))] pointer-coarse:pb-[max(20px,env(safe-area-inset-bottom))] pointer-coarse:pl-[max(20px,env(safe-area-inset-left))]"
+              >
                 {unavailable ? (
                   <ServerAway onRetry={retrySession} retrying={retryingSession} />
                 ) : (

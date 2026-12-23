@@ -84,14 +84,14 @@ export function TaskPaneHeader({
 
   return (
     // The line only shows once content has scrolled under the header.
-    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-transparent pr-3 pl-4 transition-colors duration-100 in-data-[scrolled=true]:border-border">
+    <div className="flex h-10 shrink-0 items-center gap-1 border-b border-transparent pr-3 pl-4 transition-colors duration-100 in-data-[scrolled=true]:border-border pointer-coarse:h-[calc(var(--tb-bar-h)+env(safe-area-inset-top))] pointer-coarse:gap-0 pointer-coarse:pt-[env(safe-area-inset-top)] pointer-coarse:pr-[max(4px,env(safe-area-inset-right))] pointer-coarse:pl-[max(12px,env(safe-area-inset-left))]">
       <nav aria-label="Task breadcrumb" className="min-w-0 flex-1">
-        <ol className="flex min-w-0 items-center text-xs text-ink-secondary">
+        <ol className="flex min-w-0 items-center text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]">
           <li className="min-w-0">
             <Link
               to="/boards/$boardId"
               params={{ boardId: task.boardId }}
-              className="flex h-6 items-center rounded-[var(--radius-sm)] px-1 hover:bg-surface-hover hover:text-ink"
+              className="flex h-6 items-center rounded-[var(--radius-sm)] px-1 hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-1.5"
             >
               <span className="truncate">{boardName ?? "Board"}</span>
             </Link>
@@ -103,7 +103,7 @@ export function TaskPaneHeader({
                 type="button"
                 title={ancestor.title ?? undefined}
                 onClick={() => onOpenTask(ancestor.identifier)}
-                className="h-6 cursor-pointer rounded-[var(--radius-sm)] px-1 tabular-nums hover:bg-surface-hover hover:text-ink"
+                className="h-6 cursor-pointer rounded-[var(--radius-sm)] px-1 tabular-nums hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-1.5"
               >
                 {ancestor.identifier}
               </button>
@@ -116,13 +116,19 @@ export function TaskPaneHeader({
                 type="button"
                 onClick={() => void handleCopyIdentifier()}
                 aria-label={`Copy identifier ${task.identifier}`}
-                className="flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-1 text-ink tabular-nums hover:bg-surface-hover"
+                className="flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-1 text-ink tabular-nums hover:bg-surface-hover pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-2 pointer-coarse:text-[length:var(--tb-text-body)]"
               >
                 <span>{task.identifier}</span>
                 {copiedId ? (
-                  <Check className="h-3 w-3 text-success" aria-hidden="true" />
+                  <Check
+                    className="h-3 w-3 text-success pointer-coarse:h-4 pointer-coarse:w-4"
+                    aria-hidden="true"
+                  />
                 ) : (
-                  <Copy className="h-3 w-3 text-ink-muted" aria-hidden="true" />
+                  <Copy
+                    className="h-3 w-3 text-ink-muted pointer-coarse:h-4 pointer-coarse:w-4"
+                    aria-hidden="true"
+                  />
                 )}
               </button>
             </Tooltip>
@@ -132,7 +138,7 @@ export function TaskPaneHeader({
 
       <SaveStatusSlot />
 
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex shrink-0 items-center gap-1 pointer-coarse:gap-0">
         <DropdownMenu onOpenChange={(open) => open && warmAgentPrompt(qc, task.id)}>
           <DropdownMenuTrigger asChild>
             <Button size="sm" variant="ghost" iconOnly aria-label="Task actions">

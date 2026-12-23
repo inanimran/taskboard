@@ -78,7 +78,7 @@ export function LabelPicker({ task }: { task: Pick<Task, "id" | "boardId" | "lab
         placeholder="Filter or create label…"
         autoFocus
         maxLength={100}
-        className="h-7 text-sm"
+        className="h-7 text-sm pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-input)]"
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
           if (e.key === "Enter" && trimmedQuery && !exactExists) {
@@ -102,7 +102,7 @@ export function LabelPicker({ task }: { task: Pick<Task, "id" | "boardId" | "lab
               role="checkbox"
               aria-checked={checked}
               onClick={() => toggleLabel(label)}
-              className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink hover:bg-surface-hover"
+              className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink hover:bg-surface-hover pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2.5 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]"
             >
               <span
                 aria-hidden="true"
@@ -128,7 +128,7 @@ export function LabelPicker({ task }: { task: Pick<Task, "id" | "boardId" | "lab
 
       {trimmedQuery && !exactExists && (
         <div className="border-t border-border pt-2 space-y-2">
-          <div className="flex items-center gap-1 px-1">
+          <div className="flex flex-wrap items-center gap-1 px-1 pointer-coarse:gap-2">
             {LABEL_COLORS.map((color) => (
               <button
                 key={color}
@@ -136,7 +136,7 @@ export function LabelPicker({ task }: { task: Pick<Task, "id" | "boardId" | "lab
                 aria-label={`Color ${color}`}
                 onClick={() => setNewColor(color)}
                 className={cn(
-                  "h-4 w-4 rounded-full cursor-pointer transition-transform",
+                  "h-4 w-4 rounded-full cursor-pointer transition-transform pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]",
                   newColor === color && "ring-2 ring-accent ring-offset-1 ring-offset-surface scale-110",
                 )}
                 style={{ backgroundColor: color }}

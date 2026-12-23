@@ -13,8 +13,10 @@ export function SettingsPage() {
   return (
     <div className="mx-auto max-w-xl space-y-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight text-ink">Settings</h1>
-        <p className="mt-0.5 text-sm text-ink-secondary">
+        <h1 className="text-xl font-semibold tracking-tight text-ink pointer-coarse:text-[length:var(--tb-text-title)] pointer-coarse:leading-7">
+          Settings
+        </h1>
+        <p className="mt-0.5 text-sm text-ink-secondary pointer-coarse:mt-1.5 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:leading-5">
           Date and time, password, appearance, API tokens and agent access.
         </p>
       </div>

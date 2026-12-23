@@ -65,9 +65,12 @@ export function QuickAddButton({ stageName, onClick }: { stageName: string; onCl
       onClick={onClick}
       aria-label={`Add task to ${stageName}`}
       title="Add task"
-      className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted hover:bg-surface-hover hover:text-ink"
+      className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
     >
-      <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+      <Plus
+        className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+        aria-hidden="true"
+      />
     </button>
   );
 }
@@ -79,11 +82,14 @@ export function QuickAddLine({ onClick, className }: { onClick: () => void; clas
       type="button"
       onClick={onClick}
       className={cn(
-        "flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] text-left text-sm text-ink-muted hover:bg-surface-hover hover:text-ink",
+        "flex h-8 w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] text-left text-sm text-ink-muted hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-body)]",
         className,
       )}
     >
-      <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <Plus
+        className="h-3.5 w-3.5 shrink-0 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+        aria-hidden="true"
+      />
       Add task
     </button>
   );
@@ -157,7 +163,7 @@ export function QuickAdd({
           ignoredKinds={quick.parsed.boardIgnored ? ["board"] : []}
           placeholder="Add task"
           aria-label={`Add task to ${stageName}`}
-          textClassName="h-7.5 text-sm"
+          textClassName="h-7.5 text-sm pointer-coarse:h-10 pointer-coarse:text-[length:var(--tb-text-input)]"
           maxLength={500}
         />
         <QuickAddHelp className="-mr-1 opacity-0 group-focus-within:opacity-100" />

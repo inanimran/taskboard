@@ -16,8 +16,10 @@ export function SessionSection() {
   return (
     <section className="flex items-center justify-between rounded-[var(--radius-lg)] border border-border bg-surface p-4">
       <div>
-        <h2 className="text-base font-semibold text-ink">Session</h2>
-        <p className="mt-0.5 text-xs text-ink-secondary">
+        <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6">
+          Session
+        </h2>
+        <p className="mt-0.5 text-xs text-ink-secondary pointer-coarse:mt-1.5 pointer-coarse:text-[length:var(--tb-text-secondary)] pointer-coarse:leading-5">
           Signed in as <span className="font-medium text-ink">{me?.user?.username ?? "user"}</span>
         </p>
       </div>

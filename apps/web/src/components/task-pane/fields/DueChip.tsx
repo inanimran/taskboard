@@ -186,7 +186,10 @@ export function DueChip({
         />
 
         <div>
-          <label htmlFor={`due-time-${task.id}`} className="mb-1 block text-2xs text-ink-muted">
+          <label
+            htmlFor={`due-time-${task.id}`}
+            className="mb-1 block text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]"
+          >
             Time <span className="opacity-75">(optional)</span>
           </label>
           <Input
@@ -222,7 +225,7 @@ export function DueChip({
                 stepTime(e.key === "ArrowUp" ? 15 : -15);
               }
             }}
-            className="h-7 px-2 text-xs tabular-nums"
+            className="h-7 px-2 text-xs tabular-nums pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-input)]"
           />
           {hasInvalid && (
             <p id={`due-time-error-${task.id}`} role="alert" className="mt-1 text-2xs text-danger">
@@ -231,7 +234,7 @@ export function DueChip({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-border pt-2 text-2xs text-ink-muted">
+        <div className="flex items-center justify-between border-t border-border pt-2 text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
           <span className="truncate" title={`Time zone: ${tz}`}>
             {tz}
           </span>

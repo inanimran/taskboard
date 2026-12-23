@@ -16,7 +16,7 @@ import {
   Tag,
   Trash2,
 } from "lucide-react";
-import { type FormEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import { type FormEvent, useId, useLayoutEffect, useState } from "react";
 import { useBoardAction } from "../../api/board-hooks";
 import { api, isApiError } from "../../api/client";
 import { useUpdateBoard } from "../../api/hooks";
@@ -70,12 +70,13 @@ export function BoardHeader({
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
-  const titleRef = useRef<HTMLHeadingElement>(null);
+  // State, not a ref: on a direct load the bar the title goes into appears a render later.
+  const [title, setTitle] = useState<HTMLHeadingElement | null>(null);
   const [wideBar, setWideBar] = useState(true);
 
   // Matches the bar's `@min-[480px]/bar` container query; portals are outside the container.
   useLayoutEffect(() => {
-    const header = titleRef.current?.closest("header");
+    const header = title?.closest("header");
     if (!header) return;
     const update = () => {
       const style = getComputedStyle(header);
@@ -86,7 +87,7 @@ export function BoardHeader({
     const observer = new ResizeObserver(update);
     observer.observe(header);
     return () => observer.disconnect();
-  }, []);
+  }, [title]);
 
   const fail = (title: string) => (error: unknown) =>
     toast({ title, description: isApiError(error) ? error.message : undefined, variant: "danger" });
@@ -142,7 +143,11 @@ export function BoardHeader({
   return (
     <>
       <TopBarTitle>
-        <h1 ref={titleRef} className="min-w-0 truncate text-base font-semibold text-ink" title={board.name}>
+        <h1
+          ref={setTitle}
+          className="min-w-0 truncate text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-input)] pointer-coarse:leading-6 md:pointer-coarse:text-[length:var(--tb-text-heading)]"
+          title={board.name}
+        >
           {board.name}
         </h1>
         {openCount !== undefined && (
@@ -267,18 +272,41 @@ export function BoardHeader({
   );
 }
 
-/** Board or List, as a segmented control in the top bar. */
+/** Board or List, as a segmented control on desktop/tablet, or one toggle button on narrow touch screens. */
 export function ViewSwitch({ view, onChange }: { view: BoardView; onChange: (view: BoardView) => void }) {
+  const nextView: BoardView = view === "board" ? "list" : "board";
   return (
-    <fieldset className="inline-flex h-7 shrink-0 rounded-[var(--radius-md)] border border-border-strong/80 bg-surface p-px">
-      <legend className="sr-only">View</legend>
-      <ViewButton active={view === "board"} onClick={() => onChange("board")} label="Board">
-        <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
-      </ViewButton>
-      <ViewButton active={view === "list"} onClick={() => onChange("list")} label="List">
-        <Rows3 className="h-3.5 w-3.5" aria-hidden="true" />
-      </ViewButton>
-    </fieldset>
+    <>
+      <Button
+        size="md"
+        variant="ghost"
+        iconOnly
+        aria-label={view === "board" ? "Show as list" : "Show as board"}
+        onClick={() => onChange(nextView)}
+        className="hidden! pointer-coarse:@max-[919px]/bar:inline-flex!"
+      >
+        {view === "board" ? (
+          <Rows3 className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
+        )}
+      </Button>
+      <fieldset className="inline-flex h-7 shrink-0 rounded-[var(--radius-md)] border border-border-strong/80 bg-surface p-px pointer-coarse:@max-[919px]/bar:hidden! md:pointer-coarse:h-[var(--tb-control-h)] md:pointer-coarse:border-0 md:pointer-coarse:p-0 md:pointer-coarse:ring-1 md:pointer-coarse:ring-inset md:pointer-coarse:ring-border-strong/80">
+        <legend className="sr-only">View</legend>
+        <ViewButton active={view === "board"} onClick={() => onChange("board")} label="Board">
+          <Columns3
+            className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+            aria-hidden="true"
+          />
+        </ViewButton>
+        <ViewButton active={view === "list"} onClick={() => onChange("list")} label="List">
+          <Rows3
+            className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+            aria-hidden="true"
+          />
+        </ViewButton>
+      </fieldset>
+    </>
   );
 }
 
@@ -301,7 +329,7 @@ function ViewButton({
         aria-label={label}
         onClick={onClick}
         className={cn(
-          "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-xs transition-colors",
+          "inline-flex h-6 cursor-pointer items-center justify-center gap-1.5 rounded-[var(--radius-sm)] px-2 text-xs transition-colors pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:min-w-[var(--tb-control-h)] pointer-coarse:rounded-[var(--radius-md)] pointer-coarse:px-2.5 pointer-coarse:text-[length:var(--tb-text-body)]",
           active ? "bg-surface-active font-medium text-ink" : "text-ink-secondary hover:text-ink",
         )}
       >

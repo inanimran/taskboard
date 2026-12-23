@@ -121,10 +121,10 @@ export function CommentComposer({
       ref={formRef}
       onSubmit={submitNew}
       aria-label="New comment"
-      className="shrink-0 border-t border-border px-5 pt-2 pb-[max(16px,env(safe-area-inset-bottom))]"
+      className="shrink-0 border-t border-border px-5 pt-2 pb-[max(16px,env(safe-area-inset-bottom))] pointer-coarse:pr-[max(16px,env(safe-area-inset-right))] pointer-coarse:pl-[max(16px,env(safe-area-inset-left))]"
     >
       {asker && !questionInView && (
-        <p className="mb-1.5 flex gap-1 text-xs text-ink-secondary">
+        <p className="mb-1.5 flex gap-1 text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]">
           <CircleQuestionMark className="mt-0.5 h-3 w-3 shrink-0 text-warning" aria-hidden="true" />
           <span className="line-clamp-2 min-w-0 break-words" title={questions.at(-1)?.body}>
             <span className="font-medium text-ink">{asker}</span>{" "}
@@ -143,9 +143,9 @@ export function CommentComposer({
           onChange={(e) => setComposerDraft(e.target.value || null)}
           onKeyDown={handleComposerKeyDown}
           {...mentions.textareaProps}
-          className="block max-h-[158px] min-h-[34px] min-w-0 flex-1 resize-none bg-transparent px-3 py-[7px] text-sm text-ink outline-none [field-sizing:content] placeholder:text-ink-muted"
+          className="block max-h-[158px] min-h-[34px] min-w-0 flex-1 resize-none bg-transparent px-3 py-[7px] text-sm text-ink outline-none [field-sizing:content] placeholder:text-ink-muted pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:py-2.5 pointer-coarse:text-[length:var(--tb-text-input)] pointer-coarse:leading-6"
         />
-        <span className="flex h-[34px] shrink-0 items-center gap-1 pr-1.5">
+        <span className="flex h-[34px] shrink-0 items-center gap-1 pr-1.5 pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:pr-0">
           {(composerDraft ?? "").trim() || createComment.isPending ? (
             <Button
               type="submit"
@@ -153,6 +153,7 @@ export function CommentComposer({
               variant="primary"
               title={formatKeys("mod+enter")}
               loading={createComment.isPending}
+              className="pointer-coarse:rounded-l-none"
             >
               {asker ? "Answer" : "Comment"}
             </Button>

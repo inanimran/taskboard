@@ -10,7 +10,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useBoardLabels, useBulkTasks } from "../../api/board-hooks";
 import { api, isApiError } from "../../api/client";
 import { useBoards } from "../../api/hooks";
@@ -48,16 +48,36 @@ const PRIORITY_OPTIONS: Array<{ value: Task["priority"]; label: string }> = [
   { value: "none", label: "No priority" },
 ];
 
+/** On phones the count and the cross get a line of their own, and each action its name under its icon. */
+const ACTION =
+  "max-sm:h-13! max-sm:min-w-0 max-sm:flex-auto max-sm:flex-col max-sm:gap-1! max-sm:px-0.5! max-sm:text-xs! max-sm:font-normal pointer-coarse:max-lg:h-13! pointer-coarse:max-lg:min-w-0 pointer-coarse:max-lg:flex-auto pointer-coarse:max-lg:flex-col pointer-coarse:max-lg:gap-1! pointer-coarse:max-lg:px-0.5! pointer-coarse:max-lg:text-xs! pointer-coarse:max-lg:font-normal pointer-coarse:max-sm:[&>svg]:h-[var(--tb-icon)]! pointer-coarse:max-sm:[&>svg]:w-[var(--tb-icon)]! pointer-coarse:max-lg:[&>svg]:h-[var(--tb-icon)]! pointer-coarse:max-lg:[&>svg]:w-[var(--tb-icon)]!";
+
 export interface BulkBarProps {
   boardId: string;
   cards: BoardCards;
   selected: Task[];
   dueOpts: DueOptions;
   onClear: () => void;
+  onHeightChange?: (height: number | null) => void;
 }
 
 /** Floating action bar for the rows selected in the list view. */
-export function BulkBar({ boardId, cards, selected, dueOpts, onClear }: BulkBarProps) {
+export function BulkBar({ boardId, cards, selected, dueOpts, onClear, onHeightChange }: BulkBarProps) {
+  const barRef = useRef<HTMLDivElement>(null);
+  const hasSelection = selected.length > 0;
+  useLayoutEffect(() => {
+    if (!hasSelection) {
+      onHeightChange?.(null);
+      return;
+    }
+    const el = barRef.current;
+    if (!el) return;
+    const report = () => onHeightChange?.(el.offsetHeight);
+    report();
+    const observer = new ResizeObserver(report);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasSelection, onHeightChange]);
   const bulk = useBulkTasks();
   const { data: labels = [] } = useBoardLabels(boardId);
   const { data: boards = [] } = useBoards();
@@ -114,31 +134,47 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear }: BulkBarP
   return (
     <>
       <div
+        ref={barRef}
         role="toolbar"
         aria-label={`${selected.length} selected`}
-        className="tb-toast-in fixed inset-x-3 bottom-4 z-30 mx-auto flex max-w-max flex-wrap items-center justify-center gap-1 rounded-[var(--radius-lg)] border border-border-strong bg-surface p-1.5 shadow-[var(--tb-shadow-pop)] dark:bg-surface-subtle sm:inset-x-0"
+        className="tb-toast-in fixed right-[max(12px,env(safe-area-inset-right))] bottom-4 left-[max(12px,env(safe-area-inset-left))] z-30 mx-auto flex max-w-max flex-wrap items-center justify-center gap-1 max-sm:max-w-none max-sm:gap-x-0 max-sm:gap-y-0.5 rounded-[var(--radius-lg)] border border-border-strong bg-surface p-1.5 shadow-[var(--tb-shadow-pop)] dark:bg-surface-subtle pointer-coarse:bottom-[max(16px,env(safe-area-inset-bottom))] pointer-coarse:max-lg:max-w-none pointer-coarse:max-lg:gap-x-0 pointer-coarse:max-lg:gap-y-0.5"
       >
-        <span className="px-2 text-xs font-medium tabular-nums text-ink">{selected.length} selected</span>
-        <span className="mx-0.5 hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
+        <span className="px-2 text-xs font-medium max-sm:-order-1 max-sm:flex-[1_0_calc(100%-3rem)] max-sm:text-sm! pointer-coarse:max-sm:text-[length:var(--tb-text-body)]! pointer-coarse:max-lg:-order-1 pointer-coarse:max-lg:flex-[1_0_calc(100%-3rem)] pointer-coarse:max-lg:text-[length:var(--tb-text-body)]! tabular-nums text-ink pointer-coarse:text-[length:var(--tb-text-secondary)]">
+          {selected.length} selected
+        </span>
+        <span
+          className="mx-0.5 hidden h-5 w-px bg-border sm:block pointer-coarse:max-lg:hidden!"
+          aria-hidden="true"
+        />
 
         {anyOpen && (
-          <Button size="sm" variant="ghost" onClick={() => run({ complete: true }, "Completed")}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={ACTION}
+            onClick={() => run({ complete: true }, "Completed")}
+          >
             <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="sr-only sm:not-sr-only">Complete</span>
+            <span>Complete</span>
           </Button>
         )}
         {anyDone && (
-          <Button size="sm" variant="ghost" onClick={() => run({ reopen: true }, "Reopened")}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className={ACTION}
+            onClick={() => run({ reopen: true }, "Reopened")}
+          >
             <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="sr-only sm:not-sr-only">Reopen</span>
+            <span>Reopen</span>
           </Button>
         )}
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost">
+            <Button size="sm" variant="ghost" className={ACTION}>
               <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="sr-only sm:not-sr-only">Move</span>
+              <span>Move</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="center" side="top">
@@ -178,9 +214,9 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear }: BulkBarP
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost">
+            <Button size="sm" variant="ghost" className={ACTION}>
               <Flag className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="sr-only sm:not-sr-only">Priority</span>
+              <span>Priority</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="center" side="top">
@@ -197,9 +233,9 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear }: BulkBarP
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost">
+            <Button size="sm" variant="ghost" className={ACTION}>
               <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="sr-only sm:not-sr-only">Due</span>
+              <span>Due</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="center" side="top">
@@ -227,9 +263,9 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear }: BulkBarP
 
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost" disabled={labels.length === 0}>
+            <Button size="sm" variant="ghost" className={ACTION} disabled={labels.length === 0}>
               <Tag className="h-3.5 w-3.5" aria-hidden="true" />
-              <span className="sr-only sm:not-sr-only">Labels</span>
+              <span>Labels</span>
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="center" side="top">
@@ -267,17 +303,26 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear }: BulkBarP
         <Button
           size="sm"
           variant="ghost"
-          className="text-danger hover:text-danger"
+          className={`${ACTION} text-danger! hover:text-danger!`}
           onClick={() => run({ delete: true }, "Deleted", { clear: true })}
         >
           <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-          <span className="sr-only sm:not-sr-only">Delete</span>
+          <span>Delete</span>
         </Button>
 
-        <span className="mx-0.5 hidden h-5 w-px bg-border sm:block" aria-hidden="true" />
-        <Button size="sm" variant="ghost" onClick={onClear} aria-label="Clear selection">
+        <span
+          className="mx-0.5 hidden h-5 w-px bg-border sm:block pointer-coarse:max-lg:hidden!"
+          aria-hidden="true"
+        />
+        <Button
+          size="sm"
+          variant="ghost"
+          onClick={onClear}
+          aria-label="Clear selection"
+          className="max-sm:-order-1 max-sm:min-w-7 max-sm:px-0! pointer-coarse:max-sm:min-w-[var(--tb-control-h)] pointer-coarse:max-lg:-order-1 pointer-coarse:max-lg:min-w-[var(--tb-control-h)] pointer-coarse:max-lg:px-0! pointer-coarse:[&>svg]:h-[var(--tb-icon)]! pointer-coarse:[&>svg]:w-[var(--tb-icon)]!"
+        >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
-          <Kbd variant="plain" className="max-sm:hidden">
+          <Kbd variant="plain" className="max-sm:hidden pointer-coarse:hidden">
             Esc
           </Kbd>
         </Button>

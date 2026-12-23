@@ -138,9 +138,11 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
   return (
     <section aria-label="Subtasks" className="group/subtasks">
       {subtasks.length > 0 && (
-        <div className="mb-1 flex h-6 items-center gap-2">
-          <h3 className="text-base font-semibold text-ink">Subtasks</h3>
-          <span className="text-xs text-ink-muted tabular-nums">
+        <div className="mb-1 flex h-6 items-center gap-2 pointer-coarse:h-auto pointer-coarse:min-h-7">
+          <h3 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)]">
+            Subtasks
+          </h3>
+          <span className="text-xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
             {task.progress.done} of {task.progress.total}
           </span>
           {subtasks.length > 1 && (
@@ -189,7 +191,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
                 }}
                 onKeyDown={(e) => handleRowKeyDown(e, index)}
                 className={cn(
-                  "group/sub relative -mx-1.5 flex h-7 items-center rounded-[var(--radius-md)] px-px transition-colors duration-100 hover:bg-surface-hover",
+                  "group/sub relative -mx-1.5 flex h-7 items-center rounded-[var(--radius-md)] px-px transition-colors duration-100 hover:bg-surface-hover pointer-coarse:h-[var(--tb-row-h)]",
                   draggingId === sub.id && "opacity-40",
                   isDragOver && fromIdx > index && "shadow-[inset_0_2px_0_0_var(--tb-accent)]",
                   isDragOver && fromIdx < index && "shadow-[inset_0_-2px_0_0_var(--tb-accent)]",
@@ -211,7 +213,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
                   data-subtask-open=""
                   title={sub.identifier}
                   onClick={() => onOpenTask(sub.identifier)}
-                  className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] pr-[5px] pl-[3px] text-left text-sm"
+                  className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] pr-[5px] pl-[3px] text-left text-sm pointer-coarse:text-[length:var(--tb-text-body)]"
                 >
                   <span
                     className={cn(
@@ -222,7 +224,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
                     {sub.title ?? "Untitled task"}
                   </span>
                   {sub.progress.total > 0 && (
-                    <span className="flex shrink-0 items-center gap-1 text-2xs text-ink-muted tabular-nums">
+                    <span className="flex shrink-0 items-center gap-1 text-2xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
                       <SubtaskRing progress={sub.progress} />
                       {sub.progress.done}/{sub.progress.total}
                     </span>
@@ -230,7 +232,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
                   {dueText && (
                     <span
                       className={cn(
-                        "shrink-0 text-xs tabular-nums",
+                        "shrink-0 text-xs tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]",
                         overdue ? "text-danger" : "text-ink-muted",
                       )}
                     >
@@ -270,9 +272,12 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
 
       <form
         onSubmit={handleAdd}
-        className="-mx-1.5 flex h-7 items-center rounded-[var(--radius-md)] px-1.5 transition-colors duration-100 hover:bg-surface-hover/60 focus-within:shadow-[0_0_0_1px_var(--tb-accent)] focus-within:hover:bg-transparent"
+        className="-mx-1.5 flex h-7 items-center rounded-[var(--radius-md)] px-1.5 transition-colors duration-100 hover:bg-surface-hover/60 focus-within:shadow-[0_0_0_1px_var(--tb-accent)] focus-within:hover:bg-transparent pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:px-2"
       >
-        <Plus className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+        <Plus
+          className="h-3.5 w-3.5 shrink-0 text-ink-muted pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+          aria-hidden="true"
+        />
         <input
           aria-label="Add subtask"
           placeholder="Add subtask"
@@ -285,7 +290,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
               e.currentTarget.blur();
             }
           }}
-          className="h-full min-w-0 flex-1 bg-transparent px-2 text-xs text-ink outline-none placeholder:text-ink-muted"
+          className="h-full min-w-0 flex-1 bg-transparent px-2 text-xs text-ink outline-none placeholder:text-ink-muted pointer-coarse:px-2.5 pointer-coarse:text-[length:var(--tb-text-input)]"
         />
         {(draft ?? "").trim() && (
           <Button
@@ -293,7 +298,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
             size="sm"
             variant="ghost"
             loading={createTask.isPending}
-            className="-mr-1 h-5 text-ink"
+            className="-mr-1 h-5 text-ink pointer-coarse:-mr-2 pointer-coarse:h-[var(--tb-hit-sm)]"
           >
             Add
           </Button>

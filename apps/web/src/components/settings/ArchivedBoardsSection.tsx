@@ -25,14 +25,21 @@ export function ArchivedBoardsSection() {
   };
 
   return (
-    <section className="space-y-2 rounded-[var(--radius-lg)] border border-border bg-surface p-4">
-      <h2 className="text-base font-semibold text-ink">Archived boards</h2>
+    <section className="space-y-2 rounded-[var(--radius-lg)] border border-border bg-surface p-4 pointer-coarse:space-y-3">
+      <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6">
+        Archived boards
+      </h2>
       {archivedBoards.length === 0 ? (
-        <p className="text-xs text-ink-muted">No archived boards.</p>
+        <p className="text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+          No archived boards.
+        </p>
       ) : (
         <ul className="divide-y divide-border">
           {archivedBoards.map((board) => (
-            <li key={board.id} className="flex items-center justify-between gap-2 py-1 text-sm">
+            <li
+              key={board.id}
+              className="flex items-center justify-between gap-2 py-1 text-sm pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:py-2 pointer-coarse:text-[length:var(--tb-text-body)]"
+            >
               <div className="flex min-w-0 items-center gap-2">
                 <span className="truncate font-medium text-ink">{board.name}</span>
                 <Badge variant="neutral" className="font-mono">

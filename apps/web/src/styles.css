@@ -268,6 +268,28 @@
   }
 }
 
+@keyframes tb-row-open-narrow {
+  from {
+    height: 0;
+    opacity: 0;
+  }
+  to {
+    height: auto;
+    opacity: 1;
+  }
+}
+
+@keyframes tb-row-close-narrow {
+  from {
+    height: auto;
+    opacity: 1;
+  }
+  to {
+    height: 0;
+    opacity: 0;
+  }
+}
+
 @keyframes tb-page-in {
   from {
     opacity: 0.86;
@@ -371,6 +393,20 @@
   overflow: hidden;
 }
 
+@container home (width < 448px) {
+  .tb-row {
+    height: auto;
+  }
+
+  .tb-row-open {
+    animation-name: tb-row-open-narrow;
+  }
+
+  .tb-row-close {
+    animation-name: tb-row-close-narrow;
+  }
+}
+
 /* Actions that take the place of a row's details. */
 .tb-row-actions {
   animation: tb-fade-in 80ms ease-out;
@@ -381,6 +417,7 @@
  * Its own height comes from the list, so every one has it.
  */
 .tb-row {
+  interpolate-size: allow-keywords;
   transition:
     height 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
     border-width 180ms cubic-bezier(0.2, 0.8, 0.2, 1),
@@ -633,6 +670,63 @@
 }
 
 /*
+ * Touch scale for coarse pointers (phones and tablets).
+ * Fine pointers (mouse, trackpad) are completely unaffected.
+ */
+@media (pointer: coarse) {
+  :root {
+    --tb-control-h: 44px;
+    --tb-row-h: 44px;
+    --tb-bar-h: 52px;
+    --tb-hit-sm: 40px;
+    --tb-icon: 20px;
+    --tb-icon-sm: 18px;
+    --tb-text-secondary: 13px;
+    --tb-text-body: 15px;
+    --tb-text-input: 16px;
+    --tb-text-heading: 17px;
+    --tb-text-title: 22px;
+    --tb-drawer-w: 300px;
+    --tb-prop-label-w: 108px;
+  }
+
+  /* Extend hit area to at least 40x40 without shifting surrounding layout. */
+  .tb-hit-40 {
+    position: relative;
+  }
+  .tb-hit-40::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, var(--tb-hit-sm));
+    height: max(100%, var(--tb-hit-sm));
+    transform: translate(-50%, -50%);
+  }
+
+  /* 40x40 hit area for inline Markdown task checkboxes. */
+  .tb-note-check::before {
+    inset: -13px;
+  }
+
+  /* Comfortable reading and editing size in the CodeMirror notes editor (avoids iOS zoom). */
+  .tb-notes-box .cm-editor {
+    font-size: var(--tb-text-input);
+    line-height: 24px;
+  }
+  .tb-notes-box .tb-note-h1 {
+    font-size: 18px;
+    line-height: 26px;
+  }
+  .tb-notes-box .tb-note-code,
+  .tb-notes-box .tb-note-fence,
+  .tb-notes-box .tb-note-table,
+  .tb-notes-box .tb-note-inline-code {
+    font-size: var(--tb-text-secondary);
+  }
+}
+
+/*
  * One scrollbar look for every scroller: transparent track, no arrow buttons, a border-strong thumb.
  * Pages use 10px; columns, the pane and menus use 8px (`.tb-scroll-thin`, `.tb-menu-scroll`).
  */
@@ -665,6 +759,12 @@
   border: 2px solid transparent;
   border-radius: 8px;
   background: var(--tb-border-strong) content-box;
+}
+/* Slimmer and at the edge, so it keeps clear of the cards beside it. */
+.tb-scroll-thin::-webkit-scrollbar-thumb {
+  border-width: 2px 1px 2px 4px;
+  /* Each corner is its border plus 1.5px, which rounds the ends of the 3px bar evenly. */
+  border-radius: 5.5px 2.5px 2.5px 5.5px / 3.5px;
 }
 ::-webkit-scrollbar-thumb:hover {
   background-color: var(--tb-ink-muted);

@@ -100,11 +100,11 @@ export function AgentReview({
     <Collapse open={Boolean(review ?? live)} appear={appear}>
       <section aria-label="Changes by agents" className="pb-5">
         <div className={CARD}>
-          <div className="flex h-9 items-center gap-2 pr-1 pl-2">
+          <div className="relative flex h-9 items-center gap-2 pr-1 pl-2 pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:h-auto pointer-coarse:pr-0">
             <span className="flex w-4 shrink-0 justify-center text-ink-secondary">
               <Bot className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
-            <p className="min-w-0 truncate text-sm">
+            <p className="min-w-0 truncate text-sm pointer-coarse:text-[length:var(--tb-text-body)]">
               <span className="font-medium text-ink">
                 Agents changed {shown.total} {shown.total === 1 ? "task" : "tasks"}
               </span>
@@ -126,6 +126,11 @@ export function AgentReview({
                 variant="ghost"
                 aria-expanded={isOpen}
                 aria-keyshortcuts="A"
+                className={
+                  isOpen
+                    ? undefined
+                    : "pointer-coarse:active:scale-none! pointer-coarse:after:absolute pointer-coarse:after:inset-0"
+                }
                 onClick={advance}
               >
                 {isOpen ? "Mark all seen" : "Review"}
@@ -230,7 +235,7 @@ function Entry({
         }}
         onBlur={focus.rowProps.onBlur}
         onPointerMove={(event) => focus.onPointerMove(event, key)}
-        className="flex min-h-9 cursor-pointer items-start gap-2 py-2 pr-2 pl-2 outline-none transition-colors duration-100 hover:bg-surface-hover focus-visible:bg-surface-hover"
+        className="flex min-h-9 cursor-pointer items-start gap-2 py-2 pr-2 pl-2 outline-none transition-colors duration-100 hover:bg-surface-hover focus-visible:bg-surface-hover pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:items-center"
       >
         <span className="flex h-5 w-4 shrink-0 items-center justify-center text-ink-muted">
           <ChevronRight
@@ -244,18 +249,23 @@ function Entry({
           <p
             title={title}
             className={cn(
-              "text-sm font-medium",
+              "text-sm font-medium pointer-coarse:text-[length:var(--tb-text-body)]",
               task.deleted ? "text-ink-muted line-through" : "text-ink",
               open ? "break-words" : "max-w-full shrink-0 truncate @md/home:max-w-[60%]",
             )}
           >
             {title}
           </p>
-          <p className={cn("text-xs text-ink-secondary", open ? "mt-0.5 break-words" : "min-w-0 truncate")}>
+          <p
+            className={cn(
+              "text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]",
+              open ? "mt-0.5 break-words" : "min-w-0 truncate",
+            )}
+          >
             {sentence}
           </p>
         </div>
-        <span className="shrink-0 text-xs leading-5 text-ink-secondary tabular-nums">
+        <span className="shrink-0 text-xs leading-5 text-ink-secondary tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
           {historyTime(entry.lastChangeAt, tz, now, timeFormat)}
         </span>
       </div>

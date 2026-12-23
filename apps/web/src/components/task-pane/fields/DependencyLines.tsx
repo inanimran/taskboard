@@ -58,19 +58,21 @@ function DependencyItem({
 }) {
   const done = dep.status === "done";
   return (
-    <span className="group/dep relative -ml-[7px] -mr-1.5 flex h-6 pointer-coarse:h-7 w-[calc(100%+13px)] min-w-0 items-center">
+    <span className="group/dep relative -ml-[7px] -mr-1.5 flex h-6 w-[calc(100%+13px)] min-w-0 items-center pointer-coarse:h-[var(--tb-row-h)]">
       <button
         type="button"
         onClick={onOpen}
         title={dep.title?.trim() || dep.identifier}
         aria-label={`Open ${dep.identifier}${dep.title ? ` ${dep.title}` : ""}`}
         className={cn(
-          "flex h-6 pointer-coarse:h-7 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] pl-1.5 text-left text-xs text-ink transition-colors duration-100 hover:bg-surface-hover",
-          onRemove ? "pr-1.5 group-hover/dep:pr-7 pointer-coarse:pr-7" : "pr-1.5",
+          "flex h-6 min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] pl-1.5 text-left text-xs text-ink transition-colors duration-100 hover:bg-surface-hover pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2 pointer-coarse:text-[length:var(--tb-text-body)]",
+          onRemove ? "pr-1.5 group-hover/dep:pr-7 pointer-coarse:pr-10" : "pr-1.5",
         )}
       >
         <StageForDependency dep={dep} stages={stages} />
-        <span className="w-12 shrink-0 text-ink-muted tabular-nums">{dep.identifier}</span>
+        <span className="w-12 shrink-0 text-ink-muted tabular-nums pointer-coarse:w-16 pointer-coarse:text-[length:var(--tb-text-secondary)]">
+          {dep.identifier}
+        </span>
         <span className={cn("min-w-0 flex-1 truncate", done && "text-ink-muted")}>
           {dep.title?.trim() || "Untitled task"}
         </span>
@@ -81,9 +83,9 @@ function DependencyItem({
           type="button"
           onClick={onRemove}
           aria-label={`Remove dependency ${dep.identifier}`}
-          className="absolute inset-y-0 right-0 flex w-6 cursor-pointer items-center justify-center rounded-r-[var(--radius-md)] bg-surface-hover text-ink-muted opacity-0 transition-opacity duration-100 hover:text-ink focus-visible:opacity-100 group-hover/dep:opacity-100 pointer-coarse:bg-transparent pointer-coarse:opacity-100"
+          className="absolute inset-y-0 right-0 flex w-6 cursor-pointer items-center justify-center rounded-r-[var(--radius-md)] bg-surface-hover text-ink-muted opacity-0 transition-opacity duration-100 hover:text-ink focus-visible:opacity-100 group-hover/dep:opacity-100 pointer-coarse:w-[var(--tb-hit-sm)] pointer-coarse:bg-transparent pointer-coarse:opacity-100"
         >
-          <X className="h-3 w-3" aria-hidden="true" />
+          <X className="h-3 w-3 pointer-coarse:h-4 pointer-coarse:w-4" aria-hidden="true" />
         </button>
       )}
     </span>
@@ -237,9 +239,12 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
                   aria-label="Add dependency"
                   disabled={atLimit && !open}
                   title={atLimit ? `At most ${MAX_DEPENDENCIES} dependencies` : "Add dependency"}
-                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted transition-colors duration-100 hover:bg-surface-hover hover:text-ink data-[state=open]:bg-surface-hover data-[state=open]:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted transition-colors duration-100 hover:bg-surface-hover hover:text-ink data-[state=open]:bg-surface-hover data-[state=open]:text-ink disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
                 >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                  <Plus
+                    className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+                    aria-hidden="true"
+                  />
                 </button>
               </PopoverTrigger>
             </div>
@@ -331,7 +336,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => pick(candidate)}
                 className={cn(
-                  "flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink",
+                  "flex h-7 w-full cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2.5 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]",
                   index === active ? "bg-surface-hover" : "hover:bg-surface-hover",
                 )}
               >

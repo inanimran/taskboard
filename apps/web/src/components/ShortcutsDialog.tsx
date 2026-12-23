@@ -62,6 +62,7 @@ export function ShortcutsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         tabIndex={-1}
+        scrollable={false}
         className="min-[900px]:w-[760px] min-[900px]:max-w-[calc(100vw-48px)]"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
@@ -74,7 +75,7 @@ export function ShortcutsDialog({
         </DialogHeader>
         <div
           tabIndex={-1}
-          className="tb-menu-scroll -mr-4 max-h-[70vh] space-y-4 overflow-y-auto pr-2 [scrollbar-gutter:stable] min-[900px]:columns-2 min-[900px]:gap-x-8 min-[900px]:space-y-0"
+          className="tb-menu-scroll -mr-4 min-h-0 max-h-[70vh] flex-1 space-y-4 overflow-y-auto pr-2 [scrollbar-gutter:stable] min-[900px]:columns-2 min-[900px]:gap-x-8 min-[900px]:space-y-0"
         >
           {orderedGroupNames.map((groupName) => {
             const items = groups.get(groupName) ?? [];

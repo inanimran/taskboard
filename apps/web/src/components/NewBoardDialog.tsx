@@ -82,7 +82,10 @@ export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialog
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-3">
           <div>
-            <label htmlFor="new-board-name" className="mb-1 block text-xs font-medium text-ink">
+            <label
+              htmlFor="new-board-name"
+              className="mb-1 block text-xs font-medium text-ink pointer-coarse:text-[length:var(--tb-text-secondary)]"
+            >
               Name
             </label>
             <Input
@@ -95,7 +98,10 @@ export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialog
             />
           </div>
           <div>
-            <label htmlFor="new-board-key" className="mb-1 block text-xs font-medium text-ink">
+            <label
+              htmlFor="new-board-key"
+              className="mb-1 block text-xs font-medium text-ink pointer-coarse:text-[length:var(--tb-text-secondary)]"
+            >
               Key <span className="font-normal text-ink-muted">(optional)</span>
             </label>
             <Input
@@ -106,7 +112,7 @@ export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialog
               maxLength={5}
               className="font-mono uppercase"
             />
-            <p className="mt-1 text-xs text-ink-muted">
+            <p className="mt-1 text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
               2–5 letters or digits starting with a letter. Generated automatically if left blank.
             </p>
           </div>

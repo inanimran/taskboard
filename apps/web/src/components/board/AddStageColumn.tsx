@@ -51,7 +51,7 @@ export const AddStageColumn = memo(
             onKeyDown={onKeyDown}
             placeholder="Add stage"
             aria-label="New stage name"
-            className="h-7 min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-muted"
+            className="h-7 min-w-0 flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-muted pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-input)]"
           />
         </div>
       </div>

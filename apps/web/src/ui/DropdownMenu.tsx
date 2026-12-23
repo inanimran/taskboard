@@ -19,7 +19,7 @@ export function DropdownMenuContent({
         align={align}
         sideOffset={sideOffset}
         className={cn(
-          "tb-pop-anim tb-menu-scroll z-50 max-h-[min(346px,calc(round(down,var(--radix-dropdown-menu-content-available-height)-10px,28px)+10px))] overflow-y-auto min-w-37 rounded-[var(--radius-lg)] border border-border bg-surface p-1 text-sm text-ink shadow-[var(--tb-shadow-pop)] outline-none dark:border-border-strong dark:bg-surface-subtle",
+          "tb-pop-anim tb-menu-scroll z-50 max-h-[min(346px,calc(round(down,var(--radix-dropdown-menu-content-available-height)-10px,28px)+10px))] overflow-y-auto min-w-37 rounded-[var(--radius-lg)] border border-border bg-surface p-1 text-sm text-ink shadow-[var(--tb-shadow-pop)] outline-none dark:border-border-strong dark:bg-surface-subtle pointer-coarse:max-h-[min(450px,calc(round(down,var(--radix-dropdown-menu-content-available-height)-10px,44px)+10px))] pointer-coarse:min-w-48 pointer-coarse:text-[length:var(--tb-text-body)]",
           className,
         )}
         {...props}
@@ -36,7 +36,7 @@ export function DropdownMenuItem({
   return (
     <RadixDropdown.Item
       className={cn(
-        "flex h-7 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-sm)] px-2 text-sm outline-none",
+        "flex h-7 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-sm)] px-2 text-sm outline-none pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2.5 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)]",
         "data-[highlighted]:bg-surface-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
         danger ? "text-danger" : "text-ink",
         className,
@@ -52,7 +52,10 @@ export function DropdownMenuLabel({
 }: ComponentPropsWithoutRef<typeof RadixDropdown.Label>) {
   return (
     <RadixDropdown.Label
-      className={cn("px-2 py-1 text-2xs font-medium uppercase tracking-wider text-ink-muted", className)}
+      className={cn(
+        "px-2 py-1 text-2xs font-medium uppercase tracking-wider text-ink-muted pointer-coarse:px-3 pointer-coarse:py-1.5 pointer-coarse:text-[length:var(--tb-text-secondary)]",
+        className,
+      )}
       {...props}
     />
   );
@@ -75,14 +78,17 @@ export function DropdownMenuSubTrigger({
   return (
     <RadixDropdown.SubTrigger
       className={cn(
-        "flex h-7 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-sm)] px-2 text-sm text-ink outline-none",
+        "flex h-7 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-sm)] px-2 text-sm text-ink outline-none pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2.5 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)]",
         "data-[highlighted]:bg-surface-hover data-[state=open]:bg-surface-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
         className,
       )}
       {...props}
     >
       {children}
-      <ChevronRight className="ml-auto h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+      <ChevronRight
+        className="ml-auto h-3.5 w-3.5 text-ink-muted pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+        aria-hidden="true"
+      />
     </RadixDropdown.SubTrigger>
   );
 }
@@ -98,7 +104,7 @@ export function DropdownMenuSubContent({
         data-tb-overlay="true"
         sideOffset={sideOffset}
         className={cn(
-          "tb-pop-anim tb-menu-scroll z-50 max-h-[min(346px,calc(round(down,var(--radix-dropdown-menu-content-available-height)-10px,28px)+10px))] min-w-34 overflow-y-auto rounded-[var(--radius-lg)] border border-border bg-surface p-1 text-sm text-ink shadow-[var(--tb-shadow-pop)] outline-none dark:border-border-strong dark:bg-surface-subtle",
+          "tb-pop-anim tb-menu-scroll z-50 max-h-[min(346px,calc(round(down,var(--radix-dropdown-menu-content-available-height)-10px,28px)+10px))] min-w-34 overflow-y-auto rounded-[var(--radius-lg)] border border-border bg-surface p-1 text-sm text-ink shadow-[var(--tb-shadow-pop)] outline-none dark:border-border-strong dark:bg-surface-subtle pointer-coarse:max-h-[min(450px,calc(round(down,var(--radix-dropdown-menu-content-available-height)-10px,44px)+10px))] pointer-coarse:min-w-44 pointer-coarse:text-[length:var(--tb-text-body)]",
           className,
         )}
         {...props}
@@ -115,15 +121,18 @@ export function DropdownMenuCheckboxItem({
   return (
     <RadixDropdown.CheckboxItem
       className={cn(
-        "relative flex h-7 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-sm)] pl-7 pr-2 text-sm text-ink outline-none",
+        "relative flex h-7 cursor-pointer select-none items-center gap-2 rounded-[var(--radius-sm)] pl-7 pr-2 text-sm text-ink outline-none pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-2.5 pointer-coarse:pl-9 pointer-coarse:pr-3 pointer-coarse:text-[length:var(--tb-text-body)]",
         "data-[highlighted]:bg-surface-hover data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
         className,
       )}
       {...props}
     >
-      <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center text-accent">
+      <span className="absolute left-2 flex h-3.5 w-3.5 items-center justify-center text-accent pointer-coarse:left-2.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]">
         <RadixDropdown.ItemIndicator>
-          <Check className="h-3.5 w-3.5" aria-hidden="true" />
+          <Check
+            className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+            aria-hidden="true"
+          />
         </RadixDropdown.ItemIndicator>
       </span>
       {children}

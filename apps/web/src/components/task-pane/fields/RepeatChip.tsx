@@ -74,7 +74,7 @@ export function RepeatChip({
           )}
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-48 p-1.5">
+      <PopoverContent align="start" className="w-48 p-1.5 pointer-coarse:w-64">
         <div className="space-y-0.5">
           <button
             type="button"
@@ -82,7 +82,7 @@ export function RepeatChip({
               onSelect(null);
               setOpen(false);
             }}
-            className="flex w-full items-center justify-between rounded-[var(--radius-sm)] px-2 py-1 text-left text-sm text-ink-secondary hover:bg-surface-hover cursor-pointer"
+            className="flex w-full items-center justify-between rounded-[var(--radius-sm)] px-2 py-1 text-left text-sm text-ink-secondary hover:bg-surface-hover cursor-pointer pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]"
           >
             <span>None</span>
             {!task.recurrence && <Check className="h-3.5 w-3.5 text-accent" aria-hidden="true" />}
@@ -95,7 +95,7 @@ export function RepeatChip({
                 onSelect(opt.value);
                 setOpen(false);
               }}
-              className="flex w-full items-center justify-between rounded-[var(--radius-sm)] px-2 py-1 text-left text-sm text-ink hover:bg-surface-hover cursor-pointer"
+              className="flex w-full items-center justify-between rounded-[var(--radius-sm)] px-2 py-1 text-left text-sm text-ink hover:bg-surface-hover cursor-pointer pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]"
             >
               <span>{opt.label}</span>
               {task.recurrence === opt.value && (
@@ -107,7 +107,7 @@ export function RepeatChip({
             <button
               type="button"
               onClick={() => setOpen(false)}
-              className="flex w-full items-center justify-between rounded-[var(--radius-sm)] px-2 py-1 text-left text-sm text-ink hover:bg-surface-hover cursor-pointer"
+              className="flex w-full items-center justify-between rounded-[var(--radius-sm)] px-2 py-1 text-left text-sm text-ink hover:bg-surface-hover cursor-pointer pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]"
             >
               <span>{display}</span>
               <Check className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
@@ -118,7 +118,7 @@ export function RepeatChip({
             <button
               type="button"
               onClick={() => setShowCustom(true)}
-              className="flex w-full items-center rounded-[var(--radius-sm)] px-2 py-1 text-left text-sm text-ink-secondary hover:bg-surface-hover hover:text-ink cursor-pointer"
+              className="flex w-full items-center rounded-[var(--radius-sm)] px-2 py-1 text-left text-sm text-ink-secondary hover:bg-surface-hover hover:text-ink cursor-pointer pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]"
             >
               Every N days / weeks…
             </button>
@@ -139,10 +139,10 @@ export function RepeatChip({
                 value={customCount}
                 onChange={(e) => setCustomCount(e.target.value)}
                 aria-label="Interval count"
-                className="h-7 w-12 px-1.5 text-xs"
+                className="h-7 w-12 px-1.5 text-xs pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:w-16 pointer-coarse:text-[length:var(--tb-text-input)]"
                 autoFocus
               />
-              <div className="w-20">
+              <div className="w-20 pointer-coarse:w-24">
                 <Select
                   aria-label="Interval unit"
                   value={customUnit}
@@ -151,15 +151,24 @@ export function RepeatChip({
                     { value: "days", label: "days" },
                     { value: "weeks", label: "weeks" },
                   ]}
-                  className="h-7 text-xs"
+                  className="h-7 text-xs pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-body)]"
                 />
               </div>
-              <Button type="submit" size="sm" variant="primary" className="h-7 px-2">
+              <Button
+                type="submit"
+                size="sm"
+                variant="primary"
+                className="h-7 px-2 pointer-coarse:h-[var(--tb-control-h)]"
+              >
                 Set
               </Button>
             </form>
           )}
-          {nextLabel && <p className="px-2 pt-0.5 pb-1 text-2xs text-ink-muted">Next: {nextLabel}</p>}
+          {nextLabel && (
+            <p className="px-2 pt-0.5 pb-1 text-2xs text-ink-muted pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-secondary)]">
+              Next: {nextLabel}
+            </p>
+          )}
         </div>
       </PopoverContent>
     </Popover>

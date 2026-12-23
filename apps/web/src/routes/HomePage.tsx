@@ -92,14 +92,14 @@ export function HomePage() {
   return (
     <div
       ref={rootRef}
-      className="@container/home mx-auto max-w-3xl pb-8 [--home-row:32px] pointer-coarse:[--home-row:40px]"
+      className="@container/home mx-auto max-w-3xl pb-8 [--home-row:32px] pointer-coarse:[--home-row:44px]"
     >
       <header className="mb-4 flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
         {settings ? (
           <h1
             ref={titleRef}
             tabIndex={-1}
-            className="text-xl font-semibold tracking-tight text-ink outline-none"
+            className="text-xl font-semibold tracking-tight text-ink outline-none pointer-coarse:text-[length:var(--tb-text-title)] pointer-coarse:leading-7"
           >
             {dateTitle(now, tz)}
           </h1>
@@ -107,7 +107,7 @@ export function HomePage() {
           <Skeleton className="h-7 w-56" />
         )}
         {ring && (
-          <span className="flex h-7 items-center gap-2 text-xs text-ink-secondary tabular-nums">
+          <span className="flex h-7 items-center gap-2 text-xs text-ink-secondary tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
             <DayRing day={ring} />
             {text}
           </span>
@@ -387,7 +387,7 @@ function HomeContents({
                               type="button"
                               aria-expanded={isOpen}
                               onClick={() => setDoneOpen(!isOpen)}
-                              className="flex cursor-pointer items-center gap-1 rounded-[var(--radius-sm)]"
+                              className="flex cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] pointer-coarse:min-h-[var(--tb-hit-sm)]"
                             >
                               {title}
                               <ChevronRight

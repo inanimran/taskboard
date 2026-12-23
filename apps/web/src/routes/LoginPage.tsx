@@ -87,7 +87,7 @@ export function LoginPage() {
 
   return (
     <div className="flex min-h-dvh flex-col bg-bg text-ink">
-      <div className="flex justify-end p-4">
+      <div className="flex justify-end p-4 pointer-coarse:pt-[max(16px,env(safe-area-inset-top))] pointer-coarse:pr-[max(16px,env(safe-area-inset-right))]">
         <Button size="sm" variant="ghost" onClick={cycleMode} aria-label={`Theme: ${THEME_LABELS[mode]}`}>
           {mode === "dark" ? (
             <Moon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -100,16 +100,21 @@ export function LoginPage() {
         </Button>
       </div>
 
-      <main className="flex flex-1 items-center justify-center px-4 pb-12">
-        <div className="w-full max-w-72">
+      <main className="flex flex-1 items-center justify-center px-4 pb-12 pointer-coarse:pb-[max(48px,env(safe-area-inset-bottom))]">
+        <div className="w-full max-w-72 pointer-coarse:max-w-80">
           <div className="mb-6 flex items-center gap-3">
             <DayRing size={32} />
-            <h1 className="min-w-0 break-words text-xl font-semibold tracking-tight text-ink">{APP_NAME}</h1>
+            <h1 className="min-w-0 break-words text-xl font-semibold tracking-tight text-ink pointer-coarse:text-[length:var(--tb-text-title)]">
+              {APP_NAME}
+            </h1>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-4" noValidate>
             <div>
-              <label htmlFor="login-username" className="mb-1 block text-sm font-medium text-ink">
+              <label
+                htmlFor="login-username"
+                className="mb-1 block text-sm font-medium text-ink pointer-coarse:text-[length:var(--tb-text-body)]"
+              >
                 Username
               </label>
               <Input
@@ -125,7 +130,10 @@ export function LoginPage() {
             </div>
 
             <div>
-              <label htmlFor="login-password" className="mb-1 block text-sm font-medium text-ink">
+              <label
+                htmlFor="login-password"
+                className="mb-1 block text-sm font-medium text-ink pointer-coarse:text-[length:var(--tb-text-body)]"
+              >
                 Password
               </label>
               <Input

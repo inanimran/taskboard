@@ -52,11 +52,20 @@ export function Sidebar({
 
   const themeIcon =
     mode === "dark" ? (
-      <Moon className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <Moon
+        className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+        aria-hidden="true"
+      />
     ) : mode === "light" ? (
-      <Sun className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <Sun
+        className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+        aria-hidden="true"
+      />
     ) : (
-      <Monitor className="h-4 w-4 shrink-0" aria-hidden="true" />
+      <Monitor
+        className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+        aria-hidden="true"
+      />
     );
 
   const resolvedLabel = resolved === "dark" ? "Dark" : "Light";
@@ -67,7 +76,7 @@ export function Sidebar({
       {/* Header */}
       <div
         className={cn(
-          "flex h-11 shrink-0 items-center border-b border-border px-3",
+          "flex h-11 shrink-0 items-center border-b border-border px-3 pointer-coarse:h-[calc(var(--tb-bar-h)+env(safe-area-inset-top))] pointer-coarse:pt-[env(safe-area-inset-top)] pointer-coarse:pr-1",
           isCompact ? "justify-center" : "justify-between",
         )}
       >
@@ -75,7 +84,7 @@ export function Sidebar({
           <Link
             to="/"
             onClick={isMobile ? onCloseMobile : undefined}
-            className="flex min-w-0 items-center gap-2 rounded-[var(--radius-md)] px-1 py-0.5 text-base font-semibold tracking-tight text-ink hover:text-accent"
+            className="flex min-w-0 items-center gap-2 rounded-[var(--radius-md)] px-1 py-0.5 text-base font-semibold tracking-tight text-ink hover:text-accent pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:gap-2.5 pointer-coarse:text-[length:var(--tb-text-heading)]"
           >
             <DayRing day={ring} />
             <span className="truncate" title={APP_NAME}>
@@ -119,7 +128,12 @@ export function Sidebar({
           <NavItem
             to="/"
             active={pathname === "/"}
-            icon={<Home className="h-4 w-4 shrink-0" aria-hidden="true" />}
+            icon={
+              <Home
+                className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+                aria-hidden="true"
+              />
+            }
             label="Home"
             compact={isCompact}
             onClick={isMobile ? onCloseMobile : undefined}
@@ -127,7 +141,12 @@ export function Sidebar({
           <NavItem
             to="/calendar"
             active={pathname === "/calendar"}
-            icon={<Calendar className="h-4 w-4 shrink-0" aria-hidden="true" />}
+            icon={
+              <Calendar
+                className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+                aria-hidden="true"
+              />
+            }
             label="Calendar"
             compact={isCompact}
             onClick={isMobile ? onCloseMobile : undefined}
@@ -135,7 +154,12 @@ export function Sidebar({
           <NavItem
             to="/activity"
             active={pathname === "/activity"}
-            icon={<Activity className="h-4 w-4 shrink-0" aria-hidden="true" />}
+            icon={
+              <Activity
+                className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+                aria-hidden="true"
+              />
+            }
             label="Activity"
             unseen={unseen?.count}
             compact={isCompact}
@@ -149,7 +173,9 @@ export function Sidebar({
             className={cn("mb-1 flex items-center px-2", isCompact ? "justify-center" : "justify-between")}
           >
             {!isCompact && (
-              <span className="text-2xs font-medium uppercase tracking-wider text-ink-muted">Boards</span>
+              <span className="text-2xs font-medium uppercase tracking-wider text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                Boards
+              </span>
             )}
             <Tooltip content="New board" side="right">
               <Button
@@ -162,7 +188,7 @@ export function Sidebar({
                   onOpenNewBoard();
                 }}
                 // Puts the plus itself, not its hit area, on the right edge of the counts below.
-                className={cn("text-ink-muted hover:text-ink", !isCompact && "-mr-2")}
+                className={cn("text-ink-muted hover:text-ink", !isCompact && "-mr-2 pointer-coarse:mr-0")}
               >
                 <Plus className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
@@ -183,9 +209,12 @@ export function Sidebar({
                     if (isMobile) onCloseMobile();
                     onOpenNewBoard();
                   }}
-                  className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-md)] px-2 text-sm text-ink-muted hover:bg-surface-hover hover:text-ink cursor-pointer"
+                  className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-md)] px-2 text-sm text-ink-muted hover:bg-surface-hover hover:text-ink cursor-pointer pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-3 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]"
                 >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <Plus
+                    className="h-4 w-4 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+                    aria-hidden="true"
+                  />
                   <span>Create your first board</span>
                 </button>
               ))
@@ -200,23 +229,31 @@ export function Sidebar({
                     params={{ boardId: board.id }}
                     onClick={isMobile ? onCloseMobile : undefined}
                     className={cn(
-                      "flex h-7 items-center gap-2 rounded-[var(--radius-md)] text-sm transition-colors",
-                      isCompact ? "justify-center" : "px-2",
+                      "flex h-7 items-center gap-2 rounded-[var(--radius-md)] text-sm transition-colors pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-3 pointer-coarse:text-[length:var(--tb-text-body)]",
+                      isCompact ? "justify-center" : "px-2 pointer-coarse:px-3",
                       active
                         ? "bg-surface-active font-medium text-ink"
                         : "text-ink-secondary hover:bg-surface-hover hover:text-ink",
                     )}
                   >
                     {board.starred ? (
-                      <Star className="h-4 w-4 shrink-0 fill-star text-star" aria-hidden="true" />
+                      <Star
+                        className="h-4 w-4 shrink-0 fill-star text-star pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+                        aria-hidden="true"
+                      />
                     ) : (
-                      <FolderKanban className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+                      <FolderKanban
+                        className="h-4 w-4 shrink-0 text-ink-muted pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+                        aria-hidden="true"
+                      />
                     )}
                     {!isCompact && (
                       <>
                         <span className="min-w-0 flex-1 truncate">{board.name}</span>
                         {board.openCount > 0 && (
-                          <span className="text-2xs tabular-nums text-ink-muted">{board.openCount}</span>
+                          <span className="text-2xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                            {board.openCount}
+                          </span>
                         )}
                       </>
                     )}
@@ -237,11 +274,16 @@ export function Sidebar({
       </nav>
 
       {/* Bottom utilities */}
-      <div className="border-t border-border px-2 py-2 space-y-0.5">
+      <div className="border-t border-border px-2 py-2 space-y-0.5 pointer-coarse:pb-[max(8px,env(safe-area-inset-bottom))]">
         <NavItem
           to="/trash"
           active={pathname === "/trash"}
-          icon={<Trash2 className="h-4 w-4 shrink-0" aria-hidden="true" />}
+          icon={
+            <Trash2
+              className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+              aria-hidden="true"
+            />
+          }
           label="Trash"
           compact={isCompact}
           onClick={isMobile ? onCloseMobile : undefined}
@@ -249,7 +291,12 @@ export function Sidebar({
         <NavItem
           to="/settings"
           active={pathname === "/settings"}
-          icon={<Settings className="h-4 w-4 shrink-0" aria-hidden="true" />}
+          icon={
+            <Settings
+              className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+              aria-hidden="true"
+            />
+          }
           label="Settings"
           compact={isCompact}
           onClick={isMobile ? onCloseMobile : undefined}
@@ -260,7 +307,7 @@ export function Sidebar({
               type="button"
               aria-label={themeLabel}
               onClick={cycleMode}
-              className="flex h-7 w-full items-center justify-center rounded-[var(--radius-md)] text-ink-secondary hover:bg-surface-hover hover:text-ink cursor-pointer"
+              className="flex h-7 w-full items-center justify-center rounded-[var(--radius-md)] text-ink-secondary hover:bg-surface-hover hover:text-ink cursor-pointer pointer-coarse:h-[var(--tb-row-h)]"
             >
               {themeIcon}
             </button>
@@ -269,7 +316,7 @@ export function Sidebar({
           <button
             type="button"
             onClick={cycleMode}
-            className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-md)] px-2 text-sm text-ink-secondary hover:bg-surface-hover hover:text-ink cursor-pointer"
+            className="flex h-7 w-full items-center gap-2 rounded-[var(--radius-md)] px-2 text-sm text-ink-secondary hover:bg-surface-hover hover:text-ink cursor-pointer pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-3 pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]"
           >
             {themeIcon}
             <span className="truncate">{themeLabel}</span>
@@ -306,7 +353,7 @@ export function Sidebar({
             data-tb-overlay="true"
             data-state="open"
             aria-label="Mobile navigation"
-            className="tb-drawer-in relative z-10 flex w-54 max-w-[85vw] flex-col border-r border-border"
+            className="tb-drawer-in relative z-10 flex w-54 max-w-[85vw] flex-col border-r border-border bg-rail pointer-coarse:w-[var(--tb-drawer-w)] pointer-coarse:pl-[env(safe-area-inset-left)]"
           >
             {renderContent(false, true)}
           </aside>
@@ -339,8 +386,8 @@ function NavItem({
       to={to}
       onClick={onClick}
       className={cn(
-        "flex h-7 items-center gap-2 rounded-[var(--radius-md)] text-sm transition-colors",
-        compact ? "justify-center" : "px-2",
+        "flex h-7 items-center gap-2 rounded-[var(--radius-md)] text-sm transition-colors pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-3 pointer-coarse:text-[length:var(--tb-text-body)]",
+        compact ? "justify-center" : "px-2 pointer-coarse:px-3",
         active
           ? "bg-surface-active font-medium text-ink"
           : "text-ink-secondary hover:bg-surface-hover hover:text-ink",
@@ -359,7 +406,13 @@ function NavItem({
       )}
       {!compact && <span className="min-w-0 flex-1 truncate">{label}</span>}
       {unseen > 0 && (
-        <span className={compact ? "sr-only" : "text-2xs font-medium tabular-nums text-accent"}>
+        <span
+          className={
+            compact
+              ? "sr-only"
+              : "text-2xs font-medium tabular-nums text-accent pointer-coarse:text-[length:var(--tb-text-secondary)]"
+          }
+        >
           {unseen > 99 ? "99+" : unseen}
           <span className="sr-only"> not seen yet</span>
         </span>

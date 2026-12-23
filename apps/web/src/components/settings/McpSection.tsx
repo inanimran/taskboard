@@ -51,16 +51,20 @@ export function McpSection() {
       className="scroll-mt-6 space-y-2 rounded-[var(--radius-lg)] border border-border bg-surface p-4"
     >
       <div className="flex items-center gap-2">
-        <h2 className="text-base font-semibold text-ink">Agents / MCP</h2>
+        <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6">
+          Agents / MCP
+        </h2>
       </div>
-      <p className="text-xs text-ink-secondary">
+      <p className="text-xs text-ink-secondary pointer-coarse:mt-1.5 pointer-coarse:text-[length:var(--tb-text-secondary)] pointer-coarse:leading-5">
         Connect MCP-compatible agents using an API token created above.
       </p>
 
       <div className="space-y-1 pt-2">
-        <span className="text-xs font-medium text-ink-muted">MCP endpoint</span>
+        <span className="text-xs font-medium text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+          MCP endpoint
+        </span>
         <div className="flex items-center gap-2">
-          <code className="flex h-7 min-w-0 flex-1 items-center overflow-x-auto rounded-[var(--radius-md)] bg-surface-subtle px-2 font-mono text-xs text-ink">
+          <code className="flex h-7 min-w-0 flex-1 items-center overflow-x-auto rounded-[var(--radius-md)] bg-surface-subtle px-2 font-mono text-xs text-ink pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-secondary)]">
             {mcpUrl}
           </code>
           <Button size="md" variant="secondary" onClick={() => void handleCopy(mcpUrl, "MCP URL")}>
@@ -72,13 +76,15 @@ export function McpSection() {
 
       <div className="space-y-1 pt-2">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-medium text-ink-muted">Sample MCP config</span>
+          <span className="text-xs font-medium text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            Sample MCP config
+          </span>
           <Button size="md" variant="ghost" onClick={() => void handleCopy(mcpSnippet, "MCP config")}>
             <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Copy snippet</span>
           </Button>
         </div>
-        <pre className="overflow-x-auto rounded-[var(--radius-md)] bg-surface-subtle p-3 font-mono text-xs text-ink">
+        <pre className="overflow-x-auto rounded-[var(--radius-md)] bg-surface-subtle p-3 font-mono text-xs text-ink pointer-coarse:text-[length:var(--tb-text-secondary)]">
           {mcpSnippet}
         </pre>
       </div>

@@ -154,7 +154,7 @@ export const CommentItem = memo(function CommentItem({
   };
 
   const actionClass =
-    "flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted";
+    "flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)] pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)]";
 
   return (
     <li
@@ -166,18 +166,18 @@ export const CommentItem = memo(function CommentItem({
     >
       <ActorIcon agent={actor.agent} />
       <div className="min-w-0 flex-1">
-        <div className="relative flex h-5 items-center gap-2 text-sm">
+        <div className="relative flex h-5 items-center gap-2 text-sm pointer-coarse:h-auto pointer-coarse:min-h-6 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:leading-6">
           <span className="min-w-0 truncate font-medium text-ink">{authorLabel}</span>
           {!editing && hasDraft && (
             <span
-              className="shrink-0 text-xs text-warning"
+              className="shrink-0 text-xs text-warning pointer-coarse:text-[length:var(--tb-text-secondary)]"
               title="Your unsaved edit is kept as a draft. Choose Edit to continue."
             >
               {draft?.theirs !== null ? "Draft needs review" : "Unsaved draft"}
             </span>
           )}
           <span
-            className="ml-auto shrink-0 text-xs text-ink-muted tabular-nums"
+            className="ml-auto shrink-0 text-xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]"
             title={timeTitle ?? new Date(comment.createdAt).toLocaleString()}
           >
             {/* Answering or dismissing a question touches it as well, so that says nothing about its text. */}
@@ -186,7 +186,7 @@ export const CommentItem = memo(function CommentItem({
           </span>
           {!edit && (
             // Over the time, which matters less once the pointer is here.
-            <span className="absolute inset-y-0 right-0 flex items-center bg-surface pl-2 opacity-0 transition-opacity duration-100 group-hover/comment:opacity-100 focus-within:opacity-100 pointer-coarse:static pointer-coarse:opacity-100">
+            <span className="absolute inset-y-0 right-0 flex items-center bg-surface pl-2 opacity-0 transition-opacity duration-100 group-hover/comment:opacity-100 focus-within:opacity-100 pointer-coarse:hidden">
               <button
                 type="button"
                 aria-label="Copy link"
@@ -273,9 +273,38 @@ export const CommentItem = memo(function CommentItem({
               value={comment.body}
               mentions={comment.mentions}
               sourceTaskId={taskId}
-              className="text-sm text-ink [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
+              className="text-sm text-ink pointer-coarse:text-[length:var(--tb-text-body)] [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
             />
             {!boardArchived && <QuestionState comment={comment} />}
+            <div className="hidden items-center -ml-2 pointer-coarse:flex">
+              <button
+                type="button"
+                aria-label="Copy link"
+                title="Copy link"
+                onClick={() => void handleCopyLink()}
+                className={cn(actionClass, "hover:bg-surface-hover hover:text-ink")}
+              >
+                <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              {isOwn && (
+                <button
+                  type="button"
+                  aria-label="Edit comment"
+                  onClick={startEdit}
+                  className={cn(actionClass, "hover:bg-surface-hover hover:text-ink")}
+                >
+                  <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Delete comment"
+                onClick={() => void handleDelete()}
+                className={cn(actionClass, "hover:bg-danger-soft hover:text-danger")}
+              >
+                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
           </>
         )}
       </div>
@@ -304,7 +333,7 @@ function QuestionState({ comment }: { comment: TaskComment }) {
   };
   const isOpen = isOpenQuestion(comment);
   return (
-    <div className="flex h-6 items-center gap-1 text-xs">
+    <div className="flex h-6 items-center gap-1 text-xs pointer-coarse:h-auto pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-secondary)]">
       {isOpen ? (
         <span className="flex items-center gap-1 font-medium text-warning">
           <CircleQuestionMark className="h-3 w-3" aria-hidden="true" />

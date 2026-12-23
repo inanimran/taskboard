@@ -94,8 +94,11 @@ export function DayPicker({
   return (
     // biome-ignore lint/a11y/useSemanticElements: a compact calendar group, not a form fieldset
     <div role="group" aria-label={label}>
-      <div className="mb-1 flex h-7 items-center justify-between pl-2">
-        <span aria-live="polite" className="text-sm font-medium text-ink">
+      <div className="mb-1 flex h-7 items-center justify-between pl-2 pointer-coarse:h-[var(--tb-control-h)]">
+        <span
+          aria-live="polite"
+          className="text-sm font-medium text-ink pointer-coarse:text-[length:var(--tb-text-body)]"
+        >
           {grid.label}
         </span>
         <span className="flex">
@@ -113,9 +116,12 @@ export function DayPicker({
           </Button>
         </span>
       </div>
-      <div aria-hidden="true" className="grid grid-cols-7 text-center text-2xs text-ink-muted">
+      <div
+        aria-hidden="true"
+        className="grid grid-cols-7 text-center text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]"
+      >
         {WEEKDAYS.map((name) => (
-          <span key={name} className="w-8 pointer-coarse:w-10">
+          <span key={name} className="w-8 pointer-coarse:w-[var(--tb-hit-sm)]">
             {name}
           </span>
         ))}
@@ -132,7 +138,7 @@ export function DayPicker({
             aria-pressed={day === value}
             onClick={() => onPick(day)}
             className={cn(
-              "flex h-7 w-8 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-xs tabular-nums transition-colors duration-100 hover:bg-surface-hover focus-visible:outline-offset-0 pointer-coarse:h-10 pointer-coarse:w-10",
+              "flex h-7 w-8 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-xs tabular-nums transition-colors duration-100 hover:bg-surface-hover focus-visible:outline-offset-0 pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)] pointer-coarse:text-[length:var(--tb-text-body)]",
               day === today
                 ? "font-semibold text-accent"
                 : day.slice(0, 7) === grid.yearMonth
@@ -166,7 +172,7 @@ export function DayPicker({
           event.preventDefault();
           if (typedDay) onPick(typedDay);
         }}
-        className="mt-1.5 h-7 px-2 text-xs tabular-nums"
+        className="mt-1.5 h-7 px-2 text-xs tabular-nums pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-input)]"
       />
     </div>
   );

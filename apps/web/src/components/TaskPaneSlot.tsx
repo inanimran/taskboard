@@ -164,7 +164,7 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
   if (!active || !displayKey) return null;
 
   const paneClassName = [
-    "fixed inset-0 z-40 flex w-full flex-col border-l border-border bg-surface md:relative md:inset-auto md:z-auto md:w-[var(--pane-width)] md:shrink-0",
+    "fixed inset-0 z-40 flex w-full flex-col border-l border-border bg-surface pointer-coarse:border-l-0 md:relative md:inset-auto md:z-auto md:w-[var(--pane-width)] md:shrink-0 md:pointer-coarse:border-l",
     isOpen ? "tb-pane-in" : "tb-pane-out pointer-events-none",
   ].join(" ");
   const paneState = isOpen ? "open" : "closed";
@@ -196,8 +196,10 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
 
       {isLoading && !task ? (
         <>
-          <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
-            <span className="text-xs tabular-nums text-ink-muted">{displayKey}</span>
+          <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-4 pointer-coarse:h-[calc(var(--tb-bar-h)+env(safe-area-inset-top))] pointer-coarse:pt-[env(safe-area-inset-top)] pointer-coarse:pr-1">
+            <span className="text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+              {displayKey}
+            </span>
             <Button size="sm" variant="ghost" iconOnly aria-label="Close task pane" onClick={onClose}>
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
@@ -209,8 +211,10 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
         </>
       ) : isGone || !task ? (
         <>
-          <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
-            <span className="text-xs tabular-nums text-ink-muted">{displayKey}</span>
+          <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-4 pointer-coarse:h-[calc(var(--tb-bar-h)+env(safe-area-inset-top))] pointer-coarse:pt-[env(safe-area-inset-top)] pointer-coarse:pr-1">
+            <span className="text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+              {displayKey}
+            </span>
             <Button size="sm" variant="ghost" iconOnly aria-label="Close task pane" onClick={onClose}>
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>

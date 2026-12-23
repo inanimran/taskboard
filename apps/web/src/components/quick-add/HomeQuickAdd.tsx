@@ -52,7 +52,7 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
     <div>
       <form
         onSubmit={handleSubmit}
-        className="flex min-h-9 items-center gap-1 rounded-[var(--radius-lg)] border border-border-strong bg-surface pr-1 pl-1 transition-colors duration-100 focus-within:border-accent pointer-coarse:min-h-11"
+        className="flex min-h-9 items-center gap-1 rounded-[var(--radius-lg)] border border-border-strong bg-surface pr-1 pl-1 transition-colors duration-100 focus-within:border-accent pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:pr-0 pointer-coarse:pl-0"
       >
         <HighlightedInput
           ref={inputRef}
@@ -81,7 +81,7 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
           }}
           tokens={quick.parsed.tokens}
           unknownLabels={quick.parsed.unknownLabels}
-          textClassName="h-8 px-2 text-sm"
+          textClassName="h-8 px-2 text-sm pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-input)]"
           enterKeyHint="done"
           maxLength={500}
         />
@@ -115,7 +115,7 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
           </span>
         )}
       </form>
-      <div className="flex min-h-7 items-start px-3 pt-1 text-xs leading-6 text-ink-muted">
+      <div className="flex min-h-7 items-start px-3 pt-1 text-xs leading-6 text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
         {typing || quick.failedAdds.length > 0 ? (
           <QuickAddSummary quick={quick} className="leading-6" />
         ) : receipt ? (
@@ -175,7 +175,7 @@ function Receipt({ task, onGone }: { task: Task; onGone: () => void }) {
         type="button"
         onMouseDown={(event) => event.preventDefault()}
         onClick={() => openTask(task.identifier)}
-        className="h-6 shrink-0 cursor-pointer rounded-[var(--radius-sm)] px-1.5 font-medium text-ink-secondary transition-colors duration-100 hover:bg-surface-hover hover:text-ink"
+        className="h-6 shrink-0 cursor-pointer rounded-[var(--radius-sm)] px-1.5 font-medium text-ink-secondary transition-colors duration-100 hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:px-2.5"
       >
         Open
       </button>

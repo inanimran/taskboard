@@ -607,9 +607,13 @@ export function CalendarPage() {
     <div ref={pageRef} className="flex h-full min-h-[600px] flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h1 className="text-xl font-semibold tracking-tight text-ink">{rangeLabel}</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-ink pointer-coarse:text-[length:var(--tb-text-title)] pointer-coarse:leading-7">
+            {rangeLabel}
+          </h1>
           {data && !isPlaceholderData && (
-            <span className="text-xs tabular-nums text-ink-muted">{tasks.length} scheduled</span>
+            <span className="text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+              {tasks.length} scheduled
+            </span>
           )}
         </div>
 
@@ -672,19 +676,29 @@ export function CalendarPage() {
                     isToday ? "border-accent/60" : "border-border",
                   )}
                 >
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className={cn("text-sm font-semibold", isToday ? "text-accent" : "text-ink")}>
+                  <div className="mb-1.5 flex items-center justify-between gap-2 pointer-coarse:mb-1">
+                    <span
+                      className={cn(
+                        "text-sm font-semibold pointer-coarse:text-[length:var(--tb-text-heading)]",
+                        isToday ? "text-accent" : "text-ink",
+                      )}
+                    >
                       {formatCalendarDay(day, tz)}
                     </span>
                     <div className="flex items-center gap-1.5">
-                      <span className="text-2xs tabular-nums text-ink-muted">{formatMonthDay(day)}</span>
+                      <span className="text-2xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                        {formatMonthDay(day)}
+                      </span>
                       <button
                         type="button"
                         aria-label={`Add task on ${day}`}
                         onClick={() => openQuickAdd(day)}
-                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted hover:bg-surface-hover hover:text-ink"
+                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
                       >
-                        <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                        <Plus
+                          className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+                          aria-hidden="true"
+                        />
                       </button>
                     </div>
                   </div>
@@ -694,7 +708,9 @@ export function CalendarPage() {
                     </div>
                   )}
                   {entries.length === 0 ? (
-                    <p className="text-xs text-ink-muted">No tasks due today.</p>
+                    <p className="text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                      No tasks due today.
+                    </p>
                   ) : (
                     <div data-task-list className="space-y-0.5">
                       {entries.map(({ item: task, state }) => (
@@ -706,7 +722,7 @@ export function CalendarPage() {
                           tz={tz}
                           timeFormat={timeFormat}
                           stage={stageFor(task.boardId, task.stageId)}
-                          heightClass="h-7"
+                          heightClass="h-7 pointer-coarse:h-[var(--tb-row-h)]"
                           isDragging={draggingId === task.id}
                           onOpen={() => openTask(task.identifier)}
                           onDragStart={() =>

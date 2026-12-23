@@ -88,23 +88,29 @@ export function TokensSection() {
     <>
       <section className="space-y-4 rounded-[var(--radius-lg)] border border-border bg-surface p-4">
         <div className="flex items-center gap-2">
-          <h2 className="text-base font-semibold text-ink">API tokens</h2>
+          <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6">
+            API tokens
+          </h2>
         </div>
 
-        <form onSubmit={handleCreateToken} className="flex items-center gap-2">
+        <form
+          onSubmit={handleCreateToken}
+          className="flex items-center gap-2 pointer-coarse:flex-wrap max-sm:flex-col max-sm:items-stretch"
+        >
           <Input
             aria-label="New API token name"
             placeholder="Token name (e.g. Claude MCP, CLI)"
             value={tokenName}
             onChange={(e) => setTokenName(e.target.value)}
             maxLength={100}
-            className="flex-1"
+            className="flex-1 max-sm:flex-none"
           />
           <Button
             type="submit"
             variant="secondary"
             disabled={!tokenName.trim()}
             loading={createToken.isPending}
+            className="max-sm:w-full"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
             <span>Create token</span>
@@ -149,19 +155,24 @@ export function TokensSection() {
             <span>Loading tokens…</span>
           </div>
         ) : activeTokens.length === 0 ? (
-          <p className="text-xs text-ink-muted">No API tokens created yet.</p>
+          <p className="text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            No API tokens created yet.
+          </p>
         ) : (
           <ul className="divide-y divide-border">
             {activeTokens.map((token) => (
-              <li key={token.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex h-5 items-center gap-2">
-                    <span className="font-medium text-ink">{token.name}</span>
+              <li
+                key={token.id}
+                className="flex items-center justify-between gap-2 py-2 text-sm pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-body)]"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex h-5 items-center gap-2 pointer-coarse:h-auto">
+                    <span className="truncate font-medium text-ink">{token.name}</span>
                     <Badge variant="neutral" className="font-mono">
                       {token.prefix}…
                     </Badge>
                   </div>
-                  <div className="text-xs text-ink-muted">
+                  <div className="text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
                     Created {formatRelativeTime(token.createdAt)} ·{" "}
                     {token.lastUsedAt ? `Last used ${formatRelativeTime(token.lastUsedAt)}` : "Never used"}
                   </div>
@@ -169,7 +180,7 @@ export function TokensSection() {
                 <Button
                   size="sm"
                   variant="ghost"
-                  className="text-danger hover:bg-danger-soft hover:text-danger"
+                  className="text-danger! hover:bg-danger-soft! hover:text-danger! pointer-coarse:-mr-3"
                   onClick={() => setRevokeTarget(token)}
                 >
                   <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />

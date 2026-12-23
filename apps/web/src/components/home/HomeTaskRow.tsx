@@ -81,6 +81,15 @@ export const HomeTaskRow = memo(function HomeTaskRow({
   const days = quickDays ? (quickDays.split(",") as QuickDay[]) : [];
   const canMove = !isDone;
   const title = task.title ?? "Untitled task";
+  const overdue = datePrefix === "Overdue: ";
+  const lateDate = overdue && /^\d+ days?$/.test(date) ? `${date} late` : date;
+  const hasMeta =
+    task.priority !== "none" ||
+    Boolean(date) ||
+    Boolean(task.boardName) ||
+    (depth === 0 && Boolean(task.parentTitle)) ||
+    task.progress.total > 0 ||
+    Boolean(task.agentChanged);
   const pickAfterMenuRef = useRef(false);
 
   return (
@@ -103,17 +112,19 @@ export const HomeTaskRow = memo(function HomeTaskRow({
         </span>
       )}
       <div
-        className="relative flex h-(--home-row) items-center pr-2"
+        className="relative flex h-(--home-row) items-center pr-2 @max-md/home:h-auto @max-md/home:min-h-[var(--home-row)] @max-md/home:items-start @max-md/home:py-[11px]"
         style={{ paddingLeft: PADDING + depth * INDENT }}
       >
         {depth > 0 && <NestingLines row={row} />}
-        <Checkbox
-          checked={isDone}
-          aria-label={`Mark ${task.identifier} as ${isDone ? "open" : "done"}`}
-          onCheckedChange={(checked) => handlers.toggleDone(task, checked)}
-          // Easier to hit than it looks.
-          className="tb-done-box relative before:absolute before:-inset-2 before:content-[''] pointer-coarse:before:-inset-3"
-        />
+        <span className="@max-md/home:flex @max-md/home:h-5 @max-md/home:shrink-0 @max-md/home:items-center @md/home:contents">
+          <Checkbox
+            checked={isDone}
+            aria-label={`Mark ${task.identifier} as ${isDone ? "open" : "done"}`}
+            onCheckedChange={(checked) => handlers.toggleDone(task, checked)}
+            // Easier to hit than it looks.
+            className="tb-done-box relative before:absolute before:-inset-2 before:content-[''] pointer-coarse:before:-inset-[10px]"
+          />
+        </span>
         {/* biome-ignore lint/a11y/useSemanticElements: the row holds a progress button, so it cannot be a button itself */}
         <div
           {...{ [ROW_ATTRIBUTE]: key }}
@@ -128,24 +139,31 @@ export const HomeTaskRow = memo(function HomeTaskRow({
             handlers.open(task);
           }}
           {...handlers.rowProps}
-          className="flex h-full min-w-0 flex-1 cursor-pointer items-center pl-2 text-left text-sm outline-none"
+          className="flex h-full min-w-0 flex-1 cursor-pointer items-center pl-2 text-left text-sm outline-none pointer-coarse:pl-3 pointer-coarse:text-[length:var(--tb-text-body)] @max-md/home:h-auto @max-md/home:flex-col @max-md/home:items-stretch @max-md/home:justify-center"
         >
-          <span className="flex min-w-0 flex-1 items-center">
-            <span
-              title={title}
-              className={cn(
-                "min-w-0 truncate font-medium transition-colors duration-[140ms]",
-                // Beside a main task's name, that one is shortened first.
-                "shrink",
-                isDone ? "text-ink-muted line-through" : "text-ink",
-              )}
-            >
-              {title}
-            </span>
+          <span
+            title={title}
+            className={cn(
+              "min-w-0 truncate font-medium transition-colors duration-[140ms]",
+              // Beside a main task's name, that one is shortened first.
+              "shrink",
+              "@max-md/home:line-clamp-2 @max-md/home:whitespace-normal",
+              isDone ? "text-ink-muted line-through" : "text-ink",
+            )}
+          >
+            {title}
+          </span>
+          <span
+            className={cn(
+              "contents",
+              "@max-md/home:mt-1 @max-md/home:flex @max-md/home:min-w-0 @max-md/home:items-center @max-md/home:gap-2.5 @max-md/home:whitespace-nowrap @max-md/home:text-xs @max-md/home:text-ink-muted @max-md/home:pointer-coarse:text-[length:var(--tb-text-secondary)]",
+              !hasMeta && "@max-md/home:hidden!",
+            )}
+          >
             {depth === 0 && task.parentTitle && (
               <span
                 title={`Subtask of ${task.parentTitle}`}
-                className="ml-1 min-w-0 shrink-[9999] truncate text-ink-muted"
+                className="ml-1 min-w-0 shrink-[9999] truncate text-ink-muted @max-md/home:order-3 @max-md/home:ml-0 @max-md/home:shrink"
               >
                 in {task.parentTitle}
               </span>
@@ -155,31 +173,49 @@ export const HomeTaskRow = memo(function HomeTaskRow({
               expanded={hasNested && nestedOpen}
               identifier={task.identifier}
               onToggle={() => (hasNested ? handlers.toggleNested(task) : handlers.open(task))}
-              className="ml-1.5"
+              className="ml-1.5 @max-md/home:order-5 @max-md/home:ml-0"
             />
-          </span>
-          {task.agentChanged && (
-            <span title="Changed by an agent" className="ml-2 inline-flex shrink-0 text-ink-muted">
-              <Bot className="h-3 w-3" aria-hidden="true" />
-              <span className="sr-only">Changed by an agent</span>
-            </span>
-          )}
-          <span className="ml-2 inline-flex w-4 shrink-0 justify-center">
-            <PriorityIcon priority={task.priority} />
-          </span>
-          <Tooltip content={task.boardName}>
-            <span className="ml-2 hidden w-16 shrink-0 truncate text-right text-xs text-ink-muted tabular-nums @md/home:inline">
-              {task.identifier}
-            </span>
-          </Tooltip>
-          <span
-            className={cn(
-              "ml-2 shrink-0 whitespace-nowrap text-right text-xs text-ink-secondary tabular-nums @md/home:w-20",
-              !date && "hidden @md/home:inline",
+            <span aria-hidden="true" className="min-w-0 flex-1 @max-md/home:hidden" />
+            {task.agentChanged && (
+              <span
+                title="Changed by an agent"
+                className="ml-2 inline-flex shrink-0 text-ink-muted @max-md/home:order-6 @max-md/home:ml-0"
+              >
+                <Bot className="-m-px h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                <span className="sr-only">Changed by an agent</span>
+              </span>
             )}
-          >
-            {date && datePrefix && <span className="sr-only">{datePrefix}</span>}
-            {date}
+            <span
+              className={cn(
+                "ml-2 inline-flex w-4 shrink-0 justify-center @max-md/home:order-1 @max-md/home:ml-0",
+                task.priority === "none" && "@max-md/home:hidden",
+              )}
+            >
+              <PriorityIcon priority={task.priority} />
+            </span>
+            <Tooltip content={task.boardName}>
+              <span className="ml-2 hidden w-16 shrink-0 truncate text-right text-xs text-ink-muted tabular-nums @md/home:inline pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                {task.identifier}
+              </span>
+            </Tooltip>
+            <span
+              className={cn(
+                "ml-2 shrink-0 whitespace-nowrap text-right text-xs text-ink-secondary tabular-nums @md/home:w-20 pointer-coarse:text-[length:var(--tb-text-secondary)]",
+                "@max-md/home:order-2 @max-md/home:ml-0 @max-md/home:text-left",
+                overdue ? "@max-md/home:text-danger" : "@max-md/home:text-ink-muted",
+                !date && "hidden @md/home:inline",
+              )}
+            >
+              {date && datePrefix && <span className="sr-only @max-md/home:hidden">{datePrefix}</span>}
+              <span className="@max-md/home:hidden">{date}</span>
+              <span className="@md/home:hidden">{lateDate}</span>
+            </span>
+            <span
+              title={task.boardName}
+              className="hidden @max-md/home:order-4 @max-md/home:block @max-md/home:min-w-0 @max-md/home:shrink-[9999] @max-md/home:truncate"
+            >
+              {task.boardName}
+            </span>
           </span>
         </div>
 
@@ -197,7 +233,7 @@ export const HomeTaskRow = memo(function HomeTaskRow({
         )}
 
         {canMove && (
-          <span className="ml-1 -mr-1 hidden shrink-0 @max-xl/home:inline-flex pointer-coarse:inline-flex">
+          <span className="ml-1 -mr-1 hidden shrink-0 @max-xl/home:inline-flex @max-md/home:h-5 @max-md/home:items-center pointer-coarse:inline-flex">
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -205,13 +241,12 @@ export const HomeTaskRow = memo(function HomeTaskRow({
                   variant="ghost"
                   iconOnly
                   aria-label={`Move ${task.identifier} to another day`}
-                  className="text-ink-muted pointer-coarse:h-9 pointer-coarse:w-8"
+                  className="text-ink-muted pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
                 >
                   <Ellipsis className="h-3.5 w-3.5" aria-hidden="true" />
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent
-                className="pointer-coarse:[&>*]:h-10"
                 onCloseAutoFocus={(event) => {
                   if (!pickAfterMenuRef.current) return;
                   // Now that the menu is gone: its focus moving would close the date picker again.
@@ -297,8 +332,14 @@ function NestingLines({ row }: { row: HomeRow<HomeTask> }) {
             <span key={level} className={cn(line, "inset-y-0 w-px")} style={{ left: lineLeft(level) }} />
           ),
       )}
-      <span className={cn(line, "w-px", row.isLast ? "top-0 h-1/2" : "inset-y-0")} style={{ left }} />
-      <span className={cn(line, "top-1/2 h-px")} style={{ left, width: INDENT - 7 }} />
+      <span
+        className={cn(line, "w-px", row.isLast ? "top-0 h-1/2 @max-md/home:h-[21px]" : "inset-y-0")}
+        style={{ left }}
+      />
+      <span
+        className={cn(line, "top-1/2 h-px @max-md/home:top-[21px]")}
+        style={{ left, width: INDENT - 7 }}
+      />
     </span>
   );
 }

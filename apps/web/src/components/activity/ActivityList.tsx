@@ -316,14 +316,16 @@ export function ActivityList({
 
 function DayHeading({ label }: { label: string }) {
   return (
-    <h2 className="flex h-9 items-end bg-bg pb-2 pl-5 text-xs font-semibold text-ink-secondary">{label}</h2>
+    <h2 className="flex h-9 items-end bg-bg pb-2 pl-5 text-xs font-semibold text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]">
+      {label}
+    </h2>
   );
 }
 
 /** Below the last change that is new since the last visit. */
 function NewDivider() {
   return (
-    <div className="flex h-6 items-center gap-2 pr-3 pl-5 text-2xs font-medium text-accent">
+    <div className="flex h-6 items-center gap-2 pr-3 pl-5 text-2xs font-medium text-accent pointer-coarse:text-[length:var(--tb-text-secondary)]">
       <span className="flex items-center gap-1">
         <ArrowUp className="h-3 w-3" aria-hidden="true" />
         New

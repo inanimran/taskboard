@@ -55,7 +55,7 @@ export function CalendarQuickAdd({ day, onDone }: { day: string; onDone: () => v
           placeholder="Add task"
           aria-label={`Add task on ${day}`}
           data-calendar-quick-add={day}
-          textClassName="h-7 px-1 text-sm"
+          textClassName="h-7 px-1 text-sm pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-2 pointer-coarse:text-[length:var(--tb-text-input)]"
           maxLength={500}
         />
       </div>

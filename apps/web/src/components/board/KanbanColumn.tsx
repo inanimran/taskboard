@@ -113,7 +113,7 @@ export const KanbanColumn = memo(function KanbanColumn({
           highlighted ? "border-accent/60" : "border-border",
         )}
       >
-        <header className="group/col relative flex h-10 shrink-0 items-center gap-1.5 pl-[22px] pr-3">
+        <header className="group/col relative flex h-10 shrink-0 items-center gap-1.5 pl-[22px] pr-3 pointer-coarse:pr-0.5">
           {!unstaged && (
             <button
               type="button"
@@ -262,9 +262,12 @@ const ColumnTitle = memo(function ColumnTitle({
               <button
                 type="button"
                 aria-label={`${column.name} stage options`}
-                className="mr-0.5 inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted hover:bg-surface-hover hover:text-ink"
+                className="mr-0.5 inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted hover:bg-surface-hover hover:text-ink pointer-coarse:mr-0 pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
               >
-                <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
+                <MoreHorizontal
+                  className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+                  aria-hidden="true"
+                />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent>

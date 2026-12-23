@@ -53,15 +53,20 @@ export function PasswordSection() {
 
   return (
     <section className="rounded-[var(--radius-lg)] border border-border bg-surface p-4">
-      <h2 className="text-base font-semibold text-ink">Password</h2>
-      <p className="mt-0.5 text-xs text-ink-secondary">
+      <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6">
+        Password
+      </h2>
+      <p className="mt-0.5 text-xs text-ink-secondary pointer-coarse:mt-1.5 pointer-coarse:text-[length:var(--tb-text-secondary)] pointer-coarse:leading-5">
         Changing your password signs out all other sessions and keeps this browser signed in. API tokens stay
         valid.
       </p>
 
       <form onSubmit={handleSubmit} className="mt-4 space-y-4" noValidate>
         <div>
-          <label htmlFor="settings-current-password" className="mb-1 block text-sm font-medium text-ink">
+          <label
+            htmlFor="settings-current-password"
+            className="mb-1 block text-sm font-medium text-ink pointer-coarse:mb-1.5 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:leading-5"
+          >
             Current password
           </label>
           <Input
@@ -77,7 +82,10 @@ export function PasswordSection() {
         </div>
 
         <div>
-          <label htmlFor="settings-new-password" className="mb-1 block text-sm font-medium text-ink">
+          <label
+            htmlFor="settings-new-password"
+            className="mb-1 block text-sm font-medium text-ink pointer-coarse:mb-1.5 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:leading-5"
+          >
             New password
           </label>
           <Input
@@ -93,7 +101,10 @@ export function PasswordSection() {
         </div>
 
         <div>
-          <label htmlFor="settings-confirm-password" className="mb-1 block text-sm font-medium text-ink">
+          <label
+            htmlFor="settings-confirm-password"
+            className="mb-1 block text-sm font-medium text-ink pointer-coarse:mb-1.5 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:leading-5"
+          >
             Confirm new password
           </label>
           <Input

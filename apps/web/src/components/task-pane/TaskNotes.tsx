@@ -24,7 +24,7 @@ export const preloadNotesEditor = notesEditor.preload;
  * reaches 12px out, so the text keeps the pane's edge. Its line is a ring, which takes no room.
  */
 const BOX =
-  "-mx-3 block w-[calc(100%+24px)] rounded-[var(--radius-md)] px-3 py-2 text-base leading-[22px] ring-1 ring-inset transition-[background-color,box-shadow] duration-100";
+  "tb-notes-box -mx-3 block w-[calc(100%+24px)] rounded-[var(--radius-md)] px-3 py-2 text-base leading-[22px] ring-1 ring-inset transition-[background-color,box-shadow] duration-100 pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-input)] pointer-coarse:leading-6";
 const BOX_AT_REST = "ring-transparent hover:bg-surface-hover/50 dark:hover:bg-surface-hover/25";
 const BOX_EDITING = "ring-accent/60";
 

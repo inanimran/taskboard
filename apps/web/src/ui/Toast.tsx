@@ -95,8 +95,14 @@ function ToastCard({ entry, onClose }: { entry: ToastEntry; onClose: (key: strin
       )}
     >
       <div role={variant === "danger" ? "alert" : "status"} className="mr-2 min-w-0 flex-1 py-0.5">
-        <div className="line-clamp-2 break-words text-sm">{title}</div>
-        {description && <div className="line-clamp-3 text-xs text-ink-secondary">{description}</div>}
+        <div className="line-clamp-2 break-words text-sm pointer-coarse:text-[length:var(--tb-text-body)]">
+          {title}
+        </div>
+        {description && (
+          <div className="line-clamp-3 text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            {description}
+          </div>
+        )}
       </div>
       {secondaryAction && (
         <Button size="sm" variant="ghost" onMouseDown={keepFocus} onClick={() => run(secondaryAction)}>
@@ -271,7 +277,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             : undefined
         }
         className={cn(
-          "pointer-events-none fixed right-4 bottom-[max(16px,env(safe-area-inset-bottom))] left-4 z-[60] flex justify-end sm:left-auto sm:max-w-md",
+          "pointer-events-none fixed right-[max(16px,env(safe-area-inset-right))] bottom-[max(16px,env(safe-area-inset-bottom))] left-auto z-[60] flex justify-end max-sm:left-[max(16px,env(safe-area-inset-left))] sm:max-w-md",
           movingPlacement && "transition-[right,bottom] duration-[140ms] ease-[cubic-bezier(0.16,1,0.3,1)]",
         )}
       >

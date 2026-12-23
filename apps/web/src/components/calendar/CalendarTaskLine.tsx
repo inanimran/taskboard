@@ -62,7 +62,7 @@ export function CalendarTaskLine({
       }}
       title={`${task.identifier}: ${task.title ?? "Untitled task"}${timeText ? ` · ${timeText}` : ""}`}
       className={cn(
-        "flex w-full min-w-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-1 text-left text-sm text-ink outline-none transition-colors duration-100",
+        "flex w-full min-w-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-1 text-left text-sm text-ink outline-none transition-colors duration-100 pointer-coarse:gap-2 pointer-coarse:px-2 pointer-coarse:text-[length:var(--tb-text-body)]",
         "cursor-pointer hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
         fullTitle ? "min-h-5 items-start py-1" : "h-full",
         tinted && "tb-row-settled",

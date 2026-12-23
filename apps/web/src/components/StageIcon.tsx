@@ -126,7 +126,7 @@ export function StageCompleteButton({
       }}
       onKeyDown={(event) => event.stopPropagation()}
       className={cn(
-        "group/stage relative inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-transform duration-100 focus-visible:ring-2 focus-visible:ring-accent/30 active:scale-90",
+        "tb-hit-40 group/stage relative inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-transform duration-100 focus-visible:ring-2 focus-visible:ring-accent/30 active:scale-90",
         className,
       )}
     >

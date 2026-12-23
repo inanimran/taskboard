@@ -75,11 +75,13 @@ export function ActivityPage() {
     <div ref={pageRef} className="mx-auto flex max-w-3xl flex-col pb-5">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
-          <h1 className="text-xl font-semibold tracking-tight text-ink">Activity</h1>
+          <h1 className="text-xl font-semibold tracking-tight text-ink pointer-coarse:text-[length:var(--tb-text-title)] pointer-coarse:leading-7">
+            Activity
+          </h1>
           <StatusLine hasUnseen={seen.rest} onMarkAll={seen.markAll} />
         </div>
         <div className="flex items-center gap-2 max-sm:w-full">
-          <fieldset className="m-0 inline-flex h-7 shrink-0 rounded-[var(--radius-md)] border border-border-strong/80 bg-surface p-px">
+          <fieldset className="m-0 inline-flex h-7 shrink-0 rounded-[var(--radius-md)] border border-border-strong/80 bg-surface p-px pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:border-0 pointer-coarse:p-0 pointer-coarse:ring-1 pointer-coarse:ring-inset pointer-coarse:ring-border-strong/80">
             <legend className="sr-only">Changes by</legend>
             {ACTORS.map(({ value, label }) => (
               <button
@@ -88,7 +90,7 @@ export function ActivityPage() {
                 aria-pressed={actor === value}
                 onClick={() => setFilter({ actor: value })}
                 className={cn(
-                  "h-6 cursor-pointer rounded-[var(--radius-sm)] px-2 text-xs transition-colors duration-100",
+                  "h-6 cursor-pointer rounded-[var(--radius-sm)] px-2 text-xs transition-colors duration-100 pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:rounded-[var(--radius-md)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-secondary)]",
                   actor === value
                     ? "bg-surface-active font-medium text-ink"
                     : "text-ink-secondary hover:text-ink",
@@ -179,10 +181,11 @@ function StatusLine({ hasUnseen, onMarkAll }: { hasUnseen: boolean; onMarkAll: (
   ].filter(Boolean);
   const isOne = (unseen?.questions ?? 0) + (unseen?.reminders ?? 0) === 1;
   const count = hasUnseen ? (unseen?.agentChanges ?? 0) : 0;
-  const linkClass = "cursor-pointer rounded-[var(--radius-sm)] text-accent hover:underline";
+  const linkClass =
+    "cursor-pointer rounded-[var(--radius-sm)] text-accent hover:underline pointer-coarse:inline-flex pointer-coarse:min-h-[var(--tb-hit-sm)] pointer-coarse:items-center";
 
   return (
-    <div className="mt-0.5 flex min-h-5 flex-wrap items-center gap-x-4 text-sm text-ink-secondary">
+    <div className="mt-0.5 flex min-h-5 flex-wrap items-center gap-x-4 text-sm text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]">
       {count > 0 && (
         <span>
           Agents changed {count} {count === 1 ? "task" : "tasks"}

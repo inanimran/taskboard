@@ -106,15 +106,21 @@ export function AnswerField({
           }
         }}
         {...mentions.textareaProps}
-        className="block max-h-40 min-h-[30px] min-w-0 flex-1 resize-none bg-transparent px-2 py-[5px] text-sm text-ink outline-none [field-sizing:content] placeholder:text-ink-muted pointer-coarse:min-h-[38px] pointer-coarse:py-[9px]"
+        className="block max-h-40 min-h-[30px] min-w-0 flex-1 resize-none bg-transparent px-2 py-[5px] text-sm text-ink outline-none [field-sizing:content] placeholder:text-ink-muted pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:px-3 pointer-coarse:py-2.5 pointer-coarse:text-[length:var(--tb-text-input)] pointer-coarse:leading-6"
       />
       {mentions.menu}
       <span aria-hidden="true" className="flex h-[30px] shrink-0 items-center pr-1.5 pointer-coarse:hidden">
         <Kbd variant="plain">Enter</Kbd>
       </span>
       {text.trim() && (
-        <span className="m-1 hidden pointer-coarse:inline-flex">
-          <Button variant="primary" iconOnly aria-label="Send" onClick={() => void send()}>
+        <span className="m-1 hidden pointer-coarse:m-0 pointer-coarse:inline-flex">
+          <Button
+            variant="primary"
+            iconOnly
+            aria-label="Send"
+            onClick={() => void send()}
+            className="pointer-coarse:rounded-l-none"
+          >
             <SendHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
           </Button>
         </span>

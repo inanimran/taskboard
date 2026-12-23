@@ -11,6 +11,9 @@ import { usePresence } from "./presence";
 import { CARD, DoneMark, SectionHeading } from "./SectionHeading";
 
 const SHOWN = 3;
+/** On a narrow page the two buttons are pills that share the row's full width. */
+const PILL =
+  "@max-md/home:h-8 @max-md/home:flex-1 @max-md/home:rounded-full @max-md/home:border-border-strong @max-md/home:pointer-coarse:h-[var(--tb-hit-sm)]";
 const idOf = (task: HomeTask) => task.id;
 
 /** Reminders that went off and were not confirmed yet, however long ago. */
@@ -74,36 +77,40 @@ export function Reminders({
               <li key={task.id} data-task-id={task.id} inert={done}>
                 <Collapse open={!leaving} appear={appear}>
                   <div
-                    className={`flex min-h-9 flex-wrap items-center gap-x-2 px-2 py-1 @max-md/home:py-2 ${index > 0 ? "border-t border-border" : ""}`}
+                    className={`flex min-h-9 items-center gap-x-2 px-2 py-1 @max-md/home:flex-wrap @max-md/home:items-start @max-md/home:gap-x-2.5 @max-md/home:p-3 ${index > 0 ? "border-t border-border" : ""}`}
                   >
-                    <span className="flex w-4 shrink-0 justify-center text-warning">
+                    <span className="flex w-4 shrink-0 justify-center text-warning @max-md/home:h-5 @max-md/home:items-center">
                       {done ? <DoneMark /> : <Bell className="h-3.5 w-3.5" aria-hidden="true" />}
                     </span>
-                    <div className="flex min-w-0 flex-1 items-center gap-2 @max-md/home:block">
-                      <p
+                    <button
+                      type="button"
+                      onClick={() => onOpen(task)}
+                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left @max-md/home:block"
+                    >
+                      <span
                         title={task.title ?? undefined}
-                        className="min-w-0 truncate text-sm font-medium text-ink"
+                        className="min-w-0 truncate text-sm font-medium text-ink @max-md/home:line-clamp-2 @max-md/home:whitespace-normal pointer-coarse:text-[length:var(--tb-text-body)]"
                       >
                         {task.title ?? "Untitled task"}
-                      </p>
-                      <p className="shrink-0 text-xs text-ink-muted">
-                        {at && `Reminder for ${momentText(at, now, tz, timeFormat)}`}
-                        {late && `, ${late}`}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1 @max-md/home:mt-1 @max-md/home:-ml-2 @max-md/home:w-full @max-md/home:pl-6">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className="pointer-coarse:h-8"
-                        onClick={() => onTomorrow(task)}
-                      >
+                      </span>{" "}
+                      <span className="shrink-0 text-xs text-ink-muted @max-md/home:mt-0.5 @max-md/home:block @max-md/home:first-letter:uppercase pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                        {at && (
+                          <>
+                            <span className="@max-md/home:hidden">Reminder for </span>
+                            {momentText(at, now, tz, timeFormat)}
+                          </>
+                        )}
+                        {late && <span className="@max-md/home:hidden">, {late}</span>}
+                      </span>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1 @max-md/home:mt-2.5 @max-md/home:w-full @max-md/home:gap-2">
+                      <Button size="sm" variant="ghost" className={PILL} onClick={() => onTomorrow(task)}>
                         Tomorrow
                       </Button>
                       <Button
                         size="sm"
                         variant="ghost"
-                        className="pointer-coarse:h-8"
+                        className="@max-md/home:hidden!"
                         onClick={() => onOpen(task)}
                       >
                         Open
@@ -111,7 +118,7 @@ export function Reminders({
                       <Button
                         size="sm"
                         variant="secondary"
-                        className="pointer-coarse:h-8"
+                        className={`${PILL} @max-md/home:bg-surface-active`}
                         onClick={() => confirm([task])}
                       >
                         Got it

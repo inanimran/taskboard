@@ -8,7 +8,7 @@ import { changedLines } from "../task-pane/notesText";
 /** Who did it, at the start of a line: a robot for agents, a dot for the owner. */
 export function ActorIcon({ agent }: { agent: boolean }) {
   return (
-    <span className="flex h-5 w-3 shrink-0 items-center justify-center text-ink-muted">
+    <span className="flex h-5 w-3 shrink-0 items-center justify-center text-ink-muted pointer-coarse:h-6">
       {agent ? (
         <Bot className="h-3 w-3" aria-label="Agent" />
       ) : (

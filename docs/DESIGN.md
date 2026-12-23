@@ -159,6 +159,10 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - The checkbox fills green like the stage circle: it completes. Blue checkboxes select.
 - Rows are 32px (40px on touch): checkbox, title, subtask ring, robot, priority, id (64px), date (80px). The board
   name is the id's tooltip.
+- Below 448px the row stacks: checkbox and menu sit on the first line beside a title of up to two lines; a muted
+  second line holds priority, due (overdue as "5 days late" in danger), board name (truncated first), subtask ring,
+  robot and "in parent", 10px apart and never wrapping. 11px top and bottom, 44px minimum on touch. Wide rows keep
+  the single line above.
 - The row under a moved pointer, or else the focused one, shows its actions over the id and date: 24px, `surface-active`,
   each with its key. Scrolling never brings them up. Narrow or on touch they are a visible menu button.
 - The task keys act on that same row, and the focus goes there first.
@@ -236,6 +240,27 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 ## Deliberate exceptions
 
 - Home rows and board List rows look different: Home is an agenda, List is for working in a board.
+
+## Touch
+
+On coarse pointers (`@media (pointer: coarse)` / Tailwind `pointer-coarse:`), every size grows from the
+shared touch tokens in `styles.css`. Fine pointers (mouse, trackpad) never change, even in a narrow window.
+Kanban cards keep their desktop size, text and column width; only their hit areas grow. Safe areas use
+`env(safe-area-inset-*)` with `viewport-fit=cover`.
+
+| Control / surface | Touch size | Text / icon |
+|---|---|---|
+| Icon button and header control (menu, close, filter, view switch, add, search, sidebar close/+) | 44 x 44 (Board/List is one 44 x 44 toggle on narrow touch; New task draws a 36 x 36 square) | 20px icon |
+| Default button, input, select, segmented switch | 44 high | 16px fields, 15px controls |
+| Top bar and task pane header | 52 high (plus top safe area) | 17px title, no left border full-width |
+| Sidebar drawer and rows | 300px wide (max 85vw), 44 high rows | 15px text, 20px icons |
+| Menu, select, popover, palette and mention rows | 44 high | 15px text, 18px icons |
+| Property rows (task pane) | 44 min-height, 108px name column | 15px text, 18px icons |
+| Home, List, subtask, settings and Trash rows | 44 min-height | 15px title, 13px secondary |
+| Dense inline controls (stage circle, checkbox, chip remove, dep remove, comment actions) | >= 40 x 40 hit area, no overlap | compact visual |
+| DayPicker cells | 40 x 40 | 15px numbers, 13px weekdays |
+| Secondary / muted text | | >= 13px |
+| Text fields and editors (incl. notes) | >= 44 min-height | >= 16px (prevents iOS zoom) |
 
 Based on published guidance from Atlassian, Carbon, Vercel and notes on Refactoring UI, adjusted for a
 dense desktop app.
