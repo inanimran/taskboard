@@ -183,9 +183,9 @@ describe("mcp", () => {
       expect(fetchedBody.task.id).toBe(createdBody.task.id);
       expect(fetchedBody.task.stage).toBe("Doing");
       expect(fetchedBody.task.labels).toEqual(["urgent"]);
-      expect(fetchedBody.task.mentionedIn).toEqual([]);
+      expect("mentionedIn" in fetchedBody.task).toBe(false);
       expect(fetchedBody.task.mentionedInTotal).toBe(0);
-      expect(fetchedBody.comments).toEqual([]);
+      expect("comments" in fetchedBody).toBe(false);
       expect(fetchedBody.activity.length).toBeGreaterThan(0);
     } finally {
       await client.close();
@@ -343,6 +343,110 @@ describe("mcp", () => {
         arguments: { task: task.identifier, notes: "Unguarded" },
       });
       expect(unguarded.isError).toBeFalsy();
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("leaves empty fields out of a task result but keeps false and 0", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const token = await createToken(app, cookie, "compact");
+    const client = await connect(app, token);
+    try {
+      const board = await client.callTool({ name: "create_board", arguments: { name: "Compact" } });
+      expect(board.isError).toBeFalsy();
+      const created = await client.callTool({ name: "create_task", arguments: { title: "Only" } });
+      expect(created.isError).toBeFalsy();
+      const identifier = (JSON.parse(toolText(created)) as { task: { identifier: string } }).task.identifier;
+      const fetched = await client.callTool({ name: "get_task", arguments: { task: identifier } });
+      expect(fetched.isError).toBeFalsy();
+      const body = JSON.parse(toolText(fetched)) as {
+        task: Record<string, unknown>;
+        comments?: unknown;
+        activity?: unknown;
+      };
+      for (const field of [
+        "notes",
+        "parent",
+        "depends_on",
+        "required_by",
+        "labels",
+        "mentions",
+        "mentionedIn",
+        "open_questions",
+        "answers",
+      ]) {
+        expect(body.task[field], field).toBeUndefined();
+      }
+      expect(body.task.needs_you).toBe(false);
+      expect(body.task.open_dependencies).toBe(0);
+      expect(body.comments).toBeUndefined();
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("returns today and timezone from home and list_boards", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const settings = await app.request(
+      "/api/v1/settings",
+      sessionInit(cookie, "PATCH", { timezone: "America/New_York" }),
+    );
+    expect(settings.status).toBe(200);
+    const token = await createToken(app, cookie, "clock");
+    const client = await connect(app, token);
+    try {
+      const home = await client.callTool({
+        name: "home",
+        arguments: { as_of: "2026-12-23T04:30:00.000Z" },
+      });
+      expect(home.isError).toBeFalsy();
+      const homeBody = JSON.parse(toolText(home)) as { today: string; timezone: string };
+      expect(homeBody.today).toBe("2026-12-22");
+      expect(homeBody.timezone).toBe("America/New_York");
+
+      const boards = await client.callTool({ name: "list_boards", arguments: {} });
+      expect(boards.isError).toBeFalsy();
+      const boardsBody = JSON.parse(toolText(boards)) as { today: string; timezone: string };
+      expect(boardsBody.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+      expect(boardsBody.timezone).toBe("America/New_York");
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("keeps null values inside activity change details", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Changes" })),
+    );
+    const task = await json<{ id: string; identifier: string }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(cookie, "POST", { title: "Cleared", boardId: board.id, dueAt: "2026-12-23" }),
+      ),
+    );
+    const cleared = await app.request(
+      `/api/v1/tasks/${task.id}`,
+      sessionInit(cookie, "PATCH", { dueAt: null }),
+    );
+    expect(cleared.status).toBe(200);
+    const token = await createToken(app, cookie, "changes");
+    const client = await connect(app, token);
+    try {
+      const activity = await client.callTool({
+        name: "list_activity",
+        arguments: { task: task.identifier },
+      });
+      expect(activity.isError).toBeFalsy();
+      const body = JSON.parse(toolText(activity)) as {
+        activity: { action: string; details?: { changes?: { dueAt?: { from: string; to: null } } } }[];
+      };
+      const entry = body.activity.find((item) => item.action === "task.updated");
+      expect(entry?.details?.changes?.dueAt).toEqual({ from: "2026-12-23", to: null });
     } finally {
       await client.close();
     }

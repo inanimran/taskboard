@@ -6,7 +6,7 @@ import * as schema from "../schema";
 import { addDays, isDateString, zonedTimeToUtc } from "../time";
 import { requireBoard, resolveBoardId } from "./boards";
 import { type BoardProperty, type PropertyValue, parsePropertyFilterValue } from "./properties";
-import { hasOpenQuestionSql } from "./questions";
+import { answeredQuestionSql, hasOpenQuestionSql } from "./questions";
 import { loadReadContext, type Task, type TaskCard, type TaskPriority, toTask, toTaskCard } from "./shared";
 import { resolveBoardIdForKey } from "./taskIdentifiers";
 import { resolveTaskId } from "./taskRows";
@@ -44,6 +44,8 @@ export type TaskFilters = {
   waiting?: boolean;
   /** True = has an open question comment; false = has none. */
   needsYou?: boolean;
+  /** True = this actor asked a question, the owner replied and the actor has not commented since. */
+  answered?: boolean;
 };
 
 function resolveQueryProperty(ctx: Ctx, boardId: string | undefined, ref: string): BoardProperty | null {
@@ -194,6 +196,10 @@ export function taskQueryWhere(ctx: Ctx, filters: TaskFilters): SQL[] {
     const questionExpr = hasOpenQuestionSql(A.id);
     where.push(filters.needsYou ? questionExpr : sql`not (${questionExpr})`);
   }
+  if (filters.answered !== undefined) {
+    const answeredExpr = answeredQuestionSql(A.id, ctx.actor);
+    where.push(filters.answered ? answeredExpr : sql`not (${answeredExpr})`);
+  }
   const propertyWhere = propertyFilterWhere(ctx, filters);
   if (propertyWhere) where.push(propertyWhere);
   return where;
@@ -273,6 +279,8 @@ export type BoardCardsOptions = {
   waiting?: boolean;
   /** True = has an open question comment; false = has none. */
   needsYou?: boolean;
+  /** True = this actor asked a question, the owner replied and the actor has not commented since. */
+  answered?: boolean;
 };
 
 /** Tasks of a board grouped by stage column in position order, with counts per stage. */
@@ -298,6 +306,7 @@ export function boardCards(ctx: Ctx, boardId: string, opts: BoardCardsOptions = 
     propertyValue: opts.propertyValue,
     waiting: opts.waiting,
     needsYou: opts.needsYou,
+    answered: opts.answered,
     parentTaskId: opts.includeSubtasks ? undefined : null,
   });
   const sortExpr = propertySortExpr(ctx, {

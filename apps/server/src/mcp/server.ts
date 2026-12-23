@@ -28,9 +28,21 @@ const SERVER_INFO = { name: "taskboard", version: serverVersion() };
 
 const INSTRUCTIONS =
   "Task manager for a single user. Boards (projects) hold stages (kanban columns) and tasks with " +
-  "identifiers like WEB-12. Start with list_boards and list_tasks; use get_task for notes, subtasks, " +
-  "comments and activity. Write @WEB-12 in notes or a comment to link another task. Comment on a task as you make progress, and ask the owner a question " +
-  "(a comment with needs_answer) when you need them. Call complete_task when done.";
+  "identifiers like WEB-12; board keys look like WEB. Start with list_boards and list_tasks; " +
+  "list_boards and home return today (YYYY-MM-DD) and the owner's timezone. Use get_task for notes, " +
+  "subtasks, dependencies, comments and activity, and get_agent_prompt to hand a task to another agent. " +
+  'When choosing work, list open tasks that are not waiting (status="open", waiting=false) and finish ' +
+  "open dependencies first. Write @WEB-12 in notes or a comment to link another task. Labels are per " +
+  "board and must already exist; create them with create_label first. Pass board when a stage, label or " +
+  "property name exists on several boards. The default board cannot be archived or deleted; make another " +
+  "board the default first. A property's type cannot change after creation. Comment on a task as you " +
+  "make progress; to ask the owner, add a comment with needs_answer=true: ask one clear question, then " +
+  "continue with other work and pick up replies with list_tasks answered=true (or get_task answers: " +
+  "owner replies to your question that are not open questions, absent after your next comment or when " +
+  "the question was dismissed). Call complete_task when " +
+  "done and reopen_task to undo; do not change status with update_task. Deleting moves items to the trash; " +
+  "restore_trash restores a batch and restore_task restores a task with its subtree. Tool results leave " +
+  "out null, empty strings and empty arrays; false and 0 are kept.";
 
 const MAX_BODY_BYTES = 1_048_576;
 

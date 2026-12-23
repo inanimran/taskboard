@@ -3,6 +3,7 @@ import {
   type CliOptions,
   commonFlags,
   commonOptions,
+  dueNeedsTimezone,
   dueValue,
   flagList,
   flagString,
@@ -34,7 +35,7 @@ Options:
   --board KEY            Board key (defaults to the default board)
   --stage NAME           Stage name (defaults to the board's first stage)
   --priority LEVEL       low, normal or high
-  --due DATE             YYYY-MM-DD, YYYY-MM-DDTHH:mm, today or tomorrow
+  --due DATE             today, tomorrow, fri, Dec 28, YYYY-MM-DD or YYYY-MM-DDTHH:mm (optional time: 5pm, 17:30)
   --label NAME           Label name; repeat for several labels
   --depends-on KEY-N     Task this one waits for; repeat for several dependencies
   --prop NAME=VALUE      Set a custom property; repeat for several properties (empty clears)
@@ -133,7 +134,7 @@ export async function run(args: string[]): Promise<void> {
   const notes = await resolveNotes(parsed.notes);
   let dueAt: string | undefined;
   if (parsed.due) {
-    const tz = parsed.due.kind === "word" ? await getTimezone(ctx.client) : "";
+    const tz = dueNeedsTimezone(parsed.due) ? await getTimezone(ctx.client) : "";
     const value = dueValue(parsed.due, tz, ctx.now);
     if (value !== null) dueAt = value;
   }

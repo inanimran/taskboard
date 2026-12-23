@@ -2,7 +2,7 @@ import type { TaskComment } from "@taskboard/client";
 import { commonFlags, commonOptions, parseCli, printHelp } from "../args";
 import { createContext, getWorkspaceDisplay } from "../context";
 import { UsageError } from "../errors";
-import { formatTimestamp, writeJson } from "../format";
+import { displayActor, formatTimestamp, writeJson } from "../format";
 
 export const help = `Usage: taskboard comments KEY-N
 
@@ -45,7 +45,7 @@ export async function run(args: string[]): Promise<void> {
   const { timezone: tz, timeFormat } = await getWorkspaceDisplay(ctx.client);
   const lines: string[] = [];
   for (const comment of comments) {
-    const author = comment.authorLabel ?? "unknown";
+    const author = displayActor(comment.authorLabel);
     lines.push(
       `${ctx.colors.cyan(`@${author}`)} ${ctx.colors.dim(formatTimestamp(comment.createdAt, tz, timeFormat))}`,
     );

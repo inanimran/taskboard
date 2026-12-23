@@ -21,10 +21,11 @@ Options:
   --board KEY             Filter by board key
   --stage NAME            Filter by stage name
   --label NAME            Filter by label name
-  --status open|done|all  Task status (default: open)
+  --status open|done|all  Task status (default: open; all with --answered)
   --due overdue|today|week  Due date filter (server timezone)
   --q TEXT                Search title and notes
   --needs-you             Only tasks with an open question waiting on the owner
+  --answered              Only tasks where you asked a question, the owner replied since, and you have not commented after that reply
   --limit N               Maximum tasks to show (default: 50)
   --json                  Output raw JSON
   --url <url>             Server URL
@@ -40,6 +41,7 @@ const lsOptions = {
   due: { type: "string" },
   q: { type: "string" },
   "needs-you": { type: "boolean" },
+  answered: { type: "boolean" },
   limit: { type: "string" },
 } as const satisfies CliOptions;
 
@@ -48,7 +50,8 @@ export async function run(args: string[]): Promise<void> {
   const flags = commonFlags(values);
   if (flags.help) return printHelp(help);
   if (positionals.length > 0) throw new UsageError("ls takes no positional arguments");
-  const status = flagString(values, "status") ?? "open";
+  const answered = values.answered === true;
+  const status = flagString(values, "status") ?? (answered ? "all" : "open");
   if (status !== "open" && status !== "done" && status !== "all") {
     throw new UsageError(`Invalid --status "${status}": choose open, done or all`);
   }
@@ -91,6 +94,7 @@ export async function run(args: string[]): Promise<void> {
   }
   const filters: TaskQuery = { status };
   if (values["needs-you"] === true) filters.needsYou = true;
+  if (answered) filters.answered = true;
   if (board) filters.boardId = board.id;
   if (stageId) filters.stageId = stageId;
   if (labelId) filters.labelId = labelId;

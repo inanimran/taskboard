@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   activityUnseenCounts,
+  agentQuestionDigests,
   archiveBoard,
   buildAgentPrompt,
   completeTask,
@@ -168,6 +169,89 @@ describe("needs you", () => {
   });
 });
 
+describe("agent answers", () => {
+  it("keeps only owner replies after this agent asked, and drops dismissed questions", () => {
+    const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+    const agent = { ...ctx, actor: "token:helper" };
+    const board = createBoard(ctx, { name: "Answers" });
+    const neverAsked = createTask(ctx, { boardId: board.id, title: "Never asked" });
+    createComment(ctx, neverAsked.id, "Plain owner comment");
+    expect(agentQuestionDigests(agent, [neverAsked.id], agent.actor).get(neverAsked.id)?.answers).toEqual([]);
+    expect(listTasks(agent, { answered: true }).tasks.map((task) => task.id)).not.toContain(neverAsked.id);
+
+    const asked = createTask(ctx, { boardId: board.id, title: "Asked" });
+    const question = createComment(agent, asked.id, "Which size?", { needsAnswer: true });
+    expect(listTasks(agent, { answered: true }).tasks).toEqual([]);
+    const reply = createComment(ctx, asked.id, "Medium");
+    expect(
+      agentQuestionDigests(agent, [asked.id], agent.actor)
+        .get(asked.id)
+        ?.answers.map((comment) => comment.id),
+    ).toEqual([reply.id]);
+    expect(listTasks(agent, { answered: true }).tasks.map((task) => task.id)).toEqual([asked.id]);
+    createComment(agent, asked.id, "Working on it");
+    expect(listTasks(agent, { answered: true }).tasks).toEqual([]);
+    expect(question.id).toBeTruthy();
+
+    const dismissed = createTask(ctx, { boardId: board.id, title: "Dismissed" });
+    const dismissedQuestion = createComment(agent, dismissed.id, "Maybe?", { needsAnswer: true });
+    dismissQuestion(ctx, dismissedQuestion.id);
+    createComment(ctx, dismissed.id, "Later");
+    expect(agentQuestionDigests(agent, [dismissed.id], agent.actor).get(dismissed.id)?.answers).toEqual([]);
+    expect(listTasks(agent, { answered: true }).tasks.map((task) => task.id)).not.toContain(dismissed.id);
+
+    const done = createTask(ctx, { boardId: board.id, title: "Done" });
+    createComment(agent, done.id, "Finished?", { needsAnswer: true });
+    createComment(ctx, done.id, "Yes");
+    completeTask(ctx, done.id);
+    expect(listTasks(agent, { answered: true }).tasks.map((task) => task.id)).toEqual([done.id]);
+    expect(listTasks(agent, { answered: true, status: "open" }).tasks).toEqual([]);
+  });
+
+  it("counts only the agent that asked for each token, and any agent for the owner", () => {
+    const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+    const one = { ...ctx, actor: "token:one" };
+    const two = { ...ctx, actor: "token:two" };
+    const board = createBoard(ctx, { name: "Two agents" });
+    const task = createTask(ctx, { boardId: board.id, title: "Shared" });
+    createComment(one, task.id, "For me?", { needsAnswer: true });
+    const reply = createComment(ctx, task.id, "Here you go");
+    expect(
+      agentQuestionDigests(one, [task.id], one.actor)
+        .get(task.id)
+        ?.answers.map((comment) => comment.id),
+    ).toEqual([reply.id]);
+    expect(agentQuestionDigests(two, [task.id], two.actor).get(task.id)?.answers).toEqual([]);
+    expect(listTasks(one, { answered: true }).tasks.map((item) => item.id)).toEqual([task.id]);
+    expect(listTasks(two, { answered: true }).tasks).toEqual([]);
+    expect(listTasks(ctx, { answered: true }).tasks.map((item) => item.id)).toEqual([task.id]);
+  });
+
+  it("ignores an open owner question as a reply and clears answers after the agent comments", () => {
+    const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+    const agent = { ...ctx, actor: "token:helper" };
+    const board = createBoard(ctx, { name: "Reply rule" });
+    const replied = createTask(ctx, { boardId: board.id, title: "Replied" });
+    createComment(agent, replied.id, "Which size?", { needsAnswer: true });
+    const reply = createComment(ctx, replied.id, "Medium");
+    expect(
+      agentQuestionDigests(agent, [replied.id], agent.actor)
+        .get(replied.id)
+        ?.answers.map((comment) => comment.id),
+    ).toEqual([reply.id]);
+    expect(listTasks(agent, { answered: true }).tasks.map((item) => item.id)).toEqual([replied.id]);
+    createComment(agent, replied.id, "Working on it");
+    expect(agentQuestionDigests(agent, [replied.id], agent.actor).get(replied.id)?.answers).toEqual([]);
+    expect(listTasks(agent, { answered: true }).tasks).toEqual([]);
+
+    const askedBack = createTask(ctx, { boardId: board.id, title: "Asked back" });
+    createComment(agent, askedBack.id, "Which colour?", { needsAnswer: true });
+    createComment(ctx, askedBack.id, "What size?", { needsAnswer: true });
+    expect(agentQuestionDigests(agent, [askedBack.id], agent.actor).get(askedBack.id)?.answers).toEqual([]);
+    expect(listTasks(agent, { answered: true }).tasks).toEqual([]);
+  });
+});
+
 describe("activity feed", () => {
   it("groups one task and actor within a few minutes without splitting across pages", () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
@@ -250,7 +334,7 @@ describe("agent prompt", () => {
     expect(full).toContain(`Task: ${task.identifier} — Build page`);
     expect(full).toContain("Board: Website (WEB)");
     expect(full).toContain("Priority: High");
-    expect(full).toContain("Due: 2026-12-23T09:00:00.000Z");
+    expect(full).toContain("Due: 2026-12-23 09:00 UTC");
     expect(full).toContain(longNotes);
     expect(full).toContain("[x] ");
     expect(full).toContain("[ ] ");
@@ -280,5 +364,17 @@ describe("agent prompt", () => {
       expect(short).not.toContain(section);
     }
     expect(short.toLowerCase()).not.toContain("taskboard");
+  });
+
+  it("shows comment times in the owner's local time", () => {
+    const ctx = createTestCtx({
+      actor: "alex",
+      tz: "America/New_York",
+      now: () => new Date("2026-12-22T10:00:00.000Z"),
+    });
+    const board = createBoard(ctx, { name: "Local time" });
+    const task = createTask(ctx, { boardId: board.id, title: "Timed" });
+    createComment(ctx, task.id, "Hello");
+    expect(buildAgentPrompt(ctx, task.identifier)).toContain("- alex (2026-12-22 05:00 America/New_York):");
   });
 });

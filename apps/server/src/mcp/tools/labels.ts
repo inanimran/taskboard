@@ -17,8 +17,7 @@ export function registerLabelTools(server: McpServer, ctx: Ctx): void {
     "create_label",
     {
       title: "Create label",
-      description:
-        "Create a label on a board. Labels are per board; create_label before attaching a new label to a task (create_task/update_task do not auto-create labels).",
+      description: "Create a label on a board.",
       inputSchema: z
         .object({
           board: boardRef,
@@ -39,13 +38,11 @@ export function registerLabelTools(server: McpServer, ctx: Ctx): void {
     "update_label",
     {
       title: "Update label",
-      description: "Rename or recolor a label. Pass board when a label name exists on several boards.",
+      description: "Rename or recolor a label.",
       inputSchema: z
         .object({
           label: labelRef,
-          board: boardRef
-            .optional()
-            .describe("Board id or key; needed when the label name exists on several boards."),
+          board: boardRef.optional().describe("Board id or key."),
           name: labelUpdateSchema.shape.name.describe("New label name."),
           color: labelUpdateSchema.shape.color.describe("New color; null clears it."),
         })
@@ -64,14 +61,11 @@ export function registerLabelTools(server: McpServer, ctx: Ctx): void {
     "delete_label",
     {
       title: "Delete label",
-      description:
-        "Delete a label and remove it from every task on its board. Pass board when a label name exists on several boards.",
+      description: "Delete a label and remove it from every task on its board.",
       inputSchema: z
         .object({
           label: labelRef,
-          board: boardRef
-            .optional()
-            .describe("Board id or key; needed when the label name exists on several boards."),
+          board: boardRef.optional().describe("Board id or key."),
         })
         .strict(),
       annotations: { destructiveHint: true },

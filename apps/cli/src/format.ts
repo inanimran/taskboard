@@ -159,6 +159,12 @@ export function formatTimestamp(iso: string, tz: string, timeFormat: TimeFormat 
   return `${dayKey(date, tz)} ${clock ? formatClock(clock, timeFormat) : ""}`;
 }
 
+/** Actor name for readable output: "token:Claude" prints as "Claude". */
+export function displayActor(actor: string | null | undefined): string {
+  if (!actor) return "unknown";
+  return actor.startsWith("token:") ? actor.slice("token:".length) : actor;
+}
+
 export function formatDueAbsolute(dueAt: string, tz: string, timeFormat: TimeFormat = "auto"): string {
   return dueAt.length === 10 ? dueAt : formatTimestamp(dueAt, tz, timeFormat);
 }

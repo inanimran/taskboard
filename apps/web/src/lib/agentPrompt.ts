@@ -1,6 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { api, isApiError } from "../api/client";
+import { api, errorMessage } from "../api/client";
 import { useToast } from "../ui";
 import { CopyBlockedError, copyText } from "./clipboard";
 
@@ -58,7 +58,7 @@ export function useCopyForAgent() {
       const showFailed = (error: unknown) =>
         toast({
           title: "Could not copy the task",
-          description: isApiError(error) || error instanceof Error ? error.message : undefined,
+          description: errorMessage(error),
           variant: "danger",
         });
 

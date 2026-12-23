@@ -5,6 +5,7 @@ import {
   boardUpdateSchema,
   type Ctx,
   createBoard,
+  dayKey,
   deleteBoard,
   listBoards,
   listLabels,
@@ -24,7 +25,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     {
       title: "List boards",
       description:
-        "List boards (projects/areas) with their key, task counts and default/starred state. Call this first to discover board ids and keys; pass include_archived to see archived boards too.",
+        "List boards (projects/areas) with key, task counts, default/starred state, today (YYYY-MM-DD) and the owner's timezone. Pass include_archived to see archived boards too.",
       inputSchema: z
         .object({
           include_archived: z.boolean().optional().describe("Include archived boards (default false)."),
@@ -35,7 +36,11 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     (args) =>
       runTool(() => {
         const boards = listBoards(ctx, { includeArchived: args.include_archived });
-        return { boards: boards.map((board) => renderBoard(board, board)) };
+        return {
+          boards: boards.map((board) => renderBoard(board, board)),
+          today: dayKey(ctx.now(), ctx.tz),
+          timezone: ctx.tz,
+        };
       }),
   );
 
@@ -43,8 +48,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     "get_board",
     {
       title: "Get board",
-      description:
-        "Get one board with its stages (kanban columns) and labels. Use when you need the stage or label names available on a board before creating or filtering tasks.",
+      description: "Get one board with its stages (kanban columns), labels and properties.",
       inputSchema: z.object({ board: boardRef }).strict(),
       annotations: { readOnlyHint: true },
     },
@@ -66,7 +70,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Create board",
       description:
-        "Create a board with stages (default Backlog, Doing, Done). Use when starting a new project or area; the key is derived from the name when omitted and is never reused.",
+        "Create a board with stages (default Backlog, Doing, Done). The key is derived from the name when omitted and is never reused.",
       inputSchema: z
         .object({
           name: boardCreateSchema.shape.name.describe("Board name."),
@@ -91,8 +95,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     "update_board",
     {
       title: "Update board",
-      description:
-        "Rename or re-key a board, change its description, or star/unstar it. Use get_board first if you need its current fields.",
+      description: "Rename or re-key a board, change its description, or star/unstar it.",
       inputSchema: z
         .object({
           board: boardRef,
@@ -121,7 +124,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Archive board",
       description:
-        "Archive a board so it is hidden from active lists without deleting its stages, tasks or labels. The default board cannot be archived; make another board the default first. Use unarchive_board to bring it back.",
+        "Archive a board so it is hidden from active lists without deleting its stages, tasks or labels. Use unarchive_board to bring it back.",
       inputSchema: z.object({ board: boardRef }).strict(),
     },
     (args) =>
@@ -149,8 +152,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     "delete_board",
     {
       title: "Delete board",
-      description:
-        "Move a board and its stages, tasks and comments to the trash (recoverable with restore_trash). The default board cannot be deleted; make another board the default first.",
+      description: "Move a board and its stages, tasks and comments to the trash.",
       inputSchema: z.object({ board: boardRef }).strict(),
       annotations: { destructiveHint: true },
     },
@@ -167,7 +169,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Set default board",
       description:
-        "Make a board the default, used for quick-add and for tasks created without a board. Exactly one board is the default.",
+        "Make a board the default for quick-add and tasks created without a board; exactly one board is the default.",
       inputSchema: z.object({ board: boardRef }).strict(),
     },
     (args) =>

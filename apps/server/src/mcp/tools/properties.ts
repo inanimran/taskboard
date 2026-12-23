@@ -20,7 +20,7 @@ export function registerPropertyTools(server: McpServer, ctx: Ctx): void {
     {
       title: "List properties",
       description:
-        "List a board's custom property definitions in display order (name, type, options, show_in_list). Use get_board to also see stages and labels.",
+        "List a board's custom property definitions in display order (name, type, options, show_in_list).",
       inputSchema: z.object({ board: boardRef }).strict(),
       annotations: { readOnlyHint: true },
     },
@@ -36,7 +36,7 @@ export function registerPropertyTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Create property",
       description:
-        "Create a custom property on a board. Types: text, number, select, multi_select, date, checkbox, url (the type cannot change later). Select types take options in order with names and optional colors. At most 20 properties per board.",
+        "Create a custom property on a board. Types: text, number, select, multi_select, date, checkbox, url. Select types take options in order with names and optional colors. At most 20 properties per board.",
       inputSchema: z
         .object({
           board: boardRef,
@@ -73,13 +73,11 @@ export function registerPropertyTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Update property",
       description:
-        "Rename a custom property, replace its select options, or change show_in_list. The type cannot change. Options are a full list by id/name; removing an option removes it from task values. Pass board when a property name exists on several boards.",
+        "Rename a custom property, replace its select options, or change show_in_list. Options are a full list by id/name; removing an option removes it from task values.",
       inputSchema: z
         .object({
           property: z.string().min(1).describe("Property id or name on the board."),
-          board: boardRef
-            .optional()
-            .describe("Board id or key; needed when the property name exists on several boards."),
+          board: boardRef.optional().describe("Board id or key."),
           name: propertyUpdateSchema.shape.name.describe("New property name."),
           options: z
             .array(propertyOptionInputSchema)
@@ -113,14 +111,11 @@ export function registerPropertyTools(server: McpServer, ctx: Ctx): void {
     "delete_property",
     {
       title: "Delete property",
-      description:
-        "Delete a custom property and remove its values from every task on the board. Pass board when a property name exists on several boards.",
+      description: "Delete a custom property and remove its values from every task on the board.",
       inputSchema: z
         .object({
           property: z.string().min(1).describe("Property id or name on the board."),
-          board: boardRef
-            .optional()
-            .describe("Board id or key; needed when the property name exists on several boards."),
+          board: boardRef.optional().describe("Board id or key."),
         })
         .strict(),
       annotations: { destructiveHint: true },

@@ -55,14 +55,55 @@ export function isOwnerActor(actor: string): boolean {
   return !actor.startsWith("token:");
 }
 
+function questionActorFilterSql(alias: string, actor: string): SQL {
+  const q = sql.raw(alias);
+  return actor.startsWith("token:")
+    ? sql`${q}.author_label = ${actor}`
+    : sql`substr(${q}.author_label, 1, 6) = 'token:'`;
+}
+
+function openQuestionCommentSql(alias: string): SQL {
+  const c = sql.raw(alias);
+  return sql`${c}.needs_answer = 1 and ${c}.answered_at is null and ${c}.dismissed_at is null and ${c}.deleted_at is null`;
+}
+
+function newerCommentSql(later: string, earlier: string): SQL {
+  const l = sql.raw(later);
+  const e = sql.raw(earlier);
+  return sql`(${l}.created_at > ${e}.created_at or (${l}.created_at = ${e}.created_at and ${l}.rowid > ${e}.rowid))`;
+}
+
+/**
+ * The shared answer rule: a live owner comment newer than a question by `actor` that is not itself
+ * an open question, with no later comment from that question's author.
+ */
+function answerCommentSql(replyAlias: string, actor: string): SQL {
+  const r = sql.raw(replyAlias);
+  return sql`${r}.deleted_at is null
+    and coalesce(substr(${r}.author_label, 1, 6), '') <> 'token:'
+    and not (${openQuestionCommentSql(replyAlias)})
+    and exists (select 1 from task_comments q
+      where q.task_id = ${r}.task_id
+        and ${questionActorFilterSql("q", actor)}
+        and q.needs_answer = 1
+        and q.deleted_at is null
+        and q.dismissed_at is null
+        and ${newerCommentSql(replyAlias, "q")}
+        and not exists (select 1 from task_comments a
+          where a.task_id = q.task_id
+            and a.deleted_at is null
+            and a.author_label = q.author_label
+            and ${newerCommentSql("a", replyAlias)}))`;
+}
+
 export type AgentQuestionDigest = {
   openQuestions: QuestionRow[];
   answers: QuestionRow[];
 };
 
 /**
- * For agent output: every still-open question on the tasks, plus owner comments newer than the
- * agent's own last comment on each task (all owner comments when the agent has not commented yet).
+ * For agent output: every still-open question on the tasks, plus owner replies that satisfy the
+ * same rule as the `answered` filter.
  */
 export function agentQuestionDigests(
   ctx: Ctx,
@@ -74,6 +115,7 @@ export function agentQuestionDigests(
   for (const id of unique) out.set(id, { openQuestions: [], answers: [] });
   if (!unique.length) return out;
   const liveComments: QuestionRow[] = [];
+  const answers: QuestionRow[] = [];
   for (const chunk of chunks(unique)) {
     liveComments.push(
       ...ctx.db
@@ -83,36 +125,32 @@ export function agentQuestionDigests(
         .orderBy(asc(C.createdAt), sql`rowid asc`)
         .all(),
     );
+    answers.push(
+      ...ctx.db
+        .select()
+        .from(C)
+        .where(and(inArray(C.taskId, chunk), sql`${answerCommentSql("task_comments", actor)}`))
+        .orderBy(asc(C.createdAt), sql`rowid asc`)
+        .all(),
+    );
   }
-  const byTask = new Map<string, QuestionRow[]>();
   for (const comment of liveComments) {
-    const list = byTask.get(comment.taskId);
-    if (list) list.push(comment);
-    else byTask.set(comment.taskId, [comment]);
+    if (!comment.needsAnswer || comment.answeredAt || comment.dismissedAt || comment.deletedAt) continue;
+    out.get(comment.taskId)?.openQuestions.push(comment);
   }
-  for (const [taskId, comments] of byTask) {
-    const digest = out.get(taskId) ?? { openQuestions: [], answers: [] };
-    const openIds = new Set<string>();
-    for (const comment of comments) {
-      if (comment.needsAnswer && !comment.answeredAt && !comment.dismissedAt && !comment.deletedAt) {
-        digest.openQuestions.push(comment);
-        openIds.add(comment.id);
-      }
-    }
-    let ownLastIndex = -1;
-    for (let i = 0; i < comments.length; i++) {
-      if (comments[i]?.authorLabel === actor) ownLastIndex = i;
-    }
-    for (let i = ownLastIndex + 1; i < comments.length; i++) {
-      const comment = comments[i];
-      if (!comment || openIds.has(comment.id)) continue;
-      const author = comment.authorLabel;
-      if (author && !isOwnerActor(author)) continue;
-      digest.answers.push(comment);
-    }
-    out.set(taskId, digest);
+  for (const comment of answers) {
+    out.get(comment.taskId)?.answers.push(comment);
   }
   return out;
+}
+
+/** True when this actor asked a question and there is an owner reply satisfying the shared rule. */
+export function answeredQuestionSql(taskId: SQL | AnySQLiteColumn, actor: string): SQL {
+  return sql`exists (select 1 from tasks t join boards b on b.id = t.board_id
+    where t.id = ${taskId} and t.deleted_at is null and b.archived_at is null
+      and exists (select 1 from task_comments r
+        where r.task_id = t.id
+          and ${answerCommentSql("r", actor)}))`;
 }
 
 /** Closes every open question on a task, except an optional comment id (the new comment itself). */

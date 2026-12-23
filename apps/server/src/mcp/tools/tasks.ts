@@ -95,7 +95,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "List tasks",
       description:
-        "Query tasks across boards with filters: board (id or key), stage (id or name; pass board when the name exists on several boards), label, status, priority, due range, free text, parent, waiting and needs_you. Pick tasks that are not waiting (waiting=false) when choosing work, and finish open dependencies first. Returns tasks with identifier, stage name, labels, needs_you, subtask progress and open_dependencies; each task also lists its open_questions and answers newer than your own last comment on that task. Use get_task for full detail.",
+        'Query tasks across boards with filters: board, stage, label, status, priority, due range, free text, parent, waiting, needs_you and answered. Pick open tasks that are not waiting (status="open", waiting=false) when choosing work. answered=true lists tasks where you asked a question and the owner replied since without a later comment from you; use it to pick up replies. Returns tasks with identifier, stage name, labels, needs_you, subtask progress and open_dependencies, plus open_questions and answers (owner replies to your question that are not open questions, cleared after your next comment). Use get_task for full detail.',
       inputSchema: z
         .object({
           board: boardRef.optional().describe("Filter by board id or key."),
@@ -134,6 +134,12 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
             .boolean()
             .optional()
             .describe("Only tasks with an open question waiting on the owner (true) or none (false)."),
+          answered: z
+            .boolean()
+            .optional()
+            .describe(
+              "Only tasks where you asked a question, the owner replied since, and you have not commented after that reply (true) or none (false).",
+            ),
           limit: taskQuerySchema.shape.limit,
           offset: taskQuerySchema.shape.offset,
         })
@@ -169,6 +175,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           sortDir: args.sort_dir,
           waiting: args.waiting,
           needsYou: args.needs_you,
+          answered: args.answered,
           limit: args.limit,
           offset: args.offset,
         });
@@ -213,7 +220,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Get task",
       description:
-        "Get one task by id or identifier (e.g. WEB-12), including its subtasks, depends_on, required_by, mentions, mentionedIn (up to 20 newest tasks whose notes or comments mention this task; mentionedInTotal is the full count), open_questions, answers newer than your own last comment, up to 5 recent comments and 10 recent activity entries. Write @WEB-12 in notes or comments to link another task. Use after list_tasks when you need notes, subtasks, dependencies or history; finish open dependencies before starting a waiting task.",
+        "Get one task by id or identifier, including its subtasks, depends_on, required_by, mentions, mentionedIn (up to 20 newest tasks whose notes or comments mention this task; mentionedInTotal is the full count), open_questions, answers (owner replies to your question that are not open questions, cleared after your next comment), up to 5 recent comments and 10 recent activity entries. Use after list_tasks when you need notes, subtasks, dependencies or history.",
       inputSchema: z.object({ task: taskRef }).strict(),
       annotations: { readOnlyHint: true },
     },
@@ -278,11 +285,11 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Create task",
       description:
-        "Create a task (or a subtask under parent). Accepts board by id or key, stage and labels by id or name (stage names need board when ambiguous), parent by identifier and depends_on tasks by id or identifier on the same board. Labels must already exist: use create_label first. Use list_boards/get_board first if unsure of names; pick tasks that are not waiting, finish open dependencies first, comment on progress as you work, and ask the owner a question when you need them.",
+        "Create a task (or a subtask under parent). Accepts board, stage, labels, parent and depends_on tasks by id or identifier on the same board. Use get_board for names.",
       inputSchema: z
         .object({
           title: taskCreateSchema.shape.title.describe("Task title; subtasks may be untitled."),
-          notes: taskCreateSchema.shape.notes.describe("Markdown notes; write @WEB-12 to link another task."),
+          notes: taskCreateSchema.shape.notes.describe("Markdown notes."),
           board: boardRef.optional().describe("Board id or key; defaults to the default board."),
           stage: stageRef
             .optional()
@@ -304,9 +311,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           labels: z
             .array(labelRef)
             .max(200)
-            .describe(
-              "Labels to attach, by id or name on the task's board (must already exist; use create_label).",
-            )
+            .describe("Labels to attach, by id or name on the task's board.")
             .optional(),
           properties: propertyMapSchema
             .describe(
@@ -382,14 +387,12 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Update task",
       description:
-        "Edit a task's fields, move it between boards/stages/parents, or replace its labels. Only send the fields you mean to change; null clears nullable fields. When changing notes, pass the notes you started from as expected_notes: if they changed since, nothing is saved and the current notes are returned. Use add_depends_on/remove_depends_on to change dependencies without overwriting someone else's change, or depends_on to replace the full list; finish open dependencies first. Pass board when a stage name exists on several boards. Labels must already exist: use create_label first. Use complete_task/reopen_task for status changes. Comment on progress and ask the owner a question when you need them.",
+        "Edit a task's fields, move it between boards/stages/parents, or replace its labels. Only send the fields you mean to change; null clears nullable fields. When changing notes, pass the notes you started from as expected_notes: if they changed since, nothing is saved and the current notes are returned. Use add_depends_on/remove_depends_on to change dependencies without overwriting someone else's change, or depends_on to replace the full list.",
       inputSchema: z
         .object({
           task: taskRef,
           title: taskPatchSchema.shape.title.describe("New title; null clears it."),
-          notes: taskPatchSchema.shape.notes.describe(
-            "New markdown notes; null clears them. Write @WEB-12 to link another task.",
-          ),
+          notes: taskPatchSchema.shape.notes.describe("New markdown notes; null clears them."),
           expected_notes: z
             .string()
             .max(200_000)
@@ -417,9 +420,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           labels: z
             .array(labelRef)
             .max(200)
-            .describe(
-              "Replace the task's labels, by id or name on its target board; [] clears them. Labels must already exist (use create_label).",
-            )
+            .describe("Replace the task's labels, by id or name on its target board; [] clears them.")
             .optional(),
           properties: propertyMapSchema
             .describe(
@@ -503,7 +504,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Move task",
       description:
-        "Move a task between stages, boards or parents, and place it before/after a neighbour or at a position. Pass board when a stage name exists on several boards. Use update_task for ordinary field edits; moving to another board renumbers the task and drops its old labels and dependencies in both directions.",
+        "Move a task between stages, boards or parents, and place it before/after a neighbour or at a position. Use update_task for ordinary field edits; moving to another board renumbers the task and drops its old labels and dependencies in both directions.",
       inputSchema: z
         .object({
           task: taskRef,
@@ -559,7 +560,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Complete task",
       description:
-        "Mark a task done, completing open subtasks by default. A recurring task spawns its next occurrence. Use this instead of update_task for completion; reopen_task undoes it.",
+        "Mark a task done, completing open subtasks by default. A recurring task spawns its next occurrence.",
       inputSchema: z
         .object({
           task: taskRef,
@@ -617,7 +618,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Delete task",
       description:
-        "Move a task and its subtasks to the trash. Recoverable with restore_task; use complete_task when the work is actually done.",
+        "Move a task and its subtasks to the trash. Use complete_task when the work is actually done.",
       inputSchema: z.object({ task: taskRef }).strict(),
       annotations: { destructiveHint: true },
     },
@@ -633,8 +634,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     "restore_task",
     {
       title: "Restore task",
-      description:
-        "Restore a task (and everything trashed with it) from the trash. Use after delete_task when a task was removed by mistake.",
+      description: "Restore a task (and everything trashed with it) from the trash.",
       inputSchema: z
         .object({
           task: taskRef.describe("Task id or identifier, including a task currently in the trash."),

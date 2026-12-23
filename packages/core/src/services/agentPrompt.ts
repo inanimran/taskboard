@@ -1,5 +1,7 @@
 import type { Ctx } from "../ctx";
 import { ServiceError } from "../errors";
+import { clockOf, dayKey, isDateOnly } from "../time";
+import { agentDisplayName } from "./agentActivity";
 import { getBoard } from "./boards";
 import { countComments, listComments } from "./comments";
 import { listProperties, readableTaskProperties } from "./properties";
@@ -15,6 +17,12 @@ function formatValue(value: unknown): string {
   if (Array.isArray(value)) return value.map((item) => formatValue(item)).join(", ");
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
+}
+
+function formatLocalInstant(ctx: Ctx, value: string): string {
+  const at = new Date(value);
+  const clock = clockOf(value, ctx.tz);
+  return Number.isNaN(at.getTime()) || !clock ? value : `${dayKey(at, ctx.tz)} ${clock} ${ctx.tz}`;
 }
 
 function renderSubtasks(nodes: TaskTreeNode[], depth = 0): string[] {
@@ -59,7 +67,9 @@ export function buildAgentPrompt(ctx: Ctx, idOrIdentifier: string): string {
   if (task.priority && task.priority !== "none") {
     details.push(`Priority: ${task.priority.charAt(0).toUpperCase()}${task.priority.slice(1)}`);
   }
-  if (task.dueAt) details.push(`Due: ${task.dueAt}`);
+  if (task.dueAt) {
+    details.push(`Due: ${isDateOnly(task.dueAt) ? task.dueAt : formatLocalInstant(ctx, task.dueAt)}`);
+  }
   sections.push(details.join("\n"));
 
   if (task.notes?.trim()) {
@@ -93,8 +103,8 @@ export function buildAgentPrompt(ctx: Ctx, idOrIdentifier: string): string {
   if (comments.length) {
     const lines: string[] = [];
     for (const comment of comments) {
-      const author = comment.authorLabel ?? "unknown";
-      lines.push(`- ${author} (${comment.createdAt}):`);
+      const author = agentDisplayName(comment.authorLabel) ?? "unknown";
+      lines.push(`- ${author} (${formatLocalInstant(ctx, comment.createdAt)}):`);
       for (const line of comment.body.split("\n")) lines.push(`  ${line}`);
     }
     sections.push(`Latest comments:\n${lines.join("\n")}`);

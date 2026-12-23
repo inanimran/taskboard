@@ -2,16 +2,37 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ServiceError } from "@taskboard/core";
 import { z } from "zod";
 
-export const boardRef = z.string().min(1).describe("Board id or key (e.g. WEB).");
-export const taskRef = z.string().min(1).describe("Task id or identifier (e.g. WEB-12).");
-export const stageRef = z
-  .string()
-  .min(1)
-  .describe("Stage id or name on the board; pass board when the name exists on several boards.");
-export const labelRef = z.string().min(1).describe("Label id or name on the board.");
+export const boardRef = z.string().min(1).describe("Board id or key.");
+export const taskRef = z.string().min(1).describe("Task id or identifier.");
+export const stageRef = z.string().min(1).describe("Stage id or name.");
+export const labelRef = z.string().min(1).describe("Label id or name.");
+
+function compact(value: unknown, path: string[] = [], keepEmpty = false): unknown {
+  if (Array.isArray(value)) return value.map((item) => compact(item, path, keepEmpty));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      const nextPath = [...path, key];
+      const preserve =
+        keepEmpty ||
+        (nextPath.length >= 2 &&
+          nextPath[nextPath.length - 2] === "details" &&
+          nextPath[nextPath.length - 1] === "changes");
+      if (
+        !preserve &&
+        (item === null || item === undefined || item === "" || (Array.isArray(item) && item.length === 0))
+      ) {
+        continue;
+      }
+      out[key] = compact(item, nextPath, preserve);
+    }
+    return out;
+  }
+  return value;
+}
 
 export function textResult(value: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(value) }] };
+  return { content: [{ type: "text", text: JSON.stringify(compact(value)) }] };
 }
 
 export function toolError(message: string): CallToolResult {

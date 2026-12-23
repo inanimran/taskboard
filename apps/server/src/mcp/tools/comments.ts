@@ -23,19 +23,12 @@ export function registerCommentTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Add comment",
       description:
-        "Add a comment to a task to record progress, findings or handoff notes for the owner or other agents. Write @WEB-12 in the comment to link another task. Use get_task or list_comments to read the discussion. Set needs_answer true only when you cannot go on: ask one clear question, then continue with other work; look for the answer before resuming.",
+        "Add a comment to a task to record progress, findings or handoff notes for the owner or other agents. Set needs_answer true to ask the owner. Use get_task or list_comments to read the discussion.",
       inputSchema: z
         .object({
           task: taskRef,
-          body: commentCreateSchema.shape.body.describe(
-            "Comment text (markdown); write @WEB-12 to link another task.",
-          ),
-          needs_answer: z
-            .boolean()
-            .optional()
-            .describe(
-              "Mark this comment as a question for the owner. Ask only when you cannot go on: one clear question, then continue with other work; look for the answer before resuming.",
-            ),
+          body: commentCreateSchema.shape.body.describe("Comment text (markdown)."),
+          needs_answer: z.boolean().optional().describe("Mark this comment as a question for the owner."),
         })
         .strict(),
     },
@@ -78,14 +71,11 @@ export function registerCommentTools(server: McpServer, ctx: Ctx): void {
     "update_comment",
     {
       title: "Update comment",
-      description:
-        "Edit the body of a comment you authored; write @WEB-12 to link another task. Only the author may edit their comment.",
+      description: "Edit the body of a comment you authored. Only the author may edit their comment.",
       inputSchema: z
         .object({
           comment: commentRef,
-          body: commentUpdateSchema.shape.body.describe(
-            "New comment text (markdown); write @WEB-12 to link another task.",
-          ),
+          body: commentUpdateSchema.shape.body.describe("New comment text (markdown)."),
         })
         .strict(),
     },
@@ -100,8 +90,7 @@ export function registerCommentTools(server: McpServer, ctx: Ctx): void {
     "delete_comment",
     {
       title: "Delete comment",
-      description:
-        "Move a comment to the trash. Recoverable with restore_trash or the comment restore route.",
+      description: "Move a comment to the trash.",
       inputSchema: z.object({ comment: commentRef }).strict(),
       annotations: { destructiveHint: true },
     },

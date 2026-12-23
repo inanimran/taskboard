@@ -11,6 +11,7 @@ import {
   listBoards,
   listLabels,
   listProperties,
+  listStages,
   requireBoard,
   resolveBoardId,
   ServiceError,
@@ -31,6 +32,15 @@ export function resolveBoard(ctx: Ctx, ref: string): Board {
   return board;
 }
 
+const MAX_VALID_NAMES = 20;
+
+function validNames(names: string[]): string {
+  const unique = [...new Set(names)];
+  if (!unique.length) return "(none)";
+  const shown = unique.slice(0, MAX_VALID_NAMES).join(", ");
+  return unique.length > MAX_VALID_NAMES ? `${shown}, …` : shown;
+}
+
 /** Resolves a stage by id or by name (within `boardId`, or the unique match across active boards). */
 export function resolveStage(ctx: Ctx, boardId: string | undefined, ref: string): BoardStage {
   const resolvedBoardId = boardId ? (resolveBoardId(ctx, boardId) ?? boardId) : undefined;
@@ -44,7 +54,8 @@ export function resolveStage(ctx: Ctx, boardId: string | undefined, ref: string)
   if (resolvedBoardId) {
     const found = findStageByName(ctx, resolvedBoardId, ref);
     if (found) return found;
-    throw new ServiceError("not_found", `Stage not found: "${ref}"`);
+    const names = listStages(ctx, resolvedBoardId).map((stage) => stage.name);
+    throw new ServiceError("not_found", `Stage not found: "${ref}". Valid stages: ${validNames(names)}`);
   }
   const matches: BoardStage[] = [];
   for (const board of listBoards(ctx)) {
@@ -56,7 +67,8 @@ export function resolveStage(ctx: Ctx, boardId: string | undefined, ref: string)
   if (matches.length > 1) {
     throw new ServiceError("invalid", `stage: "${ref}" exists on several boards; pass board`);
   }
-  throw new ServiceError("not_found", `Stage not found: "${ref}"`);
+  const names = listBoards(ctx).flatMap((board) => listStages(ctx, board.id).map((stage) => stage.name));
+  throw new ServiceError("not_found", `Stage not found: "${ref}". Valid stages: ${validNames(names)}`);
 }
 
 function findLabel(labels: Label[], ref: string): Label | undefined {
@@ -72,9 +84,10 @@ export function resolveLabel(ctx: Ctx, boardId: string | undefined, ref: string)
     const board = requireBoard(ctx, boardId);
     const label = findLabel(listLabels(ctx, board.id), ref);
     if (!label) {
+      const names = listLabels(ctx, board.id).map((label) => label.name);
       throw new ServiceError(
         "not_found",
-        `labels: no label "${ref}" on this board; create it first with create_label`,
+        `labels: no label "${ref}" on this board; create it first with create_label. Valid labels: ${validNames(names)}`,
       );
     }
     return label;
@@ -90,7 +103,13 @@ export function resolveLabel(ctx: Ctx, boardId: string | undefined, ref: string)
   }
   const picked = byId ?? matches[0];
   if (!picked) {
-    throw new ServiceError("not_found", `Label not found: "${ref}"; create it first with create_label`);
+    const names = listBoards(ctx, { includeArchived: true }).flatMap((board) =>
+      listLabels(ctx, board.id).map((label) => label.name),
+    );
+    throw new ServiceError(
+      "not_found",
+      `Label not found: "${ref}"; create it first with create_label. Valid labels: ${validNames(names)}`,
+    );
   }
   return picked;
 }

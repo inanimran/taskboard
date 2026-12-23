@@ -2,7 +2,15 @@ import type { TaskTreeNode } from "@taskboard/client";
 import { commonFlags, commonOptions, parseCli, printHelp } from "../args";
 import { createContext, getWorkspaceDisplay } from "../context";
 import { UsageError } from "../errors";
-import { type Colors, dueDisplay, formatDueAbsolute, formatTimestamp, toneColor, writeJson } from "../format";
+import {
+  type Colors,
+  displayActor,
+  dueDisplay,
+  formatDueAbsolute,
+  formatTimestamp,
+  toneColor,
+  writeJson,
+} from "../format";
 import { displayPropertyValue } from "../properties";
 import { createResolver } from "../resolve";
 
@@ -114,7 +122,10 @@ export async function run(args: string[]): Promise<void> {
   );
   if (parent) field("Parent", `${parent.identifier}  ${parent.title ?? ""}`.trim());
   if (task.recurrence) field("Recurrence", task.recurrence);
-  field("Created", `${task.createdBy ?? "-"} at ${formatTimestamp(task.createdAt, tz, timeFormat)}`);
+  field(
+    "Created",
+    `${task.createdBy ? displayActor(task.createdBy) : "-"} at ${formatTimestamp(task.createdAt, tz, timeFormat)}`,
+  );
   field("Updated", formatTimestamp(task.updatedAt, tz, timeFormat));
   if (task.completedAt) field("Completed", formatTimestamp(task.completedAt, tz, timeFormat));
   lines.push("");
@@ -139,7 +150,7 @@ export async function run(args: string[]): Promise<void> {
       ),
     );
     for (const comment of comments.comments) {
-      const author = comment.authorLabel ?? "unknown";
+      const author = displayActor(comment.authorLabel);
       lines.push(
         `  ${colors.cyan(`@${author}`)} ${colors.dim(formatTimestamp(comment.createdAt, tz, timeFormat))}`,
       );

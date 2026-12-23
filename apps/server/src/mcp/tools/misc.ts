@@ -6,6 +6,7 @@ import {
   calendarQuerySchema,
   calendarTasks,
   countActivity,
+  dayKey,
   getTask,
   homeQuerySchema,
   homeTaskGroups,
@@ -74,7 +75,7 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Bulk update tasks",
       description:
-        "Apply the same change to many tasks in one atomic batch and return a batch id that undo_batch can revert. Supports completion, reopening, board/stage moves, due/reminder/recurrence/priority, labels by id or name, dependencies by id or identifier, and trash; use dry_run to preview counts. complete, reopen and delete each replace every other field: send one of them alone, not combined with each other or other fields. Pass board when a stage name exists on several boards. Use list_tasks first to pick ids; finish open dependencies first.",
+        "Apply the same change to many tasks in one atomic batch and return a batch id that undo_batch can revert. Supports completion, reopening, board/stage moves, due/reminder/recurrence/priority, labels, dependencies, and trash; use dry_run to preview counts. complete, reopen and delete each replace every other field: send one of them alone, not combined with each other or other fields.",
       inputSchema: z
         .object({
           tasks: z.array(taskRef).min(1).max(5000).describe("Task ids or identifiers to update."),
@@ -164,7 +165,7 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Home overview",
       description:
-        "Read the cross-board home view: overdue, due today, upcoming (next 7 days), undated top-level tasks (newest 20) and tasks completed today (newest 20), with true totals per group in counts. Use when planning the day or finding what needs attention.",
+        "Read the cross-board home view: overdue, due_today, upcoming (next 7 days), undated top-level tasks (newest 20) and tasks completed today (newest 20), with true totals per group in counts, plus today (YYYY-MM-DD) and the owner's timezone. Use when planning the day or finding what needs attention.",
       inputSchema: z
         .object({
           as_of: homeQuerySchema.shape.asOf.describe(
@@ -176,7 +177,8 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
     },
     (args) =>
       runTool(() => {
-        const groups = homeTaskGroups(ctx, args.as_of ? new Date(args.as_of) : undefined);
+        const asOf = args.as_of ? new Date(args.as_of) : ctx.now();
+        const groups = homeTaskGroups(ctx, asOf);
         const all = [
           ...groups.overdue,
           ...groups.today,
@@ -193,7 +195,7 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
         });
         return {
           overdue: groups.overdue.map(render),
-          today: groups.today.map(render),
+          due_today: groups.today.map(render),
           upcoming: groups.upcoming.map(render),
           no_date: groups.noDate.map(render),
           done_today: groups.doneToday.map(render),
@@ -204,6 +206,8 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
             no_date: groups.counts.noDate,
             done_today: groups.counts.doneToday,
           },
+          today: dayKey(asOf, ctx.tz),
+          timezone: ctx.tz,
         };
       }),
   );
@@ -244,7 +248,7 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
     {
       title: "List trash",
       description:
-        "List trashed boards, stages, tasks and comments newest first, with their batch_id for restore_trash. Optionally filter by type.",
+        "List trashed boards, stages, tasks and comments newest first, with their batch_id. Optionally filter by type.",
       inputSchema: z
         .object({
           type: trashQuerySchema.shape.type.describe(

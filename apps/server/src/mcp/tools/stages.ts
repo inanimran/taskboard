@@ -18,8 +18,7 @@ export function registerStageTools(server: McpServer, ctx: Ctx): void {
     "create_stage",
     {
       title: "Create stage",
-      description:
-        "Add a kanban column (stage) to a board. Stages are ordered by position; use get_board to see existing stages.",
+      description: "Add a kanban column (stage) to a board. Stages are ordered by position.",
       inputSchema: z
         .object({
           board: boardRef,
@@ -45,14 +44,11 @@ export function registerStageTools(server: McpServer, ctx: Ctx): void {
     "update_stage",
     {
       title: "Update stage",
-      description:
-        "Rename or recolor a stage. Pass board when a stage name exists on several boards. Use reorder_stages to change column order.",
+      description: "Rename or recolor a stage. Use reorder_stages to change column order.",
       inputSchema: z
         .object({
           stage: stageRef,
-          board: boardRef
-            .optional()
-            .describe("Board id or key; needed when the stage name exists on several boards."),
+          board: boardRef.optional().describe("Board id or key."),
           name: stageUpdateSchema.shape.name.describe("New stage name."),
           color: stageUpdateSchema.shape.color.describe("New color; null clears it."),
         })
@@ -72,13 +68,11 @@ export function registerStageTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Delete stage",
       description:
-        "Delete a stage after moving its tasks to another stage on the same board (move_to; defaults to the first remaining stage). The last stage of a board cannot be deleted. Pass board when a stage name exists on several boards; undo with undo_batch using the returned batch_id.",
+        "Delete a stage after moving its tasks to another stage on the same board (move_to; defaults to the first remaining stage). The last stage of a board cannot be deleted; undo with undo_batch using the returned batch_id.",
       inputSchema: z
         .object({
           stage: stageRef,
-          board: boardRef
-            .optional()
-            .describe("Board id or key; needed when the stage name exists on several boards."),
+          board: boardRef.optional().describe("Board id or key."),
           move_to: stageRef
             .optional()
             .describe(
