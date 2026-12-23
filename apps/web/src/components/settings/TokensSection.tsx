@@ -1,6 +1,6 @@
 import type { ApiTokenRecord } from "@taskboard/client";
 import { Check, Copy, Plus, Trash2 } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage } from "../../api/client";
 import { useCreateToken, useRevokeToken, useTokens } from "../../api/hooks";
 import { copyText } from "../../lib/clipboard";
@@ -19,16 +19,26 @@ import {
   useToast,
 } from "../../ui";
 
-export function TokensSection() {
+export type CreatedToken = { id: string; token: string };
+
+export function TokensSection({
+  createdToken,
+  onCreated,
+  onDismiss,
+}: {
+  createdToken: CreatedToken | null;
+  onCreated: (created: CreatedToken) => void;
+  onDismiss: () => void;
+}) {
   const { data: tokens = [], isLoading: tokensLoading } = useTokens();
   const createToken = useCreateToken();
   const revokeToken = useRevokeToken();
   const { toast } = useToast();
 
   const [tokenName, setTokenName] = useState("");
-  const [createdToken, setCreatedToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiTokenRecord | null>(null);
+  const seenCreatedIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (!copiedToken) return;
@@ -38,13 +48,25 @@ export function TokensSection() {
 
   const activeTokens = useMemo(() => tokens.filter((t) => t.revokedAt === null), [tokens]);
 
+  useEffect(() => {
+    if (!createdToken) {
+      seenCreatedIdRef.current = null;
+      return;
+    }
+    if (activeTokens.some((t) => t.id === createdToken.id)) {
+      seenCreatedIdRef.current = createdToken.id;
+    } else if (seenCreatedIdRef.current === createdToken.id) {
+      onDismiss();
+    }
+  }, [createdToken, activeTokens, onDismiss]);
+
   const handleCreateToken = async (e: FormEvent) => {
     e.preventDefault();
     const name = tokenName.trim();
     if (!name || createToken.isPending) return;
     try {
       const res = await createToken.mutateAsync({ name });
-      setCreatedToken(res.token);
+      onCreated({ id: res.record.id, token: res.token });
       setTokenName("");
       toast({ title: `Created token "${res.record.name}"`, variant: "success" });
     } catch (err) {
@@ -78,8 +100,10 @@ export function TokensSection() {
 
   const handleConfirmRevoke = async () => {
     if (!revokeTarget) return;
+    const revokedId = revokeTarget.id;
     try {
-      await revokeToken.mutateAsync(revokeTarget.id);
+      await revokeToken.mutateAsync(revokedId);
+      if (createdToken?.id === revokedId) onDismiss();
       toast({ title: `Revoked token "${revokeTarget.name}"` });
       setRevokeTarget(null);
     } catch (err) {
@@ -138,9 +162,9 @@ export function TokensSection() {
             </p>
             <div className="flex items-center gap-2">
               <code className="min-w-0 flex-1 overflow-x-auto rounded-[var(--radius-sm)] bg-surface-subtle px-2 py-1 font-mono text-xs text-ink">
-                {createdToken}
+                {createdToken.token}
               </code>
-              <Button size="sm" variant="secondary" onClick={() => void handleCopyToken(createdToken)}>
+              <Button size="sm" variant="secondary" onClick={() => void handleCopyToken(createdToken.token)}>
                 {copiedToken ? (
                   <>
                     <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
@@ -153,7 +177,7 @@ export function TokensSection() {
                   </>
                 )}
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => setCreatedToken(null)}>
+              <Button size="sm" variant="ghost" onClick={onDismiss}>
                 Dismiss
               </Button>
             </div>

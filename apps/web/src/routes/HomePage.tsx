@@ -42,6 +42,7 @@ import { ringText } from "../lib/dayRing";
 import { useHotkey } from "../lib/hotkeys";
 import { type Entry, isGone } from "../lib/settling";
 import { followTask, isInPane, useKeptFocus, useTaskSurface } from "../lib/taskFocus";
+import { useContainerBelow } from "../lib/useMediaQuery";
 import { useOpenTask } from "../lib/useOpenTask";
 import { useSettling } from "../lib/useSettling";
 import { useTaskCompletion } from "../lib/useTaskCompletion";
@@ -56,6 +57,7 @@ const SECTIONS: ReadonlyArray<{ key: HomeSectionKey; title: string }> = [
   { key: "doneToday", title: "Done today" },
 ];
 const SECTION_LIMIT = 12;
+const NARROW_OVERDUE_LIMIT = 5;
 const NO_TASKS: HomeTask[] = [];
 const NO_QUESTIONS: NonNullable<HomeTaskGroups["needsYou"]> = [];
 const NO_SECTIONS = {};
@@ -83,6 +85,7 @@ export function HomePage() {
 
   const rootRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const narrow = useContainerBelow(rootRef, 28);
   const focus = useRowFocus(rootRef);
   // Both at once, so the agent line doesn't push the tasks down a moment later.
   const ready = Boolean(home && settings) && !agentChanges.isPending;
@@ -131,6 +134,7 @@ export function HomePage() {
           focus={focus}
           rootRef={rootRef}
           titleRef={titleRef}
+          narrow={narrow}
           tz={tz}
           timeFormat={timeFormat}
           now={now}
@@ -177,6 +181,7 @@ function HomeContents({
   focus,
   rootRef,
   titleRef,
+  narrow,
   tz,
   timeFormat,
   now,
@@ -190,6 +195,7 @@ function HomeContents({
   focus: RowFocus;
   rootRef: RefObject<HTMLElement | null>;
   titleRef: RefObject<HTMLElement | null>;
+  narrow: boolean;
   tz: string;
   timeFormat: ReturnType<typeof timeFormatOf>;
   now: Date;
@@ -371,6 +377,11 @@ function HomeContents({
               const isOpen = !isDone || doneOpen === true;
               const isLeaving = entries.every(isClosing);
               const live = entries.filter((entry) => !isGone(entry)).length;
+              const narrowOverdue = narrow && key === "overdue";
+              const limit =
+                narrowOverdue && live - NARROW_OVERDUE_LIMIT >= 2 ? NARROW_OVERDUE_LIMIT : SECTION_LIMIT;
+              const hidden = live - limit;
+              const canShowMore = !expanded.has(key) && hidden > 0 && (!narrowOverdue || hidden >= 2);
               return (
                 <Fragment key={key}>
                   {nothing}
@@ -423,7 +434,7 @@ function HomeContents({
                       {isOpen && (
                         <TaskList
                           section={key}
-                          entries={expanded.has(key) ? entries : firstEntries(entries, SECTION_LIMIT)}
+                          entries={expanded.has(key) ? entries : firstEntries(entries, limit)}
                           moving={!isLeaving}
                           nesting={nesting}
                           activeKey={focus.active}
@@ -434,14 +445,14 @@ function HomeContents({
                           now={now}
                         />
                       )}
-                      {isOpen && !expanded.has(key) && live > SECTION_LIMIT && (
+                      {isOpen && canShowMore && (
                         <Button
                           size="sm"
                           variant="ghost"
                           className="mt-1"
                           onClick={() => setExpanded((current) => new Set(current).add(key))}
                         >
-                          Show {live - SECTION_LIMIT} more
+                          Show {hidden} more
                         </Button>
                       )}
                     </section>

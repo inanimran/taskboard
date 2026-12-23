@@ -122,7 +122,23 @@ const WEEKDAY_ALT = alt(WEEKDAYS)
   .filter((word) => !AMBIGUOUS_WEEKDAYS.split("|").includes(word))
   .join("|");
 const MONTH_ALT = alt(MONTHS);
+const WEEKDAY_RECURRENCE_ALT = alt(WEEKDAYS);
+const WEEKDAY_RECURRENCE = new RegExp(`^every\\s+(${WEEKDAY_RECURRENCE_ALT})${END}`, "i");
+const WEEKDAY_RECURRENCE_TEXT = new RegExp(`^every\\s+(${WEEKDAY_RECURRENCE_ALT})$`, "i");
+const TIME_SOURCE = "(?:at )?(?:\\d{1,2}(?::\\d{2})? ?(?:am|pm)|\\d{1,2}:\\d{2}|\\d{4})";
+const LIST_AFTER_WEEKDAY = new RegExp(
+  `^(?:\\s+${TIME_SOURCE})?\\s*(?:,|\\band\\b|\\bor\\b)\\s*(?:${WEEKDAY_RECURRENCE_ALT})${END}`,
+  "i",
+);
 const isWeeks = (unit: string | undefined) => Boolean(unit?.toLowerCase().startsWith("week"));
+
+function weekdayRecurrence(rest: string): Hit | null {
+  const m = WEEKDAY_RECURRENCE.exec(rest);
+  if (!m) return null;
+  const after = rest.slice(m[0].length);
+  if (LIST_AFTER_WEEKDAY.test(after)) return null;
+  return { kind: "recurrence", length: m[0].length, value: "weekly" };
+}
 
 /** Builds a matcher from an anchored, case-insensitive pattern. */
 function rule(
@@ -141,6 +157,10 @@ function rule(
 
 const pad = (n: number) => String(n).padStart(2, "0");
 const weekdayOf = (day: string) => new Date(`${day}T00:00:00Z`).getUTCDay();
+const nextWeekday = (name: string, today: string) => {
+  const target = WEEKDAYS[name.toLowerCase()] ?? 0;
+  return addDays(today, (target - weekdayOf(today) + 7) % 7 || 7);
+};
 
 /** The next `month`/`day` on or after today; `year` pins it. Null for impossible days. */
 function monthDay(month: number, day: number, year: string | undefined, today: string): string | null {
@@ -191,10 +211,9 @@ const DATE_RULES: Matcher[] = [
   rule("date", "in (\\d{1,3}) (days?|weeks?)", (m, c) =>
     addDays(c.today, Number(m[1]) * (isWeeks(m[2]) ? 7 : 1)),
   ),
-  rule("date", `(?:on )?(?:next )?(${WEEKDAY_ALT})|(?:on next|on|next) (${AMBIGUOUS_WEEKDAYS})`, (m, c) => {
-    const target = WEEKDAYS[(m[1] ?? m[2] ?? "").toLowerCase()] ?? 0;
-    return addDays(c.today, (target - weekdayOf(c.today) + 7) % 7 || 7);
-  }),
+  rule("date", `(?:on )?(?:next )?(${WEEKDAY_ALT})|(?:on next|on|next) (${AMBIGUOUS_WEEKDAYS})`, (m, c) =>
+    nextWeekday((m[1] ?? m[2] ?? "").toLowerCase(), c.today),
+  ),
   rule("date", `(?:on )?(${MONTH_ALT}) (\\d{1,2})(?:st|nd|rd|th)?(?:,? (\\d{4}))?`, (m, c) =>
     monthDay(MONTHS[(m[1] ?? "").toLowerCase()] ?? 0, Number(m[2]), m[3], c.today),
   ),
@@ -204,11 +223,7 @@ const DATE_RULES: Matcher[] = [
   rule("date", "\\d{4}-\\d{2}-\\d{2}", (m) => (isDateString(m[0]) ? m[0] : null)),
 ];
 
-const TIME_RULES: Matcher[] = [
-  rule("time", "(?:at )?(?:\\d{1,2}(?::\\d{2})? ?(?:am|pm)|\\d{1,2}:\\d{2}|\\d{4})", (m) =>
-    parseTimeText(m[0]),
-  ),
-];
+const TIME_RULES: Matcher[] = [rule("time", TIME_SOURCE, (m) => parseTimeText(m[0]))];
 
 const OTHER_RULES: Matcher[] = [
   rule("priority", alt(PRIORITIES), (m) => PRIORITIES[m[0].toLowerCase()] ?? null),
@@ -217,6 +232,7 @@ const OTHER_RULES: Matcher[] = [
     "every (day|weekday|week|month|year)",
     (m) => RECURRENCE_UNITS[(m[1] ?? "").toLowerCase()] ?? null,
   ),
+  weekdayRecurrence,
   rule("recurrence", "every (\\d{1,3}) (days?|weeks?)", (m) => {
     try {
       return parseRecurrence(`every ${m[1]} ${isWeeks(m[2]) ? "weeks" : "days"}`);
@@ -346,10 +362,13 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddR
   const tokenValue = (kind: QuickAddTokenKind) => tokens.find((t) => t.kind === kind)?.value;
   const labelIds = [...new Set(tokens.filter((t) => t.kind === "label").map((t) => t.value))];
   const recurrence = tokenValue("recurrence");
+  const recurrenceText = tokens.find((t) => t.kind === "recurrence")?.text;
+  const weekdayMatch = recurrenceText ? WEEKDAY_RECURRENCE_TEXT.exec(recurrenceText) : null;
+  const recurrenceDate = weekdayMatch ? nextWeekday(weekdayMatch[1] ?? "", ctx.today) : undefined;
 
   return {
     title: buildTitle(text, tokens, escapes),
-    due: resolveDue(tokenValue("date"), tokenValue("time"), Boolean(recurrence), ctx),
+    due: resolveDue(tokenValue("date"), tokenValue("time"), Boolean(recurrence), ctx, recurrenceDate),
     priority: tokenValue("priority") as QuickAddPriority | undefined,
     labelNames: labelIds.map((id) => labels.find((l) => l.id === id)?.name ?? ""),
     labelIds,
@@ -362,17 +381,18 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddR
   };
 }
 
-/** A time alone means today, or tomorrow once it has passed; a recurrence alone starts today. */
+/** A time alone means today, or tomorrow once it has passed; a recurrence alone starts on its day or today. */
 function resolveDue(
   date: string | undefined,
   time: string | undefined,
   recurring: boolean,
   { today, tz, now }: Ctx,
+  recurrenceDate: string | undefined,
 ): string | undefined {
-  if (!time) return date ?? (recurring ? today : undefined);
-  const at = zonedTimeToUtc(date ?? today, time, tz);
-  if (!date && at.getTime() <= now.getTime())
-    return zonedTimeToUtc(addDays(today, 1), time, tz).toISOString();
+  const day = date ?? recurrenceDate;
+  if (!time) return day ?? (recurring ? today : undefined);
+  const at = zonedTimeToUtc(day ?? today, time, tz);
+  if (!day && at.getTime() <= now.getTime()) return zonedTimeToUtc(addDays(today, 1), time, tz).toISOString();
   return at.toISOString();
 }
 

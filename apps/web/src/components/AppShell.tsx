@@ -25,6 +25,7 @@ import { useOpenTask } from "../lib/useOpenTask";
 import { Button, Spinner, Tooltip } from "../ui";
 import { NewBoardDialog } from "./NewBoardDialog";
 import { NewTaskDialog } from "./NewTaskDialog";
+import { OfflineIndicator } from "./OfflineIndicator";
 import { SearchButton } from "./SearchButton";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { Sidebar } from "./Sidebar";
@@ -448,18 +449,10 @@ export function AppShell() {
               <div className="flex h-5 min-w-0 items-center gap-2 text-sm font-medium text-ink pointer-coarse:h-auto pointer-coarse:gap-1 pointer-coarse:text-[length:var(--tb-text-heading)]">
                 <div ref={setTitleContainer} className="peer contents" />
                 <span className="truncate peer-[:not(:empty)]:hidden">{meta.title}</span>
-                {streamStatus === "reconnecting" && (
-                  <span
-                    role="status"
-                    aria-live="polite"
-                    className="inline-flex items-center gap-1 rounded-full bg-warning-soft px-1.5 py-0.5 text-2xs font-medium text-warning"
-                  >
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-warning" aria-hidden="true" />
-                    <span className="sr-only @min-[720px]/bar:not-sr-only">Reconnecting…</span>
-                  </span>
-                )}
               </div>
             </div>
+
+            {isAuthed && <OfflineIndicator streamStatus={streamStatus} />}
 
             {isAuthed && (
               <div className="flex shrink-0 items-center gap-1 @min-[480px]/bar:gap-2 pointer-coarse:gap-0">

@@ -2,8 +2,8 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useRouterState, useSearch } from "@tanstack/react-router";
 import type { BoardStage, CalendarTask, Task } from "@taskboard/client";
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Plus, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { errorMessage } from "../api/client";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { errorMessage, isApiError } from "../api/client";
 import { useBoards, useCalendar, useMoveTaskToDay, useSettings, useTasks, useUpdateTask } from "../api/hooks";
 import { calendarQuery, stagesQuery } from "../api/queries";
 import { useTopBar } from "../components/AppShell";
@@ -34,6 +34,9 @@ const NO_DATE = "no-date";
 const NO_TASKS: CalendarTask[] = [];
 const NO_ENTRIES: Array<Entry<CalendarTask>> = [];
 const GRID_COLUMNS = "repeat(5, minmax(0, 1fr)) 0.7fr 0.7fr";
+
+const targetDay = (days: readonly string[], today: string) =>
+  days.includes(today) ? today : (days.find((day) => day > today) ?? null);
 
 type CalendarDrag = {
   id: string;
@@ -97,7 +100,11 @@ export function CalendarPage() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const dragRef = useRef<CalendarDrag | null>(null);
   const cellRefs = useRef(new Map<string, HTMLDivElement>());
+  const pageRef = useRef<HTMLDivElement>(null);
   const gridWrapRef = useRef<HTMLDivElement | null>(null);
+  const agendaRefs = useRef(new Map<string, HTMLElement>());
+  const autoScrollDoneRef = useRef(false);
+  const todayScrollRef = useRef(false);
   const [rowHeight, setRowHeight] = useState(140);
 
   const stageQueries = useQueries({ queries: boards.map((board) => stagesQuery(board.id)) });
@@ -159,6 +166,49 @@ export function CalendarPage() {
     .flat()
     .filter((day) => entriesOf(day).length > 0 || day === today || day === quickAddDay);
 
+  const scrollToDay = useCallback((day: string, smooth: boolean) => {
+    const el = agendaRefs.current.get(day);
+    if (!el) return false;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const behavior = smooth && !reduced ? "smooth" : "auto";
+    const main = el.closest("main");
+    if (main) {
+      const top = el.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
+      main.scrollTo({ top, behavior });
+    } else {
+      el.scrollIntoView({ block: "start", behavior });
+    }
+    return true;
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!isNarrow || autoScrollDoneRef.current) return;
+    if (!data || isPlaceholderData) return;
+    if (displayStart !== currentWeekStart) {
+      autoScrollDoneRef.current = true;
+      return;
+    }
+    const root = pageRef.current;
+    const main = root?.closest("main");
+    if (!root || !main || main.scrollTop > 0) {
+      autoScrollDoneRef.current = true;
+      return;
+    }
+    if (main.scrollHeight <= main.clientHeight) return;
+    autoScrollDoneRef.current = true;
+    const target = targetDay(agendaDays, today);
+    if (target) scrollToDay(target, false);
+  }, [isNarrow, data, isPlaceholderData, displayStart, currentWeekStart, agendaDays, today, scrollToDay]);
+
+  useLayoutEffect(() => {
+    if (!todayScrollRef.current || !isNarrow) return;
+    if (!data || isPlaceholderData) return;
+    const target = targetDay(agendaDays, today);
+    if (!target) return;
+    todayScrollRef.current = false;
+    scrollToDay(target, true);
+  }, [isNarrow, data, isPlaceholderData, agendaDays, today, scrollToDay]);
+
   // Prefetch the weeks either side once a range has loaded.
   useEffect(() => {
     if (!data || isPlaceholderData) return;
@@ -211,6 +261,15 @@ export function CalendarPage() {
   const returnToToday = () => {
     showStart(currentWeekStart, today);
     setQuickAddDay(null);
+    autoScrollDoneRef.current = true;
+    if (!isNarrow) return;
+    const target =
+      displayStart === currentWeekStart && !isPlaceholderData ? targetDay(agendaDays, today) : null;
+    if (target && scrollToDay(target, true)) {
+      todayScrollRef.current = false;
+    } else {
+      todayScrollRef.current = true;
+    }
   };
 
   const openQuickAdd = (day: string) => {
@@ -255,14 +314,23 @@ export function CalendarPage() {
       toast({
         title: `Moved ${drag.identifier} to ${formatCalendarDay(targetDay, tz)}`,
         description: drag.title ?? undefined,
+        undoMessage:
+          fromDay === null
+            ? `Cleared the date of ${drag.identifier}`
+            : `${drag.identifier} moved back to ${formatCalendarDay(fromDay, tz)}`,
         action: {
           label: "Undo",
-          onClick: () => {
-            const undo =
-              fromDay === null
-                ? updateTask.mutateAsync({ idOrKey: drag.id, patch: { dueAt: drag.dueAt } })
-                : moveTaskToDay.mutateAsync({ idOrKey: drag.id, day: fromDay });
-            void undo.catch((err) => {
+          onClick: async () => {
+            try {
+              if (fromDay === null) {
+                await updateTask.mutateAsync({ idOrKey: drag.id, patch: { dueAt: drag.dueAt } });
+              } else {
+                await moveTaskToDay.mutateAsync({ idOrKey: drag.id, day: fromDay });
+              }
+              return true;
+            } catch (err) {
+              if (isApiError(err) && err.status === 404) return false;
+              if (isApiError(err) && (err.status === 0 || err.status >= 500)) return "failed";
               toast({
                 title: "Could not move task back",
                 description: errorMessage(err, "Failed to move task."),
@@ -272,7 +340,8 @@ export function CalendarPage() {
                   title: (count) => `Could not move ${count} tasks back`,
                 },
               });
-            });
+              return false;
+            }
           },
         },
       });
@@ -312,7 +381,6 @@ export function CalendarPage() {
   };
 
   // ---- Keys on a task; they are in `TaskKeys` ----
-  const pageRef = useRef<HTMLDivElement>(null);
   const kept = useKeptFocus(pageRef);
   const step = (direction: Direction) => {
     const rows = rowsIn(pageRef.current);
@@ -643,7 +711,7 @@ export function CalendarPage() {
           <Button
             size="sm"
             variant="secondary"
-            disabled={viewStart === currentWeekStart && focusedDay === today}
+            disabled={!isNarrow && viewStart === currentWeekStart && focusedDay === today}
             onClick={returnToToday}
             title="Today (T)"
           >
@@ -683,6 +751,10 @@ export function CalendarPage() {
               return (
                 <section
                   key={day}
+                  ref={(el) => {
+                    if (el) agendaRefs.current.set(day, el);
+                    else agendaRefs.current.delete(day);
+                  }}
                   className={cn(
                     "rounded-[var(--radius-lg)] border bg-surface px-3 py-2",
                     isToday ? "border-accent/60" : "border-border",

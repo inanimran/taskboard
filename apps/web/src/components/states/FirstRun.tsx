@@ -1,10 +1,11 @@
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api/client";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { randomId } from "../../api/ownEvents";
 import { APP_NAME } from "../../lib/appName";
 import { cn } from "../../lib/cn";
+import { useCoarsePointer } from "../../lib/useMediaQuery";
 import { Button, Input } from "../../ui";
 
 export const FIRST_RUN_STAGES = ["To do", "Doing", "Done"] as const;
@@ -29,6 +30,12 @@ export function FirstRun({ onCreateBoard, onCreated, showConnectAgent = true, cl
   const [creating, setCreating] = useState(false);
   const [boardCreated, setBoardCreated] = useState(false);
   const requestKeyRef = useRef(randomId());
+  const inputRef = useRef<HTMLInputElement>(null);
+  const coarse = useCoarsePointer();
+
+  useEffect(() => {
+    if (!coarse && !boardCreated) inputRef.current?.focus();
+  }, [coarse, boardCreated]);
 
   if (boardCreated && !showConnectAgent) return null;
 
@@ -81,6 +88,7 @@ export function FirstRun({ onCreateBoard, onCreated, showConnectAgent = true, cl
               Board name
             </label>
             <Input
+              ref={inputRef}
               id="first-run-board-name"
               value={name}
               onChange={(event) => {

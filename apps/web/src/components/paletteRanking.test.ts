@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { boardMatchesQuery, matchRanges, rankBoards, rankTask, rankTasks } from "./paletteRanking";
+import {
+  boardMatchesQuery,
+  boardTopRank,
+  matchRanges,
+  rankBoards,
+  rankTask,
+  rankTasks,
+  topBoards,
+} from "./paletteRanking";
 
 const task = (
   identifier: string,
@@ -61,6 +69,22 @@ describe("palette board matching", () => {
     expect(rankBoards(boards, "site")).toEqual([]);
     expect(boardMatchesQuery(website, "relaunch")).toBe(true);
     expect(boardMatchesQuery(website, "web relaunch")).toBe(true);
+  });
+
+  it("ranks top boards by key equal, name start, then word start, at most two", () => {
+    const website = { id: "1", name: "Website relaunch", key: "WEB" };
+    const studioOps = { id: "2", name: "Studio operations", key: "OPS" };
+    const studioArchive = { id: "3", name: "Studio archive", key: "STU" };
+    const studio = { id: "4", name: "Studio", key: "STUD" };
+    const boards = [website, studioOps, studioArchive, studio];
+    expect(boardTopRank(website, "web")).toBe(0);
+    expect(boardTopRank(studioOps, "stud")).toBe(1);
+    expect(boardTopRank(studioArchive, "ops")).toBeNull();
+    expect(boardTopRank(studioOps, "operations")).toBe(2);
+    expect(topBoards(boards, "stud").map((b) => b.id)).toEqual(["4", "2"]);
+    expect(topBoards(boards, "studio").map((b) => b.id)).toEqual(["2", "3"]);
+    expect(topBoards(boards, "stud", 1).map((b) => b.id)).toEqual(["4"]);
+    expect(topBoards(boards, "launch")).toEqual([]);
   });
 
   it("returns merged match ranges for emphasis", () => {

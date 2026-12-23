@@ -53,7 +53,7 @@ import { useTheme } from "../lib/theme";
 import { useOpenTask } from "../lib/useOpenTask";
 import { useTaskActions } from "../lib/useTaskActions";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, Kbd, useToast } from "../ui";
-import { matchRanges, rankBoards, rankTasks } from "./paletteRanking";
+import { matchRanges, rankBoards, rankTasks, topBoards } from "./paletteRanking";
 import {
   beginFailedAddSend,
   endFailedAddSend,
@@ -359,6 +359,8 @@ export function CommandPalette({
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const prevContextRef = useRef("");
+  const movedRef = useRef(false);
+  const boardSigRef = useRef("");
   const savedRootQueryRef = useRef("");
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
 
@@ -472,6 +474,16 @@ export function CommandPalette({
     if (page !== "root" || !trimmedQuery) return [];
     return rankBoards(boards, trimmedQuery);
   }, [page, trimmedQuery, boards]);
+
+  const topMatchedBoards = useMemo(() => {
+    if (page !== "root" || !trimmedQuery) return [];
+    return topBoards(boards, trimmedQuery);
+  }, [page, trimmedQuery, boards]);
+
+  const lowerMatchedBoards = useMemo(() => {
+    const topIds = new Set(topMatchedBoards.map((board) => board.id));
+    return matchedBoards.filter((board) => !topIds.has(board.id));
+  }, [matchedBoards, topMatchedBoards]);
 
   const createParsed = useMemo(() => {
     if (page !== "root" || !trimmedQuery) return null;
@@ -707,11 +719,20 @@ export function CommandPalette({
       });
     } else {
       if (keyJumpIdentifier) rootGroups.push({ title: "Direct jump", ids: [`jump:${keyJumpIdentifier}`] });
+      if (topMatchedBoards.length > 0) {
+        rootGroups.push({
+          title: "Boards",
+          ids: topMatchedBoards.map((board) => `board:${board.id}`),
+        });
+      }
       if (matchingTasks.length > 0) {
         rootGroups.push({ title: "Tasks", ids: matchingTasks.map((task) => `task:${task.id}`) });
       }
-      if (matchedBoards.length > 0) {
-        rootGroups.push({ title: "Boards", ids: matchedBoards.map((board) => `board:${board.id}`) });
+      if (lowerMatchedBoards.length > 0) {
+        rootGroups.push({
+          title: topMatchedBoards.length > 0 ? "More boards" : "Boards",
+          ids: lowerMatchedBoards.map((board) => `board:${board.id}`),
+        });
       }
       const matchingActions: string[] = [];
       if (labelMatchesQuery("New task", trimmedQuery)) matchingActions.push("action:new-task");
@@ -850,22 +871,30 @@ export function CommandPalette({
     page === "root" ? rootGroups.flatMap((group) => group.ids) : filteredPageRows.map((row) => row.id);
   const activeId = flatIds.includes(selected) ? selected : (flatIds[0] ?? "");
 
-  // Only update the default highlight when the query or sub-page changes, never when server results arrive.
+  // Only update the default highlight when the query or sub-page changes, or a matching board
+  // arrives before the user has moved the selection.
   useEffect(() => {
     if (!open) return;
     const contextKey = `${page}:${actionTask?.id ?? ""}:${trimmedQuery}`;
-    if (contextKey === prevContextRef.current) return;
+    const boardSig = `${topMatchedBoards.map((board) => board.id).join(",")}|${lowerMatchedBoards.map((board) => board.id).join(",")}`;
+    const contextChanged = contextKey !== prevContextRef.current;
+    const boardsChanged = boardSig !== boardSigRef.current;
+    if (!contextChanged && (movedRef.current || !boardsChanged)) return;
     prevContextRef.current = contextKey;
+    boardSigRef.current = boardSig;
+    if (contextChanged) movedRef.current = false;
 
     if (page === "root") {
       if (!trimmedQuery) {
         setSelected(recentTasks[0] ? `task:${recentTasks[0].id}` : "action:new-task");
       } else if (keyJumpIdentifier) {
         setSelected(`jump:${keyJumpIdentifier}`);
+      } else if (topMatchedBoards[0]) {
+        setSelected(`board:${topMatchedBoards[0].id}`);
       } else if (matchingTasks[0]) {
         setSelected(`task:${matchingTasks[0].id}`);
-      } else if (matchedBoards[0]) {
-        setSelected(`board:${matchedBoards[0].id}`);
+      } else if (lowerMatchedBoards[0]) {
+        setSelected(`board:${lowerMatchedBoards[0].id}`);
       } else if (canAddFromQuery) {
         setSelected(`add:${trimmedQuery}`);
       } else {
@@ -882,7 +911,8 @@ export function CommandPalette({
     recentTasks,
     keyJumpIdentifier,
     matchingTasks,
-    matchedBoards,
+    topMatchedBoards,
+    lowerMatchedBoards,
     canAddFromQuery,
   ]);
 
@@ -891,6 +921,11 @@ export function CommandPalette({
     if (!open || !activeId) return;
     rowRefs.current.get(activeId)?.scrollIntoView({ block: "nearest" });
   }, [open, activeId]);
+
+  const selectByUser = (id: string) => {
+    movedRef.current = true;
+    setSelected(id);
+  };
 
   const activate = (id: string) => {
     if (id.startsWith("task:")) {
@@ -1008,14 +1043,14 @@ export function CommandPalette({
       event.preventDefault();
       if (flatIds.length === 0) return;
       const next = flatIds[Math.min(flatIds.length - 1, index < 0 ? 0 : index + 1)];
-      if (next) setSelected(next);
+      if (next) selectByUser(next);
       return;
     }
     if (event.key === "ArrowUp") {
       event.preventDefault();
       if (flatIds.length === 0) return;
       const next = flatIds[Math.max(0, index < 0 ? 0 : index - 1)];
-      if (next) setSelected(next);
+      if (next) selectByUser(next);
       return;
     }
     if (event.key === "Enter") {
@@ -1158,7 +1193,7 @@ export function CommandPalette({
                           id={id}
                           active={active}
                           onActivate={activate}
-                          onHover={setSelected}
+                          onHover={selectByUser}
                           rowRef={setRef}
                           className="h-8"
                         >
@@ -1173,7 +1208,7 @@ export function CommandPalette({
                           id={id}
                           active={active}
                           onActivate={activate}
-                          onHover={setSelected}
+                          onHover={selectByUser}
                           rowRef={setRef}
                           className="h-8"
                         >
@@ -1196,7 +1231,7 @@ export function CommandPalette({
                           id={id}
                           active={active}
                           onActivate={activate}
-                          onHover={setSelected}
+                          onHover={selectByUser}
                           rowRef={setRef}
                         >
                           <FolderKanban
@@ -1222,7 +1257,7 @@ export function CommandPalette({
                           id={id}
                           active={active}
                           onActivate={activate}
-                          onHover={setSelected}
+                          onHover={selectByUser}
                           rowRef={setRef}
                         >
                           <Plus className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
@@ -1240,7 +1275,7 @@ export function CommandPalette({
                           id={id}
                           active={active}
                           onActivate={activate}
-                          onHover={setSelected}
+                          onHover={selectByUser}
                           rowRef={setRef}
                         >
                           <Plus className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />
@@ -1258,7 +1293,7 @@ export function CommandPalette({
                           id={id}
                           active={active}
                           onActivate={activate}
-                          onHover={setSelected}
+                          onHover={selectByUser}
                           rowRef={setRef}
                         >
                           <FolderKanban
@@ -1276,7 +1311,7 @@ export function CommandPalette({
                           id={id}
                           active={active}
                           onActivate={activate}
-                          onHover={setSelected}
+                          onHover={selectByUser}
                           rowRef={setRef}
                         >
                           <SunMoon className="h-3.5 w-3.5 shrink-0 text-ink-secondary" aria-hidden="true" />
@@ -1300,7 +1335,7 @@ export function CommandPalette({
                         id={id}
                         active={active}
                         onActivate={activate}
-                        onHover={setSelected}
+                        onHover={selectByUser}
                         rowRef={setRef}
                       >
                         <Icon className="h-3.5 w-3.5 shrink-0 text-ink-secondary" aria-hidden="true" />
@@ -1320,7 +1355,7 @@ export function CommandPalette({
                     id={row.id}
                     active={row.id === activeId}
                     onActivate={activate}
-                    onHover={setSelected}
+                    onHover={selectByUser}
                     rowRef={(el) => {
                       if (el) rowRefs.current.set(row.id, el);
                       else rowRefs.current.delete(row.id);

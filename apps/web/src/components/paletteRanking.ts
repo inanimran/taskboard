@@ -97,6 +97,26 @@ export function rankBoards<T extends PaletteBoardRankable>(boards: T[], query: s
   return boards.filter((board) => boardMatchesQuery(board, query));
 }
 
+/** Boards that belong above tasks: key equal, name start, then a word of the name starts with the query. */
+export function boardTopRank(board: PaletteBoardRankable, query: string): number | null {
+  const q = query.trim().toLowerCase();
+  if (!q) return null;
+  if (board.key.trim().toLowerCase() === q) return 0;
+  const name = board.name.trim().toLowerCase();
+  if (name.startsWith(q)) return 1;
+  const words = name.split(/[\s\-_/.,:;()[\]{}]+/).filter(Boolean);
+  return words.some((word) => word.startsWith(q)) ? 2 : null;
+}
+
+export function topBoards<T extends PaletteBoardRankable>(boards: T[], query: string, limit = 2): T[] {
+  return boards
+    .map((board, index) => ({ board, index, rank: boardTopRank(board, query) }))
+    .filter((entry): entry is { board: T; index: number; rank: number } => entry.rank !== null)
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .slice(0, limit)
+    .map((entry) => entry.board);
+}
+
 export type MatchRange = { start: number; end: number };
 
 /** Character ranges to emphasise for a query (whole query or every term), merged and sorted. */

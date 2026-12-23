@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useTopBar } from "../components/AppShell";
 import { AppearanceSection } from "../components/settings/AppearanceSection";
 import { ArchivedBoardsSection } from "../components/settings/ArchivedBoardsSection";
@@ -5,10 +6,11 @@ import { McpSection } from "../components/settings/McpSection";
 import { PasswordSection } from "../components/settings/PasswordSection";
 import { ProfileSection } from "../components/settings/ProfileSection";
 import { SessionSection } from "../components/settings/SessionSection";
-import { TokensSection } from "../components/settings/TokensSection";
+import { type CreatedToken, TokensSection } from "../components/settings/TokensSection";
 
 export function SettingsPage() {
   useTopBar("Settings");
+  const [createdToken, setCreatedToken] = useState<CreatedToken | null>(null);
 
   return (
     <div className="mx-auto max-w-xl space-y-6">
@@ -24,9 +26,13 @@ export function SettingsPage() {
       <ProfileSection />
       <PasswordSection />
       <AppearanceSection />
-      <TokensSection />
+      <TokensSection
+        createdToken={createdToken}
+        onCreated={setCreatedToken}
+        onDismiss={() => setCreatedToken(null)}
+      />
       <ArchivedBoardsSection />
-      <McpSection />
+      <McpSection token={createdToken?.token ?? null} />
       <SessionSection />
     </div>
   );

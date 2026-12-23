@@ -165,6 +165,77 @@ describe("parseQuickAdd", () => {
     expect(parse("Rent every month jan 1").due).toBe("2027-01-01");
   });
 
+  it("parses every weekday as a weekly recurrence due on the next such weekday", () => {
+    expect(parse("Weekly review every monday 10am")).toMatchObject({
+      title: "Weekly review",
+      recurrence: "weekly",
+      due: "2026-12-28T10:00:00.000Z",
+    });
+    expect(parse("Weekly review every monday 10am").tokens.map((t) => [t.kind, t.text])).toEqual([
+      ["recurrence", "every monday"],
+      ["time", "10am"],
+    ]);
+    expect(parse("Standup every mon at 10:00")).toMatchObject({
+      title: "Standup",
+      recurrence: "weekly",
+      due: "2026-12-28T10:00:00.000Z",
+    });
+    expect(parse("Every Tues")).toMatchObject({
+      title: "",
+      recurrence: "weekly",
+      due: "2026-12-29",
+    });
+    expect(parse("Every tuesday")).toMatchObject({
+      title: "",
+      recurrence: "weekly",
+      due: "2026-12-29",
+    });
+    expect(parse("Meds every sun")).toMatchObject({ title: "Meds", due: "2026-12-27" });
+    expect(parse("Review every monday tomorrow")).toMatchObject({
+      title: "Review",
+      recurrence: "weekly",
+      due: "2026-12-23",
+    });
+  });
+
+  it("leaves unsupported every phrases as they were", () => {
+    expect(parse("Standup every weekday")).toMatchObject({
+      title: "Standup",
+      recurrence: "weekdays",
+      due: "2026-12-22",
+    });
+    expect(parse("Review every other monday")).toMatchObject({
+      title: "Review every other",
+      recurrence: undefined,
+      due: "2026-12-28",
+    });
+    expect(parse("Review every monday and friday")).toMatchObject({
+      title: "Review every and friday",
+      recurrence: undefined,
+      due: "2026-12-28",
+    });
+    expect(parse("every monday, friday")).toMatchObject({
+      title: "every , friday",
+      recurrence: undefined,
+      due: "2026-12-28",
+    });
+    expect(parse("every mon 9am and fri")).toMatchObject({
+      title: "every and fri",
+      recurrence: undefined,
+      due: "2026-12-28T09:00:00.000Z",
+    });
+    expect(parse("every monday and friday")).toMatchObject({
+      title: "every and friday",
+      recurrence: undefined,
+      due: "2026-12-28",
+    });
+    expect(parse("Check every sunday paper")).toMatchObject({
+      title: "Check paper",
+      recurrence: "weekly",
+      due: "2026-12-27",
+    });
+  });
+
   it("parses every family at once and cleans up the title", () => {
     const r = parse("Pay  rent tomorrow 9am !high #bills +HOME every month");
     expect(r).toMatchObject({
