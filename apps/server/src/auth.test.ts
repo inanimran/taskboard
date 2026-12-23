@@ -1,6 +1,6 @@
 import { LoginThrottle } from "@taskboard/core";
 import { describe, expect, it } from "vitest";
-import { json, sessionInit, setupApp, TEST_USER } from "./test-util";
+import { json, sessionInit, setupApp, setupSetupApp, TEST_USER } from "./test-util";
 
 describe("auth", () => {
   it("logs in with the session cookie and returns the user from /auth/me", async () => {
@@ -217,5 +217,142 @@ describe("auth", () => {
       await app.request("/api/v1/tokens?includeRevoked=true", { headers: { Cookie: cookie } }),
     );
     expect(all.map((item) => item.id)).toEqual([record.id]);
+  });
+});
+
+type SetupApp = Awaited<ReturnType<typeof setupSetupApp>>["app"];
+
+function postSetup(app: SetupApp, body: unknown, headers: Record<string, string> = {}) {
+  return app.request("/api/v1/auth/setup", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Taskboard": "1", ...headers },
+    body: JSON.stringify(body),
+  });
+}
+
+describe("setup mode", () => {
+  it("creates the first account with the setup code, sets a session and refuses a second setup", async () => {
+    const { app } = await setupSetupApp({ setupCode: "ABCD-EFGH" });
+
+    const initial = await app.request("/api/v1/auth/setup");
+    expect(initial.status).toBe(200);
+    expect(initial.headers.get("cache-control")).toBe("no-store");
+    expect(await json(initial)).toEqual({ needed: true });
+
+    const wrong = await postSetup(app, {
+      code: "WXYZ-2345",
+      username: "alex",
+      password: "correct horse",
+    });
+    expect(wrong.status).toBe(401);
+    expect((await json<{ error: { code: string } }>(wrong)).error.code).toBe("invalid_setup_code");
+
+    const res = await postSetup(app, {
+      code: " abcd efgh ",
+      username: "Alex",
+      password: "correct horse",
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toContain("tb_session=");
+    const body = await json<{ user: { username: string } }>(res);
+    expect(body.user.username).toBe("alex");
+    expect(body.user).not.toHaveProperty("passwordHash");
+    const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+
+    const me = await app.request("/api/v1/auth/me", { headers: { Cookie: cookie } });
+    expect(me.status).toBe(200);
+    expect((await json<{ user: { username: string } }>(me)).user.username).toBe("alex");
+    expect(await json(await app.request("/api/v1/auth/setup"))).toEqual({ needed: false });
+
+    const again = await postSetup(app, {
+      code: "wrong",
+      username: "other",
+      password: "another password",
+    });
+    expect(again.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(again)).error.code).toBe("setup_done");
+  });
+
+  it("does not use the code up when the username or password is bad", async () => {
+    const { app } = await setupSetupApp({ setupCode: "ABCD-EFGH" });
+
+    const badName = await postSetup(app, {
+      code: "ABCD-EFGH",
+      username: "alex smith",
+      password: "correct horse",
+    });
+    expect(badName.status).toBe(400);
+    const shortPassword = await postSetup(app, {
+      code: "ABCD-EFGH",
+      username: "alex",
+      password: "short",
+    });
+    expect(shortPassword.status).toBe(400);
+
+    const ok = await postSetup(app, {
+      code: "ABCD-EFGH",
+      username: "alex",
+      password: "correct horse",
+    });
+    expect(ok.status).toBe(200);
+  });
+
+  it("throttles by IP and globally across addresses without locking sign-in", async () => {
+    const { app } = await setupSetupApp({
+      setupCode: "ABCD-EFGH",
+      trustProxy: 1,
+      setupThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+      setupCodeThrottle: new LoginThrottle({ maxAttempts: 3, windowMs: 60_000 }),
+    });
+    const body = { code: "WXYZ-2345", username: "alex", password: "correct horse" };
+    const ip = (value: string) => ({ "X-Forwarded-For": value });
+
+    expect((await postSetup(app, body, ip("198.51.100.1"))).status).toBe(401);
+    expect((await postSetup(app, body, ip("198.51.100.1"))).status).toBe(401);
+    const ipLocked = await postSetup(app, body, ip("198.51.100.1"));
+    expect(ipLocked.status).toBe(429);
+    expect(ipLocked.headers.get("retry-after")).toBe("60");
+    expect((await json<{ error: { code: string } }>(ipLocked)).error.code).toBe("throttled");
+
+    expect((await postSetup(app, body, ip("198.51.100.2"))).status).toBe(401);
+    const globalLocked = await postSetup(app, body, ip("198.51.100.3"));
+    expect(globalLocked.status).toBe(429);
+
+    const login = await app.request("/api/v1/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
+      body: JSON.stringify({ username: "alex", password: "correct horse" }),
+    });
+    expect(login.status).toBe(401);
+  });
+
+  it("answers 401 for other API routes and MCP but keeps healthz", async () => {
+    const { app } = await setupSetupApp();
+    expect((await app.request("/api/v1/boards")).status).toBe(401);
+    expect(
+      (
+        await app.request("/api/v1/boards", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
+          body: JSON.stringify({ name: "First" }),
+        })
+      ).status,
+    ).toBe(401);
+    expect(
+      (
+        await app.request("/mcp", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+          body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }),
+        })
+      ).status,
+    ).toBe(401);
+    expect((await app.request("/healthz")).status).toBe(200);
+  });
+
+  it("reports no setup needed when env credentials created the account", async () => {
+    const { app, login } = await setupApp();
+    expect(await json(await app.request("/api/v1/auth/setup"))).toEqual({ needed: false });
+    expect((await login()).res.status).toBe(200);
   });
 });

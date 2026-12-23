@@ -7,6 +7,7 @@ import { PasswordSection } from "../components/settings/PasswordSection";
 import { ProfileSection } from "../components/settings/ProfileSection";
 import { SessionSection } from "../components/settings/SessionSection";
 import { type CreatedToken, TokensSection } from "../components/settings/TokensSection";
+import { UsernameSection } from "../components/settings/UsernameSection";
 
 export function SettingsPage() {
   useTopBar("Settings");
@@ -19,11 +20,12 @@ export function SettingsPage() {
           Settings
         </h1>
         <p className="mt-0.5 text-sm text-ink-secondary pointer-coarse:mt-1.5 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:leading-5">
-          Date and time, password, appearance, API tokens and agent access.
+          Date and time, username, password, appearance, API tokens and agent access.
         </p>
       </div>
 
       <ProfileSection />
+      <UsernameSection />
       <PasswordSection />
       <AppearanceSection />
       <TokensSection

@@ -41,6 +41,10 @@ export type CreateAppDeps = {
   webDist?: string;
   /** Name shown in the web UI (default "taskboard"). */
   appName?: string;
+  /** One-time code that lets the first visitor create the account; none when it exists. */
+  setupCode?: string;
+  setupThrottle?: LoginThrottle;
+  setupCodeThrottle?: LoginThrottle;
 };
 
 export function createApp(deps: CreateAppDeps) {
@@ -52,6 +56,10 @@ export function createApp(deps: CreateAppDeps) {
   const throttle = deps.throttle ?? new LoginThrottle();
   const usernameThrottle =
     deps.usernameThrottle ?? new LoginThrottle({ maxAttempts: 20, windowMs: 15 * 60_000 });
+  const setupThrottle = deps.setupThrottle ?? new LoginThrottle();
+  // All addresses together: generous, so a stranger's wrong guesses can't keep the owner out.
+  const setupCodeThrottle =
+    deps.setupCodeThrottle ?? new LoginThrottle({ maxAttempts: 100, windowMs: 15 * 60_000 });
   const secureCookies = deps.secureCookies ?? false;
   const trustProxy = deps.trustProxy ?? 0;
 
@@ -130,7 +138,18 @@ export function createApp(deps: CreateAppDeps) {
 
   app.route(
     "/api/v1",
-    authRoutes({ db, now, throttle, usernameThrottle, secureCookies, trustProxy, events }),
+    authRoutes({
+      db,
+      now,
+      throttle,
+      usernameThrottle,
+      setupThrottle,
+      setupCodeThrottle,
+      setupCode: deps.setupCode,
+      secureCookies,
+      trustProxy,
+      events,
+    }),
   );
   app.route("/api/v1", boardRoutes);
   app.route("/api/v1", stageRoutes);

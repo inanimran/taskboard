@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { openDb } from "../db";
 import * as schema from "../schema";
-import { bootstrapUser, getUser, verifyLogin } from "./users";
+import { bootstrapUser, getUser, setUserCredentials, verifyLogin } from "./users";
 
 const TEST_COST = 2 ** 10;
 
@@ -11,10 +11,10 @@ describe("users", () => {
 
     expect(
       await bootstrapUser(db, { username: "alex", password: "first-password" }, { cost: TEST_COST }),
-    ).toBe(true);
+    ).toMatchObject({ username: "alex" });
     expect(
       await bootstrapUser(db, { username: "other", password: "second-password" }, { cost: TEST_COST }),
-    ).toBe(false);
+    ).toBeNull();
 
     const rows = db.select().from(schema.users).all();
     expect(rows).toHaveLength(1);
@@ -36,5 +36,36 @@ describe("users", () => {
     expect(user).not.toHaveProperty("passwordHash");
     expect(getUser(db, user?.id ?? "missing")).toEqual(user);
     expect(getUser(db, "missing")).toBeNull();
+  });
+
+  it("creates only one account when two bootstraps run in parallel", async () => {
+    const db = openDb(":memory:");
+    const results = await Promise.all([
+      bootstrapUser(db, { username: "alex", password: "first-password" }, { cost: TEST_COST }),
+      bootstrapUser(db, { username: "other", password: "second-password" }, { cost: TEST_COST }),
+    ]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(db.select().from(schema.users).all()).toHaveLength(1);
+  });
+
+  it("applies the username rule to new names while existing long names still sign in", async () => {
+    const db = openDb(":memory:");
+    await bootstrapUser(db, { username: "Alex", password: "correct horse" }, { cost: TEST_COST });
+
+    const renamed = await setUserCredentials(db, { username: "  NewName  " }, { cost: TEST_COST });
+    expect(renamed.username).toBe("newname");
+
+    for (const bad of ["alex smith", "a".repeat(51), "bad\u0000name", "token:name"]) {
+      await expect(setUserCredentials(db, { username: bad }, { cost: TEST_COST })).rejects.toThrow();
+    }
+    await expect(
+      bootstrapUser(openDb(":memory:"), { username: "bad name", password: "correct horse" }),
+    ).rejects.toThrow();
+
+    const longName = "x".repeat(60);
+    db.update(schema.users).set({ username: longName }).run();
+    expect(await verifyLogin(db, longName, "correct horse", { cost: TEST_COST })).toMatchObject({
+      username: longName,
+    });
   });
 });

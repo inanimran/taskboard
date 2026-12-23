@@ -125,7 +125,11 @@ export function createAuthMiddleware({
   trustProxy,
 }: AuthMiddlewareDeps): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
-    if (c.req.method === "OPTIONS" || c.req.path === "/api/v1/auth/login") {
+    const method = c.req.method;
+    const publicRoute =
+      (method === "POST" && c.req.path === "/api/v1/auth/login") ||
+      (c.req.path === "/api/v1/auth/setup" && (method === "GET" || method === "POST"));
+    if (method === "OPTIONS" || publicRoute) {
       await next();
       return;
     }

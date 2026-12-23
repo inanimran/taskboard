@@ -2,7 +2,15 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import { acquireServerLock, bootstrapUser, checkDbFile, closeDb, openDb, users } from "@taskboard/core";
+import {
+  acquireServerLock,
+  bootstrapUser,
+  checkDbFile,
+  closeDb,
+  generateSetupCode,
+  openDb,
+  users,
+} from "@taskboard/core";
 import { createApp } from "./app";
 import {
   newestBackupPath,
@@ -10,7 +18,7 @@ import {
   pruneOldPreMigrationBackups,
   startBackupLoop,
 } from "./backups";
-import { loadConfig } from "./config";
+import { loadConfig, planStartupAccount } from "./config";
 import { EventHub } from "./events";
 import { startReminderLoop } from "./reminders";
 
@@ -146,22 +154,31 @@ if (preMigrationBackup) {
 }
 
 const existingUser = db.select({ id: users.id }).from(users).limit(1).get();
-if (!existingUser) {
-  if (!config.username || !config.password) {
-    console.error(
-      "No user exists yet. Set TASKBOARD_USERNAME and TASKBOARD_PASSWORD to create the account on first boot.",
-    );
-    closeDb(db);
-    process.exit(1);
-  }
+const accountPlan = planStartupAccount({
+  hasUser: Boolean(existingUser),
+  username: config.username,
+  password: config.password,
+});
+if (accountPlan.kind === "invalid") {
+  console.error(accountPlan.message);
+  closeDb(db);
+  process.exit(1);
+}
+let setupCode: string | undefined;
+if (accountPlan.kind === "bootstrap") {
   try {
-    await bootstrapUser(db, { username: config.username, password: config.password });
-    console.log(`[auth] bootstrapped user "${config.username}"`);
+    await bootstrapUser(db, { username: accountPlan.username, password: accountPlan.password });
+    console.log(`[auth] bootstrapped user "${accountPlan.username}"`);
   } catch (err) {
     console.error(`[auth] could not bootstrap user: ${err instanceof Error ? err.message : err}`);
     closeDb(db);
     process.exit(1);
   }
+} else if (accountPlan.kind === "setup") {
+  setupCode = generateSetupCode();
+  console.log(
+    `[auth] No account yet. Open taskboard in your browser and create it with this setup code:\n\n  ${setupCode}\n`,
+  );
 }
 
 const defaultWebDist = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "web", "dist");
@@ -177,6 +194,7 @@ const app = createApp({
   trustProxy: config.trustProxy,
   corsOrigin: config.corsOrigin,
   appName: config.appName,
+  ...(setupCode ? { setupCode } : {}),
   ...(hasWebUi ? { webDist } : {}),
 });
 

@@ -1,11 +1,14 @@
 import {
+  bootstrapUser,
   createSession,
   type Db,
   deleteSession,
+  hasUser,
   type LoginThrottle,
   type LoginThrottleStatus,
   sessionIdOf,
   setUserCredentials,
+  setupCodesMatch,
   verifyLogin,
 } from "@taskboard/core";
 import type { Context } from "hono";
@@ -30,11 +33,29 @@ const passwordSchema = z
   })
   .strict();
 
+const usernameSchema = z
+  .object({
+    current: z.string().min(1),
+    username: z.string().min(1),
+  })
+  .strict();
+
+const setupSchema = z
+  .object({
+    code: z.string().min(1),
+    username: z.string(),
+    password: z.string(),
+  })
+  .strict();
+
 type AuthRouteDeps = {
   db: Db;
   now: () => Date;
   throttle: LoginThrottle;
   usernameThrottle: LoginThrottle;
+  setupThrottle: LoginThrottle;
+  setupCodeThrottle: LoginThrottle;
+  setupCode?: string;
   secureCookies: boolean;
   trustProxy: number;
   events: EventHub;
@@ -45,11 +66,21 @@ export function authRoutes({
   now,
   throttle,
   usernameThrottle,
+  setupThrottle,
+  setupCodeThrottle,
+  setupCode,
   secureCookies,
   trustProxy,
   events,
 }: AuthRouteDeps) {
   const app = new Hono<AppEnv>();
+  let activeSetupCode = setupCode ?? null;
+
+  function setupDone(c: Context<AppEnv>): Response {
+    // The code dies with the account, however the account was made.
+    activeSetupCode = null;
+    return c.json(errorBody({ status: 409, code: "setup_done", message: "The account already exists" }), 409);
+  }
 
   function throttleReply(c: Context<AppEnv>, status: LoginThrottleStatus): Response {
     const retryAfterSeconds = Math.max(1, Math.ceil(status.retryAfterMs / 1000));
@@ -58,12 +89,96 @@ export function authRoutes({
       errorBody({
         status: 429,
         code: "throttled",
-        message: `Too many failed login attempts. Try again in ${retryAfterSeconds} seconds.`,
+        message: `Too many failed attempts. Try again in ${retryAfterSeconds} seconds.`,
         details: { retryAfterSeconds },
       }),
       429,
     );
   }
+
+  /** Verifies a signed-in user's current password with the shared login throttle. */
+  async function verifyCurrentPassword(
+    c: Context<AppEnv>,
+    username: string,
+    current: string,
+    at: Date,
+  ): Promise<Response | null> {
+    const ip = clientIp(c, trustProxy);
+    const userKey = `user:${username.trim().toLowerCase()}`;
+    const ipNow = throttle.check(ip, at);
+    if (!ipNow.allowed) return throttleReply(c, ipNow);
+    const userNow = usernameThrottle.check(userKey, at);
+    if (!userNow.allowed) return throttleReply(c, userNow);
+
+    throttle.reserve(ip, at);
+    usernameThrottle.reserve(userKey, at);
+
+    const verified = await verifyLogin(db, username, current);
+    if (!verified) {
+      return c.json(
+        errorBody({
+          status: 401,
+          code: "invalid_credentials",
+          message: "Current password is incorrect",
+        }),
+        401,
+      );
+    }
+    throttle.succeed(ip);
+    usernameThrottle.succeed(userKey);
+    return null;
+  }
+
+  app.get("/auth/setup", (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json({ needed: !hasUser(db) });
+  });
+
+  app.post("/auth/setup", async (c) => {
+    if (c.req.header("x-taskboard") !== "1") {
+      return c.json(
+        errorBody({ status: 403, code: "csrf_failed", message: "Missing X-Taskboard header" }),
+        403,
+      );
+    }
+    if (hasUser(db)) return setupDone(c);
+
+    const ip = clientIp(c, trustProxy);
+    const at = now();
+    const ipStatus = setupThrottle.check(ip, at);
+    if (!ipStatus.allowed) return throttleReply(c, ipStatus);
+    const codeStatus = setupCodeThrottle.check("setup-code", at);
+    if (!codeStatus.allowed) return throttleReply(c, codeStatus);
+
+    const { code, username, password } = await parseBody(c, setupSchema);
+    const ipNow = setupThrottle.check(ip, at);
+    if (!ipNow.allowed) return throttleReply(c, ipNow);
+    const codeNow = setupCodeThrottle.check("setup-code", at);
+    if (!codeNow.allowed) return throttleReply(c, codeNow);
+
+    setupThrottle.reserve(ip, at);
+    setupCodeThrottle.reserve("setup-code", at);
+    if (!activeSetupCode || !setupCodesMatch(activeSetupCode, code)) {
+      return c.json(
+        errorBody({
+          status: 401,
+          code: "invalid_setup_code",
+          message: "That setup code is wrong",
+        }),
+        401,
+      );
+    }
+    setupThrottle.succeed(ip);
+    setupCodeThrottle.succeed("setup-code");
+
+    const user = await bootstrapUser(db, { username, password });
+    if (!user) return setupDone(c);
+    activeSetupCode = null;
+
+    const sessionToken = createSession(db, user.id, { now: at });
+    setSessionCookie(c, sessionToken, { secureCookies, trustProxy });
+    return c.json({ user });
+  });
 
   app.post("/auth/login", async (c) => {
     if (c.req.header("x-taskboard") !== "1") {
@@ -114,28 +229,8 @@ export function authRoutes({
     if (!ipStatus.allowed) return throttleReply(c, ipStatus);
 
     const { current, next } = await parseBody(c, passwordSchema);
-    const userKey = `user:${auth.user.username.trim().toLowerCase()}`;
-    const ipNow = throttle.check(ip, at);
-    if (!ipNow.allowed) return throttleReply(c, ipNow);
-    const userNow = usernameThrottle.check(userKey, at);
-    if (!userNow.allowed) return throttleReply(c, userNow);
-
-    throttle.reserve(ip, at);
-    usernameThrottle.reserve(userKey, at);
-
-    const verified = await verifyLogin(db, auth.user.username, current);
-    if (!verified) {
-      return c.json(
-        errorBody({
-          status: 401,
-          code: "invalid_credentials",
-          message: "Current password is incorrect",
-        }),
-        401,
-      );
-    }
-    throttle.succeed(ip);
-    usernameThrottle.succeed(userKey);
+    const failed = await verifyCurrentPassword(c, auth.user.username, current, at);
+    if (failed) return failed;
 
     await setUserCredentials(db, { password: next });
     const sessionToken = createSession(db, auth.user.id, { now: at });
@@ -143,6 +238,21 @@ export function authRoutes({
     // Every old session is gone; close their open streams too. API tokens stay valid.
     events.closeAll();
     return c.json({ user: auth.user });
+  });
+
+  app.post("/auth/username", async (c) => {
+    const auth = requireSession(c);
+    const ip = clientIp(c, trustProxy);
+    const at = now();
+    const ipStatus = throttle.check(ip, at);
+    if (!ipStatus.allowed) return throttleReply(c, ipStatus);
+
+    const { current, username } = await parseBody(c, usernameSchema);
+    const failed = await verifyCurrentPassword(c, auth.user.username, current, at);
+    if (failed) return failed;
+
+    const user = await setUserCredentials(db, { username });
+    return c.json({ user });
   });
 
   app.post("/auth/logout", (c) => {

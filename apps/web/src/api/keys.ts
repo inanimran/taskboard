@@ -11,6 +11,7 @@ import type {
 
 export const queryKeys = {
   auth: ["auth", "me"] as const,
+  setup: ["auth", "setup"] as const,
   boards: (query?: BoardListQuery) => (query ? (["boards", query] as const) : (["boards"] as const)),
   board: (id: string) => ["board", id] as const,
   boardCards: (id: string, query?: BoardCardsQuery) =>

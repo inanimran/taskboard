@@ -43,6 +43,27 @@ export async function setupApp(
   return { db, events, app, login };
 }
 
+export async function setupSetupApp(
+  opts: {
+    setupCode?: string;
+    setupThrottle?: LoginThrottle;
+    setupCodeThrottle?: LoginThrottle;
+    trustProxy?: number;
+  } = {},
+) {
+  const db = openDb(":memory:");
+  const events = new EventHub();
+  const app = createApp({
+    db,
+    events,
+    setupCode: opts.setupCode ?? "ABCD-EFGH",
+    setupThrottle: opts.setupThrottle,
+    setupCodeThrottle: opts.setupCodeThrottle,
+    trustProxy: opts.trustProxy,
+  });
+  return { db, events, app };
+}
+
 export function sessionInit(
   cookie: string,
   method: string,

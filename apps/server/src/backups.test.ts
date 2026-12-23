@@ -270,20 +270,23 @@ describe("built-in backups", () => {
     }
   });
 
-  it("does not make a pre-migration backup on a normal start or a new database", { timeout: 30_000 }, () => {
+  it("does not make a pre-migration backup with half an env pair or a new database", {
+    timeout: 30_000,
+  }, () => {
     const tempDir = mkdtempSync(join(tmpdir(), "taskboard-normal-start-"));
     try {
       const dataDir = join(tempDir, "existing");
       mkdirSync(dataDir, { recursive: true });
       const db = openDb(join(dataDir, "taskboard.db"));
       closeDb(db);
-      const env = { ...process.env };
-      delete env.TASKBOARD_USERNAME;
+      const env: NodeJS.ProcessEnv = { ...process.env, TASKBOARD_USERNAME: "alex" };
       delete env.TASKBOARD_PASSWORD;
       delete env.MIGRATIONS_DIR;
       const existing = runMain({ ...env, DATA_DIR: dataDir });
       expect(existing.status).toBe(1);
-      expect(`${existing.stdout}\n${existing.stderr}`).toContain("No user exists yet");
+      expect(`${existing.stdout}\n${existing.stderr}`).toContain(
+        "Set both TASKBOARD_USERNAME and TASKBOARD_PASSWORD",
+      );
       expect(readdirSync(join(dataDir, "backups")).filter((name) => name.startsWith("taskboard-"))).toEqual(
         [],
       );
@@ -291,7 +294,9 @@ describe("built-in backups", () => {
       const newDir = join(tempDir, "fresh");
       const fresh = runMain({ ...env, DATA_DIR: newDir });
       expect(fresh.status).toBe(1);
-      expect(`${fresh.stdout}\n${fresh.stderr}`).toContain("No user exists yet");
+      expect(`${fresh.stdout}\n${fresh.stderr}`).toContain(
+        "Set both TASKBOARD_USERNAME and TASKBOARD_PASSWORD",
+      );
       expect(readdirSync(join(newDir, "backups")).filter((name) => name.startsWith("taskboard-"))).toEqual(
         [],
       );

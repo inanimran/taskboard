@@ -1,9 +1,10 @@
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { closeDb, openDb, setUserCredentials } from "@taskboard/core";
+import { bootstrapUser, closeDb, hasUser, openDb, setUserCredentials } from "@taskboard/core";
 
 function printUserSetHelp(): void {
   console.log("Usage: pnpm --filter @taskboard/server user:set [--username NAME]");
+  console.log("Creates the account when none exists (needs --username), otherwise updates it.");
   console.log("Reads the new password from the terminal (hidden) or one line from stdin.");
 }
 
@@ -90,6 +91,17 @@ async function runUserSet(argv: string[]): Promise<void> {
     migrationsDir ? { migrationsFolder: migrationsDir } : {},
   );
   try {
+    if (!hasUser(db)) {
+      if (username === undefined) {
+        throw new Error("No account exists yet. Run with --username NAME to create the account.");
+      }
+      const password = await readPassword();
+      if (!password) throw new Error("No password given");
+      const user = await bootstrapUser(db, { username, password });
+      if (!user) throw new Error("An account was created meanwhile. Run this again to change it.");
+      console.log(`Created user "${user.username}".`);
+      return;
+    }
     const password = await readPassword();
     if (!password) throw new Error("No password given");
     const user = await setUserCredentials(db, {

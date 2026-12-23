@@ -1,11 +1,38 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { MeResponse } from "@taskboard/client";
-import { api, signOutLocally } from "../client";
+import type { MeResponse, SetupAccountInput, SetupStatus } from "@taskboard/client";
+import { api, isApiError, signOutLocally } from "../client";
 import { queryKeys } from "../keys";
 import { meQuery } from "../queries";
 
 export function useMe() {
   return useQuery(meQuery);
+}
+
+export function useSetupStatus(enabled: boolean) {
+  return useQuery({
+    queryKey: queryKeys.setup,
+    queryFn: () => api.auth.setupStatus(),
+    enabled,
+    retry: false,
+  });
+}
+
+export function useSetupAccount() {
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { ignoreUnauthorized: true },
+    mutationFn: (input: SetupAccountInput) => api.auth.setup(input),
+    onSuccess: (res) => {
+      qc.setQueryData<MeResponse>(queryKeys.auth, { user: res.user, token: null });
+      qc.setQueryData<SetupStatus>(queryKeys.setup, { needed: false });
+      void qc.invalidateQueries({ predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0] });
+    },
+    onError: (error) => {
+      if (isApiError(error) && error.code === "setup_done") {
+        qc.setQueryData<SetupStatus>(queryKeys.setup, { needed: false });
+      }
+    },
+  });
 }
 
 export function useLogin() {
@@ -30,6 +57,21 @@ export function useChangePassword() {
       api.auth.changePassword(current, next),
     onSuccess: (res) => {
       qc.setQueryData<MeResponse>(queryKeys.auth, { user: res.user, token: null });
+    },
+  });
+}
+
+export function useChangeUsername() {
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { ignoreUnauthorized: true },
+    mutationFn: ({ current, username }: { current: string; username: string }) =>
+      api.auth.changeUsername({ current, username }),
+    onSuccess: (res) => {
+      qc.setQueryData<MeResponse>(queryKeys.auth, (prev) => ({
+        user: res.user,
+        token: prev?.token ?? null,
+      }));
     },
   });
 }

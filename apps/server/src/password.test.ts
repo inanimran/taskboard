@@ -1,3 +1,4 @@
+import { LoginThrottle } from "@taskboard/core";
 import { describe, expect, it } from "vitest";
 import { json, sessionInit, setupApp, TEST_USER } from "./test-util";
 
@@ -91,5 +92,74 @@ describe("password change", () => {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(boards.status).toBe(200);
+  });
+});
+
+describe("username change", () => {
+  it("refuses a wrong current password and changes the name with the right one, keeping sessions", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+
+    const wrong = await app.request(
+      "/api/v1/auth/username",
+      sessionInit(cookie, "POST", { current: "wrong password", username: "newname" }),
+    );
+    expect(wrong.status).toBe(401);
+    expect((await json<{ error: { code: string } }>(wrong)).error.code).toBe("invalid_credentials");
+    expect(wrong.headers.get("set-cookie")).toBeNull();
+
+    const invalid = await app.request(
+      "/api/v1/auth/username",
+      sessionInit(cookie, "POST", { current: TEST_USER.password, username: "bad name" }),
+    );
+    expect(invalid.status).toBe(400);
+    expect((await json<{ error: { code: string } }>(invalid)).error.code).toBe("invalid");
+
+    const res = await app.request(
+      "/api/v1/auth/username",
+      sessionInit(cookie, "POST", { current: TEST_USER.password, username: "NewName" }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("set-cookie")).toBeNull();
+    expect((await json<{ user: { username: string } }>(res)).user.username).toBe("newname");
+
+    const me = await app.request("/api/v1/auth/me", { headers: { Cookie: cookie } });
+    expect(me.status).toBe(200);
+    expect((await json<{ user: { username: string } }>(me)).user.username).toBe("newname");
+
+    expect((await login(TEST_USER.username, TEST_USER.password)).res.status).toBe(401);
+    expect((await login("newname", TEST_USER.password)).res.status).toBe(200);
+  });
+
+  it("refuses a bearer token and shares the password throttle", async () => {
+    const { app, login } = await setupApp({
+      throttle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+    });
+    const { cookie } = await login();
+    const created = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "agent" }));
+    const { token } = await json<{ token: string }>(created);
+
+    const withToken = await app.request("/api/v1/auth/username", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ current: TEST_USER.password, username: "newname" }),
+    });
+    expect(withToken.status).toBe(403);
+
+    const wrong = { current: "wrong password", username: "newname" };
+    expect((await app.request("/api/v1/auth/username", sessionInit(cookie, "POST", wrong))).status).toBe(401);
+    expect(
+      (
+        await app.request(
+          "/api/v1/auth/username",
+          sessionInit(cookie, "POST", { current: "wrong password", username: "other" }),
+        )
+      ).status,
+    ).toBe(401);
+    const locked = await app.request(
+      "/api/v1/auth/username",
+      sessionInit(cookie, "POST", { current: TEST_USER.password, username: "newname" }),
+    );
+    expect(locked.status).toBe(429);
   });
 });

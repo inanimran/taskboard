@@ -11,6 +11,7 @@ const SCRYPT_SALT_BYTES = 16;
 const SCRYPT_KEY_BYTES = 64;
 const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_BYTES = 1024;
+const MAX_USERNAME_LENGTH = 50;
 
 const DUMMY_SALT = Buffer.from("dummy-salt-for-timing-0000");
 
@@ -64,6 +65,12 @@ function toUser(row: UserRow): User {
 function requireUsername(username: string): string {
   const value = username.trim().toLowerCase();
   if (!value) throw new ServiceError("invalid", "username is required");
+  if (value.length > MAX_USERNAME_LENGTH) {
+    throw new ServiceError("invalid", `username must be at most ${MAX_USERNAME_LENGTH} characters`);
+  }
+  if (/[\s\p{Cc}]/u.test(value)) {
+    throw new ServiceError("invalid", "username cannot contain spaces or control characters");
+  }
   if (value.startsWith("token:")) {
     throw new ServiceError("invalid", 'username cannot start with "token:"');
   }
@@ -131,26 +138,27 @@ async function dummyVerify(password: string, cost?: number): Promise<false> {
   return false;
 }
 
-/** Creates the single account only when no user exists yet. Returns whether it created one. */
+/** Whether the single account exists yet. */
+export function hasUser(db: Db): boolean {
+  return db.select({ id: users.id }).from(users).limit(1).get() !== undefined;
+}
+
+/** Creates the single account only when no user exists yet. Returns it, or null when one exists. */
 export async function bootstrapUser(
   db: Db,
   input: BootstrapUserInput,
   opts: ScryptOptions = {},
-): Promise<boolean> {
-  const existing = db.select({ id: users.id }).from(users).limit(1).get();
-  if (existing) return false;
+): Promise<User | null> {
+  if (hasUser(db)) return null;
 
   const username = requireUsername(input.username);
   const passwordHash = await hashPassword(input.password, opts.cost);
 
-  db.insert(users)
-    .values({
-      id: randomUUID(),
-      username,
-      passwordHash,
-    })
-    .run();
-  return true;
+  return db.transaction((tx) => {
+    if (tx.select({ id: users.id }).from(users).limit(1).get()) return null;
+    const row = tx.insert(users).values({ id: randomUUID(), username, passwordHash }).returning().get();
+    return toUser(row);
+  });
 }
 
 /** Updates the account's username and/or password; a new password ends all existing sessions. */

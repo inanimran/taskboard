@@ -41,7 +41,7 @@ reads the client address from the right side of `X-Forwarded-For` that many hops
 client-supplied entries further left, and sets `Secure` on cookies when `X-Forwarded-Proto: https`
 is received. Set `SECURE_COOKIES=true` to force `Secure` cookies without a proxy.
 
-## Resetting the password
+## Creating and resetting the account
 
 `setUserCredentials` is exposed through a small CLI that operates on the database in `DATA_DIR`.
 In the Docker image it is `/app/user.mjs`:
@@ -50,9 +50,14 @@ In the Docker image it is `/app/user.mjs`:
 docker compose exec taskboard node /app/user.mjs
 # rename while resetting:
 docker compose exec taskboard node /app/user.mjs --username new-name
+# create the account when none exists yet:
+docker compose exec taskboard node /app/user.mjs --username new-name
 # from stdin instead of a terminal:
 printf '%s\n' 'new password' | docker compose exec -T taskboard node /app/user.mjs
 ```
+
+Without `--username`, running it with no account says that an account does not exist and to pass
+`--username` to create it.
 
 From a checkout:
 
@@ -69,12 +74,15 @@ existing sessions; API tokens stay valid.
 The Docker image serves the built web UI and the API from the same origin.
 
 ```sh
-cp .env.example .env   # set TASKBOARD_USERNAME/TASKBOARD_PASSWORD and TZ
+cp .env.example .env   # set TZ (APP_NAME optional)
 mkdir -p data          # writable by the container user (uid 1000)
 docker compose up -d --build
 ```
 
-Open `http://HOST:4820`. All server settings are environment variables; see
+Open `http://HOST:4820` and create your account with the setup code from
+`docker compose logs taskboard`. `TASKBOARD_USERNAME` and `TASKBOARD_PASSWORD` still create the first
+account on first boot for automated installs; set both or neither (one alone stops the server with a
+message). All server settings are environment variables; see
 [`.env.example`](../../.env.example) for every option (`TASKBOARD_USERNAME`,
 `TASKBOARD_PASSWORD`, `TZ`, `TRUST_PROXY`, `SECURE_COOKIES`, `CORS_ORIGIN`, `WEB_DIST`,
 `MIGRATIONS_DIR`, `PORT`, `HOST`, `DATA_DIR`, `BACKUP_INTERVAL_HOURS`, `BACKUP_KEEP`,

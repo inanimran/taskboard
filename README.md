@@ -26,13 +26,14 @@ browser; the same tasks over a REST API, an MCP server and a command line tool. 
 Needs Docker with Compose.
 
 ```bash
-cp .env.example .env      # set TASKBOARD_USERNAME, TASKBOARD_PASSWORD and TZ
-                          # APP_NAME="My Tasks" gives the app your own name
+cp .env.example .env      # set TZ (APP_NAME optional)
 mkdir -p data             # must be writable by user id 1000
 docker compose up -d --build
 ```
 
-Open `http://<your-server>:4820`. The username and password in `.env` only create the first account; change
+Open `http://<your-server>:4820` and create your account with the setup code from
+`docker compose logs taskboard`. `TASKBOARD_USERNAME` and `TASKBOARD_PASSWORD` in `.env` still create the
+first account on first boot without the setup page, for automated installs; set both or neither. Change
 the password later in Settings. If you forget it, reset it with
 `docker compose exec taskboard node /app/user.mjs`.
 

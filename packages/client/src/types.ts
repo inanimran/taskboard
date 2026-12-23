@@ -92,6 +92,9 @@ export type StageDeleteInput = DeleteStageOptions;
 export type TokenCreateInput = { name: string };
 export type CreateTokenResponse = { token: string; record: ApiTokenRecord };
 export type LoginResponse = { user: User };
+export type SetupStatus = { needed: boolean };
+export type SetupAccountInput = { code: string; username: string; password: string };
+export type UsernameChangeInput = { current: string; username: string };
 export type MeResponse = {
   user: User | null;
   token: Pick<ApiTokenRecord, "id" | "name" | "prefix"> | null;

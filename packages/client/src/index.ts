@@ -46,6 +46,8 @@ import type {
   RestoreResult,
   Settings,
   SettingsPatch,
+  SetupAccountInput,
+  SetupStatus,
   StageDeleteInput,
   StagePatch,
   SubscribeOptions,
@@ -67,6 +69,7 @@ import type {
   TokenListQuery,
   TrashListResult,
   TrashQuery,
+  UsernameChangeInput,
 } from "./types";
 
 export type * from "./types";
@@ -475,10 +478,15 @@ export function createClient(options: ClientOptions) {
 
   return {
     auth: {
+      setupStatus: () => request<SetupStatus>("/auth/setup"),
+      setup: (input: SetupAccountInput) =>
+        request<LoginResponse>("/auth/setup", { method: "POST", body: input }),
       login: (username: string, password: string) =>
         request<LoginResponse>("/auth/login", { method: "POST", body: { username, password } }),
       changePassword: (current: string, next: string) =>
         request<LoginResponse>("/auth/password", { method: "POST", body: { current, next } }),
+      changeUsername: (input: UsernameChangeInput) =>
+        request<LoginResponse>("/auth/username", { method: "POST", body: input }),
       logout: () => request<void>("/auth/logout", { method: "POST" }),
       me: () => request<MeResponse>("/auth/me"),
     },
