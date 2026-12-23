@@ -3,7 +3,7 @@
   "version": "0.0.1",
   "private": true,
   "description": "Self-hosted task manager for a single user, with a web UI, REST API, MCP endpoint and CLI.",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
     "url": "https://github.com/inanimran/taskboard"

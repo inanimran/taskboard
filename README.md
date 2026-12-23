@@ -94,4 +94,7 @@ shows how to run taskboard from source, and [AGENTS.md](AGENTS.md) has the rules
 
 ## License
 
-[MIT](LICENSE)
+Copyright (c) 2026 Inan. Licensed under the [GNU Affero General Public License v3.0](LICENSE).
+
+You can use, change and host taskboard freely. If you share a changed version, or let others use one over a network,
+you have to give them its source code under the same license.
