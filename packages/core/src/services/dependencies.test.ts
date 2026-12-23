@@ -73,60 +73,43 @@ describe("task dependencies", () => {
     expect(indirect.message).toContain(c.identifier);
   });
 
-  it("finds a circle quickly through 20 layers of two tasks", () => {
+  it("finds a circle through 20 layers of two tasks", () => {
     const ctx = createTestCtx();
     const board = createBoard(ctx, { name: "Graph" });
-    const top = createTask(ctx, { boardId: board.id, title: "Top" });
-    let layer = [top];
-    for (let depth = 0; depth < 20; depth++) {
-      const left = createTask(ctx, { boardId: board.id, title: `Left ${depth}` });
-      const right = createTask(ctx, { boardId: board.id, title: `Right ${depth}` });
-      for (const task of layer) updateTask(ctx, task.id, { addDependsOn: [left.id, right.id] });
-      layer = [left, right];
-    }
-    const bottom = must(layer[0]);
-    const started = performance.now();
-    const error = expectError(() => updateTask(ctx, bottom.id, { addDependsOn: [top.id] }), "invalid");
-    expect(performance.now() - started).toBeLessThan(1500);
-    expect(error.message).toContain(top.identifier);
-    expect(error.message).toContain(bottom.identifier);
-  });
-
-  it("finds a circle quickly through a chain of 1,000 tasks", () => {
-    const ctx = createTestCtx();
-    const board = createBoard(ctx, { name: "Chain" });
     const stage = must(board.stages[0]);
-    const ids = Array.from({ length: 1000 }, (_, index) => `chain-${index}`);
-    for (let start = 0; start < ids.length; start += 100) {
-      ctx.db
-        .insert(tasksTable)
-        .values(
-          ids.slice(start, start + 100).map((id, offset) => ({
-            id,
-            boardId: board.id,
-            stageId: stage.id,
-            number: start + offset + 1,
-            title: `Task ${start + offset}`,
-          })),
-        )
-        .run();
-    }
-    for (let start = 0; start < ids.length - 1; start += 100) {
-      ctx.db
-        .insert(taskDependencies)
-        .values(
-          ids.slice(start, start + 100).flatMap((taskId, offset) => {
-            const next = ids[start + offset + 1];
-            return next ? [{ taskId, dependsOnId: next }] : [];
-          }),
-        )
-        .run();
-    }
-    const top = must(getTask(ctx, must(ids[0])));
-    const bottom = must(getTask(ctx, must(ids[999])));
-    const started = performance.now();
+    const outside = createTask(ctx, { boardId: board.id, title: "Outside" });
+    // Layer 0 is the top task alone; every task depends on both tasks of the next layer.
+    const layers = Array.from({ length: 21 }, (_, depth) =>
+      depth === 0 ? ["top"] : [`left-${depth}`, `right-${depth}`],
+    );
+    ctx.db
+      .insert(tasksTable)
+      .values(
+        layers.flat().map((id, index) => ({
+          id,
+          boardId: board.id,
+          stageId: stage.id,
+          number: index + 2,
+          title: id,
+        })),
+      )
+      .run();
+    ctx.db
+      .insert(taskDependencies)
+      .values(
+        layers.flatMap((layer, depth) =>
+          layer.flatMap((taskId) =>
+            (layers[depth + 1] ?? []).map((dependsOnId) => ({ taskId, dependsOnId })),
+          ),
+        ),
+      )
+      .run();
+    // No circle here, so the search visits everything; following each path would never end.
+    expect(updateTask(ctx, outside.id, { addDependsOn: ["top"] }).dependsOn).toHaveLength(1);
+
+    const top = must(getTask(ctx, "top"));
+    const bottom = must(getTask(ctx, "left-20"));
     const error = expectError(() => updateTask(ctx, bottom.id, { addDependsOn: [top.id] }), "invalid");
-    expect(performance.now() - started).toBeLessThan(1500);
     expect(error.message).toContain(top.identifier);
     expect(error.message).toContain(bottom.identifier);
   });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { json, sessionInit, setupApp } from "./test-util";
+import { json, readToEnd, sessionInit, setupApp, streamsClosed } from "./test-util";
 
 describe("SSE", () => {
   it("delivers a change event to a connected client after a write", async () => {
@@ -32,8 +32,7 @@ describe("SSE", () => {
     } finally {
       await reader.cancel();
     }
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(events.size).toBe(0);
+    await streamsClosed(events);
   });
 
   it("tags change events with a valid client origin and omits it otherwise", async () => {
@@ -93,21 +92,11 @@ describe("SSE", () => {
       const revoked = await app.request(`/api/v1/tokens/${record.id}`, sessionInit(cookie, "DELETE"));
       expect(revoked.status).toBe(204);
 
-      const closed = await Promise.race([
-        (async () => {
-          while (true) {
-            const chunk = await reader.read();
-            if (chunk.done) return true;
-          }
-        })(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("stream stayed open")), 1000)),
-      ]);
-      expect(closed).toBe(true);
+      await readToEnd(reader);
     } finally {
       await reader.cancel().catch(() => {});
     }
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(events.size).toBe(0);
+    await streamsClosed(events);
   });
 
   it("does not crash when the client disconnects and later writes occur", async () => {
@@ -127,7 +116,6 @@ describe("SSE", () => {
       const write = await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: `Events ${i}` }));
       expect(write.status).toBe(201);
     }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(events.size).toBe(0);
+    await streamsClosed(events);
   });
 });

@@ -25,6 +25,12 @@ import { startReminderLoop } from "./reminders";
 // Files created beside the database (WAL, lock, backups) must never be readable by other users.
 process.umask(0o077);
 
+/** Keeps a restart policy from looping fast on a broken database. Only tests set the variable. */
+function pauseBeforeExit(): Promise<void> {
+  const ms = Number(process.env.TASKBOARD_TEST_EXIT_PAUSE_MS) || 30_000;
+  return new Promise((done) => setTimeout(done, ms));
+}
+
 let config: ReturnType<typeof loadConfig>;
 try {
   config = loadConfig();
@@ -81,7 +87,7 @@ if (existsSync(dbPath)) {
           `[server] restore with: scripts/restore.sh ${restoreTarget}\n` +
           `[server] refusing to start without modifying anything; waiting 30s before exiting`,
       );
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 30_000));
+      await pauseBeforeExit();
       process.exit(1);
     }
   }
@@ -133,7 +139,7 @@ try {
     }
     console.error("[server] waiting 30s before exiting");
     serverLock.release();
-    await new Promise((resolveDelay) => setTimeout(resolveDelay, 30_000));
+    await pauseBeforeExit();
     process.exit(1);
   }
   console.error(`[server] database startup failed: ${message}`);

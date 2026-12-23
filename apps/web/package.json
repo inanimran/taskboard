@@ -7,7 +7,7 @@
     "dev": "vite --host 0.0.0.0 --port 4830",
     "build": "vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "vitest run --no-isolate",
     "preview": "vite preview --host 0.0.0.0 --port 4830"
   },
   "dependencies": {

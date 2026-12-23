@@ -5,7 +5,6 @@ import {
   type DraftBlock,
   type DraftRecord,
   draftAfterSendFailure,
-  draftAfterSendSuccess,
   draftBlockAfterAnswer,
   draftBlockAfterFetch,
   draftBlockAfterSignOut,
@@ -38,9 +37,10 @@ function field(
   };
   return { session, close: session.attach() };
 }
-const settle = () => new Promise((resolve) => setTimeout(resolve));
+const settle = () => vi.advanceTimersByTimeAsync(0);
 
 beforeEach(() => {
+  vi.useFakeTimers();
   const stored = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => stored.get(key) ?? null,
@@ -49,7 +49,10 @@ beforeEach(() => {
   });
   answers = [];
   vi.clearAllMocks();
-  return () => vi.unstubAllGlobals();
+  return () => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  };
 });
 
 it("keeps the text after a failed save and saves it on a retry", async () => {
@@ -182,17 +185,11 @@ it("rewrites its own unsaved draft when another tab removed the stored one", () 
   close();
 });
 
-it("keeps sent text through a failed send and keeps only newer text after success", () => {
+it("keeps sent text through a failed send", () => {
   expect(draftAfterSendFailure("first", null)).toBe("first");
   expect(draftAfterSendFailure("first", "first")).toBe("first");
   expect(draftAfterSendFailure("first", "second")).toBe("first\n\nsecond");
   expect(draftAfterSendFailure("first", "second", " ")).toBe("first second");
-  expect(draftAfterSendSuccess("first", "first")).toBeNull();
-  expect(draftAfterSendSuccess("first", "second")).toBe("second");
-  // A counter says it was edited, even when the same text was typed again.
-  expect(draftAfterSendSuccess("first", "first", false)).toBeNull();
-  expect(draftAfterSendSuccess("first", "second", true)).toBe("second");
-  expect(draftAfterSendSuccess("first", "first", true)).toBe("first");
 });
 
 it("keeps an idempotency key through a reload and makes a new one after an edit", () => {
@@ -263,9 +260,11 @@ it("retries only failures that can pass", () => {
 });
 
 it("retries a pause save that failed once the pause is over", async () => {
-  const { session, close } = field("old", { pauseMs: 5 }, "pause1:notes");
+  const { session, close } = field("old", { pauseMs: 1000 }, "pause1:notes");
   session.type("mine");
-  await new Promise((resolve) => setTimeout(resolve, 20));
+  await vi.advanceTimersByTimeAsync(999);
+  expect(save).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
   expect(save).toHaveBeenCalledTimes(1);
   answers[0]?.reject(new TaskboardApiError(0, "network", "offline"));
   await settle();

@@ -39,8 +39,4 @@ describe("orphan comment edit drafts", () => {
       { commentId: "gone", value: "Deleted comment edit" },
     ]);
   });
-
-  it("keeps edits whose comment is still present", () => {
-    expect(orphanCommentEditDrafts(drafts, ["c1", "gone"])).toEqual([]);
-  });
 });

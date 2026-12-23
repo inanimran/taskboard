@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   bulkUpdateTasks,
-  completeTask,
   confirmReminders,
   createBoard,
   createTask,
@@ -183,23 +182,5 @@ describe("reminders", () => {
     expect(restoredUnconfirmed.reminderSeenAt).toBeNull();
     expect(homeTaskGroups(ctx, now).reminders.map((t) => t.id)).toEqual([unconfirmed.id]);
     expect(fireDueReminders(ctx, new Date("2026-10-17T11:00:00.000Z"))).toEqual([]);
-  });
-});
-
-describe("completion reminders", () => {
-  it("keeps a spawned recurrence pending", () => {
-    const ctx = createTestCtx({ tz: "UTC", now: () => new Date("2026-10-17T09:00:00.000Z") });
-    const board = createBoard(ctx, { name: "Repeat" });
-    const repeating = createTask(ctx, {
-      boardId: board.id,
-      title: "Repeat me",
-      dueAt: "2026-10-17T10:00:00.000Z",
-      remindOffset: 0,
-      recurrence: "daily",
-    });
-    fireDueReminders(ctx, new Date("2026-10-17T10:00:00.000Z"));
-    const result = completeTask(ctx, repeating.id, { at: "2026-10-17T10:00:00.000Z" });
-    expect(result.spawned?.remindedAt).toBeNull();
-    expect(result.spawned?.reminderSeenAt).toBeNull();
   });
 });

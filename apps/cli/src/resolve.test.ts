@@ -92,20 +92,14 @@ describe("name resolution", () => {
     expect(pickBoard(boards, "web").key).toBe("WEB");
   });
 
-  it("lists valid boards on an unknown board", () => {
+  it("lists the valid names on an unknown board, stage or label", () => {
     expect(() => pickBoard(boards, "nope")).toThrowError(CliError);
     expect(() => pickBoard(boards, "nope")).toThrowError(
       /Unknown board "nope".*PER \(Personal\).*WEB \(Website\)/,
     );
-  });
-
-  it("lists valid stages on an unknown stage", () => {
     expect(() => pickStage(stages, "review", "board PER")).toThrowError(
       /Unknown stage "review" on board PER\. Valid stages: Backlog, Doing/,
     );
-  });
-
-  it("lists valid labels on an unknown label", () => {
     expect(() => pickLabel(labels, "urgent", "board PER")).toThrowError(
       /Unknown label "urgent" on board PER\. Valid labels: Bug/,
     );

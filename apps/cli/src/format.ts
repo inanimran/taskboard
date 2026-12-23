@@ -55,7 +55,7 @@ export function visibleLength(text: string): number {
   return Array.from(text).length;
 }
 
-export function truncate(text: string, maxWidth: number): string {
+function truncate(text: string, maxWidth: number): string {
   if (maxWidth <= 0) return "";
   const chars = Array.from(text);
   if (chars.length <= maxWidth) return text;

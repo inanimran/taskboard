@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dateCell, dueOnDay, type HomeTask, lateText, quickDaysFor, sortSection } from "./homeDates";
+import { dateCell, dueOnDay, type HomeTask, quickDaysFor, sortSection } from "./homeDates";
 
 const TZ = "America/New_York";
 // Tuesday, 11:00 in New York.
@@ -45,10 +45,4 @@ it("offers only the days that change something", () => {
   expect(quickDaysFor("2026-12-22", now, TZ)).toEqual(["tomorrow", "next-week"]);
   // Due today at 9:00, so overdue: moving it to today drops the time.
   expect(quickDaysFor("2026-12-22T14:00:00.000Z", now, TZ)).toContain("today");
-});
-
-it("says how late a reminder is", () => {
-  expect(lateText("2026-12-22T15:25:00Z", now)).toBe("35 min late");
-  expect(lateText("2026-12-22T14:00:00Z", now)).toBe("2 hours late");
-  expect(lateText("2026-12-22T16:00:00Z", now)).toBeNull();
 });

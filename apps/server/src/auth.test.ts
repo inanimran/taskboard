@@ -1,6 +1,6 @@
 import { LoginThrottle } from "@taskboard/core";
 import { describe, expect, it } from "vitest";
-import { json, sessionInit, setupApp, setupSetupApp, TEST_USER } from "./test-util";
+import { json, readToEnd, sessionInit, setupApp, setupSetupApp, TEST_USER } from "./test-util";
 
 describe("auth", () => {
   it("logs in with the session cookie and returns the user from /auth/me", async () => {
@@ -218,6 +218,49 @@ describe("auth", () => {
     );
     expect(all.map((item) => item.id)).toEqual([record.id]);
   });
+
+  it("ends the session on logout, clears the cookie and closes only that session's live updates", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const { cookie: otherCookie } = await login();
+    const openStream = async (sessionCookie: string) => {
+      const res = await app.request("/api/v1/events", { headers: { Cookie: sessionCookie } });
+      if (!res.body) throw new Error("expected an SSE stream body");
+      return res.body.getReader();
+    };
+    const stream = await openStream(cookie);
+    const otherStream = await openStream(otherCookie);
+
+    const res = await app.request("/api/v1/auth/logout", sessionInit(cookie, "POST"));
+    expect(res.status).toBe(204);
+    expect(res.headers.get("set-cookie")).toMatch(/^tb_session=;.*Max-Age=0/);
+    expect((await app.request("/api/v1/auth/me", { headers: { Cookie: cookie } })).status).toBe(401);
+    await readToEnd(stream);
+
+    expect((await app.request("/api/v1/auth/me", { headers: { Cookie: otherCookie } })).status).toBe(200);
+    await app.request("/api/v1/boards", sessionInit(otherCookie, "POST", { name: "Still live" }));
+    await otherStream.read(); // The greeting sent on connect.
+    const update = await otherStream.read();
+    expect(new TextDecoder().decode(update.value)).toContain('"entity":"board"');
+    await otherStream.cancel();
+  });
+
+  it("marks the session cookie Secure when forced or when a trusted proxy reports HTTPS", async () => {
+    const https = { "X-Forwarded-Proto": "https" };
+    const cases = [
+      { opts: { secureCookies: true }, headers: {}, secure: true },
+      { opts: { trustProxy: 1 }, headers: https, secure: true },
+      { opts: { trustProxy: 1 }, headers: { "X-Forwarded-Proto": "https, http" }, secure: false },
+      { opts: {}, headers: https, secure: false },
+    ];
+    for (const { opts, headers, secure } of cases) {
+      const { login } = await setupApp(opts);
+      const { res } = await login(TEST_USER.username, TEST_USER.password, headers);
+      const setCookie = res.headers.get("set-cookie") ?? "";
+      expect(setCookie).toContain("tb_session=");
+      expect(/; Secure/.test(setCookie), JSON.stringify({ opts, headers })).toBe(secure);
+    }
+  });
 });
 
 type SetupApp = Awaited<ReturnType<typeof setupSetupApp>>["app"];
@@ -301,6 +344,7 @@ describe("setup mode", () => {
     const { app } = await setupSetupApp({
       setupCode: "ABCD-EFGH",
       trustProxy: 1,
+      now: () => new Date("2026-12-22T12:00:00.000Z"),
       setupThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
       setupCodeThrottle: new LoginThrottle({ maxAttempts: 3, windowMs: 60_000 }),
     });

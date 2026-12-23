@@ -1,13 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { renderTable, truncate } from "./format";
+import { renderTable } from "./format";
 
 describe("table formatting", () => {
-  it("truncates with an ellipsis", () => {
-    expect(truncate("abcdefgh", 5)).toBe("abcd…");
-    expect(truncate("abc", 5)).toBe("abc");
-    expect(truncate("abc", 0)).toBe("");
-  });
-
   it("shrinks the flexible title column to fit the terminal width", () => {
     const table = renderTable(
       ["ID", "TITLE"],

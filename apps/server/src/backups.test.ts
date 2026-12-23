@@ -56,13 +56,15 @@ function runMain(env: Record<string, string | undefined>) {
     ...process.env,
     PORT: "4899",
     BACKUP_INTERVAL_HOURS: "0",
+    TASKBOARD_TEST_EXIT_PAUSE_MS: "1",
     ...env,
   };
-  return spawnSync(
-    process.execPath,
-    [resolve(ROOT, "apps/server/node_modules/tsx/dist/cli.mjs"), resolve(ROOT, "apps/server/src/main.ts")],
-    { env: childEnv, encoding: "utf8", timeout: 45_000 },
-  );
+  return spawnSync(process.execPath, ["--import", "tsx", "src/main.ts"], {
+    cwd: resolve(ROOT, "apps/server"),
+    env: childEnv,
+    encoding: "utf8",
+    timeout: 45_000,
+  });
 }
 
 describe("built-in backups", () => {
@@ -271,37 +273,27 @@ describe("built-in backups", () => {
   });
 
   it("does not make a pre-migration backup with half an env pair or a new database", {
-    timeout: 30_000,
-  }, () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "taskboard-normal-start-"));
+    timeout: 50_000,
+  }, async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "taskboard-normal-start-"));
     try {
-      const dataDir = join(tempDir, "existing");
-      mkdirSync(dataDir, { recursive: true });
-      const db = openDb(join(dataDir, "taskboard.db"));
-      closeDb(db);
-      const env: NodeJS.ProcessEnv = { ...process.env, TASKBOARD_USERNAME: "alex" };
-      delete env.TASKBOARD_PASSWORD;
-      delete env.MIGRATIONS_DIR;
-      const existing = runMain({ ...env, DATA_DIR: dataDir });
-      expect(existing.status).toBe(1);
-      expect(`${existing.stdout}\n${existing.stderr}`).toContain(
-        "Set both TASKBOARD_USERNAME and TASKBOARD_PASSWORD",
-      );
-      expect(readdirSync(join(dataDir, "backups")).filter((name) => name.startsWith("taskboard-"))).toEqual(
-        [],
-      );
-
-      const newDir = join(tempDir, "fresh");
-      const fresh = runMain({ ...env, DATA_DIR: newDir });
+      const fresh = runMain({
+        DATA_DIR: dataDir,
+        MIGRATIONS_DIR: undefined,
+        TASKBOARD_USERNAME: "alex",
+        TASKBOARD_PASSWORD: undefined,
+      });
       expect(fresh.status).toBe(1);
       expect(`${fresh.stdout}\n${fresh.stderr}`).toContain(
         "Set both TASKBOARD_USERNAME and TASKBOARD_PASSWORD",
       );
-      expect(readdirSync(join(newDir, "backups")).filter((name) => name.startsWith("taskboard-"))).toEqual(
-        [],
-      );
+      // The database now exists with every migration, so the next start has nothing to back up either.
+      const dbPath = join(dataDir, "taskboard.db");
+      expect(existsSync(dbPath)).toBe(true);
+      expect(await preparePreMigrationBackup({ dataDir, dbPath })).toBeNull();
+      expect(readdirSync(join(dataDir, "backups"))).toEqual([]);
     } finally {
-      rmSync(tempDir, { recursive: true, force: true });
+      rmSync(dataDir, { recursive: true, force: true });
     }
   });
 

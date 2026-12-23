@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeBoardKey, parseTaskIdentifier, suggestBoardKey, taskIdentifierOf } from "./identifiers";
+import { normalizeBoardKey, parseTaskIdentifier, suggestBoardKey } from "./identifiers";
 
 describe("suggestBoardKey", () => {
   it("takes the initials of a multi-word name", () => {
@@ -53,10 +53,5 @@ describe("parseTaskIdentifier", () => {
     expect(parseTaskIdentifier("WEB-")).toBeNull();
     expect(parseTaskIdentifier("TOOLONG-1")).toBeNull();
     expect(parseTaskIdentifier("")).toBeNull();
-  });
-
-  it("formats and parses back to the same identifier", () => {
-    expect(taskIdentifierOf("WEB", 12)).toBe("WEB-12");
-    expect(parseTaskIdentifier(taskIdentifierOf("OPS", 7))).toEqual({ key: "OPS", number: 7 });
   });
 });

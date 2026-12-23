@@ -234,18 +234,3 @@ export function clockOf(due: string | null | undefined, tz: string): string | nu
   const p = zonedParts(at, tz);
   return `${pad(p.hh)}:${pad(p.mm)}`;
 }
-
-/** When to remind for a task: its own time, or 9am local on an all-day task. */
-function reminderInstant(dueAt: string, tz: string): Date {
-  return isDateOnly(dueAt) ? zonedTimeToUtc(dueAt, "09:00", tz) : new Date(dueAt);
-}
-
-/**
- * The reminder instant. The implicit 9am of an all-day task is pushed to an hour from now once it has
- * passed, so it never fires the moment it is set; a time the user typed is honoured as given.
- */
-export function reminderFor(dueAt: string, now: Date, tz: string): { at: Date; deferred: boolean } {
-  const at = reminderInstant(dueAt, tz);
-  if (!isDateOnly(dueAt) || at.getTime() > now.getTime()) return { at, deferred: false };
-  return { at: new Date(now.getTime() + 3_600_000), deferred: true };
-}

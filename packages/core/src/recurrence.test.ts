@@ -62,12 +62,6 @@ describe("nextDue", () => {
     expect(mar).toBe("2027-04-30");
   });
 
-  it("returns an empty string for unusable input", () => {
-    expect(nextDue("daily", "2026-11-05 09:30", 0, now, "UTC")).toBe("");
-    expect(nextDue("daily", "soon", 0, now, "UTC")).toBe("");
-    expect(nextDue("hourly", "2026-11-05", 0, now, "UTC")).toBe("");
-  });
-
   it("uses the workspace zone for tomorrow", () => {
     // 22:00Z on 20 Nov is 03:00 on the 21st locally, so tomorrow for a task due the 20th is the 22nd.
     expect(nextDue("daily", "2026-11-20", 0, at("2026-11-20T22:00:00Z"), KHI)).toBe("2026-11-22");

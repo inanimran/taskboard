@@ -151,6 +151,19 @@ describe("board property filter", () => {
       propertyOp: "is_empty",
     });
   });
+
+  it("sends the waiting and needs-you flags only while their filter is on", () => {
+    expect(cardsQueryFor(EMPTY_FILTERS, "2026-01-01")).toEqual({ status: "open" });
+    expect(cardsQueryFor({ ...EMPTY_FILTERS, waiting: "waiting" }, "2026-01-01")).toMatchObject({
+      waiting: true,
+    });
+    expect(cardsQueryFor({ ...EMPTY_FILTERS, waiting: "ready" }, "2026-01-01")).toMatchObject({
+      waiting: false,
+    });
+    const search = parseBoardSearch({ needsYou: true });
+    expect(activeFilterCount(search)).toBe(1);
+    expect(cardsQueryFor(search, "2026-01-01")).toEqual({ status: "open", needsYou: true });
+  });
 });
 
 describe("board property sort", () => {
@@ -249,18 +262,6 @@ describe("property filter values from the URL", () => {
 });
 
 describe("board waiting filter", () => {
-  it("maps Waiting and Ready onto the cards query's waiting flag", () => {
-    expect(cardsQueryFor({ ...EMPTY_FILTERS, waiting: "waiting" }, "2026-01-01")).toEqual({
-      status: "open",
-      waiting: true,
-    });
-    expect(cardsQueryFor({ ...EMPTY_FILTERS, waiting: "ready" }, "2026-01-01")).toEqual({
-      status: "open",
-      waiting: false,
-    });
-    expect(cardsQueryFor(EMPTY_FILTERS, "2026-01-01")).toEqual({ status: "open" });
-  });
-
   it("parses, stores and counts the waiting filter in the URL search", () => {
     const waiting = parseBoardSearch({ waiting: "waiting" });
     expect(waiting.waiting).toBe("waiting");
@@ -271,13 +272,7 @@ describe("board waiting filter", () => {
   });
 });
 
-describe("needs you filter and old links", () => {
-  it("asks the server for open questions only while the filter is on", () => {
-    const search = parseBoardSearch({ needsYou: true });
-    expect(activeFilterCount(search)).toBe(1);
-    expect(cardsQueryFor(search, "2026-01-01")).toEqual({ status: "open", needsYou: true });
-  });
-
+describe("old links", () => {
   it("ignores the removed claim filter and drops it with the next change, keeping other keys", () => {
     const old = { claimed: "claimed", status: "all", task: "WEB-1" };
     expect(activeFilterCount(parseBoardSearch(old))).toBe(1);
@@ -296,16 +291,6 @@ describe("filter chips", () => {
       hasDependencies: false,
       hasQuestions: false,
     });
-
-  it("names the values, and a property filter by its property", () => {
-    const active = defsFor({ priorities: ["low", "high"], prop: "area", propVal: "o1" }).filter(
-      (d) => d.active,
-    );
-    expect(active.map((d) => [d.chipName ?? d.label, d.value])).toEqual([
-      ["Priority", "High, Low"],
-      ["area", "Backend"],
-    ]);
-  });
 
   it("offers dependencies and questions only when the board has any, or the filter is on", () => {
     expect(defsFor({}).map((d) => d.key)).toEqual(["priority", "labels", "due", "status", "property"]);

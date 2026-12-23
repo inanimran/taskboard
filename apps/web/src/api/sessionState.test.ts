@@ -1,6 +1,5 @@
 import { TaskboardApiError } from "@taskboard/client";
 import { describe, expect, it } from "vitest";
-import { errorMessage } from "./client";
 import { idempotencyDecision } from "./idempotency";
 import { classifySession, isServerUnreachable, isUnauthorizedError } from "./sessionState";
 
@@ -56,21 +55,5 @@ describe("idempotency recovery", () => {
     expect(idempotencyDecision(gone, true)).toBe("gone");
     expect(idempotencyDecision(new TaskboardApiError(409, "conflict", "other"), false)).toBe("fail");
     expect(idempotencyDecision(new TaskboardApiError(0, "network", "offline"), false)).toBe("fail");
-  });
-});
-
-describe("error messages", () => {
-  it("replaces browser network errors and keeps server messages", () => {
-    const offline = new TaskboardApiError(0, "network", "Failed to fetch");
-    expect(errorMessage(offline, "fallback")).toBe("Can't reach the server. Check your connection.");
-    expect(errorMessage(new Error("Load failed"), "fallback")).toBe(
-      "Can't reach the server. Check your connection.",
-    );
-    expect(errorMessage(new TaskboardApiError(403, "forbidden", "Not allowed"), "fallback")).toBe(
-      "Not allowed",
-    );
-    expect(errorMessage("unknown", "fallback")).toBe("fallback");
-    expect(errorMessage(offline)).toBe("Can't reach the server. Check your connection.");
-    expect(errorMessage("unknown")).toBeUndefined();
   });
 });

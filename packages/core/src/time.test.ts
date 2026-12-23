@@ -8,7 +8,6 @@ import {
   isDateOnly,
   isDateString,
   isTaskDueValue,
-  reminderFor,
   zonedParts,
   zonedTimeToUtc,
 } from "./time";
@@ -111,22 +110,5 @@ describe("formatClock", () => {
     expect(formatClockShort("09:00", "24h")).toBe("09:00");
     expect(formatClockShort("15:30", "24h")).toBe("15:30");
     expect(formatClockShort("09:00", "12h")).toBe("9:00 AM");
-  });
-});
-
-describe("reminderFor", () => {
-  it("keeps a future 9am reminder on an all-day task", () => {
-    const r = reminderFor("2026-10-17", at("2026-10-16T10:00:00Z"), KHI);
-    expect(r).toEqual({ at: at("2026-10-17T04:00:00Z"), deferred: false });
-  });
-
-  it("defers to an hour from now when 9am today has passed", () => {
-    const now = at("2026-10-16T09:30:00Z"); // 14:30 in Karachi
-    expect(reminderFor("2026-10-16", now, KHI)).toEqual({ at: at("2026-10-16T10:30:00Z"), deferred: true });
-  });
-
-  it("honours a typed time even when it has passed", () => {
-    const r = reminderFor("2026-10-16T08:00:00.000Z", at("2026-10-16T11:00:00Z"), KHI);
-    expect(r).toEqual({ at: at("2026-10-16T08:00:00Z"), deferred: false });
   });
 });

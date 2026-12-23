@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import type { BoardCards, BoardCardsQuery, HomeTaskGroups, Task } from "@taskboard/client";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { queryKeys } from "../keys";
 import { type CachedTask, matchesCardsQuery, placeTask, restoreTask, snapshotTask } from "./taskCaches";
 
@@ -53,10 +53,14 @@ function setCards(todo: CachedTask[], doing: CachedTask[] = []) {
 const columns = () =>
   qc.getQueryData<BoardCards>(OPEN)?.columns.map((c) => [c.count, ...c.tasks.map((t) => t.id)]);
 
+const NOW = "2026-03-02T12:00:00.000Z";
+
 beforeEach(() => {
+  vi.useFakeTimers({ now: new Date(NOW), toFake: ["Date"] });
   qc = new QueryClient();
   qc.setQueryData(queryKeys.settings, { timezone: "UTC" });
   qc.setQueryData(queryKeys.boards(), [{ id: "b1", key: "WEB", name: "Website" }]);
+  return () => vi.useRealTimers();
 });
 
 describe("placeTask", () => {
@@ -74,7 +78,7 @@ describe("placeTask", () => {
 
   it("removes a card its filter no longer matches", () => {
     setCards([card("a"), card("b", { position: 2000 })]);
-    placeTask(qc, task("a", { status: "done", completedAt: new Date().toISOString() }));
+    placeTask(qc, task("a", { status: "done", completedAt: NOW }));
     expect(columns()).toEqual([[1, "b"], [0]]);
   });
 
@@ -97,7 +101,7 @@ describe("placeTask", () => {
     expect(home()?.noDate).toHaveLength(20);
     expect(home()?.counts.noDate).toBe(25);
 
-    placeTask(qc, { ...hidden, status: "done", completedAt: new Date().toISOString() }, { before: hidden });
+    placeTask(qc, { ...hidden, status: "done", completedAt: NOW }, { before: hidden });
     expect(home()?.counts).toMatchObject({ noDate: 24, doneToday: 1 });
     expect(home()?.doneToday[0]).toMatchObject({ id: "old", boardName: "Website" });
   });

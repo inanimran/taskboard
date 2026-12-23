@@ -247,15 +247,6 @@ export function draftAfterSendFailure(sent: string, current: string | null, sepa
   return current && current !== sent ? `${sent}${separator}${current}` : sent;
 }
 
-/** The stored text after sending `sent` worked: only text typed since it was sent stays. */
-export function draftAfterSendSuccess(
-  sent: string,
-  current: string | null,
-  edited = current !== sent,
-): string | null {
-  return edited ? current : null;
-}
-
 /** The key to keep with `nextValue`: the same while the text is unchanged, a new one on an edit. */
 export function nextDraftIdempotencyKey(
   previous: { value: string; idempotencyKey: string | null } | null,

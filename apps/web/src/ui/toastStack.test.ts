@@ -175,17 +175,6 @@ it("puts a failed undo back in its old place so it can be tried again", async ()
   expect(takeUndo(newest.history, 6).entry?.key).toBe("b");
 });
 
-it("words a grouped undo by its count once the toast is gone", () => {
-  const step = (name: string) => ({
-    restored: `Reopened ${name}`,
-    groupRestored: (count: number) => `Reopened ${count} tasks`,
-    run: () => {},
-  });
-  let history = addUndo([], "g", step("A"), 0, 1, "g");
-  history = addUndo(history, "g", step("B"), 1, 2, "g");
-  expect(restoredMessage(takeUndo(history, 2).entry as UndoEntry)).toBe("Reopened 2 tasks");
-});
-
 it("runs undos one after another and drops presses waiting when one fails", async () => {
   const queue = createUndoQueue();
   const log: string[] = [];

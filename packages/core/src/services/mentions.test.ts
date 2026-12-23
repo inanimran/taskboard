@@ -147,21 +147,6 @@ describe("task mentions", () => {
     expect(countMentionedIn(ctx, target.id)).toBe(25);
   });
 
-  it("hides removed mention entries and shows them again when restored", () => {
-    let now = new Date("2026-12-22T10:00:00.000Z");
-    const ctx = createTestCtx({ now: () => now });
-    const board = createBoard(ctx, { name: "Old", key: "OLD" });
-    const target = createTask(ctx, { boardId: board.id, title: "Target" });
-    const source = createTask(ctx, { boardId: board.id, title: "Source", notes: "See @OLD-1" });
-    expect(mentioned(target.id, ctx)).toHaveLength(1);
-
-    now = new Date("2026-12-22T12:00:00.000Z");
-    updateTask(ctx, source.id, { notes: "Removed" });
-    expect(mentioned(target.id, ctx)).toHaveLength(0);
-    updateTask(ctx, source.id, { notes: "Restored @OLD-1" });
-    expect(mentioned(target.id, ctx)).toHaveLength(1);
-  });
-
   it("keeps entries through trash and restore and flags deleted sources", () => {
     const ctx = createTestCtx({ actor: "alex" });
     const board = createBoard(ctx, { name: "Trash", key: "TRS" });

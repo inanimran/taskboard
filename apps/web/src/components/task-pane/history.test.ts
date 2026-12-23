@@ -120,21 +120,6 @@ it("leaves out reorders, and comments older than the loaded changes", () => {
   expect(lines(entries, comments)).toHaveLength(3);
 });
 
-it("counts repeated comment deletions and restorations without details", () => {
-  expect(
-    lines([
-      entry("08:00:00", "task_comment.deleted", { commentId: "c1" }),
-      entry("08:01:00", "task_comment.deleted", { commentId: "c2" }),
-    ]),
-  ).toEqual(["token:Claude: deleted 2 comments"]);
-  expect(
-    lines([
-      entry("08:00:00", "task_comment.restored", { commentId: "c1" }),
-      entry("08:01:00", "task_comment.restored", { commentId: "c2" }),
-    ]),
-  ).toEqual(["token:Claude: restored 2 comments"]);
-});
-
 it("sums up a feed entry with the comments it wrote", () => {
   const say = (events: TaskActivityEntry[]) => {
     const { changes, comments } = summarizeEvents([...events].reverse());

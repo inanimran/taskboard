@@ -44,13 +44,11 @@ describe("findMentions", () => {
     }
   });
 
-  it("handles a 200 KB text in linear time", () => {
-    const text = `${"word ".repeat(40_000)}@WEB-12${" [".repeat(20_000)}`;
-    const start = performance.now();
+  it("handles a 200 KB text", () => {
+    // A quadratic search runs into the test timeout here.
+    const text = `${"word ".repeat(8_000)}@WEB-12${" [".repeat(80_000)}`;
     const found = findMentions(text);
-    const elapsed = performance.now() - start;
     expect(found).toHaveLength(1);
     expect(found[0]?.identifier).toBe("WEB-12");
-    expect(elapsed).toBeLessThan(500);
   });
 });

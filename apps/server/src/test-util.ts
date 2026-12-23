@@ -49,6 +49,7 @@ export async function setupSetupApp(
     setupThrottle?: LoginThrottle;
     setupCodeThrottle?: LoginThrottle;
     trustProxy?: number;
+    now?: () => Date;
   } = {},
 ) {
   const db = openDb(":memory:");
@@ -60,6 +61,7 @@ export async function setupSetupApp(
     setupThrottle: opts.setupThrottle,
     setupCodeThrottle: opts.setupCodeThrottle,
     trustProxy: opts.trustProxy,
+    now: opts.now,
   });
   return { db, events, app };
 }
@@ -82,4 +84,14 @@ export function sessionInit(
 
 export async function json<T = Record<string, unknown>>(res: Response): Promise<T> {
   return (await res.json()) as T;
+}
+
+/** Reads a stream until the server ends it; one that stays open runs into the test timeout. */
+export async function readToEnd(reader: ReadableStreamDefaultReader<Uint8Array>): Promise<void> {
+  while (!(await reader.read()).done);
+}
+
+/** Waits until every stream has left the hub; one that stays runs into the test timeout. */
+export async function streamsClosed(events: EventHub): Promise<void> {
+  while (events.size > 0) await new Promise((resolve) => setImmediate(resolve));
 }

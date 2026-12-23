@@ -305,8 +305,8 @@ describe("bulk updates and undo", () => {
       "outside task depends on occurrence",
       "moved board with its parent",
     ] as const;
+    const ctx = createTestCtx({ now: () => new Date("2026-11-01T10:00:00.000Z") });
     for (const kind of cases) {
-      const ctx = createTestCtx({ now: () => new Date("2026-11-01T10:00:00.000Z") });
       const alpha = createBoard(ctx, { name: `Alpha ${kind}` });
       const beta = createBoard(ctx, { name: `Beta ${kind}` });
       const parent = createTask(ctx, { boardId: alpha.id, title: "Parent" });
@@ -391,7 +391,6 @@ describe("bulk updates and undo", () => {
       }
     }
 
-    const ctx = createTestCtx({ now: () => new Date("2026-11-01T10:00:00.000Z") });
     const board = createBoard(ctx, { name: "Untouched spawn" });
     const source = createTask(ctx, {
       boardId: board.id,

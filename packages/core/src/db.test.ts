@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { closeDb, openDb } from "./db";
+import { checkDbFile, closeDb, openDb } from "./db";
 import * as schema from "./schema";
 
 const DRIZZLE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
@@ -163,6 +163,29 @@ describe("openDb", () => {
       const columns = after.$client.prepare("PRAGMA table_info(boards)").all() as { name: string }[];
       expect(columns.map((column) => column.name)).toContain("color");
       closeDb(after);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("checkDbFile", () => {
+  it("notices a damaged database file and passes a healthy one", () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "taskboard-damaged-"));
+    try {
+      const dbPath = join(tempDir, "taskboard.db");
+      closeDb(openDb(dbPath));
+      expect(checkDbFile(dbPath)).toEqual({ ok: true, messages: [] });
+
+      // The file still opens with its last page overwritten; only the full check finds it.
+      const bytes = readFileSync(dbPath);
+      bytes.fill(0xff, bytes.length - 4096);
+      writeFileSync(dbPath, bytes);
+      const damaged = checkDbFile(dbPath);
+      expect(damaged.ok).toBe(false);
+      // The server starts anyway on "io_error", which means the check itself could not run.
+      expect(damaged.kind).not.toBe("io_error");
+      expect(damaged.messages).not.toEqual([]);
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

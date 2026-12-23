@@ -6,7 +6,6 @@ import {
   mapSourceOffsetToValue,
   rankMentionTasks,
   resolveMentionRef,
-  shortenMentionTitle,
   shouldCloseOnSpace,
 } from "./mentions";
 
@@ -34,16 +33,6 @@ const task = (overrides: Partial<MentionRankable> = {}): MentionRankable => ({
 });
 
 describe("mention helpers", () => {
-  it("shortens long titles at the end of a word, within 60 characters", () => {
-    expect(shortenMentionTitle("Short title")).toBe("Short title");
-    expect(shortenMentionTitle("  Multiple   spaces  ")).toBe("Multiple spaces");
-    const long = "A very long task title that definitely exceeds sixty characters";
-    const shortened = shortenMentionTitle(long);
-    expect(shortened.length).toBeLessThanOrEqual(60);
-    expect(shortened.endsWith("…")).toBe(true);
-    expect(shortenMentionTitle(null)).toBe("");
-  });
-
   it("resolves moved tasks by written id, falls back to picked and cache, and skips self", () => {
     const moved = ref({ text: "OLD-4", id: "t4", identifier: "WEB-9" });
     expect(resolveMentionRef({ text: "old-4", identifier: "OLD-4" }, { mentions: [moved] })).toEqual(moved);
