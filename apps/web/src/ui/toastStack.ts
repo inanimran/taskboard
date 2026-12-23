@@ -50,3 +50,181 @@ export function toastView({ members }: ToastEntry): ToastInput {
     },
   };
 }
+
+/** How long an undo waits to be used, and how many are kept. */
+export const UNDO_TTL_MS = 5 * 60_000;
+export const UNDO_LIMIT = 10;
+
+/**
+ * What an undo does. `"failed"` means it could not reach the server or got a 5xx, so it can be tried
+ * again; `false` means it was skipped on purpose (changed since, gone); anything else means undone.
+ */
+// biome-ignore lint/suspicious/noConfusingVoidType: void is what an action may return
+export type UndoResult = void | boolean | "failed" | Promise<unknown>;
+
+export type UndoStep = {
+  run: () => UndoResult;
+  /** What came back, for Ctrl+Z when its toast is no longer on screen. */
+  restored: string;
+  /** The toast this step belongs to; a failed change forgets it. */
+  toastId?: string;
+  /** Words for the whole group when a grouped toast is gone. */
+  groupRestored?: (count: number) => string;
+};
+
+/** One undo step. Toasts that group together share an entry, as do saves of one title edit. */
+export type UndoEntry = {
+  key: string;
+  at: number;
+  /** The order the action started in, so a failed undo goes back before newer actions. */
+  seq: number;
+  /** The toast entry whose members undo together. */
+  toast?: string;
+  /** Oldest first; an undo runs them newest first. */
+  steps: UndoStep[];
+};
+
+export function pruneUndo(history: readonly UndoEntry[], now: number): UndoEntry[] {
+  return history.filter((entry) => now - entry.at < UNDO_TTL_MS);
+}
+
+/** Adds one action, or joins a grouped toast that is still being built. */
+export function addUndo(
+  history: readonly UndoEntry[],
+  key: string,
+  step: UndoStep,
+  now: number,
+  seq: number,
+  toast?: string,
+): UndoEntry[] {
+  const live = pruneUndo(history, now);
+  const next = live.some((entry) => entry.key === key)
+    ? live.map((entry) =>
+        entry.key === key ? { ...entry, at: now, seq, steps: [...entry.steps, step] } : entry,
+      )
+    : [...live, { key, at: now, seq, ...(toast ? { toast } : {}), steps: [step] }];
+  return next.sort((a, b) => a.seq - b.seq).slice(-UNDO_LIMIT);
+}
+
+/** Replaces an action with the same key, so an edit saved twice stays one undo step. */
+export function replaceUndo(
+  history: readonly UndoEntry[],
+  key: string,
+  step: UndoStep,
+  now: number,
+  seq: number,
+): UndoEntry[] {
+  const live = pruneUndo(history, now);
+  const prev = live.find((entry) => entry.key === key);
+  const rest = live.filter((entry) => entry.key !== key);
+  const entry: UndoEntry = {
+    key,
+    at: now,
+    seq,
+    ...(prev?.toast ? { toast: prev.toast } : {}),
+    steps: [step],
+  };
+  return [...rest, entry].sort((a, b) => a.seq - b.seq).slice(-UNDO_LIMIT);
+}
+
+export function forgetUndo(history: readonly UndoEntry[], key: string): UndoEntry[] {
+  return history.filter((entry) => entry.key !== key);
+}
+
+/** Forgets a toast's action, for example because the change it announced failed. */
+export function forgetUndoToast(history: readonly UndoEntry[], toastId: string): UndoEntry[] {
+  return history.flatMap((entry) => {
+    const steps = entry.steps.filter((step) => step.toastId !== toastId);
+    return steps.length > 0 ? [{ ...entry, steps }] : [];
+  });
+}
+
+/** Takes the newest undo, removing it so it can only ever run once. */
+export function takeUndo(
+  history: readonly UndoEntry[],
+  now: number,
+): { history: UndoEntry[]; entry?: UndoEntry; index?: number } {
+  const live = pruneUndo(history, now);
+  const index = live.length - 1;
+  const entry = live[index];
+  return entry ? { history: live.slice(0, index), entry, index } : { history: live };
+}
+
+/** Puts a failed undo back in its place by its action sequence, ready to try again. */
+export function restoreUndo(history: readonly UndoEntry[], entry: UndoEntry, now: number): UndoEntry[] {
+  const live = pruneUndo(history, now);
+  return [...live, { ...entry, at: now }].sort((a, b) => a.seq - b.seq).slice(-UNDO_LIMIT);
+}
+
+const running = new WeakSet<UndoEntry>();
+
+/** Runs every step of an entry newest first, only the first time unless a step has to be tried again. */
+export async function runUndo(entry: UndoEntry): Promise<"failed" | boolean> {
+  if (running.has(entry)) return false;
+  running.add(entry);
+  let applied = false;
+  for (let i = entry.steps.length - 1; i >= 0; i -= 1) {
+    let result: Awaited<ReturnType<UndoStep["run"]>>;
+    try {
+      result = await (entry.steps[i] as UndoStep).run();
+    } catch (error) {
+      entry.steps = entry.steps.slice(0, i + 1);
+      running.delete(entry);
+      throw error;
+    }
+    if (result === "failed") {
+      entry.steps = entry.steps.slice(0, i + 1);
+      running.delete(entry);
+      return "failed";
+    }
+    if (result !== false) applied = true;
+  }
+  return applied;
+}
+
+export type UndoQueue = {
+  /** Runs `task` after earlier ones. Resolves undefined when dropped because an earlier one failed. */
+  push: <T>(task: () => Promise<T>) => Promise<T | undefined>;
+  /** Forgets waiting tasks and starts a new chain, for sign-out. */
+  reset: () => void;
+};
+
+/** Undos run one after another; when one fails, presses still waiting are dropped. */
+export function createUndoQueue(): UndoQueue {
+  let tail: Promise<unknown> = Promise.resolve();
+  let generation = 0;
+  const push = <T>(task: () => Promise<T>): Promise<T | undefined> => {
+    const gen = generation;
+    const result = tail.then(async () => {
+      if (gen !== generation) return undefined;
+      try {
+        const value = await task();
+        if (value === "failed" && gen === generation) generation += 1;
+        return value;
+      } catch (error) {
+        if (gen === generation) generation += 1;
+        throw error;
+      }
+    });
+    tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  };
+  const reset = () => {
+    generation += 1;
+    tail = Promise.resolve();
+  };
+  return { push, reset };
+}
+
+/** Words for the toast shown after Ctrl+Z when its own toast is gone. */
+export function restoredMessage(entry: UndoEntry): string {
+  const newest = entry.steps.at(-1);
+  if (!newest) return "Undone";
+  if (entry.steps.length > 1 && newest.groupRestored) {
+    return newest.groupRestored(entry.steps.length);
+  }
+  return newest.restored || "Undone";
+}

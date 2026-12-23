@@ -58,6 +58,7 @@ export function TaskTitleEditor({ task, titleInputRef, onToggleStatus, onClose }
           maxLength={TASK_TITLE_MAX}
           placeholder="Untitled task"
           value={titleField.text}
+          onFocus={titleField.onFocus}
           onBlur={titleField.onBlur}
           onChange={(e) => {
             titleField.onChange(e.target.value.replace(/[\r\n]+/g, " "));

@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { BoardStage, Task, TaskDependencyRef } from "@taskboard/client";
 import { Plus, X } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
-import { errorMessage } from "../../../api/client";
+import { errorMessage, isApiError } from "../../../api/client";
 import { useStages, useTasks, useUpdateDependencies } from "../../../api/hooks";
 import { findTaskInCaches } from "../../../api/hooks/taskCaches";
 import { cn } from "../../../lib/cn";
@@ -149,9 +149,9 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
     return latest.dependsOn;
   };
 
-  const addDependency = async (dep: TaskDependencyRef) => {
+  const addDependency = async (dep: TaskDependencyRef, quiet = false) => {
     const current = latestDependsOn();
-    if (current.some((item) => item.id === dep.id)) return;
+    if (current.some((item) => item.id === dep.id)) return false;
     const optimisticDependsOn = [...current, dep];
     try {
       await updateDependencies.mutateAsync({
@@ -159,7 +159,13 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
         patch: { addDependsOn: [dep.id] },
         optimisticDependsOn,
       });
+      return true;
     } catch (err) {
+      if (quiet) {
+        if (!findTaskInCaches(qc, task.id)) return false;
+        if (isApiError(err) && err.status === 404) return false;
+        if (isApiError(err) && (err.status === 0 || err.status >= 500)) return "failed";
+      }
       toast({
         title: "Could not add dependency",
         description: errorMessage(err, "Failed to add the dependency."),
@@ -169,6 +175,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
           title: (count) => `Could not update ${count} dependencies`,
         },
       });
+      return false;
     }
   };
 
@@ -184,12 +191,11 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
       });
       toast({
         title: `Removed ${dep.identifier}`,
+        undoMessage: `${dep.identifier} is back`,
         duration: 8000,
         action: {
           label: "Undo",
-          onClick: () => {
-            void addDependency(dep);
-          },
+          onClick: () => addDependency(dep, true),
         },
       });
     } catch (err) {

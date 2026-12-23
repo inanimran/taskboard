@@ -14,6 +14,7 @@ import {
   serverChanged,
   startSave,
   takeTheirs,
+  titleUndoFrom,
   typed,
 } from "./draftState";
 
@@ -152,4 +153,16 @@ it("takes a save that arrived as the new start when its answer was lost or the p
   const arrived = serverChanged(failed, "mine");
   expect(arrived).toMatchObject({ text: "mine", base: "mine", theirs: null, sent: null });
   expect(isDirty(arrived)).toBe(false);
+});
+
+it("keeps a title undo from the last saved text back to the focus start", () => {
+  expect(titleUndoFrom("old", null)).toBeNull();
+  expect(titleUndoFrom("old", "old ")).toBeNull();
+  expect(titleUndoFrom("old", "new")).toBe("new");
+  // A failed later save leaves the earlier saved text as the undo's start.
+  let saved = titleUndoFrom("old", "first");
+  expect(titleUndoFrom("old", saved)).toBe("first");
+  saved = titleUndoFrom("old", "second");
+  expect(titleUndoFrom("old", saved)).toBe("second");
+  expect(titleUndoFrom("old", "old")).toBeNull();
 });

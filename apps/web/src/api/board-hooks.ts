@@ -6,6 +6,7 @@ import type {
   NewLabelInput,
   NewStageInput,
   StagePatch,
+  Task,
   TaskBulkInput,
   TaskMove,
 } from "@taskboard/client";
@@ -110,6 +111,8 @@ export type MoveCardVars = {
   move: TaskMove;
   /** The board state to show until the server answers, written to `queryKey` before the request. */
   optimistic?: { queryKey: readonly unknown[]; data: BoardCards };
+  /** Called with the saved task, even when another move follows before this one answers. */
+  onSuccess?: (task: Task) => void;
 };
 
 type MoveCardCallbacks = { onError?: (error: unknown) => void };
@@ -122,6 +125,7 @@ export function useMoveCard() {
   const qc = useQueryClient();
   const mutation = useMutation({
     mutationFn: ({ idOrKey, move }: MoveCardVars & { write: TaskWrite }) => api.tasks.move(idOrKey, move),
+    onSuccess: (task, { onSuccess }) => onSuccess?.(task),
     onError: (error, { write }) => rollBackTaskWrite(qc, write, error),
     onSettled: (task, _error, { write }) => endTaskWrite(qc, write, !(task && commitTask(qc, task, write))),
   });

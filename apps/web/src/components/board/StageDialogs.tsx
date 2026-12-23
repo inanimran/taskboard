@@ -52,6 +52,7 @@ export function DeleteStageDialog({
               result.movedTasks > 0
                 ? `${result.movedTasks} ${result.movedTasks === 1 ? "task" : "tasks"} moved to ${target ?? "another stage"}`
                 : undefined,
+            undoMessage: `${stage.name} is back`,
             undo: () => api.tasks.undoBatch(result.batchId),
           });
         },

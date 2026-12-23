@@ -196,6 +196,7 @@ export const ListView = memo(function ListView({
         .then(() => {
           undoToast({
             title: `Hid ${property.name} from list`,
+            undoMessage: `${property.name} is back in the list`,
             undo: () =>
               updateProperty
                 .mutateAsync({ id: property.id, boardId, patch: { showInList: true } })

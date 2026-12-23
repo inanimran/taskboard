@@ -114,6 +114,7 @@ export function BoardHeader({
           undoToast({
             title: `Archived ${board.name}`,
             description: "It no longer shows in the sidebar.",
+            undoMessage: `${board.name} is back from the archive`,
             undo: () => api.boards.unarchive(board.id).then(() => undefined),
           });
         },
@@ -132,6 +133,7 @@ export function BoardHeader({
           undoToast({
             title: `Deleted ${board.name}`,
             description: "Its tasks went to the trash with it.",
+            undoMessage: `${board.name} is back`,
             undo: () => api.boards.restore(board.id).then(() => undefined),
             onUndone: () => void navigate({ to: "/boards/$boardId", params: { boardId: board.id } }),
           });

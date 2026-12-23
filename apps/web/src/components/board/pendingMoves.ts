@@ -85,7 +85,11 @@ export function usePendingMoves(serverCards: BoardCards) {
         predicate: (m) => (m.state.variables as { move?: TaskMove } | undefined)?.move === request,
       });
       const release = () => setHeld((prev) => prev.filter((m) => !isThis(m)));
-      if (!mutation) return release();
+      if (!mutation) {
+        release();
+        onError(new Error("The move was not saved."));
+        return;
+      }
       const stop = cache.subscribe((event) => {
         if (event.mutation !== mutation) return;
         const { status, error } = mutation.state;

@@ -1,9 +1,13 @@
 import type { DragEndEvent, DragOverEvent, DragStartEvent } from "@dnd-kit/core";
 import { arrayMove } from "@dnd-kit/sortable";
-import type { BoardCards, TaskMove } from "@taskboard/client";
+import { useQueryClient } from "@tanstack/react-query";
+import type { BoardCards, Task, TaskMove } from "@taskboard/client";
 import { type RefObject, startTransition, useCallback, useEffect, useRef, useState } from "react";
 import { useMoveCard, useReorderStages } from "../../api/board-hooks";
-import { errorMessage } from "../../api/client";
+import { api, errorMessage, isApiError } from "../../api/client";
+import { useMoveTask } from "../../api/hooks";
+import { findTaskInCaches } from "../../api/hooks/taskCaches";
+import { useCoarsePointer } from "../../lib/useMediaQuery";
 import { useToast } from "../../ui";
 import type { CardFilter } from "./filters";
 import type { KanbanSnapshot } from "./kanbanDnd";
@@ -47,13 +51,74 @@ export function dropNeighbour(
   return { afterId, beforeId: afterId ? null : (peers[at + 1] ?? null) };
 }
 
+/** Where a card was before a move: its stage, position and neighbours there. */
+export type CardPlace = {
+  boardId?: string | null;
+  stageId: string | null;
+  position: number;
+  /** The card just before it, and just after it, in that stage. */
+  afterId: string | null;
+  beforeId: string | null;
+};
+
+export type PlaceNeighbour = { boardId?: string | null; stageId: string | null; status?: string };
+
+/**
+ * How to move a card back to `before`. It goes between the same neighbours while they are all still
+ * open in that stage of the same board; when one is gone it falls back to the old position number.
+ */
+export function restorePlace(
+  before: CardPlace,
+  findNeighbour: (id: string) => PlaceNeighbour | undefined,
+): TaskMove | null {
+  const { stageId } = before;
+  if (!stageId) return null;
+  const after = before.afterId ? findNeighbour(before.afterId) : undefined;
+  const next = before.beforeId ? findNeighbour(before.beforeId) : undefined;
+  const isNeighbour = (neighbour: PlaceNeighbour | undefined) =>
+    Boolean(
+      neighbour &&
+        neighbour.stageId === stageId &&
+        (neighbour.status === undefined || neighbour.status === "open") &&
+        (before.boardId == null || neighbour.boardId == null || neighbour.boardId === before.boardId),
+    );
+  const afterOk = !before.afterId || isNeighbour(after);
+  const nextOk = !before.beforeId || isNeighbour(next);
+  if (afterOk && nextOk) {
+    if (before.afterId) return { stageId, afterId: before.afterId };
+    if (before.beforeId) return { stageId, beforeId: before.beforeId };
+  }
+  return { stageId, position: before.position };
+}
+
+function placeOf(
+  task: { id: string; boardId: string; stageId: string | null; position: number },
+  cards: BoardCards,
+): CardPlace {
+  const column = cards.columns.find((col) => col.stageId === task.stageId);
+  const ids = column?.tasks.map((item) => item.id) ?? [];
+  const at = ids.indexOf(task.id);
+  return {
+    boardId: task.boardId,
+    stageId: task.stageId,
+    position: task.position,
+    afterId: at > 0 ? (ids[at - 1] ?? null) : null,
+    beforeId: at >= 0 && at < ids.length - 1 ? (ids[at + 1] ?? null) : null,
+  };
+}
+
+const undoFailed = (error: unknown) => isApiError(error) && (error.status === 0 || error.status >= 500);
+
 /**
  * Drag state of the board: which card or column is lifted, and the column lists while a card is
  * carried between columns. Handlers are stable; they read the latest props and lists through refs.
  */
 export function useKanbanDrag(input: KanbanDragInput, snapshot: RefObject<KanbanSnapshot>) {
-  const { toast } = useToast();
+  const qc = useQueryClient();
+  const touch = useCoarsePointer();
+  const { toast, recordUndo, forgetUndo, dismiss } = useToast();
   const moveCard = useMoveCard();
+  const moveTask = useMoveTask();
   const reorderStages = useReorderStages(input.boardId);
 
   const [dragLists, setDragLists] = useState<Lists | null>(null);
@@ -62,8 +127,24 @@ export function useKanbanDrag(input: KanbanDragInput, snapshot: RefObject<Kanban
 
   const latest = useRef(input);
   latest.current = input;
-  const actions = useRef({ move: moveCard.move, reorder: reorderStages.mutate, toast });
-  actions.current = { move: moveCard.move, reorder: reorderStages.mutate, toast };
+  const actions = useRef({
+    move: moveCard.move,
+    reorder: reorderStages.mutateAsync,
+    moveTask: moveTask.mutateAsync,
+    toast,
+    recordUndo,
+    forgetUndo,
+    dismiss,
+  });
+  actions.current = {
+    move: moveCard.move,
+    reorder: reorderStages.mutateAsync,
+    moveTask: moveTask.mutateAsync,
+    toast,
+    recordUndo,
+    forgetUndo,
+    dismiss,
+  };
   const dragListsRef = useRef<Lists | null>(null);
   /** What the lifted card or column is over now; the event of a quick drop can still hold the last one. */
   const overRef = useRef<DragOverEvent["over"]>(null);
@@ -131,8 +212,36 @@ export function useKanbanDrag(input: KanbanDragInput, snapshot: RefObject<Kanban
     const from = ids.indexOf(columnKeyFromId(active.id));
     const to = ids.indexOf(columnKeyFromId(over.id));
     if (from < 0 || to < 0 || from === to) return;
-    actions.current.reorder(arrayMove(ids, from, to), {
-      onError: (error) =>
+    const before = ids;
+    const after = arrayMove(ids, from, to);
+    let settleSave!: (saved: boolean) => void;
+    const saving = new Promise<boolean>((resolve) => {
+      settleSave = resolve;
+    });
+    const key = actions.current.recordUndo({
+      restored: "Stage order restored",
+      run: async () => {
+        if (!(await saving)) return false;
+        try {
+          await actions.current.reorder(before);
+          return true;
+        } catch (error) {
+          if (undoFailed(error)) return "failed";
+          actions.current.toast({
+            title: "Could not undo",
+            description: errorMessage(error),
+            variant: "danger",
+          });
+          return false;
+        }
+      },
+    });
+    void actions.current
+      .reorder(after)
+      .then(() => settleSave(true))
+      .catch((error: unknown) => {
+        settleSave(false);
+        actions.current.forgetUndo(key);
         actions.current.toast({
           title: "Could not reorder stages",
           description: errorMessage(error),
@@ -141,8 +250,8 @@ export function useKanbanDrag(input: KanbanDragInput, snapshot: RefObject<Kanban
             key: "failed:stage",
             title: (count) => `Could not update ${count} stages`,
           },
-        }),
-    });
+        });
+      });
   };
 
   const finishCardDrag = (active: DragEndEvent["active"], over: DragEndEvent["over"]) => {
@@ -184,16 +293,77 @@ export function useKanbanDrag(input: KanbanDragInput, snapshot: RefObject<Kanban
     );
 
     const move = { taskId: task.id, stageId, afterId, beforeId };
+    const before = placeOf(task, cards);
+    const fromName = cards.columns.find((col) => col.stageId === task.stageId)?.name ?? "the old stage";
     const next = applyMove(cards, move);
     if (next === cards) return false;
+    const movedStage = task.stageId !== stageId;
     const request: TaskMove = { stageId, ...(afterId ? { afterId } : beforeId ? { beforeId } : {}) };
+    let settleSave!: (saved: Task | null) => void;
+    const saving = new Promise<Task | null>((resolve) => {
+      settleSave = resolve;
+    });
+    const undo = async (): Promise<boolean | "failed"> => {
+      const saved = await saving;
+      if (!saved) return false;
+      let current: Task;
+      try {
+        // From the server: the lists on screen may not have caught up with an earlier undo yet.
+        current = await api.tasks.get(task.id);
+      } catch (error) {
+        if (undoFailed(error)) return "failed";
+        return false;
+      }
+      if (current.stageId !== saved.stageId || current.status !== saved.status) {
+        actions.current.toast({
+          title: `${task.identifier} was changed since, so it was left alone`,
+        });
+        return false;
+      }
+      const back = restorePlace(before, (id) => {
+        const neighbour = findTaskInCaches(qc, id);
+        return neighbour
+          ? { boardId: neighbour.boardId, stageId: neighbour.stageId, status: neighbour.status }
+          : undefined;
+      });
+      if (!back) return false;
+      try {
+        await actions.current.moveTask({ idOrKey: task.id, move: back });
+        return true;
+      } catch (error) {
+        if (!findTaskInCaches(qc, task.id) || (isApiError(error) && error.status === 404)) return false;
+        if (undoFailed(error)) return "failed";
+        actions.current.toast({
+          title: "Could not undo",
+          description: errorMessage(error),
+          variant: "danger",
+        });
+        return false;
+      }
+    };
+    const restored = `Moved ${task.identifier} back to ${fromName}`;
+    let cleanup: () => void;
+    if (movedStage && touch) {
+      const toastId = actions.current.toast({
+        title: `Moved to ${column.name}`,
+        undoMessage: restored,
+        action: { label: "Undo", onClick: undo },
+      });
+      cleanup = () => actions.current.dismiss(toastId);
+    } else {
+      const key = actions.current.recordUndo({ run: undo, restored });
+      cleanup = () => actions.current.forgetUndo(key);
+    }
     actions.current.move({
       boardId,
       idOrKey: task.id,
       move: request,
       optimistic: { queryKey: cardsQueryKey, data: next },
+      onSuccess: (saved) => settleSave(saved),
     });
-    hold(move, next, request, (error) =>
+    hold(move, next, request, (error) => {
+      settleSave(null);
+      cleanup();
       actions.current.toast({
         title: `Could not move ${task.identifier}`,
         description: errorMessage(error),
@@ -202,8 +372,8 @@ export function useKanbanDrag(input: KanbanDragInput, snapshot: RefObject<Kanban
           key: "failed:move-task",
           title: (count) => `Could not move ${count} tasks`,
         },
-      }),
-    );
+      });
+    });
     return true;
   };
 

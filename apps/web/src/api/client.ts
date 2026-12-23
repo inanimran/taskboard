@@ -59,9 +59,12 @@ export function recoverInterval({ state: { error } }: { state: { error: unknown 
 type SignOutListener = (deliberate: boolean) => void;
 const signOutListeners = new Set<SignOutListener>();
 
-/** Runs `listener` whenever this browser is found or made signed out. */
-export function onSignOut(listener: SignOutListener): void {
+/** Runs `listener` whenever this browser is found or made signed out. Returns how to stop listening. */
+export function onSignOut(listener: SignOutListener): () => void {
   signOutListeners.add(listener);
+  return () => {
+    signOutListeners.delete(listener);
+  };
 }
 
 /** Forgets everything loaded for the user, in memory and on disk. */

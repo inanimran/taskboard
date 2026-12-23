@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
 import { useCallback, useRef } from "react";
-import { errorMessage } from "../../api/client";
+import { errorMessage, isApiError } from "../../api/client";
 import { useMoveDueDates, useUpdateTask } from "../../api/hooks";
 import { findTaskInCaches } from "../../api/hooks/taskCaches";
 import { useToast } from "../../ui";
@@ -36,18 +36,33 @@ export function useMoveToDay(tz: string) {
     const where = dayInSentence(day, now, tz);
     const toastId = toast({
       title: `Moved ${task.title ?? task.identifier} to ${where}`,
-      group: { key: `moved:${day}`, title: (count) => `Moved ${count} tasks to ${where}` },
+      group: {
+        key: `moved:${day}`,
+        title: (count) => `Moved ${count} tasks to ${where}`,
+        undoTitle: (count) => `Moved ${count} tasks back`,
+      },
+      undoMessage: `Moved ${task.title ?? task.identifier} back`,
       action: {
         label: "Undo",
-        onClick: () =>
-          void moving
-            .then(() => {
-              // Moved again since, here or by an agent: that date is newer than this one.
-              const current = findTaskInCaches(qc, id);
-              if (current && current.dueAt !== dueAt) return;
-              return update.mutateAsync({ idOrKey: id, patch: { dueAt: before } });
-            })
-            .catch(failed("Could not undo")),
+        onClick: async () => {
+          try {
+            await moving;
+          } catch {
+            return false;
+          }
+          // Moved again since, here or by an agent: that date is newer than this one.
+          const current = findTaskInCaches(qc, id);
+          if (!current || current.dueAt !== dueAt) return false;
+          try {
+            await update.mutateAsync({ idOrKey: id, patch: { dueAt: before } });
+            return true;
+          } catch (error) {
+            if (isApiError(error) && error.status === 404) return false;
+            if (isApiError(error) && (error.status === 0 || error.status >= 500)) return "failed";
+            failed("Could not undo")(error);
+            return false;
+          }
+        },
       },
     });
     moving.catch((error: unknown) => {
@@ -66,11 +81,27 @@ export function useMoveToDay(tz: string) {
     const moving = many.move(moves);
     const toastId = toast({
       title: `Moved ${tasks.length} tasks to ${dayInSentence(day, now, tz)}`,
+      undoMessage: `Moved ${tasks.length} tasks back`,
       duration: 8000,
       action: {
         label: "Undo",
-        onClick: () =>
-          void moving.then((batchIds) => many.undo(before, batchIds)).catch(failed("Could not undo")),
+        onClick: async () => {
+          let batchIds: string[];
+          try {
+            batchIds = await moving;
+          } catch {
+            return false;
+          }
+          try {
+            await many.undo(before, batchIds);
+            return true;
+          } catch (error) {
+            if (isApiError(error) && error.status === 404) return false;
+            if (isApiError(error) && (error.status === 0 || error.status >= 500)) return "failed";
+            failed("Could not undo")(error);
+            return false;
+          }
+        },
       },
     });
     moving.catch((error: unknown) => {

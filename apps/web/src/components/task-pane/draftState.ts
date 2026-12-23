@@ -53,6 +53,11 @@ export function openDraft(
   return { ...state, base: draft.base, theirs: same(draft.value, server) ? null : server };
 }
 
+/** The text a title undo should put back to, or null when this focus saved nothing or ended where it began. */
+export function titleUndoFrom(start: string, saved: string | null): string | null {
+  return saved === null || same(start, saved) ? null : saved;
+}
+
 /** Whether the user changed the text since it last matched the server. */
 export const isDirty = (s: DraftState) => s.base === null || !same(s.text, s.base);
 

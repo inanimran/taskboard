@@ -1,11 +1,12 @@
 import { StaleWriteError, type Task, TaskboardApiError } from "@taskboard/client";
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { queryClient } from "../../api/client";
+import { errorMessage, isApiError, queryClient } from "../../api/client";
 import { useUpdateTask } from "../../api/hooks";
+import { findTaskInCaches } from "../../api/hooks/taskCaches";
 import { queryKeys } from "../../api/keys";
 import { useToast } from "../../ui";
 import { openSession } from "./autosave";
-import { moveCaret } from "./draftState";
+import { moveCaret, titleUndoFrom } from "./draftState";
 import { pruneExpiredDraft } from "./drafts";
 
 export interface TaskTextOptions {
@@ -19,6 +20,15 @@ export interface TaskTextOptions {
 
 /** Browsers refuse keepalive requests whose body is too large. */
 const KEEPALIVE_MAX_BYTES = 60_000;
+
+type TitleEdit = {
+  key: string;
+  start: string;
+  saved: string | null;
+  attempt: number;
+  saving: Promise<void> | null;
+  recorded: boolean;
+};
 
 /** Writes the field as the page hides or closes, in a request the browser may finish after unload. */
 async function saveKeepalive(id: string, body: string): Promise<Task> {
@@ -75,7 +85,7 @@ async function saveKeepalive(id: string, body: string): Promise<Task> {
  */
 export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions) {
   const updateTask = useUpdateTask();
-  const { toast } = useToast();
+  const { toast, recordUndo, forgetUndo } = useToast();
   const serverValue = task[field] ?? "";
   const draftKey = `${task.id}:${field}`;
   // The pane remounts per task, so a field never changes its key.
@@ -85,6 +95,8 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
   });
   const view = useSyncExternalStore(session.subscribe, session.getView);
   const caretRef = useRef<[start: number, end: number] | null>(null);
+  const editRef = useRef<TitleEdit | null>(null);
+  const editSeqRef = useRef(0);
 
   useLayoutEffect(() => {
     const name = field === "notes" ? "description" : field;
@@ -93,25 +105,103 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
       pauseMs,
       savesOnOpen: true,
       save: async (next, expected, keepalive = false) => {
-        if (!keepalive) {
-          const saved = await updateTask.mutateAsync({
-            idOrKey: task.id,
-            patch: { [field]: next, expected: { [field]: expected } },
-          });
-          return saved[field] ?? "";
-        }
-        const body = JSON.stringify({ [field]: next, expected: { [field]: expected } });
-        if (new TextEncoder().encode(body).length < KEEPALIVE_MAX_BYTES) {
-          const saved = await saveKeepalive(task.id, body);
-          queryClient.setQueryData(queryKeys.task(saved.id), saved);
-          queryClient.setQueryData(queryKeys.task(saved.identifier), saved);
-          return saved[field] ?? "";
-        }
-        const saved = await updateTask.mutateAsync({
-          idOrKey: task.id,
-          patch: { [field]: next, expected: { [field]: expected } },
+        const edit = field === "title" ? editRef.current : null;
+        const attempt = edit ? edit.attempt + 1 : 0;
+        if (edit) edit.attempt = attempt;
+        let settleSave: () => void = () => {};
+        const waiting = new Promise<void>((resolve) => {
+          settleSave = resolve;
         });
-        return saved[field] ?? "";
+        if (edit) edit.saving = waiting;
+        if (edit && !edit.recorded && titleUndoFrom(edit.start, next) !== null) {
+          edit.recorded = true;
+          recordUndo({
+            key: edit.key,
+            restored: `Title of ${task.identifier} restored`,
+            run: async () => {
+              edit.recorded = false;
+              while (edit.saving) await edit.saving;
+              const savedTitle = titleUndoFrom(edit.start, edit.saved);
+              if (savedTitle === null) return false;
+              const current = findTaskInCaches(queryClient, task.id);
+              if (!current) return false;
+              if ((current.title ?? "").trim() !== savedTitle.trim()) {
+                toast({
+                  title: `Title of ${current.identifier} was changed since, so it was left alone`,
+                });
+                return false;
+              }
+              try {
+                await updateTask.mutateAsync({
+                  idOrKey: task.id,
+                  patch: {
+                    title: edit.start.trim() ? edit.start : null,
+                    expected: { title: savedTitle },
+                  },
+                });
+                return true;
+              } catch (error) {
+                if (!findTaskInCaches(queryClient, task.id)) return false;
+                if (error instanceof StaleWriteError) {
+                  toast({
+                    title: `Title of ${task.identifier} was changed since, so it was left alone`,
+                  });
+                  return false;
+                }
+                if (isApiError(error) && (error.status === 0 || error.status >= 500)) {
+                  return "failed";
+                }
+                toast({
+                  title: "Could not undo",
+                  description: errorMessage(error),
+                  variant: "danger",
+                });
+                return false;
+              }
+            },
+          });
+        }
+        try {
+          let savedText: string;
+          if (!keepalive) {
+            const result = await updateTask.mutateAsync({
+              idOrKey: task.id,
+              patch: { [field]: next, expected: { [field]: expected } },
+            });
+            savedText = result[field] ?? "";
+          } else {
+            const body = JSON.stringify({ [field]: next, expected: { [field]: expected } });
+            if (new TextEncoder().encode(body).length < KEEPALIVE_MAX_BYTES) {
+              const result = await saveKeepalive(task.id, body);
+              queryClient.setQueryData(queryKeys.task(result.id), result);
+              queryClient.setQueryData(queryKeys.task(result.identifier), result);
+              savedText = result[field] ?? "";
+            } else {
+              const result = await updateTask.mutateAsync({
+                idOrKey: task.id,
+                patch: { [field]: next, expected: { [field]: expected } },
+              });
+              savedText = result[field] ?? "";
+            }
+          }
+          if (edit) {
+            edit.saved = titleUndoFrom(edit.start, savedText) === null ? null : savedText;
+            if (edit.saved === null) {
+              edit.recorded = false;
+              forgetUndo(edit.key);
+            }
+          }
+          return savedText;
+        } catch (error) {
+          if (edit && edit.saved === null && edit.attempt === attempt) {
+            edit.recorded = false;
+            forgetUndo(edit.key);
+          }
+          throw error;
+        } finally {
+          if (edit && edit.attempt === attempt) edit.saving = null;
+          settleSave();
+        }
       },
       currentValue: (error) =>
         error instanceof StaleWriteError && error.task ? (error.task[field] ?? "") : null,
@@ -153,14 +243,18 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
 
   useEffect(() => {
     const el = fieldRef?.current;
-    const before = session.getView().text;
-    const selection = el && document.activeElement === el ? [el.selectionStart, el.selectionEnd] : null;
+    const view = session.getView();
+    const focused = Boolean(el && document.activeElement === el);
+    const clean = focused && !view.unsaved && !view.saving && view.theirs === null;
+    const before = view.text;
+    const selection = focused && el ? [el.selectionStart, el.selectionEnd] : null;
     session.receive(serverValue);
     const after = session.getView().text;
+    if (field === "title" && clean && editRef.current) editRef.current.start = after;
     if (!selection || after === before) return;
     const [start = 0, end = 0] = selection;
     caretRef.current = [moveCaret(before, after, start), moveCaret(before, after, end)];
-  }, [session, serverValue, fieldRef]);
+  }, [session, serverValue, field, fieldRef]);
 
   // Replacing a field's value throws its caret to the end.
   useLayoutEffect(() => {
@@ -170,8 +264,22 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
     if (caret && el?.value === view.text) el.setSelectionRange(...caret);
   }, [view.text, fieldRef]);
 
+  const onFocus = () => {
+    if (field !== "title") return;
+    editSeqRef.current += 1;
+    editRef.current = {
+      key: `title:${task.id}:${editSeqRef.current}`,
+      start: session.getView().text,
+      saved: null,
+      attempt: 0,
+      saving: null,
+      recorded: false,
+    };
+  };
+
   return {
     ...view,
+    onFocus,
     onChange: session.type,
     onBlur: session.blur,
     commit: session.commit,

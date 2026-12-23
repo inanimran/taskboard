@@ -1,7 +1,7 @@
 import { StaleWriteError, type TaskComment } from "@taskboard/client";
 import { CircleQuestionMark, Link2, Pencil, Trash2 } from "lucide-react";
 import { type FormEvent, memo, useEffect, useRef, useState } from "react";
-import { errorMessage } from "../../api/client";
+import { errorMessage, isApiError } from "../../api/client";
 import {
   isOpenQuestion,
   useDeleteComment,
@@ -45,7 +45,7 @@ export const CommentItem = memo(function CommentItem({
   const updateComment = useUpdateComment();
   const deleteComment = useDeleteComment();
   const restoreComment = useRestoreComment();
-  const { toast } = useToast();
+  const { toast, dismiss } = useToast();
 
   const draftKey = `${taskId}:comment-edit:${comment.id}`;
   const stored = useStoredDraftRecord(draftKey);
@@ -114,29 +114,41 @@ export const CommentItem = memo(function CommentItem({
     }
   };
 
-  const handleDelete = async () => {
-    try {
-      await deleteComment.mutateAsync(comment.id);
-      toast({
-        title: "Comment deleted",
-        action: {
-          label: "Undo",
-          onClick: () => {
-            void restoreComment.mutateAsync(comment.id).catch((err) => {
-              toast({
-                title: "Could not restore comment",
-                description: errorMessage(err, "Failed to restore comment."),
-                variant: "danger",
-                group: {
-                  key: "failed:comment-restore",
-                  title: (count) => `Could not restore ${count} comments`,
-                },
-              });
+  const handleDelete = () => {
+    const deleting = deleteComment.mutateAsync(comment.id);
+    const toastId = toast({
+      title: "Comment deleted",
+      undoMessage: "Comment restored",
+      action: {
+        label: "Undo",
+        onClick: async () => {
+          try {
+            await deleting;
+          } catch {
+            return false;
+          }
+          try {
+            await restoreComment.mutateAsync(comment.id);
+            return true;
+          } catch (err) {
+            if (isApiError(err) && err.status === 404) return false;
+            if (isApiError(err) && (err.status === 0 || err.status >= 500)) return "failed";
+            toast({
+              title: "Could not restore comment",
+              description: errorMessage(err, "Failed to restore comment."),
+              variant: "danger",
+              group: {
+                key: "failed:comment-restore",
+                title: (count) => `Could not restore ${count} comments`,
+              },
             });
-          },
+            return false;
+          }
         },
-      });
-    } catch (err) {
+      },
+    });
+    deleting.catch((err: unknown) => {
+      dismiss(toastId);
       toast({
         title: "Could not delete comment",
         description: errorMessage(err, "Failed to delete comment."),
@@ -146,7 +158,7 @@ export const CommentItem = memo(function CommentItem({
           title: (count) => `Could not delete ${count} comments`,
         },
       });
-    }
+    });
   };
 
   const handleCopyLink = async () => {

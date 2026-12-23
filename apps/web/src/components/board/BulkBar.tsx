@@ -111,6 +111,7 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear, onHeightCh
             const batchId = result.batchId;
             undoToast({
               title,
+              undoMessage: `Undid the change to ${n} ${n === 1 ? "task" : "tasks"}`,
               undo: () => api.tasks.undoBatch(batchId).finally(() => noteMotion(ids, "move")),
             });
           } else {
