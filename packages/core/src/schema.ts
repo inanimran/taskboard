@@ -268,6 +268,8 @@ export const taskComments = t(
     authorLabel: text("author_label"),
     /** True when this comment asks the owner a question that needs an answer. */
     needsAnswer: integer("needs_answer", { mode: "boolean" }).notNull().default(false),
+    /** Up to 4 short answers the owner can pick with one tap, in order; null when none. */
+    suggestedAnswers: json<string[]>("suggested_answers"),
     /** When an owner comment, completion, trash or deletion closed an open question. */
     answeredAt: text("answered_at"),
     /** When the owner dismissed the question; undo clears it. */

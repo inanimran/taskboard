@@ -601,6 +601,50 @@ describe("api", () => {
     expect(parallelList.tasks.map((item) => item.id)).toEqual([firstId]);
   });
 
+  it("creates a question comment with suggested answers once per idempotency key", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const post = (path: string, body: unknown, key: string) =>
+      app.request(path, {
+        ...sessionInit(cookie, "POST", body),
+        headers: {
+          ...(sessionInit(cookie, "POST", body).headers as Record<string, string>),
+          "Idempotency-Key": key,
+        },
+      });
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Answers", key: "ANS" })),
+    );
+    const task = await json<{ id: string }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(cookie, "POST", { title: "Pricing", boardId: board.id }),
+      ),
+    );
+    const payload = { body: "Which price?", needsAnswer: true, suggestedAnswers: [" €49 ", "€99"] };
+    const first = await post(`/api/v1/tasks/${task.id}/comments`, payload, "question-1");
+    expect(first.status).toBe(201);
+    const question = await json<{ id: string; suggestedAnswers: string[] }>(first);
+    expect(question.suggestedAnswers).toEqual(["€49", "€99"]);
+
+    const again = await post(`/api/v1/tasks/${task.id}/comments`, payload, "question-1");
+    expect(again.status).toBe(201);
+    expect((await json<{ id: string }>(again)).id).toBe(question.id);
+    const listed = await json<{ comments: { id: string; suggestedAnswers: string[] }[]; total: number }>(
+      await app.request(`/api/v1/tasks/${task.id}/comments`, { headers: { Cookie: cookie } }),
+    );
+    expect(listed.total).toBe(1);
+    expect(listed.comments[0]).toMatchObject({ id: question.id, suggestedAnswers: ["€49", "€99"] });
+
+    const invalid = await post(
+      `/api/v1/tasks/${task.id}/comments`,
+      { body: "No question", suggestedAnswers: ["€49"] },
+      "question-2",
+    );
+    expect(invalid.status).toBe(400);
+    expect((await json<{ error: { code: string } }>(invalid)).error.code).toBe("invalid");
+  });
+
   it("refuses a second server on the same data directory but allows restart after release", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "taskboard-lock-"));
     try {

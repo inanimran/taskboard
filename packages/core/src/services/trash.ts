@@ -6,6 +6,7 @@ import * as schema from "../schema";
 import { logActivity } from "./activity";
 import { emitDependencyNeighborUpdates, pruneRestoredDependencyCycles } from "./dependencies";
 import { purgeIdempotencyKeys } from "./idempotency";
+import { closeQuestionsAnsweredBy } from "./questions";
 
 export const isTrashType = (t: string): t is TrashType => (TRASH_TYPES as readonly string[]).includes(t);
 
@@ -489,6 +490,15 @@ export function restoreBatch(
       const restoredTaskIds = members.task.map((r) => r.id);
       pruneRestoredDependencyCycles(ctx, restoredTaskIds);
       emitDependencyNeighborUpdates(ctx, restoredTaskIds);
+    }
+    for (const row of members.comment) {
+      closeQuestionsAnsweredBy(ctx, {
+        id: row.id,
+        taskId: row.taskId as string,
+        createdAt: row.createdAt as string,
+        authorLabel: row.authorLabel as string | null,
+        needsAnswer: Boolean(row.needsAnswer),
+      });
     }
 
     for (const row of members.board) {

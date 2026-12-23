@@ -82,13 +82,18 @@ export function useCreateComment() {
     mutationFn: ({
       taskIdOrKey,
       body,
+      suggestedAnswers,
       idempotencyKey,
     }: {
       taskIdOrKey: string;
       body: string;
+      suggestedAnswers?: string[];
       idempotencyKey?: string;
     }) =>
-      api.comments.create(taskIdOrKey, body, idempotencyKey !== undefined ? { idempotencyKey } : undefined),
+      api.comments.create(taskIdOrKey, body, {
+        ...(suggestedAnswers !== undefined ? { suggestedAnswers } : {}),
+        ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+      }),
     onSuccess: (comment, { taskIdOrKey }) => {
       closeQuestions(qc, comment.taskId);
       let complete = true;
@@ -168,18 +173,22 @@ export function useDismissComment() {
   });
 }
 
+/** Drops a deleted comment from the caches and refetches what its removal changed. */
+export function applyCommentDeleted(qc: QueryClient, id: string): void {
+  updateComments(qc, (page) =>
+    page.comments.some((c) => c.id === id)
+      ? { comments: page.comments.filter((c) => c.id !== id), total: page.total - 1 }
+      : page,
+  );
+  refetchComments(qc);
+  invalidateTaskViews(qc);
+}
+
 export function useDeleteComment() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.comments.delete(id),
-    onSuccess: (_data, id) => {
-      updateComments(qc, (page) =>
-        page.comments.some((c) => c.id === id)
-          ? { comments: page.comments.filter((c) => c.id !== id), total: page.total - 1 }
-          : page,
-      );
-      void qc.invalidateQueries({ queryKey: queryKeys.trash() });
-    },
+    onSuccess: (_data, id) => applyCommentDeleted(qc, id),
     onError: () => refetchComments(qc),
   });
 }
@@ -188,7 +197,10 @@ export function useRestoreComment() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => api.comments.restore(id),
-    onSettled: () => refetchComments(qc),
+    onSettled: () => {
+      refetchComments(qc);
+      invalidateTaskViews(qc);
+    },
   });
 }
 

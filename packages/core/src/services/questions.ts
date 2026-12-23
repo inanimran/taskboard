@@ -1,6 +1,6 @@
 import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
-import type { Ctx } from "../ctx";
+import { type Ctx, emitChange } from "../ctx";
 import * as schema from "../schema";
 import { chunks } from "./util";
 
@@ -159,6 +159,100 @@ export function answerOpenQuestions(ctx: Ctx, taskId: string, at: string, except
     ? and(openQuestionWhere(), eq(C.taskId, taskId), sql`${C.id} <> ${exceptId}`)
     : and(openQuestionWhere(), eq(C.taskId, taskId));
   return ctx.db.update(C).set({ answeredAt: at }).where(where).run().changes;
+}
+
+/** The first live owner reply after a question that is not itself an open question. */
+function ownerReplyAfter(ctx: Ctx, question: QuestionRow): QuestionRow | undefined {
+  return ctx.db
+    .select()
+    .from(C)
+    .where(
+      and(
+        eq(C.taskId, question.taskId),
+        isNull(C.deletedAt),
+        sql`coalesce(substr(${C.authorLabel}, 1, 6), '') <> 'token:'`,
+        sql`not (${C.needsAnswer} = 1 and ${C.answeredAt} is null and ${C.dismissedAt} is null)`,
+        sql`(${C.createdAt} > ${question.createdAt} or (${C.createdAt} = ${question.createdAt} and rowid > (select rowid from task_comments where id = ${question.id})))`,
+      ),
+    )
+    .orderBy(asc(C.createdAt), sql`rowid asc`)
+    .limit(1)
+    .get();
+}
+
+function setQuestionAnsweredAt(ctx: Ctx, question: QuestionRow, answeredAt: string | null): boolean {
+  if (question.answeredAt === answeredAt) return false;
+  ctx.db.update(C).set({ answeredAt }).where(eq(C.id, question.id)).run();
+  const task = ctx.db
+    .select({ boardId: schema.tasks.boardId })
+    .from(schema.tasks)
+    .where(eq(schema.tasks.id, question.taskId))
+    .get();
+  emitChange(ctx, {
+    entity: "comment",
+    id: question.id,
+    boardId: task?.boardId ?? null,
+    action: "updated",
+  });
+  return true;
+}
+
+/**
+ * Reopens questions an owner comment answered when that comment is deleted. A later live owner
+ * comment keeps them answered, with its own time.
+ */
+export function reopenQuestionsAnsweredBy(
+  ctx: Ctx,
+  comment: Pick<QuestionRow, "taskId" | "createdAt" | "authorLabel">,
+): number {
+  if (!isOwnerActor(comment.authorLabel ?? "")) return 0;
+  const questions = ctx.db
+    .select()
+    .from(C)
+    .where(
+      and(
+        eq(C.taskId, comment.taskId),
+        eq(C.needsAnswer, true),
+        eq(C.answeredAt, comment.createdAt),
+        isNull(C.dismissedAt),
+        isNull(C.deletedAt),
+      ),
+    )
+    .all();
+  let changed = 0;
+  for (const question of questions) {
+    const reply = ownerReplyAfter(ctx, question);
+    if (setQuestionAnsweredAt(ctx, question, reply?.createdAt ?? null)) changed += 1;
+  }
+  return changed;
+}
+
+/** Closes older open questions again when an owner comment that answered them is restored. */
+export function closeQuestionsAnsweredBy(
+  ctx: Ctx,
+  comment: Pick<QuestionRow, "id" | "taskId" | "createdAt" | "authorLabel" | "needsAnswer">,
+): number {
+  if (!isOwnerActor(comment.authorLabel ?? "") || comment.needsAnswer) return 0;
+  const questions = ctx.db
+    .select()
+    .from(C)
+    .where(
+      and(
+        eq(C.taskId, comment.taskId),
+        eq(C.needsAnswer, true),
+        isNull(C.answeredAt),
+        isNull(C.dismissedAt),
+        isNull(C.deletedAt),
+        sql`(${C.createdAt} < ${comment.createdAt} or (${C.createdAt} = ${comment.createdAt} and rowid < (select rowid from task_comments where id = ${comment.id})))`,
+      ),
+    )
+    .all();
+  let changed = 0;
+  for (const question of questions) {
+    const reply = ownerReplyAfter(ctx, question);
+    if (reply && setQuestionAnsweredAt(ctx, question, reply.createdAt)) changed += 1;
+  }
+  return changed;
 }
 
 /** Newest open question per task, newest question first, with its task row. */

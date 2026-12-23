@@ -6,6 +6,7 @@ import {
   TASK_TITLE_MAX,
   TRASH_TYPES,
 } from "./constants";
+import { ServiceError } from "./errors";
 import { REMIND_MAX_MINUTES } from "./recurrence";
 import { isDateString } from "./time";
 
@@ -295,10 +296,55 @@ export const bulkUpdateSchema = z
 
 export const paginationSchema = z.object(paginationShape).strict();
 
+const SUGGESTED_ANSWERS_MAX = 4;
+const SUGGESTED_ANSWER_MAX = 80;
+const LINE_BREAK = /[\r\n\u2028\u2029]/;
+const SUGGESTED_ANSWER_MESSAGE = "suggestedAnswers: each answer must be 1 to 80 characters on one line";
+
+const suggestedAnswerSchema = z
+  .string()
+  .trim()
+  .min(1, SUGGESTED_ANSWER_MESSAGE)
+  .max(SUGGESTED_ANSWER_MAX, SUGGESTED_ANSWER_MESSAGE)
+  .refine((value) => !LINE_BREAK.test(value), SUGGESTED_ANSWER_MESSAGE);
+
+export const suggestedAnswersSchema = z
+  .array(suggestedAnswerSchema)
+  .min(1, "suggestedAnswers: add 1 to 4 answers")
+  .max(SUGGESTED_ANSWERS_MAX, "suggestedAnswers: add up to 4 answers")
+  .refine((items) => new Set(items).size === items.length, "suggestedAnswers: remove duplicate answers");
+
+/** Trims and checks suggested answers for the service layer; null when there are none. */
+export function normalizeSuggestedAnswers(raw: unknown): string[] | null {
+  if (raw === null || raw === undefined) return null;
+  if (!Array.isArray(raw)) {
+    throw new ServiceError("invalid", "suggestedAnswers: expected a list of 1 to 4 answers");
+  }
+  if (raw.length < 1 || raw.length > SUGGESTED_ANSWERS_MAX) {
+    throw new ServiceError("invalid", "suggestedAnswers: add 1 to 4 answers");
+  }
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      throw new ServiceError("invalid", SUGGESTED_ANSWER_MESSAGE);
+    }
+    const text = item.trim();
+    if (!text || text.length > SUGGESTED_ANSWER_MAX || LINE_BREAK.test(text)) {
+      throw new ServiceError("invalid", SUGGESTED_ANSWER_MESSAGE);
+    }
+    if (out.includes(text)) {
+      throw new ServiceError("invalid", "suggestedAnswers: remove duplicate answers");
+    }
+    out.push(text);
+  }
+  return out;
+}
+
 export const commentCreateSchema = z
   .object({
     body: z.string().trim().min(1).max(20_000),
     needsAnswer: z.boolean().optional(),
+    suggestedAnswers: suggestedAnswersSchema.optional().nullable(),
   })
   .strict();
 

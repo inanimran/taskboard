@@ -175,6 +175,7 @@ export function renderComment(
     body: comment.body,
     created_at: comment.createdAt,
     needs_answer: comment.needsAnswer,
+    ...(comment.suggestedAnswers?.length ? { suggested_answers: comment.suggestedAnswers } : {}),
     mentions: (comment.mentions ?? []).map(renderMentionRef),
   };
 }

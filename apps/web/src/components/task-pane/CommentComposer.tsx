@@ -8,6 +8,7 @@ import { plainText } from "../../lib/plainText";
 import { formatKeys } from "../../lib/platform";
 import { Button, Kbd, useToast } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
+import { SuggestedAnswers, useSendSuggestedAnswer } from "../home/AnswerField";
 import { useTextareaMentions } from "../mentions/useTextareaMentions";
 import { useDraftSender } from "./drafts";
 import { useAutosize } from "./useAutosize";
@@ -29,13 +30,15 @@ export function CommentComposer({
   const setComposerDraft = draft.setValue;
   const { comments } = useLatestComments(task.id);
   const questions = boardArchived ? [] : (comments ?? []).filter(isOpenQuestion);
+  const latestQuestion = questions.at(-1);
+  const suggestion = useSendSuggestedAnswer(task.id, latestQuestion?.id);
   const askers = [...new Set(questions.map((c) => describeActor(c.authorLabel ?? "An agent").name))];
   const asker = askers.join(" and ");
   const label = asker ? `Answer ${asker}` : "Write a comment";
   const fieldRef = useRef<HTMLTextAreaElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
   const [questionInView, setQuestionInView] = useState(false);
-  const latestQuestionId = questions.at(-1)?.id;
+  const latestQuestionId = latestQuestion?.id;
   useAutosize(fieldRef, composerDraft ?? "");
   // The question itself is in History with "Waits for your answer", so do not repeat it above the field
   // while it is on screen. It comes back when it scrolls away.
@@ -92,7 +95,7 @@ export function CommentComposer({
   const submitNew = async (e?: FormEvent) => {
     e?.preventDefault();
     const body = (composerDraft ?? "").trim();
-    if (!body || createComment.isPending || draft.sending) return;
+    if (!body || createComment.isPending || draft.sending || suggestion.sending) return;
     const idempotencyKey = draft.beginSend(body);
     if (!idempotencyKey) return;
     const result = await sendIdempotent(idempotencyKey, draft.changeSendKey, (key) =>
@@ -151,6 +154,15 @@ export function CommentComposer({
           </span>
         </p>
       )}
+      <SuggestedAnswers
+        suggestions={latestQuestion?.suggestedAnswers}
+        disabled={suggestion.sending || draft.sending || createComment.isPending}
+        onPick={(text) => {
+          if (suggestion.sending || draft.sending || createComment.isPending) return;
+          void suggestion.send(text, { onSent: () => requestAnimationFrame(onPosted) });
+        }}
+        className="mb-2"
+      />
       <div className="flex items-end rounded-[var(--radius-md)] border border-border-strong/80 bg-surface-subtle transition-colors duration-100 focus-within:border-accent hover:border-border-strong focus-within:hover:border-accent">
         <textarea
           ref={fieldRef}

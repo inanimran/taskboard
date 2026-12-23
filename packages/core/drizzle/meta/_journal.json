@@ -29,6 +29,13 @@
       "when": 1797972314760,
       "tag": "0003_idempotency_keys",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1798003064189,
+      "tag": "0004_suggested_answers",
+      "breakpoints": true
     }
   ]
 }

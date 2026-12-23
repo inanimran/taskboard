@@ -50,6 +50,10 @@ export async function run(args: string[]): Promise<void> {
       `${ctx.colors.cyan(`@${author}`)} ${ctx.colors.dim(formatTimestamp(comment.createdAt, tz, timeFormat))}`,
     );
     for (const line of comment.body.split("\n")) lines.push(`  ${line}`);
+    const suggestions = comment.suggestedAnswers ?? [];
+    if (suggestions.length) {
+      lines.push(`  ${ctx.colors.dim("suggestions:")} ${suggestions.join(", ")}`);
+    }
     const mentions = comment.mentions ?? [];
     if (mentions.length) {
       lines.push(

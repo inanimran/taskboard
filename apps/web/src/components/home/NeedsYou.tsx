@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { HomeQuestion } from "@taskboard/client";
 import { Bot } from "lucide-react";
 import { useRef, useState } from "react";
-import { errorMessage } from "../../api/client";
+import { errorMessage, isApiError } from "../../api/client";
 import { hideQuestion, useDismissQuestion, useUndismissQuestion } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import type { TimeFormat } from "../../lib/date";
@@ -110,9 +110,20 @@ export function NeedsYou({
       () =>
         toast({
           title: "Question dismissed",
+          undoMessage: "Question is back",
           action: {
             label: "Undo",
-            onClick: () => void undismiss.mutateAsync(question).catch(failed("Could not undo")),
+            onClick: async () => {
+              try {
+                await undismiss.mutateAsync(question);
+                return true;
+              } catch (error) {
+                if (isApiError(error) && error.status === 404) return false;
+                if (isApiError(error) && (error.status === 0 || error.status >= 500)) return "failed";
+                failed("Could not undo")(error);
+                return false;
+              }
+            },
           },
         }),
       failed("Could not dismiss the question"),
@@ -170,27 +181,29 @@ export function NeedsYou({
                               className="max-h-60 overflow-y-auto text-sm text-ink pointer-coarse:text-[length:var(--tb-text-body)] [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
                             />
                           </div>
-                          <div className="mt-2 flex items-start gap-1">
-                            <AnswerField
-                              key={id}
-                              taskId={task.id}
-                              boardId={task.boardId}
-                              label={`Answer ${name} on ${title}`}
-                              placeholder="Your answer"
-                              fieldRef={leaving ? undefined : fieldRef}
-                              autoFocus={focusChosen && id === chosenId}
-                              onFocus={() => choose(id, true)}
-                              onSend={() => answer(question)}
-                              className="flex-1"
-                            />
-                            <Button
-                              variant="ghost"
-                              onClick={() => onDismiss(question)}
-                              className="mt-0.5 -mr-1 px-2 text-xs pointer-coarse:mt-0 pointer-coarse:px-2.5"
-                            >
-                              Dismiss
-                            </Button>
-                          </div>
+                          <AnswerField
+                            key={id}
+                            taskId={task.id}
+                            questionId={id}
+                            boardId={task.boardId}
+                            label={`Answer ${name} on ${title}`}
+                            placeholder="Your answer"
+                            fieldRef={leaving ? undefined : fieldRef}
+                            autoFocus={focusChosen && id === chosenId}
+                            onFocus={() => choose(id, true)}
+                            onSend={() => answer(question)}
+                            suggestions={comment.suggestedAnswers}
+                            className="mt-2"
+                            action={
+                              <Button
+                                variant="ghost"
+                                onClick={() => onDismiss(question)}
+                                className="mt-0.5 -mr-1 px-2 text-xs pointer-coarse:mt-0 pointer-coarse:px-2.5"
+                              >
+                                Dismiss
+                              </Button>
+                            }
+                          />
                         </div>
                       </div>
                     ) : (

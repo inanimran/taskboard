@@ -1,4 +1,12 @@
-import { type CliOptions, commonFlags, commonOptions, parseCli, printHelp, readStdinText } from "../args";
+import {
+  type CliOptions,
+  commonFlags,
+  commonOptions,
+  flagList,
+  parseCli,
+  printHelp,
+  readStdinText,
+} from "../args";
 import { createContext } from "../context";
 import { UsageError } from "../errors";
 import { writeJson } from "../format";
@@ -12,6 +20,7 @@ Write @WEB-12 in the comment to link another task.
 
 Options:
   --question        Mark the comment as a question that needs the owner's answer
+  --suggest <text>  Offer an answer for --question (repeat up to 4 times)
   --json            Output raw JSON
   --url <url>       Server URL
   --token <token>   API token
@@ -20,6 +29,7 @@ Options:
 const commentOptions = {
   ...commonOptions,
   question: { type: "boolean" },
+  suggest: { type: "string", multiple: true },
 } as const satisfies CliOptions;
 
 export async function run(args: string[]): Promise<void> {
@@ -36,8 +46,10 @@ export async function run(args: string[]): Promise<void> {
   const body = parts.length === 1 && parts[0] === "-" ? await readStdinText() : parts.join(" ");
   if (!body.trim()) throw new UsageError("comment text cannot be empty");
   const ctx = await createContext(flags);
+  const suggestedAnswers = flagList(values, "suggest");
   const comment = await ctx.client.comments.create(key, body, {
     needsAnswer: values.question === true,
+    ...(suggestedAnswers.length ? { suggestedAnswers } : {}),
   });
   if (ctx.json) {
     writeJson(comment);

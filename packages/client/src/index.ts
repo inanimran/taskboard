@@ -587,13 +587,17 @@ export function createClient(options: ClientOptions) {
       create: (
         taskIdOrKey: string,
         body: string,
-        options: { needsAnswer?: boolean } & CreateRequestOptions = {},
+        options: { needsAnswer?: boolean; suggestedAnswers?: string[] } & CreateRequestOptions = {},
         createOptions: CreateRequestOptions = {},
       ) => {
         const idempotencyKey = createOptions.idempotencyKey ?? options.idempotencyKey;
         return request<TaskComment>(`/tasks/${enc(taskIdOrKey)}/comments`, {
           method: "POST",
-          body: { body, ...(options.needsAnswer ? { needsAnswer: true } : {}) },
+          body: {
+            body,
+            ...(options.needsAnswer ? { needsAnswer: true } : {}),
+            ...(options.suggestedAnswers !== undefined ? { suggestedAnswers: options.suggestedAnswers } : {}),
+          },
           ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
         });
       },

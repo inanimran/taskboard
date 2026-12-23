@@ -417,6 +417,50 @@ describe("mcp", () => {
     }
   });
 
+  it("adds a question with suggested answers and returns them in comments", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const token = await createToken(app, cookie, "suggest");
+    const client = await connect(app, token);
+    try {
+      await client.callTool({ name: "create_board", arguments: { name: "Answers" } });
+      const created = await client.callTool({ name: "create_task", arguments: { title: "Pricing" } });
+      expect(created.isError).toBeFalsy();
+      const identifier = (JSON.parse(toolText(created)) as { task: { identifier: string } }).task.identifier;
+
+      const added = await client.callTool({
+        name: "add_comment",
+        arguments: {
+          task: identifier,
+          body: "Which price?",
+          needs_answer: true,
+          suggested_answers: ["€49", "€99"],
+        },
+      });
+      expect(added.isError).toBeFalsy();
+      const question = JSON.parse(toolText(added)) as {
+        comment: { id: string; suggested_answers?: string[] };
+      };
+      expect(question.comment.suggested_answers).toEqual(["€49", "€99"]);
+
+      const listed = await client.callTool({ name: "list_comments", arguments: { task: identifier } });
+      const comments = JSON.parse(toolText(listed)) as {
+        comments: { id: string; suggested_answers?: string[] }[];
+      };
+      expect(comments.comments[0]?.suggested_answers).toEqual(["€49", "€99"]);
+
+      const plain = await client.callTool({
+        name: "add_comment",
+        arguments: { task: identifier, body: "Plain note" },
+      });
+      expect(plain.isError).toBeFalsy();
+      const plainBody = JSON.parse(toolText(plain)) as { comment: Record<string, unknown> };
+      expect("suggested_answers" in plainBody.comment).toBe(false);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("keeps null values inside activity change details", async () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();

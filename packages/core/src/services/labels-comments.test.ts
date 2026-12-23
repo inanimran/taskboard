@@ -6,9 +6,11 @@ import {
   createTask,
   createTestCtx,
   deleteComment,
+  homeTaskGroups,
   listActivity,
   listComments,
   listTrash,
+  restoreBatch,
   restoreComment,
   ServiceError,
   updateComment,
@@ -103,5 +105,76 @@ describe("comments", () => {
     expect(updateComment(ctx, comment.id, "Later", { expected: { body: "Mine" } }).body).toBe("Later");
     // Omitting expected keeps the old behaviour.
     expect(updateComment(ctx, comment.id, "Unguarded").body).toBe("Unguarded");
+  });
+
+  it("validates, stores and returns suggested answers on questions", () => {
+    const ctx = createTestCtx({ actor: "alice" });
+    const board = createBoard(ctx, { name: "Suggestions" });
+    const task = createTask(ctx, { boardId: board.id, title: "Pricing" });
+    const agent = { ...ctx, actor: "token:Claude" };
+    const bad = (suggestedAnswers: string[], needsAnswer = true) =>
+      expectError(
+        () => createComment(agent, task.id, "Which price?", { needsAnswer, suggestedAnswers }),
+        "invalid",
+      );
+    bad([]);
+    bad(["one", "two", "three", "four", "five"]);
+    bad(["  "]);
+    bad(["a".repeat(81)]);
+    bad(["one\ntwo"]);
+    bad(["one", " one "]);
+    expectError(
+      () => createComment(agent, task.id, "Which price?", { suggestedAnswers: ["€49"] }),
+      "invalid",
+    );
+
+    const question = createComment(agent, task.id, "Which price?", {
+      needsAnswer: true,
+      suggestedAnswers: [" €49 ", "€99"],
+    });
+    expect(question.suggestedAnswers).toEqual(["€49", "€99"]);
+    expect(listComments(ctx, task.id).at(-1)?.suggestedAnswers).toEqual(["€49", "€99"]);
+    const home = homeTaskGroups(ctx);
+    expect(home.needsYou.find((item) => item.comment.id === question.id)?.comment.suggestedAnswers).toEqual([
+      "€49",
+      "€99",
+    ]);
+    const plain = createComment(agent, task.id, "No hints");
+    expect(plain.suggestedAnswers).toBeNull();
+  });
+
+  it("reopens a question when its answer is deleted and closes it again on restore", () => {
+    let now = new Date("2026-12-23T10:00:00.000Z");
+    const tick = () => {
+      now = new Date(now.getTime() + 1000);
+    };
+    const ctx = createTestCtx({ actor: "alice", now: () => now });
+    const board = createBoard(ctx, { name: "Undo answers" });
+    const task = createTask(ctx, { boardId: board.id, title: "Pick" });
+    const agent = { ...ctx, actor: "token:Claude" };
+    const question = createComment(agent, task.id, "Which one?", { needsAnswer: true });
+    tick();
+    const answer = createComment(ctx, task.id, "This one");
+    const answered = () => listComments(ctx, task.id).find((item) => item.id === question.id)?.answeredAt;
+    expect(answered()).toBe(answer.createdAt);
+
+    deleteComment(ctx, answer.id);
+    expect(answered()).toBeNull();
+    restoreComment(ctx, answer.id);
+    expect(answered()).toBe(answer.createdAt);
+
+    tick();
+    const later = createComment(ctx, task.id, "Actually that one");
+    deleteComment(ctx, answer.id);
+    expect(answered()).toBe(later.createdAt);
+    deleteComment(ctx, later.id);
+    expect(answered()).toBeNull();
+    restoreComment(ctx, answer.id);
+    expect(answered()).toBe(answer.createdAt);
+
+    deleteComment(ctx, answer.id);
+    expect(answered()).toBeNull();
+    restoreBatch(ctx, listTrash(ctx).items.find((item) => item.id === answer.id)?.batchId ?? "");
+    expect(answered()).toBe(answer.createdAt);
   });
 });

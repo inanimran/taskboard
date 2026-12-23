@@ -30,17 +30,22 @@ commentRoutes.get("/tasks/:idOrKey/comments", (c) => {
 commentRoutes.post("/tasks/:idOrKey/comments", async (c) => {
   const idempotencyKey = parseIdempotencyKey(c);
   const input = await parseBody(c, commentCreateSchema);
-  const { body, needsAnswer } = input;
+  const { body, needsAnswer, suggestedAnswers } = input;
   const ctx = c.get("ctx");
   const taskRef = c.req.param("idOrKey");
-  const create = () => createComment(ctx, taskRef, body, { needsAnswer });
+  const create = () => createComment(ctx, taskRef, body, { needsAnswer, suggestedAnswers });
   if (idempotencyKey === undefined) return c.json(create(), 201);
   const created = withIdempotency(
     ctx,
     {
       key: idempotencyKey,
       kind: "comment",
-      request: { taskId: resolveTaskId(ctx, taskRef), body, needsAnswer: Boolean(needsAnswer) },
+      request: {
+        taskId: resolveTaskId(ctx, taskRef),
+        body,
+        needsAnswer: Boolean(needsAnswer),
+        suggestedAnswers: suggestedAnswers ?? null,
+      },
     },
     create,
     (id) => getComment(ctx, id),

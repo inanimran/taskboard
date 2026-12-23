@@ -155,6 +155,10 @@ export async function run(args: string[]): Promise<void> {
         `  ${colors.cyan(`@${author}`)} ${colors.dim(formatTimestamp(comment.createdAt, tz, timeFormat))}`,
       );
       for (const line of comment.body.split("\n")) lines.push(`    ${line}`);
+      const suggestions = comment.suggestedAnswers ?? [];
+      if (suggestions.length) {
+        lines.push(`    ${colors.dim("suggestions:")} ${suggestions.join(", ")}`);
+      }
     }
   } else {
     lines.push(`${colors.dim("Comments:")} (none)`);

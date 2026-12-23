@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { ServiceError } from "../errors";
+import { normalizeSuggestedAnswers } from "../inputs";
 import * as schema from "../schema";
 import { logActivity } from "./activity";
 import { loadCommentMentions, syncMentions, type TaskMentionRef } from "./mentions";
-import { answerOpenQuestions, isOwnerActor } from "./questions";
+import { answerOpenQuestions, isOwnerActor, reopenQuestionsAnsweredBy } from "./questions";
 import { diff } from "./shared";
 import { requireTaskRow, resolveTaskId } from "./taskRows";
 import { batchIdOf, restoreBatch, softDelete } from "./trash";
@@ -62,7 +63,7 @@ export function getComment(ctx: Ctx, id: string): TaskComment | null {
   return row ? withMentions(ctx, row) : null;
 }
 
-export type CommentCreateOptions = { needsAnswer?: boolean };
+export type CommentCreateOptions = { needsAnswer?: boolean; suggestedAnswers?: string[] | null };
 
 export function createComment(
   ctx: Ctx,
@@ -77,6 +78,10 @@ export function createComment(
     const id = randomUUID();
     const nowIso = ctx.now().toISOString();
     const needsAnswer = Boolean(opts.needsAnswer);
+    const suggestedAnswers = normalizeSuggestedAnswers(opts.suggestedAnswers);
+    if (suggestedAnswers && !needsAnswer) {
+      throw new ServiceError("invalid", "suggestedAnswers is only allowed together with needsAnswer");
+    }
     ctx.db
       .insert(C)
       .values({
@@ -85,6 +90,7 @@ export function createComment(
         body: text,
         authorLabel: ctx.actor,
         needsAnswer,
+        suggestedAnswers,
         createdAt: nowIso,
         updatedAt: nowIso,
       })
@@ -229,6 +235,7 @@ export function deleteComment(ctx: Ctx, id: string): boolean {
       .get();
     if (!comment) throw new ServiceError("not_found", "Comment not found");
     const deleted = softDelete(ctx, "comment", id);
+    if (deleted) reopenQuestionsAnsweredBy(ctx, comment);
     const task = ctx.db
       .select({ boardId: schema.tasks.boardId })
       .from(schema.tasks)
@@ -253,5 +260,5 @@ export function deleteComment(ctx: Ctx, id: string): boolean {
 }
 
 export function restoreComment(ctx: Ctx, id: string) {
-  return tx(ctx, () => restoreBatch(ctx, batchIdOf("comment", id)));
+  return restoreBatch(ctx, batchIdOf("comment", id));
 }

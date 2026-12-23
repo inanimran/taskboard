@@ -23,18 +23,26 @@ export function registerCommentTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Add comment",
       description:
-        "Add a comment to a task to record progress, findings or handoff notes for the owner or other agents. Set needs_answer true to ask the owner. Use get_task or list_comments to read the discussion.",
+        "Add a comment to a task to record progress, findings or handoff notes for the owner or other agents. Set needs_answer true to ask the owner, with suggested_answers: up to 4 short answers the owner can pick with one tap. The owner can still write their own. The answer arrives as a normal owner comment with that text. Use get_task or list_comments to read the discussion.",
       inputSchema: z
         .object({
           task: taskRef,
           body: commentCreateSchema.shape.body.describe("Comment text (markdown)."),
           needs_answer: z.boolean().optional().describe("Mark this comment as a question for the owner."),
+          suggested_answers: commentCreateSchema.shape.suggestedAnswers.describe(
+            "Up to 4 short answers the owner can pick with one tap. Only with needs_answer.",
+          ),
         })
         .strict(),
     },
     (args) =>
       runTool(() => ({
-        comment: renderComment(createComment(ctx, args.task, args.body, { needsAnswer: args.needs_answer })),
+        comment: renderComment(
+          createComment(ctx, args.task, args.body, {
+            needsAnswer: args.needs_answer,
+            suggestedAnswers: args.suggested_answers,
+          }),
+        ),
       })),
   );
 
