@@ -84,7 +84,7 @@ catches up after the next start. Copy that folder to another machine now and the
 
 ## Development
 
-Needs Node 24 and pnpm.
+Needs Node 26 and pnpm.
 
 ```bash
 pnpm install

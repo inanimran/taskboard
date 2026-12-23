@@ -9,3 +9,7 @@ allowBuilds:
 minimumReleaseAgeExclude:
   - hono@5.0.4
   - vite@8.4.5
+
+# drizzle-kit pulls in an esbuild with a known vulnerability.
+overrides:
+  "@esbuild-kit/core-utils>esbuild": ^0.25.12

@@ -2,17 +2,18 @@
 
 # Build the web UI and bundle the server with esbuild (already in the pnpm lockfile), then assemble
 # /out with only what runs: the server bundles, migrations, the web build and the better-sqlite3 addon.
-FROM node:24-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 WORKDIR /src
-RUN corepack enable pnpm
 COPY . .
+# The pnpm version named in package.json.
+RUN npm install --global "$(node -p "require('./package.json').packageManager")"
 RUN pnpm install --frozen-lockfile
 RUN pnpm --filter @taskboard/web build
 
 RUN ESBUILD=$(find node_modules/.pnpm -path "*@esbuild+linux-$(node -p process.arch)*/node_modules/@esbuild/*/bin/esbuild" -print -quit) \
  && test -n "$ESBUILD" \
  && for entry in main:server backup:backup cli:user; do \
-      "$ESBUILD" "apps/server/src/${entry%%:*}.ts" --bundle --platform=node --format=esm --target=node24 \
+      "$ESBUILD" "apps/server/src/${entry%%:*}.ts" --bundle --platform=node --format=esm --target=node26 \
         --external:better-sqlite3 --outfile="/out/${entry##*:}.mjs" --log-level=warning || exit 1; \
     done \
  && cp -r packages/core/drizzle /out/drizzle \
@@ -34,7 +35,7 @@ RUN SRC=$(readlink -f packages/core/node_modules/better-sqlite3) \
  && mkdir /data
 
 # Distroless: Node and glibc/libstdc++ only, no shell or package manager.
-FROM gcr.io/distroless/nodejs24-debian13:nonroot AS runtime
+FROM gcr.io/distroless/nodejs26-debian13:nonroot AS runtime
 # `node` on PATH keeps `docker exec <container> node ...` (backup.sh, restore.sh) working.
 ENV PATH=/nodejs/bin:/usr/local/bin:/usr/bin:/bin \
     NODE_ENV=production \
