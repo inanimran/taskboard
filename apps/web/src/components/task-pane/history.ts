@@ -512,6 +512,21 @@ export function describeChange(change: Change, names: HistoryNames): Phrase {
   }
 }
 
+export type NotesRestoreAction = "hidden" | "write" | "ask";
+
+/**
+ * What restoring a description to its older text would do, given the text now. Null is an empty
+ * description; anything else than a string or null is an unknown old text.
+ */
+export function notesRestoreAction(from: unknown, to: unknown, current: string | null): NotesRestoreAction {
+  if (from !== null && typeof from !== "string") return "hidden";
+  const old = from ?? "";
+  const now = current ?? "";
+  if (now === old) return "hidden";
+  const next = typeof to === "string" ? to : "";
+  return now === next ? "write" : "ask";
+}
+
 let lastToday = { now: 0, tz: "", day: "" };
 /** The same for every entry of a list, which asks once per entry. */
 function todayOf(now: Date, tz: string): string {

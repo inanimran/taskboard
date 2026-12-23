@@ -108,6 +108,8 @@ export const ActivityEntryRow = memo(function ActivityEntryRow({
             changes={changes}
             names={names}
             opened={opened}
+            taskId={task.id}
+            taskDeleted={task.deleted}
           />
           {comments.length > 0 && <Comments comments={comments} taskId={task.id} opened={opened} />}
         </div>

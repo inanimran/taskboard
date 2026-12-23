@@ -5,6 +5,7 @@ import {
   describeChange,
   type HistoryNames,
   mentionPreposition,
+  notesRestoreAction,
   summarizeEvents,
 } from "./history";
 
@@ -291,4 +292,16 @@ it("leaves out mention entries of deleted comments", () => {
     [],
   );
   expect(items).toEqual([]);
+});
+
+it("decides whether a description can be restored now, after asking, or not at all", () => {
+  expect(notesRestoreAction("old", "new", "new")).toBe("write");
+  expect(notesRestoreAction("old", "new", "later")).toBe("ask");
+  expect(notesRestoreAction("old", "new", "old")).toBe("hidden");
+  expect(notesRestoreAction("", "written", "written")).toBe("write");
+  expect(notesRestoreAction(null, "written", "written")).toBe("write");
+  expect(notesRestoreAction("old", null, null)).toBe("write");
+  expect(notesRestoreAction(null, null, null)).toBe("hidden");
+  expect(notesRestoreAction(undefined, "new", "new")).toBe("hidden");
+  expect(notesRestoreAction("old", "new", null)).toBe("ask");
 });

@@ -310,6 +310,7 @@ export function HistorySection({
               key={item.id}
               group={item}
               names={names}
+              taskId={task.id}
               time={historyTime(item.at, tz, now, timeFormat)}
               timeTitle={formatDateTime(item.at, tz, timeFormat)}
             />
@@ -382,11 +383,13 @@ const MentionTimelineItem = memo(function MentionTimelineItem({
 const ChangesItem = memo(function ChangesItem({
   group,
   names,
+  taskId,
   time,
   timeTitle,
 }: {
   group: ChangeGroup;
   names: HistoryNames;
+  taskId: string;
   time: string;
   timeTitle: string;
 }) {
@@ -398,6 +401,7 @@ const ChangesItem = memo(function ChangesItem({
         name={name}
         changes={group.changes}
         names={names}
+        taskId={taskId}
         aside={
           <span className="shrink-0 text-ink-muted tabular-nums" title={timeTitle}>
             {time}

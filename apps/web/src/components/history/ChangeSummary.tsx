@@ -4,6 +4,7 @@ import { cn } from "../../lib/cn";
 import { Button } from "../../ui";
 import { type Change, describeChange, type HistoryNames, type Phrase } from "../task-pane/history";
 import { changedLines } from "../task-pane/notesText";
+import { RestoreNotes } from "./RestoreNotes";
 
 /** Who did it, at the start of a line: a robot for agents, a dot for the owner. */
 export function ActorIcon({ agent }: { agent: boolean }) {
@@ -34,6 +35,8 @@ export function ChangeSummary({
   names,
   aside,
   opened = {},
+  taskId,
+  taskDeleted = false,
 }: {
   name: ReactNode;
   changes: Change[];
@@ -41,6 +44,8 @@ export function ChangeSummary({
   aside?: ReactNode;
   /** Keeps what was opened for lists that unmount rows scrolled out of view. */
   opened?: OpenedParts;
+  taskId?: string;
+  taskDeleted?: boolean;
 }) {
   const [showAll, setShowAll] = useState(opened.changes ?? false);
   const [showNotes, setShowNotes] = useState(opened.notes ?? false);
@@ -89,7 +94,9 @@ export function ChangeSummary({
         </p>
         {aside}
       </div>
-      {showNotes && notes && <NotesDiff change={notes} />}
+      {showNotes && notes && (
+        <NotesDiff from={notes.from} to={notes.to} taskId={taskId} taskDeleted={taskDeleted} />
+      )}
     </div>
   );
 }
@@ -111,35 +118,78 @@ export function Sentence({ phrase }: { phrase: Phrase }) {
 }
 
 const DIFF_LINES = 12;
+const HOME_LINES = 6;
 
-export function NotesDiff({ change }: { change: Change }) {
+export function NotesDiff({
+  from,
+  to,
+  taskId,
+  taskDeleted = false,
+  variant = "history",
+}: {
+  from: unknown;
+  to: unknown;
+  taskId?: string;
+  taskDeleted?: boolean;
+  /** Home's review has its own compact look. */
+  variant?: "history" | "home";
+}) {
   const [showAll, setShowAll] = useState(false);
-  const lines = useMemo(
-    () => changedLines(String(change.from ?? ""), String(change.to ?? "")),
-    [change.from, change.to],
-  );
-  const shown = showAll ? lines : lines.slice(0, DIFF_LINES);
+  const lines = useMemo(() => changedLines(String(from ?? ""), String(to ?? "")), [from, to]);
+  const limit = variant === "home" ? HOME_LINES : DIFF_LINES;
+  const shown = showAll ? lines : lines.slice(0, limit);
+  const rest = lines.length - shown.length;
+  const home = variant === "home";
   return (
-    <div className="tb-fade-in mt-1 mb-1 space-y-0.5">
-      {lines.length === 0 && <p className="text-ink-muted">Only blank lines changed.</p>}
-      {shown.map(({ kind, text }, index) => (
-        <p
-          // biome-ignore lint/suspicious/noArrayIndexKey: lines repeat, and the list never changes
-          key={index}
-          className={cn(
-            "whitespace-pre-wrap break-words rounded-[var(--radius-sm)] px-1.5 py-0.5 leading-4",
-            kind === "added" ? "bg-success-soft text-ink" : "bg-danger-soft text-ink-secondary",
-          )}
-        >
-          <span className="sr-only">{kind === "added" ? "Added: " : "Removed: "}</span>
-          {text}
-        </p>
-      ))}
-      {lines.length > shown.length && (
-        <Button size="sm" variant="ghost" onClick={() => setShowAll(true)} className="-ml-2">
-          Show {lines.length - shown.length} more lines
-        </Button>
+    <div className={home ? "my-1 space-y-0.5 text-xs" : "tb-fade-in mt-1 mb-1 space-y-0.5"}>
+      {!home && lines.length === 0 && <p className="text-ink-muted">Only blank lines changed.</p>}
+      {shown.map(({ kind, text }, index) =>
+        home ? (
+          <p
+            // biome-ignore lint/suspicious/noArrayIndexKey: lines repeat, and the list never changes
+            key={index}
+            className={cn(
+              "flex gap-1.5 rounded-[var(--radius-sm)] px-1.5 py-1",
+              kind === "added" ? "bg-success-soft text-ink" : "bg-danger-soft text-ink-secondary",
+            )}
+          >
+            <span aria-hidden="true" className={kind === "added" ? "text-success" : "text-danger"}>
+              {kind === "added" ? "+" : "−"}
+            </span>
+            <span className="sr-only">{kind === "added" ? "Added: " : "Removed: "}</span>
+            <span className={cn("min-w-0 whitespace-pre-wrap break-words", !showAll && "line-clamp-3")}>
+              {text}
+            </span>
+          </p>
+        ) : (
+          <p
+            // biome-ignore lint/suspicious/noArrayIndexKey: lines repeat, and the list never changes
+            key={index}
+            className={cn(
+              "whitespace-pre-wrap break-words rounded-[var(--radius-sm)] px-1.5 py-0.5 leading-4",
+              kind === "added" ? "bg-success-soft text-ink" : "bg-danger-soft text-ink-secondary",
+            )}
+          >
+            <span className="sr-only">{kind === "added" ? "Added: " : "Removed: "}</span>
+            {text}
+          </p>
+        ),
       )}
+      {rest > 0 &&
+        (home ? (
+          <button
+            type="button"
+            onClick={() => setShowAll(true)}
+            className="cursor-pointer rounded-[var(--radius-sm)] px-1.5 text-ink-muted hover:text-ink"
+          >
+            {rest} more changed {rest === 1 ? "line" : "lines"}
+          </button>
+        ) : (
+          <Button size="sm" variant="ghost" onClick={() => setShowAll(true)} className="-ml-2">
+            Show {rest} more lines
+          </Button>
+        ))}
+      {taskId && <RestoreNotes taskId={taskId} taskDeleted={taskDeleted} from={from} to={to} />}
     </div>
   );
 }

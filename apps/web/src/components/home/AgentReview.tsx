@@ -1,14 +1,14 @@
 import type { AgentChangeEntry, AgentChangesResult } from "@taskboard/client";
 import { Bot, ChevronRight } from "lucide-react";
-import { type Ref, useImperativeHandle, useMemo, useState } from "react";
+import { type Ref, useImperativeHandle, useState } from "react";
 import { errorMessage } from "../../api/client";
 import { useMarkAgentChangesSeen } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import type { TimeFormat } from "../../lib/date";
 import { Button, Kbd, useToast } from "../../ui";
+import { NotesDiff } from "../history/ChangeSummary";
 import { historyTime, type Phrase } from "../task-pane/history";
 import { MarkdownView } from "../task-pane/MarkdownView";
-import { changedLines } from "../task-pane/notesText";
 import { AnswerField } from "./AnswerField";
 import { agentNames, describeEntry } from "./agentSentences";
 import { Collapse } from "./Collapse";
@@ -16,7 +16,6 @@ import { momentText } from "./homeDates";
 import { CARD } from "./SectionHeading";
 import { ROW_ATTRIBUTE, type RowFocus } from "./useRowFocus";
 
-const NOTE_LINES = 6;
 const entryKey = (entry: AgentChangeEntry) => `entry:${entry.task.id}`;
 
 export type AgentReviewHandle = {
@@ -285,7 +284,15 @@ function Entry({
               />
             </div>
           )}
-          {changes.notes && <NoteLines from={changes.notes.from} to={changes.notes.to} />}
+          {changes.notes && (
+            <NotesDiff
+              from={changes.notes.from}
+              to={changes.notes.to}
+              taskId={task.id}
+              taskDeleted={task.deleted}
+              variant="home"
+            />
+          )}
           {canOpen && (
             <div className="mt-1 -ml-2 flex items-center gap-1">
               <Button size="sm" variant="ghost" onClick={() => onReply(!replying)}>
@@ -350,36 +357,5 @@ function Sentence({ agents, parts }: { agents: string; parts: Phrase[] }) {
         </span>
       ))}
     </>
-  );
-}
-
-/** Only the lines of the notes that changed. */
-function NoteLines({ from, to }: { from: string | null; to: string | null }) {
-  const lines = useMemo(() => changedLines(from ?? "", to ?? ""), [from, to]);
-  const rest = lines.length - NOTE_LINES;
-  return (
-    <div className="my-1 space-y-0.5 text-xs">
-      {lines.slice(0, NOTE_LINES).map(({ kind, text }, index) => (
-        <p
-          // biome-ignore lint/suspicious/noArrayIndexKey: lines repeat, and the list never changes
-          key={index}
-          className={cn(
-            "flex gap-1.5 rounded-[var(--radius-sm)] px-1.5 py-1",
-            kind === "added" ? "bg-success-soft text-ink" : "bg-danger-soft text-ink-secondary",
-          )}
-        >
-          <span aria-hidden="true" className={kind === "added" ? "text-success" : "text-danger"}>
-            {kind === "added" ? "+" : "−"}
-          </span>
-          <span className="sr-only">{kind === "added" ? "Added: " : "Removed: "}</span>
-          <span className="line-clamp-3 min-w-0 whitespace-pre-wrap break-words">{text}</span>
-        </p>
-      ))}
-      {rest > 0 && (
-        <p className="px-1.5 text-ink-muted">
-          {rest} more changed {rest === 1 ? "line" : "lines"}
-        </p>
-      )}
-    </div>
   );
 }

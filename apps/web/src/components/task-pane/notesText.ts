@@ -81,7 +81,13 @@ export function changedLines(from: string, to: string): LineChange[] {
   let source = 0;
   for (let index = 0; index < b.length; index += 1) {
     const matched = match[index] ?? -1;
-    while (source < a.length && (matched < 0 || source < matched)) {
+    let limit = matched;
+    if (matched < 0) {
+      let next = index + 1;
+      while (next < b.length && (match[next] ?? -1) < 0) next += 1;
+      limit = next < b.length ? (match[next] ?? a.length) : a.length;
+    }
+    while (source < limit) {
       if (!kept.has(source)) add("removed", a[source]);
       source += 1;
     }
