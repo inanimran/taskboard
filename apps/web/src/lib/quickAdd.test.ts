@@ -205,29 +205,29 @@ describe("parseQuickAdd", () => {
       due: "2026-12-22",
     });
     expect(parse("Review every other monday")).toMatchObject({
-      title: "Review every other",
+      title: "Review every other monday",
       recurrence: undefined,
-      due: "2026-12-28",
+      due: undefined,
     });
     expect(parse("Review every monday and friday")).toMatchObject({
-      title: "Review every and friday",
+      title: "Review every monday and friday",
       recurrence: undefined,
-      due: "2026-12-28",
+      due: undefined,
     });
     expect(parse("every monday, friday")).toMatchObject({
-      title: "every , friday",
+      title: "every monday, friday",
       recurrence: undefined,
-      due: "2026-12-28",
+      due: undefined,
     });
     expect(parse("every mon 9am and fri")).toMatchObject({
-      title: "every and fri",
+      title: "every mon 9am and fri",
       recurrence: undefined,
-      due: "2026-12-28T09:00:00.000Z",
+      due: undefined,
     });
     expect(parse("every monday and friday")).toMatchObject({
-      title: "every and friday",
+      title: "every monday and friday",
       recurrence: undefined,
-      due: "2026-12-28",
+      due: undefined,
     });
     expect(parse("Check every sunday paper")).toMatchObject({
       title: "Check paper",
@@ -280,6 +280,141 @@ describe("parseQuickAdd", () => {
     for (const title of ["Buy sun cream", "Fix sat nav", "Look at 5 flats", "Meet at 5"]) {
       expect(parse(title)).toMatchObject({ title, due: undefined, tokens: [] });
     }
+  });
+
+  it("reads a bare four-digit number as a time only with at or right after a date or recurrence", () => {
+    for (const title of [
+      "Plan 2027 budget",
+      "Read 2001 A Space Odyssey",
+      "Pay 1200 to Ali",
+      "Room 1015 booking",
+      "Meeting 1530",
+    ]) {
+      expect(parse(title)).toMatchObject({ title, due: undefined, tokens: [] });
+    }
+    expect(parse("Pay 1200 tomorrow")).toMatchObject({ title: "Pay 1200", due: "2026-12-23" });
+    expect(parse("Meeting at 1530")).toMatchObject({ title: "Meeting", due: "2026-12-22T15:30:00.000Z" });
+    expect(parse("Meeting tomorrow 1530")).toMatchObject({
+      title: "Meeting",
+      due: "2026-12-23T15:30:00.000Z",
+    });
+    expect(parse("Meeting tomorrow, 1530")).toMatchObject({
+      title: "Meeting",
+      due: "2026-12-23T15:30:00.000Z",
+    });
+    expect(parse("Flight 2027-01-03 0530")).toMatchObject({
+      title: "Flight",
+      due: "2027-01-03T05:30:00.000Z",
+    });
+    expect(parse("Gym every day 0900")).toMatchObject({
+      title: "Gym",
+      recurrence: "daily",
+      due: "2026-12-23T09:00:00.000Z",
+    });
+  });
+
+  it("parses day after tomorrow as one date token", () => {
+    expect(parse("Visit Sara the day after tomorrow")).toMatchObject({
+      title: "Visit Sara",
+      due: "2026-12-24",
+      tokens: [{ kind: "date", text: "the day after tomorrow", start: 11, end: 33 }],
+    });
+    expect(parse("day after tomorrow dentist")).toMatchObject({
+      title: "dentist",
+      due: "2026-12-24",
+      tokens: [{ kind: "date", text: "day after tomorrow" }],
+    });
+  });
+
+  it("gives leading words to their date or time token", () => {
+    expect(parse("Submit report by friday 5pm")).toMatchObject({
+      title: "Submit report",
+      due: "2026-12-25T17:00:00.000Z",
+      tokens: [
+        { kind: "date", text: "by friday" },
+        { kind: "time", text: "5pm" },
+      ],
+    });
+    expect(parse("Finish slides due tomorrow")).toMatchObject({ title: "Finish slides", due: "2026-12-23" });
+    expect(parse("Call mum this friday")).toMatchObject({ title: "Call mum", due: "2026-12-25" });
+    expect(parse("Send by 5pm")).toMatchObject({ title: "Send", due: "2026-12-22T17:00:00.000Z" });
+    expect(parse("Renew passport before jan 15")).toMatchObject({
+      title: "Renew passport",
+      due: "2027-01-15",
+    });
+    expect(parse("Buy food for tomorrow")).toMatchObject({ title: "Buy food", due: "2026-12-23" });
+    expect(parse("Buy food for tomorrow 5pm")).toMatchObject({
+      title: "Buy food",
+      due: "2026-12-23T17:00:00.000Z",
+    });
+    expect(parse("Book table for friday dinner")).toMatchObject({
+      title: "Book table for dinner",
+      tokens: [{ kind: "date", text: "friday" }],
+    });
+    expect(parse("Send by email")).toMatchObject({ title: "Send by email", due: undefined, tokens: [] });
+    expect(parse("Is it due tomorrow?")).toMatchObject({
+      title: "Is it due?",
+      due: "2026-12-23",
+      tokens: [{ kind: "date", text: "tomorrow" }],
+    });
+    expect(parse("\\by friday")).toMatchObject({ title: "by friday", due: undefined, tokens: [] });
+  });
+
+  it("removes punctuation left behind by a cut token only", () => {
+    expect(parse("tomorrow 5pm: call Ali")).toMatchObject({
+      title: "call Ali",
+      due: "2026-12-23T17:00:00.000Z",
+    });
+    expect(parse("Call Ali tomorrow, 5pm")).toMatchObject({
+      title: "Call Ali",
+      due: "2026-12-23T17:00:00.000Z",
+    });
+    expect(parse("Buy milk, eggs, tomorrow")).toMatchObject({ title: "Buy milk, eggs", due: "2026-12-23" });
+    expect(parse("call #bills, tomorrow")).toMatchObject({ title: "call", labelIds: ["l-bills"] });
+    expect(parse("Call mum tomorrow!")).toMatchObject({ title: "Call mum!", due: "2026-12-23" });
+    expect(parse("Is mum here tomorrow?")).toMatchObject({ title: "Is mum here?", due: "2026-12-23" });
+    expect(parse("Q&A - tomorrow")).toMatchObject({ title: "Q&A -", due: "2026-12-23" });
+    expect(parse("C++ tomorrow")).toMatchObject({ title: "C++", due: "2026-12-23" });
+    expect(parse("Meet 🎂 tomorrow")).toMatchObject({ title: "Meet 🎂", due: "2026-12-23" });
+  });
+
+  it("keeps ranges and lists whole and takes no date or time from them", () => {
+    for (const title of [
+      "Meeting 3pm to 4pm",
+      "Meeting from 3pm to 4pm",
+      "Meeting 3pm - 4pm",
+      "Work mon to fri",
+      "Trip 24 dec - 28 dec",
+      "from dec 24 to dec 28",
+      "Work monday and tuesday",
+      "Class every monday and wednesday",
+      "Review every 3 months",
+    ]) {
+      expect(parse(title)).toMatchObject({ title, due: undefined, recurrence: undefined, tokens: [] });
+    }
+    expect(parse("Meeting 3pm to 4pm tomorrow")).toMatchObject({
+      title: "Meeting 3pm to 4pm",
+      due: "2026-12-23",
+      tokens: [{ kind: "date", text: "tomorrow" }],
+    });
+    expect(parse("Call Ali friday and Sam")).toMatchObject({
+      title: "Call Ali and Sam",
+      due: "2026-12-25",
+    });
+  });
+
+  it("treats Black Friday and Good Friday as names", () => {
+    expect(parse("Black Friday sale plan")).toMatchObject({
+      title: "Black Friday sale plan",
+      due: undefined,
+      tokens: [],
+    });
+    expect(parse("Good Friday plans")).toMatchObject({
+      title: "Good Friday plans",
+      due: undefined,
+      tokens: [],
+    });
+    expect(parse("Black Friday tomorrow")).toMatchObject({ title: "Black Friday", due: "2026-12-23" });
   });
 
   it("parses only the first token of a single-value family", () => {
