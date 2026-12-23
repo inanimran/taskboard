@@ -43,15 +43,21 @@ curl -fsSL -o .env https://raw.githubusercontent.com/inanimran/taskboard/main/.e
 ```
 
 In `.env`, set `TZ` to the time zone, for example `TZ=Europe/London`. If port 4820 is in use, set `TASKBOARD_PORT` to a
-free one. `data` must be writable by user id 1000: check with `ls -ldn data`, and if the owner is another user, ask to
-run `sudo chown 1000:1000 data`.
+free one, and use that port in every address below.
+
+Other devices on the user's network can reach taskboard, which is usually wanted. If only this machine should, set
+`TASKBOARD_PORT=127.0.0.1:4820`.
+
+`data` must be writable by user id 1000: check with `ls -ldn data`, and if the owner is another user, ask to run
+`sudo chown 1000:1000 data`.
 
 ```bash
 docker compose up -d
 curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://localhost:4820/healthz
 ```
 
-The last command must answer `{"ok":true}`. If it doesn't, read `docker compose logs taskboard`.
+The last command must answer `{"ok":true}`. It tries again while taskboard starts, so a few errors before that are
+fine. If it never does, read `docker compose logs taskboard`.
 
 ## 3. Let the user create the account
 
