@@ -1,7 +1,8 @@
 /**
- * Smart quick add: pulls a due date, time, priority, labels, board and recurrence out of a one-line
- * task title ("Pay rent tomorrow 9am !high #bills +HOME every month"). Pure and synchronous, so it can
- * run on every keystroke. A backslash before a token keeps it literal ("\tomorrow").
+ * Quick add: pulls the priority, labels and board out of a one-line task title ("Pay rent !high #bills
+ * +HOME"). Everything else stays as typed. With `dates` it also reads dates, times and repeats, for
+ * fields that ask for a date. Pure and synchronous, so it can run on every keystroke. A backslash before
+ * a token keeps it literal ("\!high").
  */
 import { addDays, dayKey, isDateString, parseRecurrence, zonedTimeToUtc } from "@taskboard/core/browser";
 import { nextWeekDay, safeTimezone } from "./date";
@@ -26,6 +27,8 @@ export type QuickAddLabel = { id: string; name: string; boardId: string };
 
 export type QuickAddOptions = {
   tz: string;
+  /** Also reads dates, times, repeats and p1 to p3; off in titles, where such words are often just words. */
+  dates?: boolean;
   now?: Date;
   boards?: QuickAddBoard[];
   /** Labels of any boards; only those of the target board are matched. */
@@ -305,6 +308,11 @@ const boardHit = (rest: string, boards: QuickAddBoard[]) =>
   namedHit(rest, "+", boards, (b) => [b.key, b.name]);
 const UNKNOWN_LABEL = new RegExp(`^#(\\p{L}[\\p{L}\\p{N}_-]*)${END}`, "u");
 const RULES = [...DATE_RULES, ...TIME_RULES, ...OTHER_RULES];
+const PRIORITY_MARK = rule(
+  "priority",
+  "!(?:high|h|normal|n|low|l)",
+  (m) => PRIORITIES[m[0].toLowerCase()] ?? null,
+);
 
 export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddResult {
   const tz = safeTimezone(options.tz);
@@ -342,7 +350,7 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddR
       return null;
     }
     const isFirstWord = text.slice(0, start).trim() === "";
-    for (const matcher of RULES) {
+    for (const matcher of options.dates ? RULES : [PRIORITY_MARK]) {
       const hit = matcher(rest, ctx);
       // "P1 outage" is a title about a P1.
       if (isFirstWord && hit?.kind === "priority" && !rest.startsWith("!")) continue;

@@ -40,7 +40,6 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
     },
   });
   const typing = quick.text.length > 0;
-  const timeExample = quick.timeFormat === "24h" ? "17:30" : "5pm";
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -58,9 +57,7 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
           ref={inputRef}
           aria-label="Quick add task"
           placeholder={
-            isMobile
-              ? `Add a task, e.g. “Pay rent ${timeExample} !high”`
-              : `Add a task, for example “Pay rent tomorrow ${timeExample} !high”`
+            isMobile ? "Add a task, e.g. “Pay rent !high”" : "Add a task, for example “Pay rent !high”"
           }
           value={quick.text}
           onValueChange={(next) => {

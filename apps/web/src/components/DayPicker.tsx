@@ -23,6 +23,7 @@ export function readDay(text: string, today: string): string | null {
   const { due, title, tokens } = parseQuickAdd(typed, {
     now: new Date(`${today}T12:00:00Z`),
     tz: "UTC",
+    dates: true,
   });
   const onlyDate = tokens.length === 1 && tokens[0]?.kind === "date";
   return onlyDate && typeof due === "string" && isDateString(due) && !title.trim() ? due : null;

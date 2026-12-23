@@ -1,33 +1,15 @@
 import { CircleHelp } from "lucide-react";
-import { useSettings } from "../../api/hooks";
 import { cn } from "../../lib/cn";
-import { timeFormatOf } from "../../lib/date";
 import { Kbd, Popover, PopoverContent, PopoverTrigger } from "../../ui";
-
-const TIME_EXAMPLES: Record<"auto" | "12h" | "24h", string[]> = {
-  auto: ["9am", "5:30pm", "17:30", "at 9am"],
-  "12h": ["9am", "5:30pm", "at 5:30pm"],
-  "24h": ["09:00", "17:30", "at 17:30"],
-};
 
 const SYNTAX: Array<{ term: string; examples: string[]; note?: string }> = [
   {
-    term: "Date",
-    examples: ["today", "tomorrow", "fri", "on sat", "next week", "in 3 days", "dec 24", "2027-01-05"],
-  },
-  { term: "Time", examples: TIME_EXAMPLES.auto },
-  {
     term: "Priority",
-    examples: ["!high", "!normal", "!low", "p1", "p2", "p3"],
-    note: "p1–p3 not as the first word",
+    examples: ["!high", "!normal", "!low"],
   },
   { term: "Label", examples: ["#bug"], note: "Tab creates a new one" },
   { term: "Board", examples: ["+KEY", "+Name"] },
-  {
-    term: "Repeat",
-    examples: ["every day", "every weekday", "every week", "every month", "every year", "every 2 weeks"],
-  },
-  { term: "Literal", examples: ["\\tomorrow"], note: "keeps the word in the title" },
+  { term: "Literal", examples: ["\\#bug"], note: "keeps it in the title" },
 ];
 
 const KEYS: Array<{ keys: string; action: string }> = [
@@ -38,8 +20,6 @@ const KEYS: Array<{ keys: string; action: string }> = [
 
 /** The `?` button inside a quick-add field, listing the syntax. */
 export function QuickAddHelp({ className }: { className?: string }) {
-  const { data: settings } = useSettings();
-  const timeExamples = TIME_EXAMPLES[timeFormatOf(settings?.timeFormat)];
   return (
     <Popover>
       <PopoverTrigger
@@ -69,7 +49,7 @@ export function QuickAddHelp({ className }: { className?: string }) {
             <div key={term} className="contents">
               <dt className="pt-px text-ink-muted">{term}</dt>
               <dd className="flex flex-wrap items-center gap-1">
-                {(term === "Time" ? timeExamples : examples).map((example) => (
+                {examples.map((example) => (
                   <code
                     key={example}
                     className="whitespace-nowrap rounded-[var(--radius-sm)] bg-accent-soft px-1 font-mono text-xs text-accent"

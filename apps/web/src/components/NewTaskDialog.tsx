@@ -67,7 +67,7 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
         <DialogHeader>
           <DialogTitle>New task</DialogTitle>
           <DialogDescription className="pointer-coarse:-mr-10 pointer-coarse:mt-2">
-            Add details inline, like “tomorrow 5pm !high #bug”.
+            Add details inline, like “!high #bug”.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-3">

@@ -13,7 +13,7 @@ const labels = [
   { id: "l-bug", name: "Bug", boardId: "b-web" },
   { id: "l-big", name: "big deal", boardId: "b-web" },
 ];
-const base: QuickAddOptions = { tz: "UTC", now: NOW, boards, labels, defaultBoardId: "b-home" };
+const base: QuickAddOptions = { tz: "UTC", now: NOW, boards, labels, defaultBoardId: "b-home", dates: true };
 const parse = (text: string, options: Partial<QuickAddOptions> = {}) =>
   parseQuickAdd(text, { ...base, ...options });
 
@@ -56,6 +56,18 @@ describe("formatInputClock", () => {
 });
 
 describe("parseQuickAdd", () => {
+  it("reads only the priority, labels and board in a title, and leaves every other word", () => {
+    const title = "Plan 2027 budget by friday 5pm, every monday, p1 on dec 24";
+    const parsed = parse(`${title} !high #bills +HOME`, { dates: false });
+    expect(parsed).toMatchObject({ title, priority: "high", labelNames: ["bills"], boardKey: "HOME" });
+    expect(parsed.due).toBeUndefined();
+    expect(parsed.recurrence).toBeUndefined();
+    expect(parse("Read \\!high signs !low", { dates: false })).toMatchObject({
+      title: "Read !high signs",
+      priority: "low",
+    });
+  });
+
   it("parses relative day words anywhere in the text", () => {
     expect(parse("today Call mum").due).toBe("2026-12-22");
     expect(parse("Call mum tod").due).toBe("2026-12-22");

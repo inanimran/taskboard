@@ -499,7 +499,7 @@ export function CommandPalette({
 
   const parsedCustomDue = useMemo(() => {
     if (page !== "due" || !trimmedQuery) return null;
-    const parsed = parseQuickAdd(trimmedQuery, { tz, boards, labels: [] });
+    const parsed = parseQuickAdd(trimmedQuery, { tz, boards, labels: [], dates: true });
     return parsed.due ?? null;
   }, [page, trimmedQuery, tz, boards]);
 
