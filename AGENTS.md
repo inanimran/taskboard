@@ -1,0 +1,54 @@
+# Working on taskboard
+
+A self-hosted task manager for people and their AI agents. The README covers features, setup and
+folders. This file is for people and coding agents who change the code.
+
+## What we aim for
+
+Fast, calm, keyboard first and pleasant to use. taskboard stays small on purpose: a feature needs a
+clear daily use, and leaving something out is often the right answer. Open an issue before building
+something new.
+
+## Where things go
+
+- All task rules live in `packages/core`. REST, MCP and the CLI only translate; they add no rules.
+- `packages/client` is the typed API client for the web app and the CLI. Both use it instead of
+  writing their own requests.
+- To change the database, edit `packages/core/src/schema.ts` and run
+  `pnpm --filter @taskboard/core db:generate`. Never edit a migration that is already on `main`.
+- Support for several users is planned. Don't add code that makes it harder.
+
+## Before you finish
+
+- `pnpm typecheck && pnpm lint && pnpm test` must pass.
+- Try UI changes in a browser: on desktop, at phone width with touch, in light and dark.
+- Add tests for new logic and fixed bugs, in the package that owns the logic. Skip tests for
+  wording and styling.
+- Use a throwaway `DATA_DIR` for trying things out, never a database you care about.
+
+## Rules that are easy to break
+
+- Never lose what someone typed. Text stays in the browser until the server has it.
+- Changes show at once. If one fails, it goes back and says so.
+- Every change to a task can be undone, and undo leaves newer changes by others alone.
+- A write is on disk before it is confirmed. The machine may lose power at any moment.
+- Sending the same create request twice must not make two items; see `Idempotency-Key`.
+
+## UI
+
+- Read `docs/DESIGN.md` before changing a screen. Use its sizes and tokens; don't add new ones.
+- `cn` joins class names and does not resolve conflicts between Tailwind classes.
+- Use short, plain words, in sentence case.
+
+## Design decisions
+
+These are deliberate. Please don't change them in passing.
+
+- The stage circle is the complete button. Reaching the last stage does not complete a task.
+- Dependencies stay within one board, and there is no separate "blocked" state.
+- Home and List rows look different because they serve different jobs.
+
+## Commits
+
+Small commits that each build and pass the checks. Start with what changes for the user, in plain
+words, then a sentence or two on why.
