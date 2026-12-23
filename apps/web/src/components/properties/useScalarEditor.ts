@@ -117,6 +117,10 @@ export function useScalarEditor({
             ? "Open the property to choose which value to keep."
             : `${message.replace(/\.?$/, ".")} Your text is kept.`,
           variant: "danger",
+          group: {
+            key: "failed:property",
+            title: (count) => `Could not update ${count} properties`,
+          },
         });
       },
     };

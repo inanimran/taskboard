@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, useId, useLayoutEffect, useState } from "react";
 import { useBoardAction } from "../../api/board-hooks";
-import { api, isApiError } from "../../api/client";
+import { api, errorMessage } from "../../api/client";
 import { useUpdateBoard } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import {
@@ -90,7 +90,15 @@ export function BoardHeader({
   }, [title]);
 
   const fail = (title: string) => (error: unknown) =>
-    toast({ title, description: isApiError(error) ? error.message : undefined, variant: "danger" });
+    toast({
+      title,
+      description: errorMessage(error),
+      variant: "danger",
+      group: {
+        key: "failed:board",
+        title: (count) => `Could not update ${count} boards`,
+      },
+    });
 
   const archived = Boolean(board.archivedAt);
 
@@ -362,7 +370,7 @@ function EditBoardDialog({ board, onClose }: { board: Board; onClose: () => void
       },
       {
         onSuccess: onClose,
-        onError: (err) => setError(isApiError(err) ? err.message : "Could not save the board"),
+        onError: (err) => setError(errorMessage(err, "Could not save the board")),
       },
     );
   };

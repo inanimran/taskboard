@@ -25,7 +25,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useMoveTask } from "../../api/hooks";
 import { useReorderProperties, useUpdateProperty } from "../../api/hooks/properties";
 import { subtasksQuery } from "../../api/queries";
@@ -205,8 +205,12 @@ export const ListView = memo(function ListView({
         .catch((error: unknown) => {
           toast({
             title: "Could not hide the property",
-            description: isApiError(error) ? error.message : "Failed to update the property.",
+            description: errorMessage(error, "Failed to update the property."),
             variant: "danger",
+            group: {
+              key: "failed:property",
+              title: (count) => `Could not update ${count} properties`,
+            },
           });
         });
     },
@@ -629,8 +633,12 @@ export const ListView = memo(function ListView({
     moveTask.mutateAsync({ idOrKey: task.id, ...change }).catch((error: unknown) =>
       toast({
         title: `Could not move ${task.identifier}`,
-        description: isApiError(error) ? error.message : undefined,
+        description: errorMessage(error),
         variant: "danger",
+        group: {
+          key: "failed:move-task",
+          title: (count) => `Could not move ${count} tasks`,
+        },
       }),
     );
   useTaskSurface({
@@ -1123,8 +1131,12 @@ function ListHeader({
       onError: (error) =>
         toast({
           title: "Could not reorder properties",
-          description: isApiError(error) ? error.message : "Failed to save the order.",
+          description: errorMessage(error, "Failed to save the order."),
           variant: "danger",
+          group: {
+            key: "failed:property",
+            title: (count) => `Could not update ${count} properties`,
+          },
         }),
     });
   };

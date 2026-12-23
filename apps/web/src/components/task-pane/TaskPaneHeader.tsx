@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import type { Task, TaskBreadcrumbItem } from "@taskboard/client";
 import { ArrowRightLeft, Bot, Check, Copy, CopyPlus, Link2, MoreHorizontal, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { errorMessage } from "../../api/client";
 import { useCopyForAgent, warmAgentPrompt } from "../../lib/agentPrompt";
 import { copyText } from "../../lib/clipboard";
 import { keyOf } from "../../lib/taskKeys";
@@ -60,7 +61,10 @@ export function TaskPaneHeader({
     } catch (err) {
       toast({
         title: "Copy failed",
-        description: err instanceof Error ? err.message : "Could not copy identifier to clipboard.",
+        description: errorMessage(
+          err,
+          err instanceof Error ? err.message : "Could not copy identifier to clipboard.",
+        ),
         variant: "danger",
       });
     }
@@ -76,7 +80,10 @@ export function TaskPaneHeader({
     } catch (err) {
       toast({
         title: "Copy failed",
-        description: err instanceof Error ? err.message : "Could not copy link to clipboard.",
+        description: errorMessage(
+          err,
+          err instanceof Error ? err.message : "Could not copy link to clipboard.",
+        ),
         variant: "danger",
       });
     }

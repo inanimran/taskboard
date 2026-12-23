@@ -71,6 +71,8 @@ import type {
 
 export type * from "./types";
 
+export type CreateRequestOptions = { idempotencyKey?: string };
+
 export type ClientOptions = {
   /** Server origin, e.g. "http://localhost:4820". The client prefixes "/api/v1". */
   baseUrl: string;
@@ -154,12 +156,13 @@ export function createClient(options: ClientOptions) {
 
   async function request<T>(
     path: string,
-    opts: { method?: string; body?: unknown; query?: object } = {},
+    opts: { method?: string; body?: unknown; query?: object; idempotencyKey?: string } = {},
   ): Promise<T> {
     const method = opts.method ?? "GET";
     const headers: Record<string, string> = { Accept: "application/json" };
     if (method !== "GET" && method !== "HEAD") headers["X-Taskboard"] = "1";
     if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+    if (opts.idempotencyKey !== undefined) headers["Idempotency-Key"] = opts.idempotencyKey;
     if (token) headers.Authorization = `Bearer ${token}`;
     if (clientId) headers["X-Taskboard-Client"] = clientId;
 
@@ -482,7 +485,12 @@ export function createClient(options: ClientOptions) {
 
     boards: {
       list: (query?: BoardListQuery) => request<BoardListResult>("/boards", { query }),
-      create: (input: NewBoardInput) => request<BoardCreated>("/boards", { method: "POST", body: input }),
+      create: (input: NewBoardInput, options: CreateRequestOptions = {}) =>
+        request<BoardCreated>("/boards", {
+          method: "POST",
+          body: input,
+          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+        }),
       get: (id: string) => request<BoardDetail>(`/boards/${enc(id)}`),
       update: (id: string, patch: BoardPatch) =>
         request<Board>(`/boards/${enc(id)}`, { method: "PATCH", body: patch }),
@@ -540,7 +548,12 @@ export function createClient(options: ClientOptions) {
     tasks: {
       list: (query?: TaskQuery) => request<TaskListResult>("/tasks", { query }),
       agentPrompt: (idOrKey: string) => request<AgentPromptResult>(`/tasks/${enc(idOrKey)}/agent-prompt`),
-      create: (input: NewTask) => request<Task>("/tasks", { method: "POST", body: input }),
+      create: (input: NewTask, options: CreateRequestOptions = {}) =>
+        request<Task>("/tasks", {
+          method: "POST",
+          body: input,
+          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+        }),
       get: (idOrKey: string) => request<Task>(`/tasks/${enc(idOrKey)}`),
       update: (idOrKey: string, patch: TaskPatch) =>
         request<Task>(`/tasks/${enc(idOrKey)}`, { method: "PATCH", body: patch }),
@@ -571,11 +584,19 @@ export function createClient(options: ClientOptions) {
     comments: {
       list: (taskIdOrKey: string, query?: CommentPageQuery) =>
         request<CommentListResult>(`/tasks/${enc(taskIdOrKey)}/comments`, { query }),
-      create: (taskIdOrKey: string, body: string, options: { needsAnswer?: boolean } = {}) =>
-        request<TaskComment>(`/tasks/${enc(taskIdOrKey)}/comments`, {
+      create: (
+        taskIdOrKey: string,
+        body: string,
+        options: { needsAnswer?: boolean } & CreateRequestOptions = {},
+        createOptions: CreateRequestOptions = {},
+      ) => {
+        const idempotencyKey = createOptions.idempotencyKey ?? options.idempotencyKey;
+        return request<TaskComment>(`/tasks/${enc(taskIdOrKey)}/comments`, {
           method: "POST",
           body: { body, ...(options.needsAnswer ? { needsAnswer: true } : {}) },
-        }),
+          ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+        });
+      },
       update: (
         id: string,
         input: string | CommentUpdateInput,

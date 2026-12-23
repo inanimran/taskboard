@@ -1,7 +1,7 @@
 import type { ApiTokenRecord } from "@taskboard/client";
 import { Check, Copy, Plus, Trash2 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useCreateToken, useRevokeToken, useTokens } from "../../api/hooks";
 import { copyText } from "../../lib/clipboard";
 import { formatRelativeTime } from "../../lib/date";
@@ -50,8 +50,12 @@ export function TokensSection() {
     } catch (err) {
       toast({
         title: "Could not create token",
-        description: isApiError(err) ? err.message : "Failed to create API token.",
+        description: errorMessage(err, "Failed to create API token."),
         variant: "danger",
+        group: {
+          key: "failed:token",
+          title: (count) => `Could not update ${count} tokens`,
+        },
       });
     }
   };
@@ -63,7 +67,10 @@ export function TokensSection() {
     } catch (err) {
       toast({
         title: "Copy failed",
-        description: err instanceof Error ? err.message : "Could not copy token to clipboard.",
+        description: errorMessage(
+          err,
+          err instanceof Error ? err.message : "Could not copy token to clipboard.",
+        ),
         variant: "danger",
       });
     }
@@ -78,8 +85,12 @@ export function TokensSection() {
     } catch (err) {
       toast({
         title: "Could not revoke token",
-        description: isApiError(err) ? err.message : "Failed to revoke API token.",
+        description: errorMessage(err, "Failed to revoke API token."),
         variant: "danger",
+        group: {
+          key: "failed:token",
+          title: (count) => `Could not update ${count} tokens`,
+        },
       });
     }
   };

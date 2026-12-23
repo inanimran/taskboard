@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { invalidateBoardViews } from "../../api/board-hooks";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { queryKeys } from "../../api/keys";
 import { useToast } from "../../ui";
 
@@ -47,7 +47,7 @@ export function useUndoToast() {
               .catch((error: unknown) => {
                 toast({
                   title: "Could not undo",
-                  description: isApiError(error) ? error.message : undefined,
+                  description: errorMessage(error),
                   variant: "danger",
                 });
               })

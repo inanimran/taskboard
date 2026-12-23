@@ -8,15 +8,30 @@ import { settleFailedAddsOnFailure, settleFailedAddsOnSuccess } from "./failedAd
  * Quick adds the server did not take, kept so no typed title is lost: neither to the next one already
  * in the field, nor to closing the field or reloading the page. Each belongs to the place it was typed.
  */
-export type FailedAdd = { id: string; place: string; text: string; message: string; vars: QuickCreateVars };
+export type FailedAdd = {
+  id: string;
+  place: string;
+  text: string;
+  message: string;
+  vars: QuickCreateVars;
+  savedAt: number;
+};
 
 const STORAGE_KEY = "taskboard-failed-adds";
+const KEY_AGE_MS = 6 * 24 * 60 * 60 * 1000;
 const listeners = new Set<() => void>();
+const inFlight = new Set<string>();
 let failed = load();
 
 function load(): FailedAdd[] {
   try {
-    return JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "[]") as FailedAdd[];
+    const raw = JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "[]") as FailedAdd[];
+    if (!Array.isArray(raw)) return [];
+    const now = Date.now();
+    return raw.map((add) => ({
+      ...add,
+      savedAt: typeof add.savedAt === "number" && Number.isFinite(add.savedAt) ? add.savedAt : now,
+    }));
   } catch {
     return [];
   }
@@ -32,16 +47,52 @@ function set(next: FailedAdd[]) {
   for (const listener of listeners) listener();
 }
 
-onSignOut(() => set([]));
+onSignOut((deliberate) => {
+  if (!deliberate) return;
+  inFlight.clear();
+  set([]);
+});
 
 export function findFailedAdd(id: string): FailedAdd | undefined {
   return failed.find((add) => add.id === id);
 }
 
-export function keepFailedAdd(add: Omit<FailedAdd, "id">, sourceId: string | null = null): FailedAdd {
-  const kept = { ...add, id: randomId() };
+/** Whether any failed add still holds text. */
+export function hasFailedAdds(): boolean {
+  return failed.some((add) => add.text.trim().length > 0);
+}
+
+/** Marks a failed add as being sent, shared by every Retry button on the page. */
+export function beginFailedAddSend(id: string): boolean {
+  if (!findFailedAdd(id) || inFlight.has(id)) return false;
+  inFlight.add(id);
+  return true;
+}
+
+export function endFailedAddSend(id: string): void {
+  inFlight.delete(id);
+}
+
+export function keepFailedAdd(
+  add: Omit<FailedAdd, "id" | "savedAt">,
+  sourceId: string | null = null,
+): FailedAdd {
+  const kept = { ...add, id: randomId(), savedAt: Date.now() };
   set(settleFailedAddsOnFailure(failed, sourceId, kept));
   return kept;
+}
+
+/** The vars to retry an add with: a key saved over 6 days ago is replaced. */
+export function retryVars(add: FailedAdd, now = Date.now()): QuickCreateVars {
+  if (add.vars.idempotencyKey && now - add.savedAt <= KEY_AGE_MS) return add.vars;
+  return { ...add.vars, idempotencyKey: randomId() };
+}
+
+/** Replaces the key kept for a failed add after a conflict or gone reply. */
+export function setFailedAddKey(id: string, idempotencyKey: string): void {
+  const add = findFailedAdd(id);
+  if (!add || add.vars.idempotencyKey === idempotencyKey) return;
+  set(failed.map((item) => (item.id === id ? { ...item, vars: { ...item.vars, idempotencyKey } } : item)));
 }
 
 /** Removes a source add once a submit of the same text succeeded. */

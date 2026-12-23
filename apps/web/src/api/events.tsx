@@ -2,9 +2,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { SubscribeStatus, TaskboardEvent } from "@taskboard/client";
 import { useEffect, useRef, useState } from "react";
+import { retryUnsavedDrafts } from "../components/task-pane/autosave";
 import { noteMotion } from "../lib/motion";
 import { useToast } from "../ui";
-import { api, isApiError, setLiveUpdates, signOutLocally } from "./client";
+import { api, errorMessage, isApiError, setLiveUpdates, signOutLocally } from "./client";
 import { eventFlushDelay } from "./eventBatching";
 import { confirmReminders } from "./hooks/home";
 import { dropDeletedTask, findTaskInCaches, mentionsTask, resolveBoardKeys } from "./hooks/taskCaches";
@@ -44,6 +45,7 @@ export function useEventStream(enabled = true): EventStreamStatus {
     let closedHandled = false;
     let disposed = false;
     let openedOnce = false;
+    let disconnected = false;
     const startedAt = Date.now();
 
     const flush = () => {
@@ -117,8 +119,11 @@ export function useEventStream(enabled = true): EventStreamStatus {
         // Later openings come with their own resync event.
         if (!openedOnce && Date.now() - startedAt > SLOW_OPEN_MS) handleEvent({ type: "resync" });
         openedOnce = true;
-      } else if (nextStatus === "closed") {
-        void handleClosed();
+        if (disconnected) retryUnsavedDrafts("notes");
+        disconnected = false;
+      } else {
+        disconnected = true;
+        if (nextStatus === "closed") void handleClosed();
       }
     };
 
@@ -140,7 +145,21 @@ export function useEventStream(enabled = true): EventStreamStatus {
             // Letting it pass confirms nothing: the reminder stays on Home until "Got it".
             duration: 20_000,
             group: { key: "reminder", title: (count) => `${count} reminders` },
-            action: { label: "Got it", onClick: () => void confirmReminders(qc, [task.id]) },
+            action: {
+              label: "Got it",
+              onClick: () =>
+                void confirmReminders(qc, [task.id]).catch((error: unknown) =>
+                  toastRef.current({
+                    title: "Could not confirm the reminder",
+                    description: errorMessage(error),
+                    variant: "danger",
+                    group: {
+                      key: "failed:reminder-confirm",
+                      title: (count) => `Could not confirm ${count} reminders`,
+                    },
+                  }),
+                ),
+            },
             secondaryAction: {
               label: "Open",
               onClick: () => {
@@ -221,9 +240,12 @@ export function useEventStream(enabled = true): EventStreamStatus {
       }
     };
 
+    const onOnline = () => retryUnsavedDrafts("notes");
+    window.addEventListener("online", onOnline);
     const unsubscribe = api.subscribe(handleEvent, { onStatus: handleStatus });
     return () => {
       disposed = true;
+      window.removeEventListener("online", onOnline);
       if (flushTimer !== undefined) {
         clearTimeout(flushTimer);
         flushTimer = undefined;

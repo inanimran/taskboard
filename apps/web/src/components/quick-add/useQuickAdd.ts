@@ -1,19 +1,25 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Label, NewTask, Task } from "@taskboard/client";
-import { type KeyboardEvent, useMemo, useRef, useState } from "react";
-import { isApiError } from "../../api/client";
+import { type KeyboardEvent, useMemo, useState } from "react";
+import { errorMessage } from "../../api/client";
 import { useBoards, useCreateLabel, useSettings } from "../../api/hooks";
 import { type QuickCreateVars, useLabelsOfBoards, useQuickCreateTask } from "../../api/hooks/quickAdd";
+import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { queryKeys } from "../../api/keys";
+import { randomId } from "../../api/ownEvents";
 import { safeTimezone, timeFormatOf } from "../../lib/date";
 import { parseQuickAdd } from "../../lib/quickAdd";
 import { useOpenTask } from "../../lib/useOpenTask";
 import { useToast } from "../../ui";
 import {
+  beginFailedAddSend,
+  endFailedAddSend,
   type FailedAdd,
   findFailedAdd,
   keepFailedAdd,
   resolveFailedAddOnSuccess,
+  retryVars,
+  setFailedAddKey,
   takeFailedAdd,
   useFailedAdds,
 } from "./failedAdds";
@@ -72,7 +78,6 @@ export function useQuickAdd({
   const labels = useLabelsOfBoards(boardIds, { enabled: labelsEnabled });
   const [text, setText] = useState("");
   const [editingFailedId, setEditingFailedId] = useState<string | null>(null);
-  const inFlightRef = useRef(new Set<string>());
   const create = useQuickCreateTask();
   const createLabel = useCreateLabel();
   const failedPlace = lockedBoardId ? `${lockedBoardId}:${stageId ?? ""}` : place;
@@ -88,14 +93,23 @@ export function useQuickAdd({
   );
   const board = boards.find((b) => b.id === (lockedBoardId ?? parsed.boardId ?? fallbackBoardId));
 
-  const send = (typed: string, vars: QuickCreateVars, sourceId: string | null = null) => {
-    if (sourceId) inFlightRef.current.add(sourceId);
+  const send = (typed: string, vars: QuickCreateVars, sourceId: string | null = null): boolean => {
+    if (sourceId && !beginFailedAddSend(sourceId)) return false;
     const finish = () => {
-      if (sourceId) inFlightRef.current.delete(sourceId);
+      if (sourceId) endFailedAddSend(sourceId);
     };
-    create.mutateAsync(vars).then(
-      (task) => {
-        finish();
+    let currentVars: QuickCreateVars = { ...vars, idempotencyKey: vars.idempotencyKey ?? randomId() };
+    void sendIdempotent(
+      currentVars.idempotencyKey ?? randomId(),
+      (nextKey) => {
+        currentVars = { ...currentVars, idempotencyKey: nextKey };
+        if (sourceId) setFailedAddKey(sourceId, nextKey);
+      },
+      (idempotencyKey) => create.mutateAsync({ ...currentVars, idempotencyKey }),
+    ).then((result) => {
+      finish();
+      if (result.ok) {
+        const task = result.value;
         if (sourceId) {
           resolveFailedAddOnSuccess(sourceId, typed);
           setEditingFailedId((current) => (current === sourceId ? null : current));
@@ -107,26 +121,35 @@ export function useQuickAdd({
           description: task.title ?? undefined,
           action: { label: "Open", onClick: () => openTask(task.identifier) },
         });
-      },
-      (error: unknown) => {
-        finish();
-        const message = isApiError(error) ? error.message : "Something went wrong.";
-        const add = keepFailedAdd({ place: failedPlace, text: typed, message, vars }, sourceId);
-        if (sourceId) setEditingFailedId((current) => (current === sourceId ? null : current));
-        if (quiet) return;
-        toast({
-          title: `Could not add “${vars.input.title}”`,
-          description: message,
-          variant: "danger",
-          action: { label: "Retry", onClick: () => retryAdd(add) },
-        });
-      },
-    );
+        return;
+      }
+      const message = result.gone
+        ? IDEMPOTENCY_GONE_MESSAGE
+        : errorMessage(result.error, "Something went wrong.");
+      const add = keepFailedAdd({ place: failedPlace, text: typed, message, vars: currentVars }, sourceId);
+      if (sourceId) setEditingFailedId((current) => (current === sourceId ? null : current));
+      if (quiet) return;
+      toast({
+        title: `Could not add “${currentVars.input.title}”`,
+        description: message,
+        variant: "danger",
+        ...(result.gone
+          ? {}
+          : {
+              group: {
+                key: `failed:add:${failedPlace}`,
+                title: (count: number) => `Could not add ${count} tasks`,
+              },
+            }),
+        action: { label: "Retry", onClick: () => retryAdd(add) },
+      });
+    });
+    return true;
   };
 
   const retryAdd = (add: FailedAdd) => {
-    if (!findFailedAdd(add.id) || inFlightRef.current.has(add.id)) return;
-    send(add.text, add.vars, add.id);
+    if (!findFailedAdd(add.id)) return;
+    send(add.text, retryVars(add), add.id);
   };
   /** Moves a failed text into an empty field; it stays in the failed list until it succeeds or is dropped. */
   const editAdd = (add: FailedAdd) => {
@@ -149,10 +172,24 @@ export function useQuickAdd({
       ...(parsed.labelIds.length ? { labelIds: parsed.labelIds } : {}),
       ...(position !== undefined ? { position } : {}),
     };
-    const sourceId = editingFailedId;
+    const source = editingFailedId ? findFailedAdd(editingFailedId) : undefined;
+    const sourceId = editingFailedId && source ? editingFailedId : null;
+    const taskLabels = labels.filter((l) => input.labelIds?.includes(l.id));
+    const sameFields =
+      source &&
+      source.text === text &&
+      source.vars.board.id === board.id &&
+      source.vars.tz === tz &&
+      JSON.stringify(source.vars.input) === JSON.stringify(input) &&
+      JSON.stringify(source.vars.labels.map((l) => l.id)) === JSON.stringify(taskLabels.map((l) => l.id));
+    const idempotencyKey =
+      sameFields && source?.vars.idempotencyKey
+        ? (retryVars(source).idempotencyKey ?? randomId())
+        : randomId();
+    const started = send(text, { input, board, labels: taskLabels, tz, idempotencyKey }, sourceId);
+    if (!started) return false;
     setEditingFailedId(null);
     setText("");
-    send(text, { input, board, labels: labels.filter((l) => input.labelIds?.includes(l.id)), tz }, sourceId);
     return true;
   };
 
@@ -170,8 +207,12 @@ export function useQuickAdd({
       (error: unknown) => {
         toast({
           title: `Could not create #${unknownLabel.name}`,
-          description: isApiError(error) ? error.message : undefined,
+          description: errorMessage(error),
           variant: "danger",
+          group: {
+            key: "failed:create-label",
+            title: (count) => `Could not create ${count} labels`,
+          },
         });
       },
     );

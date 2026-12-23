@@ -1,7 +1,7 @@
 import { useNavigate } from "@tanstack/react-router";
 import { AlertCircle, Monitor, Moon, Sun } from "lucide-react";
 import { type FormEvent, useEffect, useState } from "react";
-import { isApiError } from "../api/client";
+import { errorMessage, isApiError } from "../api/client";
 import { useLogin, useMe } from "../api/hooks";
 import { classifySession } from "../api/sessionState";
 import { DayRing } from "../components/DayRing";
@@ -75,12 +75,12 @@ export function LoginPage() {
               ? Math.ceil(details.retryAfterSeconds)
               : 60;
           setRetryAfter(seconds);
-          setError(err.message);
+          setError(errorMessage(err, err.message));
         } else {
-          setError(err.message);
+          setError(errorMessage(err, err.message));
         }
       } else {
-        setError("Unable to sign in. Check that the server is running.");
+        setError(errorMessage(err, "Unable to sign in. Check that the server is running."));
       }
     }
   };

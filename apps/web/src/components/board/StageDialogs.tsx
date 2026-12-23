@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useDeleteStage } from "../../api/board-hooks";
-import { api, isApiError } from "../../api/client";
+import { api, errorMessage } from "../../api/client";
 import {
   Button,
   Dialog,
@@ -58,8 +58,12 @@ export function DeleteStageDialog({
         onError: (error) =>
           toast({
             title: "Could not delete the stage",
-            description: isApiError(error) ? error.message : undefined,
+            description: errorMessage(error),
             variant: "danger",
+            group: {
+              key: "failed:stage",
+              title: (count) => `Could not update ${count} stages`,
+            },
           }),
       },
     );

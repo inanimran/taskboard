@@ -423,6 +423,184 @@ describe("api", () => {
     expect(cached.headers.get("etag")).toBe(tag);
   });
 
+  it("makes REST creates idempotent per actor and key", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const post = (path: string, body: unknown, key: string, init = sessionInit(cookie, "POST", body)) =>
+      app.request(path, {
+        ...init,
+        headers: { ...(init.headers as Record<string, string>), "Idempotency-Key": key },
+      });
+
+    const boardRes = await post("/api/v1/boards", { name: "Idempotent", key: "IDM" }, "board-1");
+    expect(boardRes.status).toBe(201);
+    const board = await json<{ id: string; key: string; stages: { id: string }[] }>(boardRes);
+    const boardAgainRes = await post("/api/v1/boards", { name: "Idempotent", key: "IDM" }, "board-1");
+    expect(boardAgainRes.status).toBe(201);
+    const boardAgain = await json<{ id: string; stages: { id: string }[] }>(boardAgainRes);
+    expect(boardAgain.id).toBe(board.id);
+    expect(boardAgain.stages.map((stage) => stage.id)).toEqual(board.stages.map((stage) => stage.id));
+    const boards = await json<{ id: string }[]>(
+      await app.request("/api/v1/boards", { headers: { Cookie: cookie } }),
+    );
+    expect(boards.map((item) => item.id)).toEqual([board.id]);
+
+    const different = await post("/api/v1/boards", { name: "Different" }, "board-1");
+    expect(different.status).toBe(409);
+    const differentBody = await json<{ error: { code: string; message: string } }>(different);
+    expect(differentBody.error.code).toBe("idempotency_conflict");
+    expect(differentBody.error.message).toBeTruthy();
+    const differentKind = await post("/api/v1/tasks", { title: "Wrong kind", boardId: board.id }, "board-1");
+    expect(differentKind.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(differentKind)).error.code).toBe("idempotency_conflict");
+    const tooLong = await post("/api/v1/tasks", { title: "Too long" }, "x".repeat(101));
+    expect(tooLong.status).toBe(400);
+
+    const failed = await post(
+      "/api/v1/tasks",
+      { title: "Bad due", boardId: board.id, dueAt: "soon" },
+      "task-fail",
+    );
+    expect(failed.status).toBe(400);
+    const retried = await post("/api/v1/tasks", { title: "Good due", boardId: board.id }, "task-fail");
+    expect(retried.status).toBe(201);
+
+    const taskRes = await post("/api/v1/tasks", { title: "Once", boardId: board.id }, "task-1");
+    expect(taskRes.status).toBe(201);
+    const task = await json<{ id: string; identifier: string; title: string }>(taskRes);
+    const activityBefore = await json<{ action: string }[]>(
+      await app.request(`/api/v1/activity?taskId=${task.id}&limit=100`, { headers: { Cookie: cookie } }),
+    );
+    const taskAgainRes = await post("/api/v1/tasks", { title: "Once", boardId: board.id }, "task-1");
+    expect(taskAgainRes.status).toBe(201);
+    expect((await json<{ id: string }>(taskAgainRes)).id).toBe(task.id);
+    const activityAfter = await json<{ action: string }[]>(
+      await app.request(`/api/v1/activity?taskId=${task.id}&limit=100`, { headers: { Cookie: cookie } }),
+    );
+    expect(activityAfter.length).toBe(activityBefore.length);
+    await app.request(`/api/v1/tasks/${task.id}`, sessionInit(cookie, "PATCH", { title: "Renamed" }));
+    const taskCurrentRes = await post("/api/v1/tasks", { title: "Once", boardId: board.id }, "task-1");
+    expect(taskCurrentRes.status).toBe(201);
+    expect(await json<{ id: string; title: string }>(taskCurrentRes)).toMatchObject({
+      id: task.id,
+      title: "Renamed",
+    });
+    const allTasks = await json<{ tasks: { id: string }[] }>(
+      await app.request(`/api/v1/tasks?boardId=${board.id}&limit=50`, { headers: { Cookie: cookie } }),
+    );
+    expect(allTasks.tasks.filter((item) => item.id === task.id)).toHaveLength(1);
+
+    const commentRes = await post(`/api/v1/tasks/${task.id}/comments`, { body: "Hello" }, "comment-1");
+    expect(commentRes.status).toBe(201);
+    const comment = await json<{ id: string; body: string }>(commentRes);
+    const commentAgainRes = await post(`/api/v1/tasks/${task.id}/comments`, { body: "Hello" }, "comment-1");
+    expect(commentAgainRes.status).toBe(201);
+    expect((await json<{ id: string }>(commentAgainRes)).id).toBe(comment.id);
+    const comments = await json<{ comments: { id: string }[]; total: number }>(
+      await app.request(`/api/v1/tasks/${task.id}/comments`, { headers: { Cookie: cookie } }),
+    );
+    expect(comments.total).toBe(1);
+    expect(comments.comments.map((item) => item.id)).toEqual([comment.id]);
+    const commentConflict = await post(
+      `/api/v1/tasks/${task.id}/comments`,
+      { body: "Different" },
+      "comment-1",
+    );
+    expect(commentConflict.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(commentConflict)).error.code).toBe(
+      "idempotency_conflict",
+    );
+
+    const defaultedBoardRes = await post("/api/v1/boards", { name: "Defaults" }, "board-defaults");
+    expect(defaultedBoardRes.status).toBe(201);
+    const defaultedBoard = await json<{ id: string }>(defaultedBoardRes);
+    const defaultedAgainRes = await post(
+      "/api/v1/boards",
+      { name: "Defaults", description: null, stages: ["Backlog", "Doing", "Done"] },
+      "board-defaults",
+    );
+    expect(defaultedAgainRes.status).toBe(201);
+    expect((await json<{ id: string }>(defaultedAgainRes)).id).toBe(defaultedBoard.id);
+
+    const resolvedRes = await post(
+      "/api/v1/tasks",
+      { title: "Resolved", boardId: board.key },
+      "task-resolved",
+    );
+    expect(resolvedRes.status).toBe(201);
+    const resolved = await json<{ id: string; identifier: string }>(resolvedRes);
+    const resolvedAgainRes = await post(
+      "/api/v1/tasks",
+      {
+        title: "Resolved",
+        boardId: board.id,
+        notes: null,
+        status: "open",
+        priority: "none",
+        dueAt: null,
+        remindOffset: null,
+        recurrence: null,
+        parentTaskId: null,
+        labelIds: [],
+        properties: {},
+        dependsOn: [],
+      },
+      "task-resolved",
+    );
+    expect(resolvedAgainRes.status).toBe(201);
+    expect((await json<{ id: string }>(resolvedAgainRes)).id).toBe(resolved.id);
+
+    const resolvedCommentRes = await post(
+      `/api/v1/tasks/${resolved.identifier}/comments`,
+      { body: "  Trimmed  " },
+      "comment-resolved",
+    );
+    expect(resolvedCommentRes.status).toBe(201);
+    const resolvedComment = await json<{ id: string }>(resolvedCommentRes);
+    const resolvedCommentAgainRes = await post(
+      `/api/v1/tasks/${resolved.id}/comments`,
+      { body: "Trimmed", needsAnswer: false },
+      "comment-resolved",
+    );
+    expect(resolvedCommentAgainRes.status).toBe(201);
+    expect((await json<{ id: string }>(resolvedCommentAgainRes)).id).toBe(resolvedComment.id);
+
+    const { token } = await json<{ token: string }>(
+      await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "other" })),
+    );
+    const agentBoardRes = await app.request("/api/v1/boards", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": "board-1",
+      },
+      body: JSON.stringify({ name: "Agent board", key: "AGT" }),
+    });
+    expect(agentBoardRes.status).toBe(201);
+    expect((await json<{ id: string }>(agentBoardRes)).id).not.toBe(board.id);
+
+    await app.request(`/api/v1/tasks/${task.id}`, sessionInit(cookie, "DELETE"));
+    const afterTrash = await post("/api/v1/tasks", { title: "Once", boardId: board.id }, "task-1");
+    expect(afterTrash.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(afterTrash)).error.code).toBe("idempotency_gone");
+
+    const parallelBody = { title: "Parallel", boardId: board.id };
+    const [firstParallel, secondParallel] = await Promise.all([
+      post("/api/v1/tasks", parallelBody, "parallel-1"),
+      post("/api/v1/tasks", parallelBody, "parallel-1"),
+    ]);
+    expect([firstParallel.status, secondParallel.status]).toEqual([201, 201]);
+    const firstId = (await json<{ id: string }>(firstParallel)).id;
+    expect((await json<{ id: string }>(secondParallel)).id).toBe(firstId);
+    const parallelList = await json<{ tasks: { id: string }[] }>(
+      await app.request(`/api/v1/tasks?boardId=${board.id}&q=Parallel`, {
+        headers: { Cookie: cookie },
+      }),
+    );
+    expect(parallelList.tasks.map((item) => item.id)).toEqual([firstId]);
+  });
+
   it("refuses a second server on the same data directory but allows restart after release", () => {
     const dataDir = mkdtempSync(join(tmpdir(), "taskboard-lock-"));
     try {

@@ -1,6 +1,7 @@
 import type { Task } from "@taskboard/client";
 import { Check } from "lucide-react";
 import { cn } from "../../lib/cn";
+import { Skeleton } from "../../ui";
 import { StageIcon, type TaskStage } from "../StageIcon";
 
 /**
@@ -10,12 +11,15 @@ import { StageIcon, type TaskStage } from "../StageIcon";
 export function CompleteButton({
   task,
   stage,
+  stageLoading = false,
   onToggle,
   className,
 }: {
   task: Pick<Task, "identifier" | "status">;
   /** Absent for subtasks and unstaged tasks, which get a plain ring. */
   stage?: TaskStage | null;
+  /** The task has a stage, but the board's stages have not arrived yet. */
+  stageLoading?: boolean;
   onToggle: () => void;
   className?: string;
 }) {
@@ -32,17 +36,21 @@ export function CompleteButton({
         className,
       )}
     >
-      <StageIcon
-        index={stage?.index ?? 0}
-        count={stage?.count ?? 0}
-        color={stage?.color}
-        empty={!stage}
-        done={done}
-        className={cn(
-          done && "tb-check-pop",
-          "pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]",
-        )}
-      />
+      {stageLoading ? (
+        <Skeleton className="h-3.5 w-3.5 rounded-full pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]" />
+      ) : (
+        <StageIcon
+          index={stage?.index ?? 0}
+          count={stage?.count ?? 0}
+          color={stage?.color}
+          empty={!stage}
+          done={done}
+          className={cn(
+            done && "tb-check-pop",
+            "pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]",
+          )}
+        />
+      )}
       {!done && (
         <Check
           aria-hidden="true"

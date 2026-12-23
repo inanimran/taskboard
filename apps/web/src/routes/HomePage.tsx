@@ -150,7 +150,8 @@ function useFirstRun(boardCount: number | undefined) {
   return {
     show: started,
     needsAgent: tokens?.length === 0,
-    createBoard: (input: { name: string; stages: string[] }) => createBoard.mutateAsync(input),
+    createBoard: (input: { name: string; stages: string[]; idempotencyKey?: string }) =>
+      createBoard.mutateAsync(input),
   };
 }
 

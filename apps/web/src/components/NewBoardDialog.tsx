@@ -1,8 +1,10 @@
 import { useNavigate } from "@tanstack/react-router";
 import type { BoardCreated } from "@taskboard/client";
 import { type FormEvent, useState } from "react";
-import { isApiError } from "../api/client";
+import { errorMessage } from "../api/client";
 import { useCreateBoard } from "../api/hooks";
+import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../api/idempotency";
+import { randomId } from "../api/ownEvents";
 import {
   Button,
   Dialog,
@@ -14,6 +16,7 @@ import {
   Input,
   useToast,
 } from "../ui";
+import { readDraft, useStoredDraft } from "./task-pane/drafts";
 
 export interface NewBoardDialogProps {
   open: boolean;
@@ -22,16 +25,28 @@ export interface NewBoardDialogProps {
 }
 
 export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialogProps) {
-  const [name, setName] = useState("");
-  const [key, setKey] = useState("");
+  const [nameDraft, setNameDraft] = useStoredDraft("new-board:name");
+  const [keyDraft, setKeyDraft] = useStoredDraft("new-board:key");
+  const [, setRequestDraft] = useStoredDraft("new-board:request");
+  const name = nameDraft ?? "";
+  const key = keyDraft ?? "";
+  const setName = (value: string) => {
+    setNameDraft(value || null);
+    setRequestDraft(null);
+  };
+  const setKey = (value: string) => {
+    setKeyDraft(value || null);
+    setRequestDraft(null);
+  };
   const [error, setError] = useState<string | null>(null);
   const createBoard = useCreateBoard();
   const navigate = useNavigate();
   const { toast } = useToast();
 
   const reset = () => {
-    setName("");
-    setKey("");
+    setNameDraft(null);
+    setKeyDraft(null);
+    setRequestDraft(null);
     setError(null);
   };
 
@@ -57,16 +72,31 @@ export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialog
     }
 
     try {
-      const created = await createBoard.mutateAsync({
-        name: trimmedName,
-        ...(trimmedKey ? { key: trimmedKey } : {}),
-      });
+      let idempotencyKey = readDraft("new-board:request");
+      if (!idempotencyKey) {
+        idempotencyKey = randomId();
+        setRequestDraft(idempotencyKey);
+      }
+      const result = await sendIdempotent(idempotencyKey, setRequestDraft, (key) =>
+        createBoard.mutateAsync({
+          name: trimmedName,
+          ...(trimmedKey ? { key: trimmedKey } : {}),
+          idempotencyKey: key,
+        }),
+      );
+      if (!result.ok) {
+        setError(
+          result.gone ? IDEMPOTENCY_GONE_MESSAGE : errorMessage(result.error, "Could not create board."),
+        );
+        return;
+      }
+      const created = result.value;
       toast({ title: `Created board "${created.name}"`, description: `Key: ${created.key}` });
       handleOpenChange(false);
       onCreated?.(created);
       void navigate({ to: "/boards/$boardId", params: { boardId: created.id } });
     } catch (err) {
-      setError(isApiError(err) ? err.message : "Could not create board.");
+      setError(errorMessage(err, "Could not create board."));
     }
   };
 
@@ -90,6 +120,7 @@ export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialog
             </label>
             <Input
               id="new-board-name"
+              data-draft-key="new-board:name"
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="e.g. Website, Personal, Home"
@@ -106,6 +137,7 @@ export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialog
             </label>
             <Input
               id="new-board-key"
+              data-draft-key="new-board:key"
               value={key}
               onChange={(e) => setKey(e.target.value.toUpperCase())}
               placeholder="e.g. WEB"

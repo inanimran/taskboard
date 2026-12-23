@@ -1,4 +1,11 @@
-export type ServiceErrorCode = "not_found" | "conflict" | "invalid" | "forbidden" | "stale_write";
+export type ServiceErrorCode =
+  | "not_found"
+  | "conflict"
+  | "invalid"
+  | "forbidden"
+  | "stale_write"
+  | "idempotency_conflict"
+  | "idempotency_gone";
 
 /** Expected, client-attributable failures; the API maps `code` to 404, 409, 400, 403 or 409. */
 export class ServiceError extends Error {

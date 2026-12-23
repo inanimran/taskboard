@@ -1,6 +1,6 @@
 import { Check, ChevronDown } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useSettings, useUpdateSettings } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import { clockOf, formatClock, safeTimezone, type TimeFormat, timeFormatOf } from "../../lib/date";
@@ -153,7 +153,7 @@ export function ProfileSection() {
       await updateSettings.mutateAsync({ timeFormat: next });
     } catch (err) {
       setTimeFormat(previous);
-      setProfileError(isApiError(err) ? err.message : "Failed to save settings.");
+      setProfileError(errorMessage(err, "Failed to save settings."));
     }
   };
 
@@ -166,7 +166,7 @@ export function ProfileSection() {
       });
       toast({ title: "Settings saved", variant: "success" });
     } catch (err) {
-      setProfileError(isApiError(err) ? err.message : "Failed to save settings.");
+      setProfileError(errorMessage(err, "Failed to save settings."));
     }
   };
 

@@ -1,6 +1,6 @@
 import type { BoardProperty, PropertyValue, Task } from "@taskboard/client";
 import { useCallback } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useUpdateTask } from "../../api/hooks";
 import { useToast } from "../../ui";
 
@@ -19,8 +19,12 @@ export function useSaveProperty(task: Task, property: BoardProperty) {
       } catch (err) {
         toast({
           title: `Could not update ${property.name}`,
-          description: isApiError(err) ? err.message : "Failed to save the property.",
+          description: errorMessage(err, "Failed to save the property."),
           variant: "danger",
+          group: {
+            key: "failed:property",
+            title: (count) => `Could not update ${count} properties`,
+          },
         });
         return false;
       }

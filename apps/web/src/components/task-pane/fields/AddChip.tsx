@@ -2,7 +2,7 @@ import type { NewPropertyInput, PropertyType } from "@taskboard/client";
 import { BOARD_PROPERTIES_MAX, PROPERTY_NAME_MAX } from "@taskboard/core/browser";
 import { type LucideIcon, Plus, SlidersHorizontal } from "lucide-react";
 import { type FormEvent, type RefObject, useRef, useState } from "react";
-import { isApiError } from "../../../api/client";
+import { errorMessage } from "../../../api/client";
 import { PROPERTY_TYPE_OPTIONS, useCreateProperty } from "../../../api/hooks/properties";
 import {
   Button,
@@ -151,8 +151,12 @@ function NewPropertyForm({ boardId, onCreated }: { boardId: string; onCreated: (
     } catch (err) {
       toast({
         title: "Could not add the property",
-        description: isApiError(err) ? err.message : "Failed to create the property.",
+        description: errorMessage(err, "Failed to create the property."),
         variant: "danger",
+        group: {
+          key: "failed:property-option",
+          title: (count) => `Could not add ${count} properties`,
+        },
       });
     }
   };

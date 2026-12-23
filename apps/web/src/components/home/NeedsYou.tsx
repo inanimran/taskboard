@@ -2,10 +2,11 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { HomeQuestion } from "@taskboard/client";
 import { Bot } from "lucide-react";
 import { useRef, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { hideQuestion, useDismissQuestion, useUndismissQuestion } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import type { TimeFormat } from "../../lib/date";
+import { plainText } from "../../lib/plainText";
 import { Button, useToast } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
 import { readDraft } from "../task-pane/drafts";
@@ -18,13 +19,6 @@ import { usePresence } from "./presence";
 import { CARD, DoneMark, SectionHeading } from "./SectionHeading";
 
 const idOf = (question: HomeQuestion) => question.comment.id;
-/** Markdown marks that would only be noise in a one-line preview. */
-const plainText = (body: string) =>
-  body
-    .replace(/[*_`#>]+/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-
 /** Agents' open questions. One is open to answer; the others are a line each. */
 export function NeedsYou({
   questions,
@@ -48,6 +42,13 @@ export function NeedsYou({
   const undismiss = useUndismissQuestion();
   const present = usePresence(questions, idOf, (question) => question.task.id);
   const [chosenId, setChosenId] = useState<string | null>(null);
+  const chosenRef = useRef<string | null>(null);
+  const selectionRef = useRef(0);
+  const choose = (id: string | null, byUser = false) => {
+    if (byUser && chosenRef.current !== id) selectionRef.current += 1;
+    chosenRef.current = id;
+    setChosenId(id);
+  };
   const [focusChosen, setFocusChosen] = useState(false);
   const fieldRef = useRef<HTMLTextAreaElement | null>(null);
   const lastOpenRef = useRef<string | null>(null);
@@ -77,16 +78,31 @@ export function NeedsYou({
   if (!gone) lastOpenRef.current = openId || null;
 
   const failed = (title: string) => (error: unknown) =>
-    toast({ title, description: isApiError(error) ? error.message : undefined, variant: "danger" });
+    toast({
+      title,
+      description: errorMessage(error),
+      variant: "danger",
+      group: {
+        key: `failed:${title}`,
+        title: (count) => (count > 1 ? `${title} (${count})` : title),
+      },
+    });
 
   const answer = (question: HomeQuestion) => {
     // On to the next question, or back to the page when this was the last.
     const index = questions.indexOf(question);
     const next = questions[index + 1] ?? questions[index - 1];
+    const nextChosen = next ? idOf(next) : null;
+    const selectedAt = selectionRef.current;
     setFocusChosen(Boolean(next));
-    setChosenId(next ? idOf(next) : null);
+    choose(nextChosen);
     const hidden = hideQuestion(qc, question);
-    return () => void hidden.then((putBack) => putBack());
+    return () => {
+      void hidden.then((putBack) => putBack());
+      if (selectionRef.current !== selectedAt || chosenRef.current !== nextChosen) return;
+      setFocusChosen(true);
+      choose(idOf(question));
+    };
   };
 
   const onDismiss = (question: HomeQuestion) => {
@@ -163,7 +179,7 @@ export function NeedsYou({
                               placeholder="Your answer"
                               fieldRef={leaving ? undefined : fieldRef}
                               autoFocus={focusChosen && id === chosenId}
-                              onFocus={() => setChosenId(id)}
+                              onFocus={() => choose(id, true)}
                               onSend={() => answer(question)}
                               className="flex-1"
                             />
@@ -183,7 +199,7 @@ export function NeedsYou({
                         aria-expanded={false}
                         onClick={() => {
                           setFocusChosen(true);
-                          setChosenId(id);
+                          choose(id, true);
                         }}
                         className="flex min-h-9 w-full cursor-pointer items-center gap-2 px-2 py-1.5 text-left transition-colors duration-100 hover:bg-surface-hover focus-visible:-outline-offset-2 pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:px-3 pointer-coarse:py-2"
                       >

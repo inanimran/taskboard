@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { BoardStage, Task, TaskDependencyRef } from "@taskboard/client";
 import { Plus, X } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
-import { isApiError } from "../../../api/client";
+import { errorMessage } from "../../../api/client";
 import { useStages, useTasks, useUpdateDependencies } from "../../../api/hooks";
 import { findTaskInCaches } from "../../../api/hooks/taskCaches";
 import { cn } from "../../../lib/cn";
@@ -162,8 +162,12 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
     } catch (err) {
       toast({
         title: "Could not add dependency",
-        description: isApiError(err) ? err.message : "Failed to add the dependency.",
+        description: errorMessage(err, "Failed to add the dependency."),
         variant: "danger",
+        group: {
+          key: "failed:dependency",
+          title: (count) => `Could not update ${count} dependencies`,
+        },
       });
     }
   };
@@ -191,8 +195,12 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
     } catch (err) {
       toast({
         title: "Could not remove dependency",
-        description: isApiError(err) ? err.message : "Failed to remove the dependency.",
+        description: errorMessage(err, "Failed to remove the dependency."),
         variant: "danger",
+        group: {
+          key: "failed:dependency",
+          title: (count) => `Could not update ${count} dependencies`,
+        },
       });
     }
   };

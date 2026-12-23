@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
-import { isApiError } from "../api/client";
+import { errorMessage } from "../api/client";
 import { useDeleteTask, useMoveTask, useRestoreTask, useSettings, useUpdateTask } from "../api/hooks";
 import { findTaskInCaches } from "../api/hooks/taskCaches";
 import { useMoveToDay } from "../components/home/useMoveToDay";
@@ -26,7 +26,15 @@ export function useTaskActions() {
   const restore = useRestoreTask();
 
   const failed = (title: string) => (error: unknown) =>
-    toast({ title, description: isApiError(error) ? error.message : undefined, variant: "danger" });
+    toast({
+      title,
+      description: errorMessage(error),
+      variant: "danger",
+      group: {
+        key: `failed:${title}`,
+        title: (count) => (count > 1 ? `${title} (${count})` : title),
+      },
+    });
 
   /** Runs a change with its toast. `undo` starts once the change itself has reached the server. */
   const run = (change: Promise<unknown>, title: string, undo: () => Promise<unknown>, problem: string) => {

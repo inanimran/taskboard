@@ -1,6 +1,6 @@
 import type { Task } from "@taskboard/client";
 import { useCallback, useRef } from "react";
-import { isApiError } from "../api/client";
+import { errorMessage } from "../api/client";
 import { useCompleteTask, useReopenTask } from "../api/hooks";
 import { useToast } from "../ui";
 
@@ -14,14 +14,23 @@ export function useTaskCompletion() {
   const reopen = useReopenTask();
   const { toast, dismiss } = useToast();
 
-  const failed = (title: string) => (error: unknown) =>
-    toast({ title, description: isApiError(error) ? error.message : undefined, variant: "danger" });
+  const failed = (title: string, key: string, manyTitle: (count: number) => string) => (error: unknown) =>
+    toast({
+      title,
+      description: errorMessage(error),
+      variant: "danger",
+      group: { key, title: manyTitle },
+    });
 
   return (task: Pick<Task, "id" | "identifier" | "title">, nextDone: boolean) => {
     if (last.id === task.id && Date.now() - last.at < DOUBLE_CLICK_MS) return;
     last = { id: task.id, at: Date.now() };
     if (!nextDone) {
-      reopen.mutateAsync({ idOrKey: task.id }).catch(failed("Could not reopen the task"));
+      reopen
+        .mutateAsync({ idOrKey: task.id })
+        .catch(
+          failed("Could not reopen the task", "failed:reopen", (count) => `Could not reopen ${count} tasks`),
+        );
       return;
     }
     let undone = false;
@@ -41,13 +50,25 @@ export function useTaskCompletion() {
                 opts: { ids: result.completedIds, undoCompletion: true },
               }),
             )
-            .catch(failed("Could not undo"));
+            .catch(
+              failed(
+                "Could not undo",
+                "failed:complete-undo",
+                (count) => `Could not undo ${count} completions`,
+              ),
+            );
         },
       },
     });
     completion.catch((error: unknown) => {
       dismiss(toastId);
-      if (!undone) failed("Could not complete the task")(error);
+      if (!undone) {
+        failed(
+          "Could not complete the task",
+          "failed:complete",
+          (count) => `Could not complete ${count} tasks`,
+        )(error);
+      }
     });
   };
 }

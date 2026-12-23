@@ -1,7 +1,19 @@
 import { TaskboardApiError } from "@taskboard/client";
 import { beforeEach, expect, it, vi } from "vitest";
-import { type AutosaveSession, openSession } from "./autosave";
-import { readDraftRecord, writeDraftRecord } from "./drafts";
+import { type AutosaveSession, canRetrySave, openSession, retryUnsavedDrafts } from "./autosave";
+import {
+  type DraftBlock,
+  type DraftRecord,
+  draftAfterSendFailure,
+  draftAfterSendSuccess,
+  draftBlockAfterAnswer,
+  draftBlockAfterFetch,
+  draftBlockAfterSignOut,
+  followStoredDraft,
+  nextDraftIdempotencyKey,
+  readDraftRecord,
+  writeDraftRecord,
+} from "./drafts";
 
 const KEY = "t1:notes";
 let answers: Array<{ resolve: (saved: string) => void; reject: (error: unknown) => void }>;
@@ -12,15 +24,17 @@ const onFailed = vi.fn();
 
 function field(
   server: string,
-  options: { savesOnOpen?: boolean } = {},
+  options: { savesOnOpen?: boolean; pauseMs?: number } = {},
+  key = KEY,
 ): { session: AutosaveSession; close: () => void } {
-  const session = openSession(KEY, server);
+  const session = openSession(key, server);
   session.handlers = {
     label: "notes",
     save,
     onFailed,
     currentValue: () => null,
     ...(options.savesOnOpen ? { savesOnOpen: true } : {}),
+    ...(options.pauseMs !== undefined ? { pauseMs: options.pauseMs } : {}),
   };
   return { session, close: session.attach() };
 }
@@ -166,4 +180,130 @@ it("rewrites its own unsaved draft when another tab removed the stored one", () 
   session.flush();
   expect(readDraftRecord(KEY)).toMatchObject({ value: "mine", base: "old" });
   close();
+});
+
+it("keeps sent text through a failed send and keeps only newer text after success", () => {
+  expect(draftAfterSendFailure("first", null)).toBe("first");
+  expect(draftAfterSendFailure("first", "first")).toBe("first");
+  expect(draftAfterSendFailure("first", "second")).toBe("first\n\nsecond");
+  expect(draftAfterSendFailure("first", "second", " ")).toBe("first second");
+  expect(draftAfterSendSuccess("first", "first")).toBeNull();
+  expect(draftAfterSendSuccess("first", "second")).toBe("second");
+  // A counter says it was edited, even when the same text was typed again.
+  expect(draftAfterSendSuccess("first", "first", false)).toBeNull();
+  expect(draftAfterSendSuccess("first", "second", true)).toBe("second");
+  expect(draftAfterSendSuccess("first", "first", true)).toBe("first");
+});
+
+it("keeps an idempotency key through a reload and makes a new one after an edit", () => {
+  writeDraftRecord("sender:comment", { value: "mine", idempotencyKey: "key-1" });
+  const reloaded = readDraftRecord("sender:comment");
+  expect(nextDraftIdempotencyKey(reloaded, "mine", false, () => "key-2")).toBe("key-1");
+  expect(nextDraftIdempotencyKey(reloaded, "mine more", false, () => "key-2")).toBe("key-2");
+  expect(nextDraftIdempotencyKey(reloaded, "mine", true, () => "key-2")).toBe("key-2");
+  expect(nextDraftIdempotencyKey(reloaded, null, false, () => "key-2")).toBeNull();
+});
+
+it("blocks drafts only on a deliberate sign-out and lifts only on a later signed-in answer", () => {
+  const open: DraftBlock = { blocked: false, epoch: 0, fetch: -1 };
+  expect(draftBlockAfterSignOut(open, false)).toEqual(open);
+  const fetching = draftBlockAfterFetch(open);
+  const signedOut = draftBlockAfterSignOut(fetching, true);
+  expect(signedOut.blocked).toBe(true);
+  // The answer of a request that began before the sign-out must not lift it.
+  expect(draftBlockAfterAnswer(signedOut, true, fetching.fetch).blocked).toBe(true);
+  // A request that began after it does.
+  const later = draftBlockAfterFetch(signedOut);
+  expect(draftBlockAfterAnswer(later, true, later.fetch).blocked).toBe(false);
+  expect(draftBlockAfterAnswer(signedOut, false, signedOut.epoch).blocked).toBe(true);
+});
+
+it("follows a foreign clear only while this tab has not changed the text", () => {
+  const mine: DraftRecord = {
+    value: "mine",
+    base: null,
+    sent: null,
+    idempotencyKey: "key-1",
+    savedAt: 1,
+  };
+  expect(followStoredDraft({ record: mine, changed: false }, null)).toEqual({
+    record: null,
+    changed: false,
+  });
+  expect(followStoredDraft({ record: mine, changed: true }, null)).toEqual({
+    record: mine,
+    changed: true,
+  });
+});
+
+it("gives merged failed text a new key when another tab replaced the draft", () => {
+  const replaced: DraftRecord = {
+    value: "newer",
+    base: null,
+    sent: null,
+    idempotencyKey: "key-other",
+    savedAt: 1,
+  };
+  const merged = draftAfterSendFailure("sent", replaced.value);
+  expect(merged).toBe("sent\n\nnewer");
+  expect(nextDraftIdempotencyKey(replaced, merged, false, () => "key-new")).toBe("key-new");
+});
+
+it("retries only failures that can pass", () => {
+  expect(canRetrySave(new TaskboardApiError(0, "network", "offline"))).toBe(true);
+  expect(canRetrySave(new TaskboardApiError(429, "rate_limited", "slow down"))).toBe(true);
+  expect(canRetrySave(new TaskboardApiError(500, "server", "boom"))).toBe(true);
+  expect(canRetrySave(new TaskboardApiError(503, "unavailable", "away"))).toBe(true);
+  expect(canRetrySave(new TaskboardApiError(400, "bad_request", "no"))).toBe(false);
+  expect(canRetrySave(new TaskboardApiError(401, "unauthorized", "no"))).toBe(false);
+  expect(canRetrySave(new TaskboardApiError(403, "forbidden", "no"))).toBe(false);
+  expect(canRetrySave(new TaskboardApiError(404, "not_found", "no"))).toBe(false);
+  expect(canRetrySave(new TaskboardApiError(422, "invalid", "no"))).toBe(false);
+  expect(canRetrySave(new Error("boom"))).toBe(false);
+});
+
+it("retries a pause save that failed once the pause is over", async () => {
+  const { session, close } = field("old", { pauseMs: 5 }, "pause1:notes");
+  session.type("mine");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(save).toHaveBeenCalledTimes(1);
+  answers[0]?.reject(new TaskboardApiError(0, "network", "offline"));
+  await settle();
+  expect(session.getView()).toMatchObject({ text: "mine", unsaved: true, error: "offline" });
+
+  retryUnsavedDrafts("notes");
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith("mine", "old");
+  answers[1]?.resolve("mine");
+  await settle();
+  expect(session.getView()).toMatchObject({ text: "mine", unsaved: false, error: null });
+  close();
+});
+
+it("retries only unsaved notes drafts once after the connection returns", async () => {
+  const notes = field("old", {}, "retry1:notes");
+  notes.session.type("mine");
+  void notes.session.commit();
+  answers[0]?.reject(new TaskboardApiError(0, "network", "offline"));
+  await settle();
+  expect(save).toHaveBeenCalledTimes(1);
+
+  const title = field("old", {}, "retry1:title");
+  title.session.type("mine");
+
+  writeDraftRecord("retry2:notes", { value: "mine", base: "older" });
+  const conflict = field("old", {}, "retry2:notes");
+  expect(conflict.session.getView()).toMatchObject({ theirs: "old" });
+
+  retryUnsavedDrafts("notes");
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save).toHaveBeenLastCalledWith("mine", "old");
+  answers[1]?.resolve("mine");
+  await settle();
+  expect(notes.session.getView()).toMatchObject({ text: "mine", unsaved: false, error: null });
+  expect(title.session.getView()).toMatchObject({ text: "mine", unsaved: true });
+  expect(conflict.session.getView()).toMatchObject({ text: "mine", theirs: "old" });
+  notes.close();
+  title.close();
+  conflict.close();
 });

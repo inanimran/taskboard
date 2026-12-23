@@ -1,7 +1,7 @@
 import { Plus } from "lucide-react";
 import { forwardRef, type KeyboardEvent, memo, useState } from "react";
 import { useCreateStage } from "../../api/board-hooks";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useToast } from "../../ui";
 
 /** The "Add stage" field after the last column. */
@@ -32,8 +32,12 @@ export const AddStageColumn = memo(
             setName(text);
             toast({
               title: "Could not add the stage",
-              description: isApiError(error) ? error.message : undefined,
+              description: errorMessage(error),
               variant: "danger",
+              group: {
+                key: "failed:stage",
+                title: (count) => `Could not update ${count} stages`,
+              },
             });
           },
         },

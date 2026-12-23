@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useBoardLabels, useBulkTasks } from "../../api/board-hooks";
-import { api, isApiError } from "../../api/client";
+import { api, errorMessage } from "../../api/client";
 import { useBoards } from "../../api/hooks";
 import { addDays, type DueOptions, dayKey, nextWeekDay, safeTimezone } from "../../lib/date";
 import { noteMotion } from "../../lib/motion";
@@ -121,8 +121,12 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear, onHeightCh
         onError: (error) =>
           toast({
             title: "Could not update the tasks",
-            description: isApiError(error) ? error.message : undefined,
+            description: errorMessage(error),
             variant: "danger",
+            group: {
+              key: "failed:bulk",
+              title: (count) => `Could not update ${count} selections`,
+            },
           }),
       },
     );

@@ -41,7 +41,8 @@ export function useCreateLabel() {
 export function useCreateBoard() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: NewBoardInput) => api.boards.create(input),
+    mutationFn: ({ idempotencyKey, ...input }: NewBoardInput & { idempotencyKey?: string }) =>
+      api.boards.create(input, { idempotencyKey }),
     onSuccess: (created) => {
       qc.setQueryData(queryKeys.board(created.id), created);
     },

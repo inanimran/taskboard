@@ -6,6 +6,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
   FocusFirstItem,
+  Skeleton,
 } from "../../../ui";
 import { StageIcon } from "../../StageIcon";
 import { type ChipMenuProps, FIELD_INLINE_TRIGGER_CLS } from "./Chip";
@@ -33,16 +34,28 @@ export function StageItems({
 export function StageChip({
   task,
   stages,
+  stagesLoading = false,
   open,
   onOpenChange,
   onSelect,
 }: ChipMenuProps & {
   task: Task;
   stages: BoardStage[];
+  /** The task has a stage, but the board's stages have not arrived yet. */
+  stagesLoading?: boolean;
   onSelect: (stageId: string) => void;
 }) {
   const index = stages.findIndex((s) => s.id === task.stageId);
   const current = stages[index];
+
+  if (stagesLoading) {
+    return (
+      <span role="status" aria-label="Loading stage" aria-busy="true" className={FIELD_INLINE_TRIGGER_CLS}>
+        <Skeleton className="h-3.5 w-3.5 shrink-0 rounded-full" />
+        <Skeleton className="h-3.5 w-14" />
+      </span>
+    );
+  }
 
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>

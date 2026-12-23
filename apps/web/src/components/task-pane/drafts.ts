@@ -1,8 +1,39 @@
+import type { MeResponse } from "@taskboard/client";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import { onSignOut, queryClient } from "../../api/client";
+import { queryKeys } from "../../api/keys";
+import { randomId } from "../../api/ownEvents";
 
 const PREFIX = "taskboard-draft:";
 export const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const listeners = new Set<() => void>();
+const storageListeners = new Map<string, Set<() => void>>();
+let draftChannel: BroadcastChannel | null = null;
+
+export type DraftBlock = { blocked: boolean; epoch: number; fetch: number };
+
+/** A sign-out only stops draft writes when it was deliberate; an expired session keeps them. */
+export function draftBlockAfterSignOut(block: DraftBlock, deliberate: boolean): DraftBlock {
+  if (!deliberate) return block;
+  return { ...block, blocked: true, epoch: block.epoch + 1 };
+}
+
+/** Remembers which sign-out epoch the current `me` request started in. */
+export function draftBlockAfterFetch(block: DraftBlock): DraftBlock {
+  return { ...block, fetch: block.epoch };
+}
+
+/** Lifts the block only for an authenticated answer whose request began after the sign-out. */
+export function draftBlockAfterAnswer(
+  block: DraftBlock,
+  authenticated: boolean,
+  startedEpoch: number,
+): DraftBlock {
+  if (!authenticated || !block.blocked || startedEpoch !== block.epoch) return block;
+  return { ...block, blocked: false };
+}
+
+let draftBlock: DraftBlock = { blocked: false, epoch: 0, fetch: -1 };
 
 export type DraftRecord = {
   value: string;
@@ -10,6 +41,8 @@ export type DraftRecord = {
   base: string | null;
   /** The text of a save that was sent and may have arrived; null when there was none. */
   sent: string | null;
+  /** Key sent with the create this draft belongs to, while the text is unchanged. */
+  idempotencyKey: string | null;
   savedAt: number;
 };
 
@@ -24,14 +57,27 @@ function subscribe(listener: () => void) {
   };
 }
 
+/** Runs `listener` when another tab changes the stored draft of `key`. */
+export function onDraftStorage(key: string, listener: () => void): () => void {
+  let set = storageListeners.get(key);
+  if (!set) {
+    set = new Set();
+    storageListeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    set?.delete(listener);
+    if (set?.size === 0) storageListeners.delete(key);
+  };
+}
+
 function isExpired(savedAt: number, now = Date.now()): boolean {
   return !Number.isFinite(savedAt) || now - savedAt > DRAFT_TTL_MS;
 }
 
-export function readDraftRecord(key: string): DraftRecord | null {
+export function parseDraftRecord(raw: string | null): DraftRecord | null {
+  if (raw === null) return null;
   try {
-    const raw = localStorage.getItem(`${PREFIX}${key}`);
-    if (raw === null) return null;
     const parsed = JSON.parse(raw) as Partial<DraftRecord> | null;
     if (!parsed || typeof parsed !== "object" || typeof parsed.value !== "string") {
       return null;
@@ -43,8 +89,17 @@ export function readDraftRecord(key: string): DraftRecord | null {
       value: parsed.value,
       base: typeof parsed.base === "string" ? parsed.base : null,
       sent: typeof parsed.sent === "string" ? parsed.sent : null,
+      idempotencyKey: typeof parsed.idempotencyKey === "string" ? parsed.idempotencyKey : null,
       savedAt: parsed.savedAt,
     };
+  } catch {
+    return null;
+  }
+}
+
+export function readDraftRecord(key: string): DraftRecord | null {
+  try {
+    return parseDraftRecord(localStorage.getItem(`${PREFIX}${key}`));
   } catch {
     return null;
   }
@@ -53,17 +108,7 @@ export function readDraftRecord(key: string): DraftRecord | null {
 export function pruneExpiredDraft(key: string): void {
   try {
     const raw = localStorage.getItem(`${PREFIX}${key}`);
-    if (raw === null) return;
-    const parsed = JSON.parse(raw) as Partial<DraftRecord> | null;
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      typeof parsed.value !== "string" ||
-      typeof parsed.savedAt !== "number" ||
-      isExpired(parsed.savedAt)
-    ) {
-      localStorage.removeItem(`${PREFIX}${key}`);
-    }
+    if (raw !== null && parseDraftRecord(raw) === null) localStorage.removeItem(`${PREFIX}${key}`);
   } catch {
     try {
       localStorage.removeItem(`${PREFIX}${key}`);
@@ -73,26 +118,71 @@ export function pruneExpiredDraft(key: string): void {
   }
 }
 
+/** Removes every expired draft, once when the app starts. */
+export function sweepExpiredDrafts(): void {
+  try {
+    const keys = Object.keys(localStorage).filter((key) => key.startsWith(PREFIX));
+    for (const key of keys) pruneExpiredDraft(key.slice(PREFIX.length));
+  } catch {
+    // Ignore storage access errors.
+  }
+}
+
 export function writeDraftRecord(
   key: string,
-  record: { value: string; base?: string | null; sent?: string | null } | null,
+  record: {
+    value: string;
+    base?: string | null;
+    sent?: string | null;
+    idempotencyKey?: string | null;
+  } | null,
 ): void {
-  try {
-    if (record === null) {
-      localStorage.removeItem(`${PREFIX}${key}`);
-    } else {
-      const payload: DraftRecord = {
-        value: record.value,
-        base: record.base ?? null,
-        sent: record.sent ?? null,
-        savedAt: Date.now(),
-      };
-      localStorage.setItem(`${PREFIX}${key}`, JSON.stringify(payload));
+  if (!draftBlock.blocked) {
+    try {
+      if (record === null) {
+        localStorage.removeItem(`${PREFIX}${key}`);
+      } else {
+        const payload: DraftRecord = {
+          value: record.value,
+          base: record.base ?? null,
+          sent: record.sent ?? null,
+          idempotencyKey: record.idempotencyKey ?? null,
+          savedAt: Date.now(),
+        };
+        localStorage.setItem(`${PREFIX}${key}`, JSON.stringify(payload));
+      }
+    } catch {
+      // Ignore storage access errors in private mode.
     }
-  } catch {
-    // Ignore storage access errors in private mode.
   }
   emit();
+}
+
+/** Removes all stored drafts and forgets their sends. Used on a deliberate sign-out. */
+export function clearDrafts(): void {
+  try {
+    const keys = Object.keys(localStorage).filter((key) => key.startsWith(PREFIX));
+    for (const key of keys) localStorage.removeItem(key);
+  } catch {
+    // Ignore storage access errors.
+  }
+  senderStates.clear();
+  emit();
+}
+
+/** Whether any stored draft has text waiting to be sent or saved. */
+export function hasUnsavedDraftText(): boolean {
+  try {
+    return Object.keys(localStorage)
+      .filter((key) => key.startsWith(PREFIX))
+      .some((key) => {
+        if (key === `${PREFIX}new-board:request`) return false;
+        const record = readDraftRecord(key.slice(PREFIX.length));
+        return Boolean(record?.value.trim());
+      });
+  } catch {
+    return false;
+  }
 }
 
 export function readDraft(key: string): string | null {
@@ -151,3 +241,254 @@ export function useStoredDraftRecord(key: string): DraftRecord | null {
   const stored = useSyncExternalStore(subscribe, get, () => "null");
   return useMemo(() => JSON.parse(stored) as DraftRecord | null, [stored]);
 }
+
+/** The stored text after sending `sent` failed: its text first, then anything typed since. */
+export function draftAfterSendFailure(sent: string, current: string | null, separator = "\n\n"): string {
+  return current && current !== sent ? `${sent}${separator}${current}` : sent;
+}
+
+/** The stored text after sending `sent` worked: only text typed since it was sent stays. */
+export function draftAfterSendSuccess(
+  sent: string,
+  current: string | null,
+  edited = current !== sent,
+): string | null {
+  return edited ? current : null;
+}
+
+/** The key to keep with `nextValue`: the same while the text is unchanged, a new one on an edit. */
+export function nextDraftIdempotencyKey(
+  previous: { value: string; idempotencyKey: string | null } | null,
+  nextValue: string | null,
+  sending: boolean,
+  makeKey: () => string = randomId,
+): string | null {
+  if (!nextValue) return null;
+  if (!sending && previous?.idempotencyKey && previous.value === nextValue) {
+    return previous.idempotencyKey;
+  }
+  return makeKey();
+}
+
+/** A tab's in-memory copy of a draft: what it shows, and whether its owner changed it here. */
+export type DraftCopy = { record: DraftRecord | null; changed: boolean };
+
+/** The copy to show after another tab stored `next`: follows it unless this tab changed the text. */
+export function followStoredDraft(copy: DraftCopy, next: DraftRecord | null): DraftCopy {
+  return copy.changed ? copy : { record: next, changed: false };
+}
+
+type SenderState = DraftCopy & {
+  /** Bumped on every edit, so a reply only clears a draft that was not edited since it began. */
+  revision: number;
+  send: { text: string; key: string; revision: number } | null;
+};
+
+const senderStates = new Map<string, SenderState>();
+
+function senderState(key: string): SenderState {
+  let state = senderStates.get(key);
+  if (!state) {
+    state = { record: readDraftRecord(key), changed: false, revision: 0, send: null };
+    senderStates.set(key, state);
+  }
+  return state;
+}
+
+function draftRecord(
+  value: string,
+  idempotencyKey: string | null,
+  base: string | null = null,
+  sent: string | null = null,
+): DraftRecord {
+  return { value, base, sent, idempotencyKey, savedAt: Date.now() };
+}
+
+function saveSender(key: string, state: SenderState, record: DraftRecord | null, changed = true): void {
+  state.record = record;
+  state.changed = changed;
+  writeDraftRecord(key, record);
+}
+
+/**
+ * A stored draft that is sent as a whole message. It stays stored until the server takes it, so
+ * closing the tab while it is on its way still brings it back; on success only newer text stays.
+ */
+export function useDraftSender(key: string, separator = "\n\n") {
+  const getSnapshot = useCallback(() => {
+    const state = senderState(key);
+    return JSON.stringify({ record: state.record, revision: state.revision, send: state.send });
+  }, [key]);
+  const snapshot = useSyncExternalStore(subscribe, getSnapshot, () => "null");
+  const data = useMemo(
+    () =>
+      snapshot === "null"
+        ? { record: null, revision: 0, send: null }
+        : (JSON.parse(snapshot) as {
+            record: DraftRecord | null;
+            revision: number;
+            send: SenderState["send"];
+          }),
+    [snapshot],
+  );
+  const hidden =
+    data.send !== null &&
+    data.send.revision === data.revision &&
+    data.send.text === (data.record?.value ?? null);
+  const value = hidden ? null : (data.record?.value ?? null);
+  const sending = data.send !== null;
+  const setValue = useCallback(
+    (next: string | null) => {
+      const state = senderState(key);
+      const record = state.record;
+      state.revision += 1;
+      const text = next || null;
+      const idempotencyKey = nextDraftIdempotencyKey(record, text, state.send !== null);
+      saveSender(key, state, text === null ? null : draftRecord(text, idempotencyKey));
+    },
+    [key],
+  );
+  const beginSend = useCallback(
+    (sent: string): string | null => {
+      const state = senderState(key);
+      if (state.send !== null) return null;
+      const record = state.record;
+      const idempotencyKey = record?.idempotencyKey ?? randomId();
+      state.send = { text: sent, key: idempotencyKey, revision: state.revision };
+      if (!record || record.value !== sent || record.idempotencyKey !== idempotencyKey) {
+        saveSender(key, state, draftRecord(sent, idempotencyKey));
+      } else {
+        emit();
+      }
+      return idempotencyKey;
+    },
+    [key],
+  );
+  const failSend = useCallback(
+    (sent: string) => {
+      const state = senderState(key);
+      const send = state.send;
+      if (!send || send.text !== sent) return;
+      state.send = null;
+      const record = state.record;
+      const current = record?.value ?? null;
+      const edited = state.revision !== send.revision;
+      if (!edited && current === sent) {
+        if (!record?.idempotencyKey) saveSender(key, state, draftRecord(sent, send.key));
+        else emit();
+        return;
+      }
+      if (edited && current === null) {
+        saveSender(key, state, draftRecord(sent, send.key));
+        return;
+      }
+      const value = draftAfterSendFailure(sent, current, separator);
+      const idempotencyKey = nextDraftIdempotencyKey(record, value, false);
+      saveSender(key, state, draftRecord(value, idempotencyKey));
+    },
+    [key, separator],
+  );
+  const succeedSend = useCallback(
+    (sent: string) => {
+      const state = senderState(key);
+      const send = state.send;
+      if (!send || send.text !== sent) return;
+      state.send = null;
+      const edited = state.revision !== send.revision;
+      if (!edited) {
+        saveSender(key, state, null, false);
+        return;
+      }
+      const record = state.record;
+      if (record && !record.idempotencyKey) {
+        saveSender(key, state, draftRecord(record.value, randomId(), record.base, record.sent));
+      } else {
+        emit();
+      }
+    },
+    [key],
+  );
+  const changeSendKey = useCallback(
+    (nextKey: string) => {
+      const state = senderState(key);
+      const send = state.send;
+      if (!send) return;
+      state.send = { ...send, key: nextKey };
+      const record = state.record;
+      if (!record || record.value === send.text) {
+        if (!record || record.idempotencyKey !== nextKey) {
+          saveSender(key, state, draftRecord(send.text, nextKey, record?.base ?? null, record?.sent ?? null));
+          return;
+        }
+      }
+      emit();
+    },
+    [key],
+  );
+  return { value, sending, setValue, beginSend, failSend, succeedSend, changeSendKey };
+}
+
+function storedChange(key: string, record: DraftRecord | null): void {
+  const state = senderStates.get(key);
+  if (state) {
+    const next = followStoredDraft({ record: state.record, changed: state.changed }, record);
+    if (next.record !== state.record) {
+      state.record = next.record;
+      state.changed = next.changed;
+      state.revision += 1;
+    }
+  }
+  emit();
+  for (const listener of storageListeners.get(key) ?? []) listener();
+}
+
+// Drafts expire after a week; clean them out once as the app loads.
+if (typeof window !== "undefined") {
+  sweepExpiredDrafts();
+  draftChannel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("taskboard-drafts");
+  if (draftChannel) {
+    draftChannel.onmessage = (event) => {
+      if (event.data === "signed-out") {
+        draftBlock = draftBlockAfterSignOut(draftBlock, true);
+        clearDrafts();
+      } else if (event.data === "signed-in") {
+        const me = queryClient.getQueryData<MeResponse | null>(queryKeys.auth);
+        if (draftBlock.blocked || (!me?.user && !me?.token))
+          void queryClient.refetchQueries({ queryKey: queryKeys.auth });
+      }
+    };
+  }
+  window.addEventListener("storage", (event) => {
+    if (event.storageArea && event.storageArea !== localStorage) return;
+    if (event.key === null) {
+      for (const key of new Set([...senderStates.keys(), ...storageListeners.keys()])) {
+        storedChange(key, null);
+      }
+      return;
+    }
+    if (!event.key.startsWith(PREFIX)) return;
+    storedChange(event.key.slice(PREFIX.length), parseDraftRecord(event.newValue));
+  });
+  queryClient.getQueryCache().subscribe((event) => {
+    if (event.type !== "updated" || event.query.queryKey[0] !== queryKeys.auth[0]) return;
+    const action = event.action;
+    if (action.type === "fetch") {
+      draftBlock = draftBlockAfterFetch(draftBlock);
+      return;
+    }
+    if (action.type !== "success") return;
+    const data = event.query.state.data as MeResponse | null | undefined;
+    if (!data?.user && !data?.token) return;
+    const startedEpoch = action.manual ? draftBlock.epoch : draftBlock.fetch;
+    if (startedEpoch !== draftBlock.epoch) return;
+    draftBlock = draftBlockAfterAnswer(draftBlock, true, startedEpoch);
+    draftChannel?.postMessage("signed-in");
+  });
+}
+
+onSignOut((deliberate) => {
+  if (!deliberate) return;
+  draftBlock = draftBlockAfterSignOut(draftBlock, true);
+  clearDrafts();
+  draftChannel?.postMessage("signed-out");
+});

@@ -85,7 +85,8 @@ export function useTaskBreadcrumb(idOrKey: string | null | undefined) {
 export function useCreateTask() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: NewTask) => api.tasks.create(input),
+    mutationFn: ({ idempotencyKey, ...input }: NewTask & { idempotencyKey?: string }) =>
+      api.tasks.create(input, { idempotencyKey }),
     onSuccess: (created) => endTaskWrite(qc, undefined, !commitNewTask(qc, created)),
     onError: () => invalidateTaskViews(qc),
   });

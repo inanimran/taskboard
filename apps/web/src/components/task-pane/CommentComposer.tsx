@@ -1,13 +1,15 @@
 import type { Task } from "@taskboard/client";
 import { CircleQuestionMark } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { isOpenQuestion, useCreateComment, useLatestComments } from "../../api/hooks";
+import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
+import { plainText } from "../../lib/plainText";
 import { formatKeys } from "../../lib/platform";
 import { Button, Kbd, useToast } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
 import { useTextareaMentions } from "../mentions/useTextareaMentions";
-import { readDraft, useStoredDraft } from "./drafts";
+import { useDraftSender } from "./drafts";
 import { useAutosize } from "./useAutosize";
 
 /** The comment field at the bottom of the pane, in reach however long the task is. */
@@ -22,7 +24,9 @@ export function CommentComposer({
 }) {
   const createComment = useCreateComment();
   const { toast } = useToast();
-  const [composerDraft, setComposerDraft] = useStoredDraft(`${task.id}:comment`);
+  const draft = useDraftSender(`${task.id}:comment`);
+  const composerDraft = draft.value;
+  const setComposerDraft = draft.setValue;
   const { comments } = useLatestComments(task.id);
   const questions = boardArchived ? [] : (comments ?? []).filter(isOpenQuestion);
   const askers = [...new Set(questions.map((c) => describeActor(c.authorLabel ?? "An agent").name))];
@@ -88,20 +92,34 @@ export function CommentComposer({
   const submitNew = async (e?: FormEvent) => {
     e?.preventDefault();
     const body = (composerDraft ?? "").trim();
-    if (!body || createComment.isPending) return;
-    setComposerDraft(null);
-    try {
-      await createComment.mutateAsync({ taskIdOrKey: task.id, body });
+    if (!body || createComment.isPending || draft.sending) return;
+    const idempotencyKey = draft.beginSend(body);
+    if (!idempotencyKey) return;
+    const result = await sendIdempotent(idempotencyKey, draft.changeSendKey, (key) =>
+      createComment.mutateAsync({ taskIdOrKey: task.id, body, idempotencyKey: key }),
+    );
+    if (result.ok) {
+      draft.succeedSend(body);
       requestAnimationFrame(onPosted);
-    } catch (err) {
-      // Whatever was typed since then stays, below the comment that failed.
-      setComposerDraft([body, readDraft(`${task.id}:comment`)].filter(Boolean).join("\n\n"));
-      toast({
-        title: "Could not post comment",
-        description: isApiError(err) ? err.message : "Failed to save comment.",
-        variant: "danger",
-      });
+      return;
     }
+    // Whatever was typed since then stays, below the comment that failed.
+    draft.failSend(body);
+    toast({
+      title: "Could not post comment",
+      description: result.gone
+        ? IDEMPOTENCY_GONE_MESSAGE
+        : errorMessage(result.error, "Failed to save comment."),
+      variant: "danger",
+      ...(result.gone
+        ? {}
+        : {
+            group: {
+              key: "failed:comment",
+              title: (count: number) => `Could not post ${count} comments`,
+            },
+          }),
+    });
   };
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -126,16 +144,17 @@ export function CommentComposer({
       {asker && !questionInView && (
         <p className="mb-1.5 flex gap-1 text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]">
           <CircleQuestionMark className="mt-0.5 h-3 w-3 shrink-0 text-warning" aria-hidden="true" />
-          <span className="line-clamp-2 min-w-0 break-words" title={questions.at(-1)?.body}>
+          <span className="line-clamp-2 min-w-0 break-words" title={plainText(questions.at(-1)?.body ?? "")}>
             <span className="font-medium text-ink">{asker}</span>{" "}
             {questions.length === 1 ? "asks" : `asked ${questions.length} questions, the latest`}:{" "}
-            {questions.at(-1)?.body}
+            {plainText(questions.at(-1)?.body ?? "")}
           </span>
         </p>
       )}
       <div className="flex items-end rounded-[var(--radius-md)] border border-border-strong/80 bg-surface-subtle transition-colors duration-100 focus-within:border-accent hover:border-border-strong focus-within:hover:border-accent">
         <textarea
           ref={fieldRef}
+          data-draft-key={`${task.id}:comment`}
           aria-label={label}
           rows={1}
           placeholder={label}

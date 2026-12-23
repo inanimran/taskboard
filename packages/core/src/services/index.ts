@@ -9,6 +9,7 @@ export * from "./comments";
 export * from "./completion";
 export * from "./dependencies";
 export * from "./home";
+export * from "./idempotency";
 export * from "./labels";
 export * from "./mentions";
 export * from "./properties";

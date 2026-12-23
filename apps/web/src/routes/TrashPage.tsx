@@ -8,8 +8,8 @@ import {
   MessageSquare,
   RotateCcw,
 } from "lucide-react";
-import { useState } from "react";
-import { isApiError } from "../api/client";
+import { useEffect, useRef, useState } from "react";
+import { errorMessage, isApiError } from "../api/client";
 import { useRestoreTrash, useSettings, useTrash } from "../api/hooks";
 import { useTopBar } from "../components/AppShell";
 import { PageState } from "../components/states/PageState";
@@ -42,7 +42,29 @@ export function TrashPage() {
   const tz = safeTimezone(settings?.timezone);
   const timeFormat = timeFormatOf(settings?.timeFormat);
   const { toast } = useToast();
+  const notifiedRefreshRef = useRef<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+
+  const refreshError =
+    data && isApiError(error) && error.status !== 0 && error.status !== 401 && error.status !== 404
+      ? error
+      : null;
+  useEffect(() => {
+    if (!refreshError || !data) {
+      notifiedRefreshRef.current = null;
+      return;
+    }
+    const message = errorMessage(refreshError);
+    const signature = `${refreshError.status}:${message}`;
+    if (notifiedRefreshRef.current === signature) return;
+    notifiedRefreshRef.current = signature;
+    toast({
+      title: "Could not refresh trash",
+      description: message,
+      variant: "danger",
+      action: { label: "Try again", onClick: () => void refetch() },
+    });
+  }, [refreshError, data, toast, refetch]);
 
   const total = data?.total ?? 0;
   const items = data?.items ?? [];
@@ -56,8 +78,12 @@ export function TrashPage() {
     } catch (err) {
       toast({
         title: "Could not restore item",
-        description: isApiError(err) ? err.message : "Failed to restore from trash.",
+        description: errorMessage(err, "Failed to restore from trash."),
         variant: "danger",
+        group: {
+          key: "failed:restore-trash",
+          title: (count) => `Could not restore ${count} items`,
+        },
       });
     } finally {
       setRestoringId(null);
@@ -119,7 +145,7 @@ export function TrashPage() {
           <Spinner size="sm" />
           <span>Loading trash…</span>
         </div>
-      ) : error ? (
+      ) : error && !data ? (
         <PageState
           title="Could not load Trash."
           description="The server did not answer as expected."

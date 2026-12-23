@@ -1,5 +1,8 @@
 import { Link } from "@tanstack/react-router";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
+import { errorMessage } from "../../api/client";
+import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
+import { randomId } from "../../api/ownEvents";
 import { APP_NAME } from "../../lib/appName";
 import { cn } from "../../lib/cn";
 import { Button, Input } from "../../ui";
@@ -8,7 +11,7 @@ export const FIRST_RUN_STAGES = ["To do", "Doing", "Done"] as const;
 
 export interface FirstRunProps {
   /** Creates the workspace's first board with these starter stages. Rejecting shows the error. */
-  onCreateBoard: (input: { name: string; stages: string[] }) => Promise<unknown>;
+  onCreateBoard: (input: { name: string; stages: string[]; idempotencyKey?: string }) => Promise<unknown>;
   /** Called after the board was created; the board prompt hides immediately. */
   onCreated?: () => void;
   /** Whether an agent still needs connecting. Hidden when false; defaults to true. */
@@ -25,6 +28,7 @@ export function FirstRun({ onCreateBoard, onCreated, showConnectAgent = true, cl
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [boardCreated, setBoardCreated] = useState(false);
+  const requestKeyRef = useRef(randomId());
 
   if (boardCreated && !showConnectAgent) return null;
 
@@ -38,11 +42,27 @@ export function FirstRun({ onCreateBoard, onCreated, showConnectAgent = true, cl
     setError(null);
     setCreating(true);
     try {
-      await onCreateBoard({ name: trimmed, stages: [...FIRST_RUN_STAGES] });
+      const result = await sendIdempotent(
+        requestKeyRef.current,
+        (next) => {
+          requestKeyRef.current = next;
+        },
+        (idempotencyKey) => onCreateBoard({ name: trimmed, stages: [...FIRST_RUN_STAGES], idempotencyKey }),
+      );
+      if (!result.ok) {
+        setError(
+          result.gone
+            ? IDEMPOTENCY_GONE_MESSAGE
+            : errorMessage(
+                result.error,
+                result.error instanceof Error ? result.error.message : "Could not create the board.",
+              ),
+        );
+        return;
+      }
+      requestKeyRef.current = randomId();
       setBoardCreated(true);
       onCreated?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create the board.");
     } finally {
       setCreating(false);
     }
@@ -63,7 +83,10 @@ export function FirstRun({ onCreateBoard, onCreated, showConnectAgent = true, cl
             <Input
               id="first-run-board-name"
               value={name}
-              onChange={(event) => setName(event.target.value)}
+              onChange={(event) => {
+                setName(event.target.value);
+                requestKeyRef.current = randomId();
+              }}
               placeholder="e.g. Website, Personal, Home"
               autoComplete="off"
               maxLength={200}

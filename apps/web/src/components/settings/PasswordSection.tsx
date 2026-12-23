@@ -1,5 +1,5 @@
 import { type FormEvent, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage, isApiError } from "../../api/client";
 import { useChangePassword } from "../../api/hooks";
 import { Button, Input, useToast } from "../../ui";
 
@@ -45,7 +45,7 @@ export function PasswordSection() {
         setError({ message: "Current password is incorrect.", field: "current" });
       } else {
         setError({
-          message: isApiError(err) ? err.message : "Could not change password. Try again.",
+          message: errorMessage(err, "Could not change password. Try again."),
         });
       }
     }

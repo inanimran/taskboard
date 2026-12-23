@@ -1,7 +1,7 @@
 import type { PropertyType, Task, TaskPatch } from "@taskboard/client";
 import { Bell, Calendar, Flag, Link2, Repeat, Tag } from "lucide-react";
 import { type Ref, useImperativeHandle, useRef, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useBoardProperties, useMoveTask, useSettings, useStages, useUpdateTask } from "../../api/hooks";
 import { PROPERTY_TYPE_META } from "../../api/hooks/properties";
 import { timeFormatOf } from "../../lib/date";
@@ -30,7 +30,9 @@ const FIELD_OF: Record<TaskMenuKind, string> = {
 
 /** The task's properties as a calm two-column list. Empty ones wait in the last row, "+ Add". */
 export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHandle> }) {
-  const { data: stages = [] } = useStages(task.boardId);
+  const stagesQuery = useStages(task.boardId);
+  const stages = stagesQuery.data ?? [];
+  const stagesLoading = Boolean(task.stageId) && stagesQuery.data === undefined;
   const { data: properties = [] } = useBoardProperties(task.boardId);
   const { data: settings } = useSettings();
   const tz = settings?.timezone ?? "UTC";
@@ -65,8 +67,12 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
     } catch (err) {
       toast({
         title: `Could not update ${label}`,
-        description: isApiError(err) ? err.message : "An unexpected error occurred.",
+        description: errorMessage(err, "An unexpected error occurred."),
         variant: "danger",
+        group: {
+          key: `failed:field:${label}`,
+          title: () => `Could not update ${label}`,
+        },
       });
     }
   };
@@ -137,6 +143,7 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
               <StageChip
                 task={task}
                 stages={stages}
+                stagesLoading={stagesLoading}
                 {...menu("stage")}
                 onSelect={(stageId) =>
                   void save("stage", () => moveTask.mutateAsync({ idOrKey: task.id, move: { stageId } }))

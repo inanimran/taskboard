@@ -3,7 +3,7 @@ import { useRouterState, useSearch } from "@tanstack/react-router";
 import type { BoardStage, CalendarTask, Task } from "@taskboard/client";
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isApiError } from "../api/client";
+import { errorMessage } from "../api/client";
 import { useBoards, useCalendar, useMoveTaskToDay, useSettings, useTasks, useUpdateTask } from "../api/hooks";
 import { calendarQuery, stagesQuery } from "../api/queries";
 import { useTopBar } from "../components/AppShell";
@@ -265,8 +265,12 @@ export function CalendarPage() {
             void undo.catch((err) => {
               toast({
                 title: "Could not move task back",
-                description: isApiError(err) ? err.message : "Failed to move task.",
+                description: errorMessage(err, "Failed to move task."),
                 variant: "danger",
+                group: {
+                  key: "failed:move-back",
+                  title: (count) => `Could not move ${count} tasks back`,
+                },
               });
             });
           },
@@ -275,8 +279,12 @@ export function CalendarPage() {
     } catch (err) {
       toast({
         title: "Could not reschedule task",
-        description: isApiError(err) ? err.message : "Failed to move task.",
+        description: errorMessage(err, "Failed to move task."),
         variant: "danger",
+        group: {
+          key: "failed:reschedule",
+          title: (count) => `Could not reschedule ${count} tasks`,
+        },
       });
     }
   };
@@ -336,8 +344,12 @@ export function CalendarPage() {
     moveTaskToDay.mutateAsync({ idOrKey: id, day }).catch((error: unknown) =>
       toast({
         title: "Could not reschedule task",
-        description: isApiError(error) ? error.message : undefined,
+        description: errorMessage(error),
         variant: "danger",
+        group: {
+          key: "failed:reschedule",
+          title: (count) => `Could not reschedule ${count} tasks`,
+        },
       }),
     );
     return `${task.identifier} moved to ${formatCalendarDay(day, tz)}`;

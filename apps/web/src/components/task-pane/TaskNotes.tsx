@@ -133,7 +133,7 @@ function NotesField({ task }: { task: Task }) {
   const isLeftBehind = !isEditing && notes.unsaved && !notes.saving && notes.theirs === null;
 
   return (
-    <section aria-label="Description" className="space-y-2">
+    <section aria-label="Description" data-draft-key={`${task.id}:notes`} className="space-y-2">
       <SaveStatus field={notes} />
 
       {/* biome-ignore lint/a11y/useSemanticElements: a button can't hold the links and lists of the notes */}

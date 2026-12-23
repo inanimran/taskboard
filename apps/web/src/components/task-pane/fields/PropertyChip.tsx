@@ -3,7 +3,7 @@ import type { BoardProperty, PropertyOption, Task } from "@taskboard/client";
 import { PROPERTY_OPTIONS_MAX, PROPERTY_TEXT_MAX } from "@taskboard/core/browser";
 import { Check, Plus } from "lucide-react";
 import { useState } from "react";
-import { isApiError } from "../../../api/client";
+import { errorMessage } from "../../../api/client";
 import { useUpdateProperty } from "../../../api/hooks";
 import { fetchFreshProperty, parsePropertyUrl, stripUrlScheme } from "../../../api/hooks/properties";
 import { findTaskInCaches } from "../../../api/hooks/taskCaches";
@@ -292,8 +292,12 @@ function MultiSelectChip({ task, property, open, onOpenChange: setOpen }: Editor
     } catch (err) {
       toast({
         title: `Could not add an option to ${property.name}`,
-        description: isApiError(err) ? err.message : "Failed to save the option.",
+        description: errorMessage(err, "Failed to save the option."),
         variant: "danger",
+        group: {
+          key: "failed:property-option",
+          title: (count) => `Could not add ${count} options`,
+        },
       });
     }
   };

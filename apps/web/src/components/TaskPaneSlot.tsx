@@ -1,6 +1,6 @@
 import { X } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { isApiError } from "../api/client";
+import { errorMessage, isApiError } from "../api/client";
 import { useTask } from "../api/hooks";
 import { useHotkey } from "../lib/hotkeys";
 import { currentSurface, isInPane } from "../lib/taskFocus";
@@ -222,7 +222,7 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
           <div className="p-4">
             <EmptyState
               title={isGone && task ? `${task.identifier} no longer exists` : "Could not load task"}
-              description={isApiError(error) ? error.message : "An unexpected error occurred."}
+              description={errorMessage(error, "An unexpected error occurred.")}
               action={
                 <Button size="sm" variant="secondary" onClick={onClose}>
                   Close pane

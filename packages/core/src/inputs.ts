@@ -231,6 +231,7 @@ export const taskQuerySchema = z
     sortDir: z.enum(["asc", "desc"]).optional(),
     waiting: z.union([z.boolean(), z.stringbool()]).optional(),
     needsYou: z.union([z.boolean(), z.stringbool()]).optional(),
+    answered: z.union([z.boolean(), z.stringbool()]).optional(),
     ...paginationShape,
   })
   .strict();
@@ -251,6 +252,7 @@ export const boardCardsQuerySchema = z
     sortDir: z.enum(["asc", "desc"]).optional(),
     waiting: z.union([z.boolean(), z.stringbool()]).optional(),
     needsYou: z.union([z.boolean(), z.stringbool()]).optional(),
+    answered: z.union([z.boolean(), z.stringbool()]).optional(),
     limit: z.coerce.number().int().min(1).max(500).optional(),
     offset: z.coerce.number().int().min(0).default(0),
   })

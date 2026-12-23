@@ -17,7 +17,9 @@ export interface TaskTitleEditorProps {
 }
 
 export function TaskTitleEditor({ task, titleInputRef, onToggleStatus, onClose }: TaskTitleEditorProps) {
-  const { data: stages = [] } = useStages(task.boardId);
+  const stagesQuery = useStages(task.boardId);
+  const stages = stagesQuery.data ?? [];
+  const stagesLoading = Boolean(task.stageId) && stagesQuery.data === undefined;
   const titleField = useTaskText({ task, field: "title", fieldRef: titleInputRef });
   useAutosize(titleInputRef, titleField.text);
 
@@ -44,11 +46,13 @@ export function TaskTitleEditor({ task, titleInputRef, onToggleStatus, onClose }
           stage={
             stage && { index: stageIndex, count: stages.length, color: stage.color ?? null, name: stage.name }
           }
+          stageLoading={stagesLoading}
           onToggle={onToggleStatus}
           className="-ml-[5px] mt-0.5 pointer-coarse:-ml-2 pointer-coarse:-mt-1.5"
         />
         <textarea
           ref={titleInputRef}
+          data-draft-key={`${task.id}:title`}
           aria-label="Task title"
           rows={1}
           maxLength={TASK_TITLE_MAX}

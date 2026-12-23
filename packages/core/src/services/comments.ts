@@ -52,6 +52,16 @@ export function countComments(ctx: Ctx, taskId: string): number {
   );
 }
 
+/** One live comment with its mentions, or null when it is missing or trashed. */
+export function getComment(ctx: Ctx, id: string): TaskComment | null {
+  const row = ctx.db
+    .select()
+    .from(C)
+    .where(and(eq(C.id, id), isNull(C.deletedAt)))
+    .get();
+  return row ? withMentions(ctx, row) : null;
+}
+
 export type CommentCreateOptions = { needsAnswer?: boolean };
 
 export function createComment(

@@ -1,4 +1,5 @@
 import { Copy } from "lucide-react";
+import { errorMessage } from "../../api/client";
 import { copyText } from "../../lib/clipboard";
 import { Button, useToast } from "../../ui";
 import { useTaskDrafts } from "./drafts";
@@ -25,7 +26,7 @@ export function UnsavedTexts({ taskId }: { taskId: string }) {
     } catch (err) {
       toast({
         title: "Copy failed",
-        description: err instanceof Error ? err.message : undefined,
+        description: errorMessage(err, err instanceof Error ? err.message : "Copy failed."),
         variant: "danger",
       });
     }

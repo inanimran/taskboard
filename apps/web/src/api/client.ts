@@ -16,6 +16,21 @@ export function isApiError(error: unknown): error is TaskboardApiError {
   return error instanceof TaskboardApiError;
 }
 
+const NETWORK_MESSAGE = "Can't reach the server. Check your connection.";
+const NETWORK_TEXT = /failed to fetch|load failed|networkerror|network request failed/i;
+
+/** The text to show for an error, without raw browser network errors. */
+export function errorMessage(error: unknown, fallback: string): string;
+export function errorMessage(error: unknown, fallback?: string): string | undefined;
+export function errorMessage(error: unknown, fallback?: string): string | undefined {
+  if (isApiError(error)) {
+    if (NETWORK_TEXT.test(error.message)) return NETWORK_MESSAGE;
+    return error.message;
+  }
+  if (error instanceof Error && NETWORK_TEXT.test(error.message)) return NETWORK_MESSAGE;
+  return fallback;
+}
+
 function isUnauthorized(error: unknown): boolean {
   return isApiError(error) && error.status === 401;
 }
@@ -41,18 +56,19 @@ export function recoverInterval({ state: { error } }: { state: { error: unknown 
   return error && !isFinal ? RECOVERY_MS : false;
 }
 
-const signOutListeners = new Set<() => void>();
+type SignOutListener = (deliberate: boolean) => void;
+const signOutListeners = new Set<SignOutListener>();
 
 /** Runs `listener` whenever this browser is found or made signed out. */
-export function onSignOut(listener: () => void): void {
+export function onSignOut(listener: SignOutListener): void {
   signOutListeners.add(listener);
 }
 
 /** Forgets everything loaded for the user, in memory and on disk. */
-export function signOutLocally() {
+export function signOutLocally(deliberate = false) {
   queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0] });
   queryClient.setQueryData(queryKeys.auth, null);
-  for (const listener of signOutListeners) listener();
+  for (const listener of signOutListeners) listener(deliberate);
 }
 
 function handleUnauthorized() {
@@ -91,6 +107,8 @@ export const queryClient = new QueryClient({
     },
     mutations: {
       retry: false,
+      // A write never waits for a connection: offline it fails at once so the text is kept and said so.
+      networkMode: "always",
     },
   },
 });

@@ -7,6 +7,7 @@ import {
   createTask,
   deleteTask,
   duplicateTask,
+  getStage,
   getTask,
   listSubtasks,
   listTasks,
@@ -16,6 +17,8 @@ import {
   reminderConfirmSchema,
   reopenTask,
   reorderTasks,
+  resolveBoardId,
+  resolveTaskId,
   restoreTask,
   ServiceError,
   setTaskLabels,
@@ -31,9 +34,10 @@ import {
   taskTree,
   undoBatch,
   updateTask,
+  withIdempotency,
 } from "@taskboard/core";
 import { Hono } from "hono";
-import { type AppEnv, parseBody, parseQuery, requireSession } from "../http";
+import { type AppEnv, parseBody, parseIdempotencyKey, parseQuery, requireSession } from "../http";
 
 export const taskRoutes = new Hono<AppEnv>();
 
@@ -44,8 +48,33 @@ taskRoutes.get("/tasks", (c) => {
 });
 
 taskRoutes.post("/tasks", async (c) => {
+  const idempotencyKey = parseIdempotencyKey(c);
   const input = await parseBody(c, taskCreateSchema);
-  return c.json(createTask(c.get("ctx"), input), 201);
+  const ctx = c.get("ctx");
+  const create = () => createTask(ctx, input);
+  if (idempotencyKey === undefined) return c.json(create(), 201);
+  const request = {
+    title: input.title ?? null,
+    notes: input.notes ?? null,
+    boardId: input.boardId ? (resolveBoardId(ctx, input.boardId) ?? input.boardId) : null,
+    stageId: input.stageId ? (getStage(ctx, input.stageId)?.id ?? input.stageId) : null,
+    status: input.status ?? "open",
+    priority: input.priority ?? "none",
+    dueAt: input.dueAt ?? null,
+    remindOffset: input.remindOffset ?? null,
+    recurrence: input.recurrence ?? null,
+    parentTaskId: input.parentTaskId ? resolveTaskId(ctx, input.parentTaskId) : null,
+    labelIds: input.labelIds ? [...new Set(input.labelIds)].sort() : [],
+    properties: input.properties ?? {},
+    dependsOn: input.dependsOn
+      ? [...new Set(input.dependsOn.map((id) => resolveTaskId(ctx, id)))].sort()
+      : [],
+    ...(input.position !== undefined ? { position: input.position } : {}),
+  };
+  const created = withIdempotency(ctx, { key: idempotencyKey, kind: "task", request }, create, (id) =>
+    getTask(ctx, id),
+  );
+  return c.json(created, 201);
 });
 
 taskRoutes.post("/tasks/reorder", async (c) => {

@@ -37,7 +37,10 @@ export function mapError(err: unknown): ErrorMapping {
     const status: ContentfulStatusCode =
       err.code === "not_found"
         ? 404
-        : err.code === "conflict" || err.code === "stale_write"
+        : err.code === "conflict" ||
+            err.code === "stale_write" ||
+            err.code === "idempotency_conflict" ||
+            err.code === "idempotency_gone"
           ? 409
           : err.code === "forbidden"
             ? 403
@@ -83,6 +86,16 @@ export function requireSession(c: Context<AppEnv>): Extract<AuthInfo, { kind: "s
     throw new ApiError(403, "forbidden", "This endpoint requires a browser session login");
   }
   return auth;
+}
+
+/** Optional Idempotency-Key header for creates: 1 to 100 characters when present. */
+export function parseIdempotencyKey(c: Context<AppEnv>): string | undefined {
+  const key = c.req.header("idempotency-key");
+  if (key === undefined) return undefined;
+  if (key.length < 1 || key.length > 100) {
+    throw new ApiError(400, "invalid", "Idempotency-Key must be 1 to 100 characters");
+  }
+  return key;
 }
 
 export async function parseJson(c: Context<AppEnv>): Promise<unknown> {

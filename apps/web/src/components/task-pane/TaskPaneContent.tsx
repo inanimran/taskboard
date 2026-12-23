@@ -1,6 +1,6 @@
 import type { Task } from "@taskboard/client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useBoard, useBoards, useDuplicateTask, useMoveTask, useTaskBreadcrumb } from "../../api/hooks";
 import { useOpenTask } from "../../lib/useOpenTask";
 import { useTaskActions } from "../../lib/useTaskActions";
@@ -64,8 +64,12 @@ export function TaskPaneContent({
     } catch (err) {
       toast({
         title: "Could not duplicate task",
-        description: isApiError(err) ? err.message : "Failed to duplicate task.",
+        description: errorMessage(err, "Failed to duplicate task."),
         variant: "danger",
+        group: {
+          key: "failed:duplicate",
+          title: (count) => `Could not duplicate ${count} tasks`,
+        },
       });
     }
   };
@@ -108,8 +112,12 @@ export function TaskPaneContent({
     } catch (err) {
       toast({
         title: "Could not move task",
-        description: isApiError(err) ? err.message : "Failed to move task.",
+        description: errorMessage(err, "Failed to move task."),
         variant: "danger",
+        group: {
+          key: "failed:move-task",
+          title: (count) => `Could not move ${count} tasks`,
+        },
       });
     }
   };

@@ -3,7 +3,7 @@ import type { BoardProperty, PropertyOption, PropertyType, PropertyValue, Task }
 import { PROPERTY_OPTIONS_MAX, PROPERTY_TEXT_MAX } from "@taskboard/core/browser";
 import { Check, ExternalLink, Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useUpdateProperty } from "../../api/hooks";
 import {
   fetchFreshProperty,
@@ -910,8 +910,12 @@ function MultiSelectCell({
     } catch (err) {
       toast({
         title: `Could not add an option to ${property.name}`,
-        description: isApiError(err) ? err.message : "Failed to save the option.",
+        description: errorMessage(err, "Failed to save the option."),
         variant: "danger",
+        group: {
+          key: "failed:property-option",
+          title: (count) => `Could not add ${count} options`,
+        },
       });
     }
   };

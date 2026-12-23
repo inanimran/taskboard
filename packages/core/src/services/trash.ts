@@ -5,6 +5,7 @@ import { ServiceError } from "../errors";
 import * as schema from "../schema";
 import { logActivity } from "./activity";
 import { emitDependencyNeighborUpdates, pruneRestoredDependencyCycles } from "./dependencies";
+import { purgeIdempotencyKeys } from "./idempotency";
 
 export const isTrashType = (t: string): t is TrashType => (TRASH_TYPES as readonly string[]).includes(t);
 
@@ -638,6 +639,7 @@ export function listTrash(
 /** Hard-deletes every trash batch whose rows were deleted more than `olderThanDays` ago. */
 export function purgeTrash(ctx: Ctx, olderThanDays = DEFAULT_TRASH_DAYS): number {
   return tx(ctx, () => {
+    purgeIdempotencyKeys(ctx);
     const cutoff = new Date(ctx.now().getTime() - olderThanDays * DAY_MS).toISOString();
     const expired = new Set<string>();
     const collect = (rows: { deleteBatchId: string | null }[]) => {

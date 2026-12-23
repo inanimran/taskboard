@@ -1,5 +1,6 @@
 import type { TaskComment } from "@taskboard/client";
 import { Copy } from "lucide-react";
+import { errorMessage } from "../../api/client";
 import { copyText } from "../../lib/clipboard";
 import { Button, useToast } from "../../ui";
 import { orphanCommentEditDrafts } from "./commentEdit";
@@ -21,7 +22,7 @@ export function LostCommentEdits({ taskId, comments }: { taskId: string; comment
     } catch (err) {
       toast({
         title: "Copy failed",
-        description: err instanceof Error ? err.message : undefined,
+        description: errorMessage(err, err instanceof Error ? err.message : "Copy failed."),
         variant: "danger",
       });
     }

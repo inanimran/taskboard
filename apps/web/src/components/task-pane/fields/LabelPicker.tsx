@@ -1,7 +1,7 @@
 import type { Label, Task } from "@taskboard/client";
 import { Check, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
-import { isApiError } from "../../../api/client";
+import { errorMessage } from "../../../api/client";
 import { useCreateLabel, useLabels, useSetTaskLabels } from "../../../api/hooks";
 import { cn } from "../../../lib/cn";
 import { Button, Input, PopoverList, useToast } from "../../../ui";
@@ -40,8 +40,12 @@ export function LabelPicker({ task }: { task: Pick<Task, "id" | "boardId" | "lab
     } catch (err) {
       toast({
         title: "Could not update labels",
-        description: isApiError(err) ? err.message : "Failed to save labels.",
+        description: errorMessage(err, "Failed to save labels."),
         variant: "danger",
+        group: {
+          key: "failed:label",
+          title: (count) => `Could not update ${count} labels`,
+        },
       });
     }
   };
@@ -64,8 +68,12 @@ export function LabelPicker({ task }: { task: Pick<Task, "id" | "boardId" | "lab
     } catch (err) {
       toast({
         title: "Could not create label",
-        description: isApiError(err) ? err.message : "Failed to create label.",
+        description: errorMessage(err, "Failed to create label."),
         variant: "danger",
+        group: {
+          key: "failed:label",
+          title: (count) => `Could not update ${count} labels`,
+        },
       });
     }
   };

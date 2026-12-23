@@ -1,7 +1,7 @@
 import type { AgentChangeEntry, AgentChangesResult } from "@taskboard/client";
 import { Bot, ChevronRight } from "lucide-react";
 import { type Ref, useImperativeHandle, useMemo, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useMarkAgentChangesSeen } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import type { TimeFormat } from "../../lib/date";
@@ -71,8 +71,13 @@ export function AgentReview({
       onError: (error) =>
         toast({
           title: "Could not mark the changes as seen",
-          description: isApiError(error) ? error.message : undefined,
+          description: errorMessage(error),
           variant: "danger",
+          group: {
+            key: "failed:mark-seen",
+            title: (count) =>
+              count > 1 ? `Could not mark changes as seen (${count})` : "Could not mark the changes as seen",
+          },
         }),
     });
   };

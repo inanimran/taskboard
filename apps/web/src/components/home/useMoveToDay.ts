@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
 import { useCallback, useRef } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useMoveDueDates, useUpdateTask } from "../../api/hooks";
 import { findTaskInCaches } from "../../api/hooks/taskCaches";
 import { useToast } from "../../ui";
@@ -17,7 +17,15 @@ export function useMoveToDay(tz: string) {
   const { toast, dismiss } = useToast();
 
   const failed = (title: string) => (error: unknown) =>
-    toast({ title, description: isApiError(error) ? error.message : undefined, variant: "danger" });
+    toast({
+      title,
+      description: errorMessage(error),
+      variant: "danger",
+      group: {
+        key: `failed:${title}`,
+        title: (count) => (count > 1 ? `${title} (${count})` : title),
+      },
+    });
 
   const moveOne = (task: Datable, day: string) => {
     const now = new Date();

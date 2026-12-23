@@ -79,8 +79,16 @@ function refetchComments(qc: QueryClient) {
 export function useCreateComment() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ taskIdOrKey, body }: { taskIdOrKey: string; body: string }) =>
-      api.comments.create(taskIdOrKey, body),
+    mutationFn: ({
+      taskIdOrKey,
+      body,
+      idempotencyKey,
+    }: {
+      taskIdOrKey: string;
+      body: string;
+      idempotencyKey?: string;
+    }) =>
+      api.comments.create(taskIdOrKey, body, idempotencyKey !== undefined ? { idempotencyKey } : undefined),
     onSuccess: (comment, { taskIdOrKey }) => {
       closeQuestions(qc, comment.taskId);
       let complete = true;
@@ -136,9 +144,25 @@ export function useDismissComment() {
   return useMutation({
     mutationFn: ({ id, dismissed }: { id: string; dismissed: boolean }) =>
       dismissed ? api.comments.dismiss(id) : api.comments.undismiss(id),
-    onMutate: ({ id, dismissed }) => place(id, { dismissedAt: dismissed ? new Date().toISOString() : null }),
+    onMutate: ({ id, dismissed }) => {
+      let previous: string | null | undefined;
+      for (const [, page] of qc.getQueriesData<CommentListResult>({
+        predicate: ({ queryKey }) => queryKey[0] === "task" && queryKey[2] === "comments",
+      })) {
+        const comment = page?.comments.find((item) => item.id === id);
+        if (comment) {
+          previous = comment.dismissedAt;
+          break;
+        }
+      }
+      place(id, { dismissedAt: dismissed ? new Date().toISOString() : null });
+      return { previous };
+    },
     onSuccess: (comment) => place(comment.id, comment),
-    onError: () => refetchComments(qc),
+    onError: (_error, { id }, context) => {
+      if (context?.previous !== undefined) place(id, { dismissedAt: context.previous });
+      refetchComments(qc);
+    },
     // Home and the cards show which tasks have an open question.
     onSettled: () => invalidateTaskViews(qc),
   });

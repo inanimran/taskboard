@@ -30,9 +30,11 @@ import {
   Trash2,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { isApiError } from "../api/client";
+import { errorMessage, isApiError } from "../api/client";
 import { useBoards, useLabels, useSettings, useTask, useTasks } from "../api/hooks";
-import { useQuickCreateTask } from "../api/hooks/quickAdd";
+import { type QuickCreateVars, useQuickCreateTask } from "../api/hooks/quickAdd";
+import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../api/idempotency";
+import { randomId } from "../api/ownEvents";
 import { stagesQuery } from "../api/queries";
 import { useCopyForAgent, warmAgentPrompt } from "../lib/agentPrompt";
 import { copyText } from "../lib/clipboard";
@@ -52,6 +54,14 @@ import { useOpenTask } from "../lib/useOpenTask";
 import { useTaskActions } from "../lib/useTaskActions";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, Kbd, useToast } from "../ui";
 import { matchRanges, rankBoards, rankTasks } from "./paletteRanking";
+import {
+  beginFailedAddSend,
+  endFailedAddSend,
+  keepFailedAdd,
+  resolveFailedAddOnSuccess,
+  retryVars,
+  setFailedAddKey,
+} from "./quick-add/failedAdds";
 import { StageIcon } from "./StageIcon";
 
 export interface CommandPaletteProps {
@@ -561,7 +571,10 @@ export function CommandPalette({
         (err) =>
           toast({
             title: "Copy failed",
-            description: err instanceof Error ? err.message : "Could not copy link to clipboard.",
+            description: errorMessage(
+              err,
+              err instanceof Error ? err.message : "Could not copy link to clipboard.",
+            ),
             variant: "danger",
           }),
       );
@@ -588,24 +601,61 @@ export function CommandPalette({
     };
     const labels = defaultLabels.filter((label) => input.labelIds?.includes(label.id));
     const rawQuery = trimmedQuery;
+    const vars = { input, board, labels, tz, idempotencyKey: randomId() };
     run(() => {
-      void createTask.mutateAsync({ input, board, labels, tz }).then(
-        (created) => {
-          recordRecent(created as PaletteTask);
-          toast({
-            title: `Created ${created.identifier}`,
-            description: created.title ?? rawQuery,
-            action: { label: "Open", onClick: () => openTask(created.identifier) },
-          });
-        },
-        (err) => {
+      const send = (sourceId: string | null = null, sendVars: QuickCreateVars = vars) => {
+        if (sourceId && !beginFailedAddSend(sourceId)) return;
+        const finish = () => {
+          if (sourceId) endFailedAddSend(sourceId);
+        };
+        let currentVars: QuickCreateVars = {
+          ...sendVars,
+          idempotencyKey: sendVars.idempotencyKey ?? randomId(),
+        };
+        void sendIdempotent(
+          currentVars.idempotencyKey ?? randomId(),
+          (nextKey) => {
+            currentVars = { ...currentVars, idempotencyKey: nextKey };
+            if (sourceId) setFailedAddKey(sourceId, nextKey);
+          },
+          (idempotencyKey) => createTask.mutateAsync({ ...currentVars, idempotencyKey }),
+        ).then((result) => {
+          finish();
+          if (result.ok) {
+            const created = result.value;
+            if (sourceId) resolveFailedAddOnSuccess(sourceId, rawQuery);
+            recordRecent(created as PaletteTask);
+            toast({
+              title: `Created ${created.identifier}`,
+              description: created.title ?? rawQuery,
+              action: { label: "Open", onClick: () => openTask(created.identifier) },
+            });
+            return;
+          }
+          const message = result.gone
+            ? IDEMPOTENCY_GONE_MESSAGE
+            : errorMessage(result.error, "Failed to create task.");
+          const add = keepFailedAdd(
+            { place: "palette", text: rawQuery, message, vars: currentVars },
+            sourceId,
+          );
           toast({
             title: `Could not add “${rawQuery}”`,
-            description: isApiError(err) ? err.message : "Failed to create task.",
+            description: message,
             variant: "danger",
+            ...(result.gone
+              ? {}
+              : {
+                  group: {
+                    key: "failed:add:palette",
+                    title: (count: number) => `Could not add ${count} tasks`,
+                  },
+                }),
+            action: { label: "Retry", onClick: () => send(add.id, retryVars(add)) },
           });
-        },
-      );
+        });
+      };
+      send();
     });
   };
 

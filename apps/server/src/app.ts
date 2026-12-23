@@ -84,7 +84,13 @@ export function createApp(deps: CreateAppDeps) {
       cors({
         origin: deps.corsOrigin,
         credentials: true,
-        allowHeaders: ["Content-Type", "Authorization", "X-Taskboard", "X-Taskboard-Client"],
+        allowHeaders: [
+          "Content-Type",
+          "Authorization",
+          "X-Taskboard",
+          "X-Taskboard-Client",
+          "Idempotency-Key",
+        ],
         allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
       }),
     );

@@ -37,6 +37,6 @@ export function useChangePassword() {
 export function useLogout() {
   return useMutation({
     mutationFn: () => api.auth.logout(),
-    onSuccess: signOutLocally,
+    onSuccess: () => signOutLocally(true),
   });
 }

@@ -2,7 +2,7 @@ import type { Label } from "@taskboard/client";
 import { Plus, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useState } from "react";
 import { useBoardLabels, useCreateBoardLabel, useDeleteLabel, useUpdateLabel } from "../../api/board-hooks";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import {
   Button,
   Dialog,
@@ -31,7 +31,15 @@ export function LabelsDialog({
   const { toast } = useToast();
 
   const reportError = (title: string) => (error: unknown) =>
-    toast({ title, description: isApiError(error) ? error.message : undefined, variant: "danger" });
+    toast({
+      title,
+      description: errorMessage(error),
+      variant: "danger",
+      group: {
+        key: "failed:label",
+        title: (count) => `Could not update ${count} labels`,
+      },
+    });
 
   const add = () => {
     const text = name.trim();

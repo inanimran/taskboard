@@ -5,7 +5,7 @@ import { noteMotion } from "../../lib/motion";
 import { api } from "../client";
 import { queryKeys } from "../keys";
 import { agentChangesQuery, homeQuery } from "../queries";
-import { type CachedTask, invalidateTaskViews, patchTask } from "./taskCaches";
+import { type CachedTask, findTaskInCaches, invalidateTaskViews, patchTask } from "./taskCaches";
 import { beginTaskWrite, endTaskWrite, predictTask, rollBackTaskWrite, type TaskWrite } from "./taskWrites";
 
 /** Done and still due today, for the day ring. Undefined until Home's data is there. */
@@ -35,18 +35,23 @@ export function useMarkAgentChangesSeen() {
     onMutate: async (eventId) => {
       await qc.cancelQueries({ queryKey: queryKeys.agentChanges });
       const previous = qc.getQueryData<AgentChangesResult>(queryKeys.agentChanges);
+      const marked: Array<{ id: string; agentChanged: boolean | undefined }> = [];
       // Newer changes than the ones shown are only known to the server, which answers right after.
       if (previous?.latestEventId === eventId) {
         qc.setQueryData(queryKeys.agentChanges, { ...previous, entries: [], total: 0, latestEventId: null });
         for (const { task } of previous.entries) {
+          marked.push({ id: task.id, agentChanged: findTaskInCaches(qc, task.id)?.agentChanged });
           patchTask(qc, task.id, (t) => ({ ...t, agentChanged: false }));
         }
       }
-      return { previous };
+      return { previous, marked };
     },
     onSuccess: (settings) => qc.setQueryData<Settings>(queryKeys.settings, settings),
     onError: (_error, _eventId, context) => {
       if (context?.previous) qc.setQueryData(queryKeys.agentChanges, context.previous);
+      for (const { id, agentChanged } of context?.marked ?? []) {
+        patchTask(qc, id, (t) => ({ ...t, agentChanged: agentChanged ?? t.agentChanged }));
+      }
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.agentChanges });
@@ -63,9 +68,15 @@ export function useMarkAgentChangesSeen() {
 export async function confirmReminders(qc: QueryClient, ids: string[]): Promise<void> {
   const now = new Date().toISOString();
   await qc.cancelQueries({ queryKey: queryKeys.home() });
+  const before = ids.map((id) => ({ id, seenAt: findTaskInCaches(qc, id)?.reminderSeenAt }));
   for (const id of ids) patchTask(qc, id, (t) => ({ ...t, reminderSeenAt: now }));
   try {
     await api.reminders.confirm(ids);
+  } catch (error) {
+    for (const { id, seenAt } of before) {
+      patchTask(qc, id, (t) => ({ ...t, reminderSeenAt: seenAt ?? null }));
+    }
+    throw error;
   } finally {
     invalidateTaskViews(qc);
   }

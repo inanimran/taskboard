@@ -1,5 +1,6 @@
 import { Copy } from "lucide-react";
 import { useEffect, useRef } from "react";
+import { errorMessage } from "../../api/client";
 import { copyText } from "../../lib/clipboard";
 import { Button, useToast } from "../../ui";
 
@@ -38,7 +39,7 @@ export function McpSection() {
     } catch (err) {
       toast({
         title: "Copy failed",
-        description: err instanceof Error ? err.message : "Could not copy to clipboard.",
+        description: errorMessage(err, err instanceof Error ? err.message : "Could not copy to clipboard."),
         variant: "danger",
       });
     }

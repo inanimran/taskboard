@@ -4,6 +4,7 @@ import type { Task } from "@taskboard/client";
 import { GripVertical, MoreHorizontal, Palette, Pencil, Plus, Trash2 } from "lucide-react";
 import { type KeyboardEvent, memo, type ReactNode, useMemo, useState } from "react";
 import { useUpdateStage } from "../../api/board-hooks";
+import { errorMessage } from "../../api/client";
 import { cn } from "../../lib/cn";
 import type { DueOptions } from "../../lib/date";
 import type { Entry } from "../../lib/settling";
@@ -16,6 +17,7 @@ import {
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
+  useToast,
 } from "../../ui";
 import { StageIcon, type TaskStage } from "../StageIcon";
 import { CARD_PREFIX, COLUMN_PREFIX } from "./kanbanIds";
@@ -200,12 +202,26 @@ const ColumnTitle = memo(function ColumnTitle({
   const [renaming, setRenaming] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const updateStage = useUpdateStage(boardId);
+  const { toast } = useToast();
+  const failed = (title: string) => (error: unknown) =>
+    toast({
+      title,
+      description: errorMessage(error),
+      variant: "danger",
+      group: {
+        key: "failed:stage",
+        title: (count) => (count > 1 ? `Could not update ${count} stages` : "Could not update the stage"),
+      },
+    });
 
   const saveName = (value: string) => {
     setRenaming(false);
     const name = value.trim();
     if (column.stageId && name && name !== column.name) {
-      updateStage.mutate({ id: column.stageId, patch: { name } });
+      updateStage.mutate(
+        { id: column.stageId, patch: { name } },
+        { onError: failed("Could not rename the stage") },
+      );
     }
   };
 
@@ -286,7 +302,12 @@ const ColumnTitle = memo(function ColumnTitle({
                     value={column.color}
                     onChange={(color) => {
                       setMenuOpen(false);
-                      if (column.stageId) updateStage.mutate({ id: column.stageId, patch: { color } });
+                      if (column.stageId) {
+                        updateStage.mutate(
+                          { id: column.stageId, patch: { color } },
+                          { onError: failed("Could not recolor the stage") },
+                        );
+                      }
                     }}
                   />
                 </DropdownMenuSubContent>

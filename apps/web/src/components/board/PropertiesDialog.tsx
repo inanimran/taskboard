@@ -20,6 +20,7 @@ import type { BoardProperty, PropertyOption, PropertyPatch, PropertyType } from 
 import { BOARD_PROPERTIES_MAX, PROPERTY_NAME_MAX, PROPERTY_OPTIONS_MAX } from "@taskboard/core/browser";
 import { ArrowDown, ArrowUp, ChevronRight, Eye, EyeOff, GripVertical, Trash2, X } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type RefObject, useEffect, useRef, useState } from "react";
+import { errorMessage } from "../../api/client";
 import { useBoard } from "../../api/hooks";
 import {
   fetchFreshProperty,
@@ -180,8 +181,12 @@ function PropertyManagerList({
       onError: (err) =>
         toast({
           title: "Could not reorder properties",
-          description: err instanceof Error ? err.message : "Failed to save the order.",
+          description: errorMessage(err, err instanceof Error ? err.message : "Failed to save the order."),
           variant: "danger",
+          group: {
+            key: "failed:property",
+            title: (count) => `Could not update ${count} properties`,
+          },
         }),
     });
     setSettledId(String(active.id));
@@ -230,8 +235,12 @@ function usePropertyPatch(property: BoardProperty) {
     } catch (err) {
       toast({
         title,
-        description: err instanceof Error ? err.message : "Failed to save the property.",
+        description: errorMessage(err, err instanceof Error ? err.message : "Failed to save the property."),
         variant: "danger",
+        group: {
+          key: "failed:property",
+          title: (count) => `Could not update ${count} properties`,
+        },
       });
       return false;
     }
@@ -273,8 +282,12 @@ function PropertyManagerRow({
       setConfirming(false);
       toast({
         title: `Could not delete ${property.name}`,
-        description: err instanceof Error ? err.message : "Failed to delete the property.",
+        description: errorMessage(err, err instanceof Error ? err.message : "Failed to delete the property."),
         variant: "danger",
+        group: {
+          key: "failed:property",
+          title: (count) => `Could not update ${count} properties`,
+        },
       });
     }
   };
@@ -760,7 +773,7 @@ function AddPropertyForm({
     } catch (err) {
       toast({
         title: "Could not add the property",
-        description: err instanceof Error ? err.message : "Failed to create the property.",
+        description: errorMessage(err, err instanceof Error ? err.message : "Failed to create the property."),
         variant: "danger",
       });
     }

@@ -1,6 +1,6 @@
 import { ArchiveRestore } from "lucide-react";
 import { useMemo } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useBoards, useUnarchiveBoard } from "../../api/hooks";
 import { Badge, Button, useToast } from "../../ui";
 
@@ -18,8 +18,12 @@ export function ArchivedBoardsSection() {
     } catch (err) {
       toast({
         title: "Could not unarchive board",
-        description: isApiError(err) ? err.message : "Failed to unarchive board.",
+        description: errorMessage(err, "Failed to unarchive board."),
         variant: "danger",
+        group: {
+          key: "failed:board",
+          title: (count) => `Could not update ${count} boards`,
+        },
       });
     }
   };

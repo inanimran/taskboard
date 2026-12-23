@@ -22,6 +22,7 @@ export function useLabelsOfBoards(boardIds: string[], { enabled = true } = {}): 
 
 export type QuickCreateVars = {
   input: NewTask & { boardId: string };
+  idempotencyKey?: string;
   /** What the placeholder shows until the server answers. */
   board: { id: string; key: string; name: string };
   labels: Label[];
@@ -79,7 +80,7 @@ function placeholderTask(
 export function useQuickCreateTask() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ input }: QuickCreateVars) => api.tasks.create(input),
+    mutationFn: ({ input, idempotencyKey }: QuickCreateVars) => api.tasks.create(input, { idempotencyKey }),
     onMutate: (vars) => {
       const write = beginTaskWrite(qc, `optimistic-${randomId()}`);
       const { stageId } = vars.input;

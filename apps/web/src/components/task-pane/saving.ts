@@ -118,14 +118,19 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
       onFailed: ({ message, conflict, visible }) => {
         // On screen, the field itself asks which text to keep.
         if (conflict && visible) return;
+        const title = conflict
+          ? `The ${name} of ${task.identifier} changed elsewhere`
+          : `Could not save the ${name} of ${task.identifier}`;
         toast({
-          title: conflict
-            ? `The ${name} of ${task.identifier} changed elsewhere`
-            : `Could not save the ${name} of ${task.identifier}`,
+          title,
           description: conflict
             ? "Open the task to choose which text to keep."
             : `${message.replace(/\.?$/, ".")} Your text is kept.`,
           variant: "danger",
+          group: {
+            key: `failed:save:${field}:${task.id}`,
+            title: () => title,
+          },
         });
       },
     };

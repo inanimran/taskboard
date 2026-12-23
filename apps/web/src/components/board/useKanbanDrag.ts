@@ -3,7 +3,7 @@ import { arrayMove } from "@dnd-kit/sortable";
 import type { BoardCards, TaskMove } from "@taskboard/client";
 import { type RefObject, startTransition, useCallback, useEffect, useRef, useState } from "react";
 import { useMoveCard, useReorderStages } from "../../api/board-hooks";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useToast } from "../../ui";
 import type { CardFilter } from "./filters";
 import type { KanbanSnapshot } from "./kanbanDnd";
@@ -135,8 +135,12 @@ export function useKanbanDrag(input: KanbanDragInput, snapshot: RefObject<Kanban
       onError: (error) =>
         actions.current.toast({
           title: "Could not reorder stages",
-          description: isApiError(error) ? error.message : undefined,
+          description: errorMessage(error),
           variant: "danger",
+          group: {
+            key: "failed:stage",
+            title: (count) => `Could not update ${count} stages`,
+          },
         }),
     });
   };
@@ -192,8 +196,12 @@ export function useKanbanDrag(input: KanbanDragInput, snapshot: RefObject<Kanban
     hold(move, next, request, (error) =>
       actions.current.toast({
         title: `Could not move ${task.identifier}`,
-        description: isApiError(error) ? error.message : undefined,
+        description: errorMessage(error),
         variant: "danger",
+        group: {
+          key: "failed:move-task",
+          title: (count) => `Could not move ${count} tasks`,
+        },
       }),
     );
     return true;

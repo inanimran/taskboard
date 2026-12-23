@@ -8,18 +8,22 @@ import {
   boardStarSchema,
   boardUpdateSchema,
   createBoard,
+  DEFAULT_STAGE_NAMES,
   deleteBoard,
+  getBoard,
   listBoards,
   listProperties,
+  listStages,
   reorderBoards,
   requireBoard,
   restoreBoard,
   setDefaultBoard,
   starBoard,
   updateBoard,
+  withIdempotency,
 } from "@taskboard/core";
 import { Hono } from "hono";
-import { type AppEnv, parseBody, parseQuery } from "../http";
+import { type AppEnv, parseBody, parseIdempotencyKey, parseQuery } from "../http";
 
 export const boardRoutes = new Hono<AppEnv>();
 
@@ -29,8 +33,24 @@ boardRoutes.get("/boards", (c) => {
 });
 
 boardRoutes.post("/boards", async (c) => {
+  const idempotencyKey = parseIdempotencyKey(c);
   const input = await parseBody(c, boardCreateSchema);
-  return c.json(createBoard(c.get("ctx"), input), 201);
+  const ctx = c.get("ctx");
+  const create = () => createBoard(ctx, input);
+  if (idempotencyKey === undefined) return c.json(create(), 201);
+  const request = {
+    name: input.name?.trim() || "Untitled board",
+    description: input.description?.trim() || null,
+    key: input.key !== undefined ? input.key.trim().toUpperCase() : null,
+    stages: input.stages?.length
+      ? input.stages.map((stage) => stage.trim() || "Backlog")
+      : [...DEFAULT_STAGE_NAMES],
+  };
+  const created = withIdempotency(ctx, { key: idempotencyKey, kind: "board", request }, create, (id) => {
+    const board = getBoard(ctx, id);
+    return board ? { ...board, stages: listStages(ctx, id) } : null;
+  });
+  return c.json(created, 201);
 });
 
 boardRoutes.post("/boards/reorder", async (c) => {

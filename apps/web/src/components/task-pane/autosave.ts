@@ -1,4 +1,4 @@
-import { isApiError } from "../../api/client";
+import { errorMessage, isApiError } from "../../api/client";
 import {
   type DraftState,
   isDirty,
@@ -15,7 +15,7 @@ import {
   takeTheirs,
   typed,
 } from "./draftState";
-import { type DraftRecord, readDraftRecord, writeDraftRecord } from "./drafts";
+import { type DraftRecord, onDraftStorage, readDraftRecord, writeDraftRecord } from "./drafts";
 
 const SAVED_BADGE_MS = 1600;
 
@@ -50,12 +50,25 @@ export function openSession(key: string, server: string): AutosaveSession {
   return open?.isActive ? open : new AutosaveSession(key, server);
 }
 
+/** Whether a failed save may succeed when tried again: the connection or server, not a refusal. */
+export function canRetrySave(error: unknown): boolean {
+  return isApiError(error) && (error.status === 0 || error.status === 429 || error.status >= 500);
+}
+
+/** Tries mounted unsaved drafts of `field` again, for example when the connection comes back. */
+export function retryUnsavedDrafts(field: "notes"): void {
+  for (const [key, session] of sessions) {
+    if (key.endsWith(`:${field}`)) session.retryUnsaved();
+  }
+}
+
 /** One text field's edits, saves and stored draft. Outlives the component while a save is in flight. */
 export class AutosaveSession {
   handlers: AutosaveHandlers | null = null;
   private state: DraftState;
   private view: AutosaveView;
   private error: string | null = null;
+  private lastError: unknown = null;
   private savedRecently = false;
   private mounted = 0;
   private saveAgain = false;
@@ -64,6 +77,9 @@ export class AutosaveSession {
   private readonly listeners = new Set<() => void>();
   /** The stored draft as this field loaded or last wrote it. Another tab may have its own there. */
   private stored: Pick<DraftRecord, "value" | "base" | "sent"> | null;
+  /** Whether the owner changed the text in this tab since it last matched localStorage. */
+  private changed = false;
+  private readonly unsubscribeStorage: () => void;
 
   constructor(
     private readonly key: string,
@@ -72,6 +88,7 @@ export class AutosaveSession {
     this.stored = readDraftRecord(key);
     this.state = openDraft(server, this.stored);
     this.view = this.buildView();
+    this.unsubscribeStorage = onDraftStorage(key, () => this.syncFromStorage());
   }
 
   get isActive(): boolean {
@@ -96,9 +113,29 @@ export class AutosaveSession {
     return () => {
       this.mounted -= 1;
       clearTimeout(this.pauseTimer);
+      this.pauseTimer = undefined;
       this.release();
     };
   };
+
+  /** Another tab changed the stored draft: follow it unless this tab changed the text itself. */
+  private syncFromStorage() {
+    if (this.state.sending !== null) return;
+    const record = readDraftRecord(this.key);
+    const mine = this.stored;
+    if (
+      (record?.value ?? null) === (mine?.value ?? null) &&
+      (record?.base ?? null) === (mine?.base ?? null) &&
+      (record?.sent ?? null) === (mine?.sent ?? null)
+    ) {
+      return;
+    }
+    if (this.changed) return;
+    this.stored = record && { value: record.value, base: record.base, sent: record.sent };
+    this.error = null;
+    this.lastError = null;
+    this.update(openDraft(this.server, record), false);
+  }
 
   /** Tells the field what the caches now hold for it. */
   receive(server: string) {
@@ -109,6 +146,7 @@ export class AutosaveSession {
 
   type = (text: string) => {
     this.savedRecently = false;
+    this.changed = true;
     this.update(typed(this.state, text));
     this.saveAfterPause();
   };
@@ -116,11 +154,20 @@ export class AutosaveSession {
   /** Saves the text if the user changed it. Without a change there is never a request. */
   commit = async (): Promise<void> => {
     clearTimeout(this.pauseTimer);
+    this.pauseTimer = undefined;
     if (this.state.sending !== null) {
       this.saveAgain = true;
       return;
     }
     await this.runSave(false);
+  };
+
+  /** Saves unsaved text again unless a save is in flight, the owner is typing or it was refused. */
+  retryUnsaved = (): void => {
+    if (!this.handlers || this.state.sending !== null || this.state.theirs !== null) return;
+    if (this.pauseTimer !== undefined || !canRetrySave(this.lastError)) return;
+    if (this.state.base === null || !isDirty(this.state)) return;
+    void this.commit();
   };
 
   /** A best-effort save as the page is hidden or closed; never starts over a save in flight. */
@@ -129,10 +176,12 @@ export class AutosaveSession {
     if (isDirty(this.state) && readDraftRecord(this.key) === null) {
       const record = { value: this.state.text, base: this.state.base, sent: this.state.sent };
       this.stored = record;
+      this.changed = true;
       writeDraftRecord(this.key, record);
     }
     if (this.state.sending !== null || !this.handlers) return;
     clearTimeout(this.pauseTimer);
+    this.pauseTimer = undefined;
     void this.runSave(true);
   };
 
@@ -147,6 +196,7 @@ export class AutosaveSession {
         const saved = keepalive
           ? await this.handlers.save(started.text, started.base, true)
           : await this.handlers.save(started.text, started.base);
+        this.lastError = null;
         this.showSaved();
         this.update(saveDone(this.state, saved));
       } catch (err) {
@@ -164,23 +214,28 @@ export class AutosaveSession {
 
   revert = () => {
     clearTimeout(this.pauseTimer);
+    this.pauseTimer = undefined;
     this.error = null;
+    this.changed = true;
     this.update(revert(this.state));
   };
 
   keepMine = () => {
+    this.changed = true;
     this.update(keepMine(this.state));
     void this.commit();
   };
 
   takeTheirs = () => {
     this.error = null;
+    this.changed = true;
     this.update(takeTheirs(this.state));
   };
 
   private fail(err: unknown) {
+    this.lastError = err;
     const current = this.handlers?.currentValue(err) ?? null;
-    const message = isApiError(err) ? err.message : `Could not save the ${this.handlers?.label}.`;
+    const message = errorMessage(err, `Could not save the ${this.handlers?.label}.`);
     const next = current === null ? saveFailed(this.state) : saveFailed(this.state, current);
     const conflict = next.theirs !== null;
     this.error = conflict ? null : message;
@@ -190,8 +245,13 @@ export class AutosaveSession {
 
   private saveAfterPause() {
     clearTimeout(this.pauseTimer);
+    this.pauseTimer = undefined;
     const pauseMs = this.handlers?.pauseMs;
-    if (pauseMs !== undefined) this.pauseTimer = setTimeout(() => void this.commit(), pauseMs);
+    if (pauseMs === undefined) return;
+    this.pauseTimer = setTimeout(() => {
+      this.pauseTimer = undefined;
+      void this.commit();
+    }, pauseMs);
   }
 
   private showSaved() {
@@ -204,13 +264,16 @@ export class AutosaveSession {
   }
 
   private release() {
-    if (!this.isActive && sessions.get(this.key) === this) sessions.delete(this.key);
+    if (!this.isActive && sessions.get(this.key) === this) {
+      sessions.delete(this.key);
+      this.unsubscribeStorage();
+    }
   }
 
-  private update(next: DraftState) {
+  private update(next: DraftState, store = true) {
     const changed = next !== this.state;
     this.state = next;
-    if (changed) this.store();
+    if (changed && store) this.store();
     this.view = this.buildView();
     for (const listener of this.listeners) listener();
   }
@@ -225,6 +288,7 @@ export class AutosaveSession {
       writeDraftRecord(this.key, this.stored);
       return;
     }
+    this.changed = false;
     this.stored = null;
     const current = mine && readDraftRecord(this.key);
     if (current && current.value === mine.value && current.base === mine.base && current.sent === mine.sent) {

@@ -1,7 +1,7 @@
 import { StaleWriteError, type TaskComment } from "@taskboard/client";
 import { CircleQuestionMark, Link2, Pencil, Trash2 } from "lucide-react";
 import { type FormEvent, memo, useEffect, useRef, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import {
   isOpenQuestion,
   useDeleteComment,
@@ -104,8 +104,12 @@ export const CommentItem = memo(function CommentItem({
       if (err instanceof StaleWriteError) return;
       toast({
         title: "Could not update comment",
-        description: isApiError(err) ? err.message : "Failed to save comment.",
+        description: errorMessage(err, "Failed to save comment."),
         variant: "danger",
+        group: {
+          key: "failed:comment-edit",
+          title: (count) => `Could not update ${count} comments`,
+        },
       });
     }
   };
@@ -121,8 +125,12 @@ export const CommentItem = memo(function CommentItem({
             void restoreComment.mutateAsync(comment.id).catch((err) => {
               toast({
                 title: "Could not restore comment",
-                description: isApiError(err) ? err.message : "Failed to restore comment.",
+                description: errorMessage(err, "Failed to restore comment."),
                 variant: "danger",
+                group: {
+                  key: "failed:comment-restore",
+                  title: (count) => `Could not restore ${count} comments`,
+                },
               });
             });
           },
@@ -131,8 +139,12 @@ export const CommentItem = memo(function CommentItem({
     } catch (err) {
       toast({
         title: "Could not delete comment",
-        description: isApiError(err) ? err.message : "Failed to delete comment.",
+        description: errorMessage(err, "Failed to delete comment."),
         variant: "danger",
+        group: {
+          key: "failed:comment-delete",
+          title: (count) => `Could not delete ${count} comments`,
+        },
       });
     }
   };
@@ -147,7 +159,10 @@ export const CommentItem = memo(function CommentItem({
     } catch (err) {
       toast({
         title: "Copy failed",
-        description: err instanceof Error ? err.message : "Could not copy link to clipboard.",
+        description: errorMessage(
+          err,
+          err instanceof Error ? err.message : "Could not copy link to clipboard.",
+        ),
         variant: "danger",
       });
     }
@@ -230,6 +245,7 @@ export const CommentItem = memo(function CommentItem({
             )}
             <Textarea
               ref={editFieldRef}
+              data-draft-key={draftKey}
               rows={2}
               aria-label="Edit comment"
               value={edit.text}
@@ -325,8 +341,12 @@ function QuestionState({ comment }: { comment: TaskComment }) {
         onError: (err) =>
           toast({
             title: dismissed ? "Could not dismiss the question" : "Could not bring the question back",
-            description: isApiError(err) ? err.message : "Please try again.",
+            description: errorMessage(err, "Please try again."),
             variant: "danger",
+            group: {
+              key: "failed:comment-dismiss",
+              title: (count) => `Could not update ${count} questions`,
+            },
           }),
       },
     );

@@ -2,7 +2,7 @@ import { useParams } from "@tanstack/react-router";
 import { Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBoardCardsView, useBoardLabels, useBoardStages } from "../api/board-hooks";
-import { isApiError } from "../api/client";
+import { errorMessage, isApiError } from "../api/client";
 import { useBoard, useBoardProperties, useBoards, useSettings } from "../api/hooks";
 import { TopBarActions, TopBarRow, useTopBar } from "../components/AppShell";
 import { BoardHeader, ViewSwitch } from "../components/board/BoardHeader";
@@ -34,7 +34,7 @@ import { PageState } from "../components/states/PageState";
 import { ServerAway } from "../components/states/ServerAway";
 import { type DueOptions, dayKey, safeTimezone, timeFormatOf } from "../lib/date";
 import { useHotkey } from "../lib/hotkeys";
-import { Button } from "../ui";
+import { Button, useToast } from "../ui";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
@@ -65,6 +65,8 @@ export function BoardPage() {
   const pageRef = useRef<HTMLDivElement>(null);
 
   useTopBar(board?.name ?? "Board");
+  const { toast } = useToast();
+  const notifiedRefreshRef = useRef<string | null>(null);
 
   const timeZone = safeTimezone(settings?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
   const timeFormat = timeFormatOf(settings?.timeFormat);
@@ -208,6 +210,33 @@ export function BoardPage() {
   useHotkey("f", () => setFilterOpen(true), { description: "Filter tasks", group: "Board" });
   useHotkey("/", () => setFilterOpen(true), { description: "Filter by text", group: "Board" });
 
+  const refreshFailure = (error: unknown) =>
+    isApiError(error) && error.status !== 0 && error.status !== 401 && error.status !== 404 ? error : null;
+  const refreshError = refreshFailure(boardError) ?? refreshFailure(cardsQuery.error);
+  const refetchCards = cardsQuery.refetch;
+
+  useEffect(() => {
+    if (!refreshError || !board || !cards) {
+      notifiedRefreshRef.current = null;
+      return;
+    }
+    const signature = `${refreshError.status}:${refreshError.code}:${refreshError.message}`;
+    if (notifiedRefreshRef.current === signature) return;
+    notifiedRefreshRef.current = signature;
+    toast({
+      title: "Could not refresh this board",
+      description: errorMessage(refreshError),
+      variant: "danger",
+      action: {
+        label: "Try again",
+        onClick: () => {
+          void refetchBoard();
+          void refetchCards();
+        },
+      },
+    });
+  }, [refreshError, board, cards, toast, refetchBoard, refetchCards]);
+
   if (boardLoading && !board) {
     return (
       <div className="-mt-2" aria-busy="true">
@@ -218,7 +247,7 @@ export function BoardPage() {
   }
 
   const boardMissing = isApiError(boardError) && boardError.status === 404;
-  if (boardError && !boardMissing) {
+  if (boardError && !board && !boardMissing) {
     return <ServerAway onRetry={() => void refetchBoard()} />;
   }
 
@@ -272,7 +301,7 @@ export function BoardPage() {
       {cardsQuery.isError && !cards ? (
         <PageState
           title="Could not load the tasks"
-          description={isApiError(cardsQuery.error) ? cardsQuery.error.message : undefined}
+          description={errorMessage(cardsQuery.error)}
           action={
             <Button variant="primary" onClick={() => void cardsQuery.refetch()}>
               Try again

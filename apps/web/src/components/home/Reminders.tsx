@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Bell } from "lucide-react";
 import { useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { confirmReminders } from "../../api/hooks";
 import type { TimeFormat } from "../../lib/date";
 import { Button, useToast } from "../../ui";
@@ -48,8 +48,12 @@ export function Reminders({
     confirmReminders(qc, tasks.map(idOf)).catch((error: unknown) =>
       toast({
         title: "Could not confirm the reminder",
-        description: isApiError(error) ? error.message : undefined,
+        description: errorMessage(error),
         variant: "danger",
+        group: {
+          key: "failed:reminder-confirm",
+          title: (count) => `Could not confirm ${count} reminders`,
+        },
       }),
     );
   };

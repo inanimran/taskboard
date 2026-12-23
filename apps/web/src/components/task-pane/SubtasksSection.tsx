@@ -1,8 +1,9 @@
 import type { Task } from "@taskboard/client";
 import { ArrowDown, ArrowUp, GripVertical, Plus } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useCreateTask, useReorderTasks, useSettings, useTaskSubtasks } from "../../api/hooks";
+import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { cn } from "../../lib/cn";
 import { dueState, formatDue, timeFormatOf } from "../../lib/date";
 import { TINT_MS } from "../../lib/motion";
@@ -11,7 +12,7 @@ import { useTaskCompletion } from "../../lib/useTaskCompletion";
 import { Button, useToast } from "../../ui";
 import { SubtaskRing } from "../board/TaskMeta";
 import { CompleteButton } from "./CompleteButton";
-import { readDraft, useStoredDraft } from "./drafts";
+import { useDraftSender } from "./drafts";
 
 export interface SubtasksSectionProps {
   task: Task;
@@ -34,7 +35,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
   const reorderTasks = useReorderTasks();
   const { toast } = useToast();
 
-  const [draft, setDraft] = useStoredDraft(`${task.id}:subtask`);
+  const draft = useDraftSender(`${task.id}:subtask`, " ");
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragOverId, setDragOverId] = useState<string | null>(null);
   const [lastMovedId, setLastMovedId] = useState<string | null>(null);
@@ -60,20 +61,34 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
 
   const handleAdd = async (e: FormEvent) => {
     e.preventDefault();
-    const title = (draft ?? "").trim();
-    if (!title || createTask.isPending) return;
-    setDraft(null);
-    try {
-      await createTask.mutateAsync({ title, parentTaskId: task.id });
-    } catch (err) {
-      // Whatever was typed since then stays, behind the title that failed.
-      setDraft([title, readDraft(`${task.id}:subtask`)].filter(Boolean).join(" "));
-      toast({
-        title: "Could not add subtask",
-        description: isApiError(err) ? err.message : "Failed to create subtask.",
-        variant: "danger",
-      });
+    const title = (draft.value ?? "").trim();
+    if (!title || createTask.isPending || draft.sending) return;
+    const idempotencyKey = draft.beginSend(title);
+    if (!idempotencyKey) return;
+    const result = await sendIdempotent(idempotencyKey, draft.changeSendKey, (key) =>
+      createTask.mutateAsync({ title, parentTaskId: task.id, idempotencyKey: key }),
+    );
+    if (result.ok) {
+      draft.succeedSend(title);
+      return;
     }
+    // Whatever was typed since then stays, behind the title that failed.
+    draft.failSend(title);
+    toast({
+      title: "Could not add subtask",
+      description: result.gone
+        ? IDEMPOTENCY_GONE_MESSAGE
+        : errorMessage(result.error, "Failed to create subtask."),
+      variant: "danger",
+      ...(result.gone
+        ? {}
+        : {
+            group: {
+              key: "failed:subtask",
+              title: (count: number) => `Could not add ${count} subtasks`,
+            },
+          }),
+    });
   };
 
   const commitOrder = async (nextIds: string[]) => {
@@ -82,8 +97,12 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
     } catch (err) {
       toast({
         title: "Could not reorder subtasks",
-        description: isApiError(err) ? err.message : "Failed to reorder subtasks.",
+        description: errorMessage(err, "Failed to reorder subtasks."),
         variant: "danger",
+        group: {
+          key: "failed:subtask-reorder",
+          title: (count) => `Could not reorder ${count} subtask lists`,
+        },
       });
     }
   };
@@ -279,11 +298,12 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
           aria-hidden="true"
         />
         <input
+          data-draft-key={`${task.id}:subtask`}
           aria-label="Add subtask"
           placeholder="Add subtask"
           maxLength={500}
-          value={draft ?? ""}
-          onChange={(e) => setDraft(e.target.value || null)}
+          value={draft.value ?? ""}
+          onChange={(e) => draft.setValue(e.target.value || null)}
           onKeyDown={(e) => {
             if (e.key === "Escape" && !e.nativeEvent.isComposing) {
               e.stopPropagation();
@@ -292,7 +312,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
           }}
           className="h-full min-w-0 flex-1 bg-transparent px-2 text-xs text-ink outline-none placeholder:text-ink-muted pointer-coarse:px-2.5 pointer-coarse:text-[length:var(--tb-text-input)]"
         />
-        {(draft ?? "").trim() && (
+        {(draft.value ?? "").trim() && (
           <Button
             type="submit"
             size="sm"

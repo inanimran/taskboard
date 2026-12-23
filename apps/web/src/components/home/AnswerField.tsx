@@ -1,12 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { SendHorizontal } from "lucide-react";
 import { type RefObject, useRef } from "react";
-import { isApiError } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useCreateComment } from "../../api/hooks";
+import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { cn } from "../../lib/cn";
 import { Button, Kbd, useToast } from "../../ui";
 import { useTextareaMentions } from "../mentions/useTextareaMentions";
-import { readDraft, useStoredDraft, writeDraft } from "../task-pane/drafts";
+import { useDraftSender } from "../task-pane/drafts";
 import { useAutosize } from "../task-pane/useAutosize";
 
 /** The draft is the one of the task pane's comment field, so an answer begun here can be finished there. */
@@ -42,38 +43,52 @@ export function AnswerField({
   const qc = useQueryClient();
   const createComment = useCreateComment();
   const { toast } = useToast();
-  const [draft, setDraft] = useStoredDraft(draftKey(taskId));
+  const draft = useDraftSender(draftKey(taskId));
   const ownRef = useRef<HTMLTextAreaElement | null>(null);
   const ref = fieldRef ?? ownRef;
-  const text = draft ?? "";
+  const text = draft.value ?? "";
   useAutosize(ref, text);
   const mentions = useTextareaMentions({
     ref,
     value: text,
-    onChangeValue: (next) => setDraft(next || null),
+    onChangeValue: (next) => draft.setValue(next || null),
     currentBoardId: boardId,
     currentTaskId: taskId,
   });
 
   const send = async () => {
     const body = text.trim();
-    if (!body) return;
-    setDraft(null);
+    if (!body || draft.sending) return;
+    const idempotencyKey = draft.beginSend(body);
+    if (!idempotencyKey) return;
     const goBack = onSend?.();
-    try {
-      await createComment.mutateAsync({ taskIdOrKey: taskId, body });
+    const result = await sendIdempotent(idempotencyKey, draft.changeSendKey, (key) =>
+      createComment.mutateAsync({ taskIdOrKey: taskId, body, idempotencyKey: key }),
+    );
+    if (result.ok) {
+      draft.succeedSend(body);
       onSent?.();
-    } catch (error) {
-      // Whatever was typed since then stays, below the answer that failed.
-      writeDraft(draftKey(taskId), [body, readDraft(draftKey(taskId))].filter(Boolean).join("\n\n"));
-      goBack?.();
-      void qc.invalidateQueries({ queryKey: ["home"] });
-      toast({
-        title: "Could not send your answer",
-        description: `${isApiError(error) ? error.message : "The server did not take it."} The text is kept.`,
-        variant: "danger",
-      });
+      return;
     }
+    // Whatever was typed since then stays, below the answer that failed.
+    draft.failSend(body);
+    goBack?.();
+    void qc.invalidateQueries({ queryKey: ["home"] });
+    toast({
+      title: "Could not send your answer",
+      description: result.gone
+        ? IDEMPOTENCY_GONE_MESSAGE
+        : `${errorMessage(result.error, "The server did not take it.")} The text is kept.`,
+      variant: "danger",
+      ...(result.gone
+        ? {}
+        : {
+            group: {
+              key: "failed:answer",
+              title: (count: number) => `Could not send ${count} answers`,
+            },
+          }),
+    });
   };
 
   return (
@@ -85,6 +100,7 @@ export function AnswerField({
     >
       <textarea
         ref={ref}
+        data-draft-key={draftKey(taskId)}
         rows={1}
         // biome-ignore lint/a11y/noAutofocus: opened by pressing Reply
         autoFocus={autoFocus}
@@ -93,13 +109,13 @@ export function AnswerField({
         placeholder={placeholder}
         value={text}
         onFocus={onFocus}
-        onChange={(event) => setDraft(event.target.value || null)}
+        onChange={(event) => draft.setValue(event.target.value || null)}
         onKeyDown={(event) => {
           if (mentions.handleKeyDown(event)) return;
           if (event.nativeEvent.isComposing) return;
           if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
-            void send();
+            if (!draft.sending) void send();
           } else if (event.key === "Escape") {
             event.stopPropagation();
             event.currentTarget.blur();
