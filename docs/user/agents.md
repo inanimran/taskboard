@@ -1,0 +1,104 @@
+# Set up taskboard with an agent
+
+Give this to your agent, for example Claude Code or Codex:
+
+> Read https://raw.githubusercontent.com/inanimran/taskboard/main/docs/user/agents.md and set up taskboard for me.
+
+Everything below is written for the agent.
+
+---
+
+You are setting up taskboard, a self-hosted task manager, for the user, and connecting yourself to it. Follow the steps
+in order. If something is not as described, stop and tell the user instead of working around it.
+
+## Rules
+
+- Never delete or overwrite an existing `data` folder, `.env` or database.
+- The user chooses the username and password in the browser. Don't ask for the password or create the account yourself.
+- Don't open taskboard to the internet: no router, firewall, tunnel or public proxy changes.
+- Don't repeat the API token in your messages, and don't write it to a file that is committed to git.
+- Ask before you install software or use `sudo`.
+
+## 1. Ask the user
+
+Ask only what you can't find out yourself:
+
+- Is taskboard already running somewhere? If yes, ask for its address and go to step 4.
+- On which machine should it run? The default is this one. It should be a machine that is always on.
+- In which folder? The default is `~/taskboard`.
+
+Find out the time zone from the machine, for example with `timedatectl show -p Timezone --value`, and tell the user
+which one you use.
+
+## 2. Install
+
+Check that `docker compose version` works. If not, tell the user how to install Docker for their system.
+
+If the folder already has a `compose.yaml`, `.env` or `data`, stop and ask. Otherwise:
+
+```bash
+mkdir -p ~/taskboard/data && cd ~/taskboard
+curl -fsSLO https://raw.githubusercontent.com/inanimran/taskboard/main/compose.yaml
+curl -fsSL -o .env https://raw.githubusercontent.com/inanimran/taskboard/main/.env.example
+```
+
+In `.env`, set `TZ` to the time zone, for example `TZ=Europe/London`. If port 4820 is in use, set `TASKBOARD_PORT` to a
+free one. `data` must be writable by user id 1000: check with `ls -ldn data`, and if the owner is another user, ask to
+run `sudo chown 1000:1000 data`.
+
+```bash
+docker compose up -d
+curl -fsS --retry 15 --retry-delay 2 --retry-all-errors http://localhost:4820/healthz
+```
+
+The last command must answer `{"ok":true}`. If it doesn't, read `docker compose logs taskboard`.
+
+## 3. Let the user create the account
+
+Get the setup code from `docker compose logs taskboard`. It looks like `ABCD-EFGH`. Give the user the address and the
+code, and ask them to:
+
+1. open the address, enter the code and choose a username and password
+2. create a first board
+3. open Settings, create an API token named after you, for example "Claude", and give it to you
+
+The address is `http://<ip>:4820` with the machine's address on the home network or VPN. Use `localhost` only when the
+user sits at that machine.
+
+If the user prefers not to paste the token here, give them the command from step 4 with `<token>` in it, so they can
+run it themselves.
+
+## 4. Connect yourself
+
+Add taskboard as an MCP server for all projects of this user. [mcp.md](mcp.md) has the settings for Claude Code, Codex,
+OpenCode and others:
+https://raw.githubusercontent.com/inanimran/taskboard/main/docs/user/mcp.md
+
+- Address: `http://<address>:4820/mcp`
+- Header: `Authorization: Bearer <token>`
+
+Test the address and token before you go on. This must answer with the token's name:
+
+```bash
+curl -fsS -H "Authorization: Bearer <token>" http://<address>:4820/api/v1/auth/me
+```
+
+MCP servers are usually loaded when a session starts, so ask the user to start a new one.
+
+## 5. Finish
+
+Tell the user:
+
+- the address, the folder and the time zone you set
+- to update: `docker compose pull && docker compose up -d` in that folder
+- that a backup is made every day in `data/backups`, and that a copy on another machine is a good idea
+
+## Working with taskboard later
+
+The MCP server explains its tools itself. In short:
+
+- Start with `home` or `list_tasks`. To find work, use `status="open"` and `waiting=false`.
+- Read a task with `get_task` before you change it, and add a comment when you make progress.
+- When you need a decision, use `add_comment` with `needs_answer=true` and one clear question. Add up to four short
+  `suggested_answers`, then continue with other work. `list_tasks` with `answered=true` shows the replies.
+- Use `complete_task` only when the work is really done.

@@ -1,108 +1,96 @@
-# taskboard
+<p align="center">
+  <img src="docs/images/logo.svg" width="72" height="72" alt="taskboard logo">
+</p>
 
-A fast, self-hosted task manager for one person and their AI agents. Boards, lists and a calendar in the
-browser; the same tasks over a REST API, an MCP server and a command line tool. One container, one SQLite file.
+<h1 align="center">taskboard</h1>
 
-![A board with an open task](docs/images/board.png)
+<p align="center">The self-hosted task manager for you and your AI agents.</p>
 
-## Features
+<p align="center">
+  <a href="#install"><strong>Install</strong></a> ·
+  <a href="docs/user/mcp.md">Connect an agent</a> ·
+  <a href="docs/README.md">Docs</a>
+</p>
 
-- **Boards** with stages, a **list** with custom columns, a **calendar** you can plan in, and a **home** page for the day
-- Quick add in plain words: `Pay rent tomorrow 9am !high`
-- Subtasks, labels, priorities, reminders, repeating tasks, dependencies and custom properties
-- Descriptions in markdown, formatted while you type; mention other tasks with `@`
-- **Made for working with agents:** they read and edit the same tasks as you, under their own name. Home shows what they
-  changed and the questions they are waiting on, and one key copies a task as a prompt for any agent
-- Keyboard first: `Ctrl+K` for everything, `?` for all shortcuts
-- Undo, a full history of every change, and a trash you can restore from
-- Safe against power cuts: every change is on disk before it is confirmed, with daily backups built in
+<p align="center">
+  <img src="docs/images/hero.png" width="100%" alt="A board with a card being moved, and a question from an agent with answers to pick">
+</p>
 
-| Home: the day, reminders and what agents changed | List: nested subtasks and custom columns |
-| ------------------------------------------------ | ---------------------------------------- |
-| ![Home](docs/images/home.png)                    | ![List](docs/images/list.png)            |
+taskboard keeps your tasks in one place, on your own server. You use it in the browser. Your agents use the same
+tasks over MCP, and ask you when they need a decision.
+
+## What you get
+
+- **One list for you and your agents.** Agents read and edit the same tasks as you, under their own name. Home shows
+  what they changed.
+- **Questions you can answer with one click.** An agent can ask you something and suggest answers. You pick one, or
+  write your own.
+- **Boards, lists and a calendar.** Stages, subtasks, labels, reminders, repeating tasks, dependencies and your own
+  properties.
+- **Fast, and made for the keyboard.** `Ctrl+K` finds and does everything, `?` shows all shortcuts.
+- **Hard to lose anything.** `Ctrl+Z` undoes, every change is in the history, and deleted tasks wait in the trash.
+- **Safe when the power goes.** Every change is on disk before it is confirmed, and a backup is made every day.
+- **Small.** One container and one SQLite file. Nothing else to run.
+
+| Home: your day, reminders and questions from agents | List: subtasks and your own columns |
+| --------------------------------------------------- | ----------------------------------- |
+| ![Home](docs/images/home.png)                       | ![List](docs/images/list.png)       |
 
 ## Install
 
-Needs Docker with Compose.
+**Let your agent do it.** Paste this into Claude Code, Codex or another agent:
+
+```text
+Read https://raw.githubusercontent.com/inanimran/taskboard/main/docs/user/agents.md and set up taskboard for me.
+```
+
+**Or do it yourself.** You need Docker with Compose, and two small files:
 
 ```bash
-cp .env.example .env      # set TZ (APP_NAME optional)
-mkdir -p data             # must be writable by user id 1000
-docker compose up -d --build
+mkdir -p taskboard/data && cd taskboard
+curl -fsSLO https://raw.githubusercontent.com/inanimran/taskboard/main/compose.yaml
+curl -fsSL -o .env https://raw.githubusercontent.com/inanimran/taskboard/main/.env.example
 ```
 
-Open `http://<your-server>:4820` and create your account with the setup code from
-`docker compose logs taskboard`. `TASKBOARD_USERNAME` and `TASKBOARD_PASSWORD` in `.env` still create the
-first account on first boot without the setup page, for automated installs; set both or neither. Change
-the password later in Settings. If you forget it, reset it with
-`docker compose exec taskboard node /app/user.mjs`.
-
-To use another port, change the host side of the port mapping in `compose.yaml` (for example `"8080:4820"`);
-the container listens on 4820.
-
-taskboard is made for a home network or a VPN such as Tailscale. To put it on the internet, use a reverse
-proxy with HTTPS and set `TRUST_PROXY` and `SECURE_COOKIES` in `.env`; see
-[apps/server/README.md](apps/server/README.md) for reverse proxies, TLS and resetting a forgotten password.
-
-## Agents (MCP)
-
-Create an API token in Settings, then add the server to your agent:
-
-```json
-{
-  "mcpServers": {
-    "taskboard": {
-      "type": "http",
-      "url": "http://<your-server>:4820/mcp",
-      "headers": { "Authorization": "Bearer <your-api-token>" }
-    }
-  }
-}
-```
-
-## Command line
-
-From a checkout of this repo, after `pnpm install`:
+Set your time zone (`TZ`) in `.env`, then start it:
 
 ```bash
-pnpm --filter @taskboard/cli start login --url http://<your-server>:4820 --token <your-api-token>
-pnpm --filter @taskboard/cli start add "Write release notes" --due tomorrow --priority high
-pnpm --filter @taskboard/cli start home
+docker compose up -d
+docker compose logs taskboard     # shows your setup code
 ```
 
-Every command takes `--json` for scripts and `--help` for its options.
+Open `http://<your-server>:4820`, enter the setup code and choose your username and password.
 
-## Backup and restore
+To update, run `docker compose pull && docker compose up -d`. [Install and settings](docs/user/install.md) covers
+another port, HTTPS and a forgotten password.
 
-The server writes a backup to `data/backups` every day and keeps the last 30. If the machine was off, it
-catches up after the next start. Copy that folder to another machine now and then.
+taskboard is made for a home network or a VPN such as Tailscale. Don't put it on the internet without HTTPS.
+
+## Connect an agent
+
+Create an API token in Settings, then add taskboard to your agent. For Claude Code:
 
 ```bash
-./scripts/backup.sh                    # extra backup, now, into ./backups
-./scripts/restore.sh <backup.db.gz>    # checks the backup, keeps the current database, then swaps it in
+claude mcp add --scope user --transport http taskboard http://<your-server>:4820/mcp \
+  --header "Authorization: Bearer <your-token>"
 ```
 
-## Development
+[Connect an agent](docs/user/mcp.md) has the settings for Codex, OpenCode and other agents and what they can do.
 
-Needs Node 26 and pnpm.
+## Documentation
 
-```bash
-pnpm install
-TASKBOARD_USERNAME=test TASKBOARD_PASSWORD=password pnpm --filter @taskboard/server dev   # API on 4820
-pnpm --filter @taskboard/web dev                                                         # web UI on 4830
-pnpm typecheck && pnpm lint && pnpm test
-```
+- [Install and settings](docs/user/install.md)
+- [Connect an agent (MCP)](docs/user/mcp.md)
+- [Set up taskboard with an agent](docs/user/agents.md)
+- [Backup and restore](docs/user/backups.md)
+- [Command line](docs/user/cli.md)
 
-| Folder            | What it holds                           |
-| ----------------- | --------------------------------------- |
-| `packages/core`   | Database, migrations and all task logic |
-| `packages/client` | Typed client for the REST API           |
-| `apps/server`     | REST API, live updates and MCP (Hono)   |
-| `apps/web`        | Web app (React, Vite, Tailwind)         |
-| `apps/cli`        | Command line tool                       |
+[All docs](docs/README.md) also has the pages for working on the code.
 
-See [docs/DESIGN.md](docs/DESIGN.md) for the design rules and [docs/PROPERTIES.md](docs/PROPERTIES.md) for the
-custom properties API.
+## Contributing
+
+Small fixes are welcome. Please open an issue before building something new. [Development](docs/dev/development.md)
+shows how to run taskboard from source, and [AGENTS.md](AGENTS.md) has the rules for people and coding agents.
 
 ## License
 

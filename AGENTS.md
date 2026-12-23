@@ -1,7 +1,7 @@
 # Working on taskboard
 
-A self-hosted task manager for people and their AI agents. The README covers features, setup and
-folders. This file is for people and coding agents who change the code.
+A self-hosted task manager for people and their AI agents. [Development](docs/dev/development.md) covers
+setup, folders and checks. This file has the rules for people and coding agents who change the code.
 
 ## What we aim for
 
@@ -36,7 +36,7 @@ something new.
 
 ## UI
 
-- Read `docs/DESIGN.md` before changing a screen. Use its sizes and tokens; don't add new ones.
+- Read `docs/dev/design.md` before changing a screen. Use its sizes and tokens; don't add new ones.
 - `cn` joins class names and does not resolve conflicts between Tailwind classes.
 - Use short, plain words, in sentence case.
 

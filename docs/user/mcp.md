@@ -1,0 +1,58 @@
+# Connect an agent (MCP)
+
+Any agent that supports MCP over HTTP can work with your tasks. You can also let the agent do this itself; see
+[Set up taskboard with an agent](agents.md).
+
+In taskboard, open Settings and create an API token. Give each agent its own, because its name shows on everything the
+agent does. Then add taskboard to the agent, with your server's address and the token.
+
+**Claude Code**
+
+```bash
+claude mcp add --scope user --transport http taskboard http://<your-server>:4820/mcp \
+  --header "Authorization: Bearer <your-token>"
+```
+
+**Codex**, in `~/.codex/config.toml`
+
+```toml
+[mcp_servers.taskboard]
+url = "http://<your-server>:4820/mcp"
+http_headers = { "Authorization" = "Bearer <your-token>" }
+```
+
+**OpenCode**
+
+```bash
+opencode mcp add taskboard --global --url http://<your-server>:4820/mcp \
+  --header "Authorization=Bearer <your-token>"
+```
+
+**Other agents**, as JSON
+
+```json
+{
+  "mcpServers": {
+    "taskboard": {
+      "type": "http",
+      "url": "http://<your-server>:4820/mcp",
+      "headers": { "Authorization": "Bearer <your-token>" }
+    }
+  }
+}
+```
+
+Start a new session afterwards, and ask the agent to list your boards.
+
+## What agents can do
+
+Agents can do what you can do with tasks: read, create, edit, move, complete and delete them, and work with boards,
+labels and comments. Deleted things go to the trash, so you can bring them back.
+
+- **You see what they did.** Home lists the tasks agents changed since you last looked. A description that was
+  overwritten can be restored from the task's history.
+- **They can ask you.** An agent can mark a comment as a question and suggest up to four answers. It shows under
+  "Needs you" on Home. The agent can list the tasks where you have answered.
+- **You can hand over a task.** Press `Shift+C` on a task to copy it as a prompt for any agent.
+
+To stop an agent, revoke its token in Settings.
