@@ -15,7 +15,9 @@ playwright-report
 .env.*
 !.env.example
 docs
-scripts
+.github
+scripts/*
+!scripts/third-party-licenses.mjs
 compose.yaml
 Dockerfile
 .dockerignore

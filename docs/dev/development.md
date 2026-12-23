@@ -39,4 +39,4 @@ docker build -t ghcr.io/inanimran/taskboard:latest .
 
 ## Releases
 
-CI checks every push. A tag such as `v0.1.0` publishes the image as `0.1.0`, `0.1` and `latest`.
+CI checks every push. A tag such as `v0.0.1` publishes the image as `0.0.1`, `0.0` and `latest`.

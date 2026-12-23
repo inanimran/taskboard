@@ -1,6 +1,6 @@
 {
   "name": "taskboard",
-  "version": "0.1.0",
+  "version": "0.0.1",
   "private": true,
   "description": "Self-hosted task manager for a single user, with a web UI, REST API, MCP endpoint and CLI.",
   "license": "MIT",

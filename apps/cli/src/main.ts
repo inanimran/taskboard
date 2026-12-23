@@ -86,7 +86,7 @@ function version(): string {
       // Try the next location: bundled image beside the entry or source checkout root.
     }
   }
-  return "0.1.0";
+  return "0.0.0";
 }
 
 function splitArgv(argv: string[]): {
