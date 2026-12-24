@@ -15,7 +15,7 @@ export function SettingsPage() {
   const [createdToken, setCreatedToken] = useState<CreatedToken | null>(null);
 
   return (
-    <div className="mx-auto max-w-xl space-y-6">
+    <div className="mx-auto max-w-xl space-y-6 pb-8">
       <div>
         <h1 className="text-xl font-semibold tracking-tight text-ink pointer-coarse:text-[length:var(--tb-text-title)] pointer-coarse:leading-7">
           Settings
