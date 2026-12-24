@@ -111,7 +111,7 @@ describe("task identifiers and boards", () => {
     expect(findTaskByIdentifier(ctx, oldIdentifier)).toBeNull();
   });
 
-  it("lists starred boards first, excludes archived unless asked, and keeps exactly one default", () => {
+  it("lists boards in manual order, excludes archived unless asked, and keeps exactly one default", () => {
     const ctx = createTestCtx();
     const work = createBoard(ctx, { name: "Work" });
     const home = createBoard(ctx, { name: "Home" });

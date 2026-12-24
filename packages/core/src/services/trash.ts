@@ -7,6 +7,7 @@ import { logActivity } from "./activity";
 import { emitDependencyNeighborUpdates, pruneRestoredDependencyCycles } from "./dependencies";
 import { purgeIdempotencyKeys } from "./idempotency";
 import { closeQuestionsAnsweredBy } from "./questions";
+import { nextBoardPosition } from "./shared";
 
 export const isTrashType = (t: string): t is TrashType => (TRASH_TYPES as readonly string[]).includes(t);
 
@@ -480,6 +481,11 @@ export function restoreBatch(
       ctx.db
         .update(schema.boards)
         .set({ deletedAt: null, deletedBy: null, deleteBatchId: null })
+        .where(inArray(schema.boards.id, ids))
+        .run();
+      ctx.db
+        .update(schema.boards)
+        .set({ position: nextBoardPosition(ctx) })
         .where(inArray(schema.boards.id, ids))
         .run();
       restored.board = ids.length;

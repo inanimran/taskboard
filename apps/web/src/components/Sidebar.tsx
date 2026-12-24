@@ -1,4 +1,18 @@
+import {
+  type Announcements,
+  closestCenter,
+  DndContext,
+  type DragEndEvent,
+  PointerSensor,
+  TouchSensor,
+  type UniqueIdentifier,
+  useSensor,
+  useSensors,
+} from "@dnd-kit/core";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { Link, useRouterState } from "@tanstack/react-router";
+import type { BoardListResult } from "@taskboard/client";
 import {
   Activity,
   Calendar,
@@ -15,10 +29,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useBoards, useDayRing, useUnseen } from "../api/hooks";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useBoards, useDayRing, useReorderBoards, useUnseen } from "../api/hooks";
+import { reorderBoardIds } from "../api/hooks/boards";
 import { APP_NAME } from "../lib/appName";
 import { cn } from "../lib/cn";
 import { useTheme } from "../lib/theme";
+import { useCoarsePointer } from "../lib/useMediaQuery";
 import { Button, Tooltip } from "../ui";
 import { DayRing } from "./DayRing";
 
@@ -47,8 +64,6 @@ export function Sidebar({
   const ring = useDayRing();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const { mode, resolved, cycleMode } = useTheme();
-
-  const sortedBoards = [...boards].sort((a, b) => Number(b.starred) - Number(a.starred));
 
   const themeIcon =
     mode === "dark" ? (
@@ -198,7 +213,7 @@ export function Sidebar({
           <div className="space-y-0.5">
             {boardsLoading ? (
               <div className="px-2 py-1.5 text-xs text-ink-muted">{isCompact ? "…" : "Loading boards…"}</div>
-            ) : sortedBoards.length === 0 ? (
+            ) : boards.length === 0 ? (
               !isCompact &&
               (offline ? (
                 <div className="px-2 py-1.5 text-xs text-ink-muted">Boards unavailable</div>
@@ -219,55 +234,14 @@ export function Sidebar({
                 </button>
               ))
             ) : (
-              sortedBoards.map((board) => {
-                const target = `/boards/${board.id}`;
-                const active = pathname === target;
-                const item = (
-                  <Link
-                    key={board.id}
-                    to="/boards/$boardId"
-                    params={{ boardId: board.id }}
-                    onClick={isMobile ? onCloseMobile : undefined}
-                    className={cn(
-                      "flex h-7 items-center gap-2 rounded-[var(--radius-md)] text-sm transition-colors pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-3 pointer-coarse:text-[length:var(--tb-text-body)]",
-                      isCompact ? "justify-center" : "px-2 pointer-coarse:px-3",
-                      active
-                        ? "bg-surface-active font-medium text-ink"
-                        : "text-ink-secondary hover:bg-surface-hover hover:text-ink",
-                    )}
-                  >
-                    {board.starred ? (
-                      <Star
-                        className="h-4 w-4 shrink-0 fill-star text-star pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <FolderKanban
-                        className="h-4 w-4 shrink-0 text-ink-muted pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
-                        aria-hidden="true"
-                      />
-                    )}
-                    {!isCompact && (
-                      <>
-                        <span className="min-w-0 flex-1 truncate">{board.name}</span>
-                        {board.openCount > 0 && (
-                          <span className="text-2xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
-                            {board.openCount}
-                          </span>
-                        )}
-                      </>
-                    )}
-                  </Link>
-                );
-
-                return isCompact ? (
-                  <Tooltip key={board.id} content={`${board.name} (${board.key})`} side="right">
-                    {item}
-                  </Tooltip>
-                ) : (
-                  item
-                );
-              })
+              <BoardRows
+                boards={boards}
+                pathname={pathname}
+                isCompact={isCompact}
+                isMobile={isMobile}
+                onCloseMobile={onCloseMobile}
+                offline={offline}
+              />
             )}
           </div>
         </div>
@@ -358,6 +332,237 @@ export function Sidebar({
             {renderContent(false, true)}
           </aside>
         </div>
+      )}
+    </>
+  );
+}
+
+function BoardRows({
+  boards,
+  pathname,
+  isCompact,
+  isMobile,
+  onCloseMobile,
+  offline,
+}: {
+  boards: BoardListResult;
+  pathname: string;
+  isCompact: boolean;
+  isMobile: boolean;
+  onCloseMobile: () => void;
+  offline: boolean;
+}) {
+  const reorder = useReorderBoards();
+  const coarse = useCoarsePointer();
+  const pointer = useSensor(PointerSensor, { activationConstraint: { distance: 5 } });
+  const touch = useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 6 } });
+  const sensors = useSensors(...(coarse ? [touch] : [pointer]));
+  const sortable = !isCompact && !offline && boards.length > 1;
+
+  const nameOf = (id: UniqueIdentifier) => boards.find((board) => board.id === id)?.name ?? "Board";
+  const positionOf = (id: UniqueIdentifier) => boards.findIndex((board) => board.id === id) + 1;
+  const announcements: Announcements = {
+    onDragStart: ({ active }) => `Picked up ${nameOf(active.id)}.`,
+    onDragOver: ({ active, over }) =>
+      over
+        ? `${nameOf(active.id)} is over position ${positionOf(over.id)} of ${boards.length}.`
+        : `${nameOf(active.id)} is no longer over a drop target.`,
+    onDragEnd: ({ active, over }) =>
+      over
+        ? `${nameOf(active.id)} dropped at position ${positionOf(over.id)} of ${boards.length}.`
+        : `${nameOf(active.id)} dropped. It stays where it was.`,
+    onDragCancel: ({ active }) => `Moving ${nameOf(active.id)} was cancelled. It returned to where it was.`,
+  };
+
+  const onDragEnd = ({ active, over }: DragEndEvent) => {
+    const next = reorderBoardIds(boards, String(active.id), over ? String(over.id) : null);
+    if (next) reorder.mutate(next);
+  };
+
+  if (isCompact) {
+    return (
+      <div className="space-y-0.5">
+        {boards.map((board) => (
+          <CompactBoardRow
+            key={board.id}
+            board={board}
+            pathname={pathname}
+            isMobile={isMobile}
+            onCloseMobile={onCloseMobile}
+          />
+        ))}
+      </div>
+    );
+  }
+
+  return (
+    <DndContext
+      sensors={sensors}
+      collisionDetection={closestCenter}
+      onDragEnd={onDragEnd}
+      accessibility={{ announcements }}
+    >
+      <SortableContext items={boards.map((board) => board.id)} strategy={verticalListSortingStrategy}>
+        <div className="space-y-0.5">
+          {boards.map((board) => (
+            <SortableBoardRow
+              key={board.id}
+              board={board}
+              pathname={pathname}
+              isMobile={isMobile}
+              onCloseMobile={onCloseMobile}
+              dragDisabled={!sortable}
+            />
+          ))}
+        </div>
+      </SortableContext>
+    </DndContext>
+  );
+}
+
+function CompactBoardRow({
+  board,
+  pathname,
+  isMobile,
+  onCloseMobile,
+}: {
+  board: BoardListResult[number];
+  pathname: string;
+  isMobile: boolean;
+  onCloseMobile: () => void;
+}) {
+  return (
+    <Tooltip content={`${board.name} (${board.key})`} side="right">
+      <Link
+        to="/boards/$boardId"
+        params={{ boardId: board.id }}
+        onClick={isMobile ? onCloseMobile : undefined}
+        className={boardRowClass(pathname === `/boards/${board.id}`, true)}
+      >
+        <BoardRowContent board={board} compact />
+      </Link>
+    </Tooltip>
+  );
+}
+
+function SortableBoardRow({
+  board,
+  pathname,
+  isMobile,
+  onCloseMobile,
+  dragDisabled,
+}: {
+  board: BoardListResult[number];
+  pathname: string;
+  isMobile: boolean;
+  onCloseMobile: () => void;
+  dragDisabled: boolean;
+}) {
+  const active = pathname === `/boards/${board.id}`;
+  const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
+    id: board.id,
+    disabled: dragDisabled,
+  });
+  const nodeRef = useRef<HTMLDivElement | null>(null);
+  const suppressClick = useRef(false);
+
+  const setNode = useCallback(
+    (node: HTMLDivElement | null) => {
+      nodeRef.current = node;
+      setNodeRef(node);
+    },
+    [setNodeRef],
+  );
+
+  useEffect(() => {
+    if (dragDisabled) return;
+    const onClick = (event: MouseEvent) => {
+      if (!suppressClick.current) return;
+      suppressClick.current = false;
+      if (event.target instanceof Node && nodeRef.current?.contains(event.target)) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    };
+    document.addEventListener("click", onClick, true);
+    return () => document.removeEventListener("click", onClick, true);
+  }, [dragDisabled]);
+
+  useLayoutEffect(() => {
+    if (isDragging) {
+      suppressClick.current = true;
+      return;
+    }
+    if (!suppressClick.current) return;
+    const timer = window.setTimeout(() => {
+      suppressClick.current = false;
+    }, 100);
+    return () => window.clearTimeout(timer);
+  }, [isDragging]);
+
+  return (
+    <div
+      ref={setNode}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      {...(dragDisabled ? {} : listeners)}
+      className={cn(
+        "touch-manipulation",
+        !dragDisabled && "select-none [-webkit-touch-callout:none]",
+        isDragging && "opacity-40",
+      )}
+    >
+      <Link
+        to="/boards/$boardId"
+        params={{ boardId: board.id }}
+        onClick={(event) => {
+          if (suppressClick.current) {
+            suppressClick.current = false;
+            event.preventDefault();
+            return;
+          }
+          if (isMobile) onCloseMobile();
+        }}
+        className={boardRowClass(active, false)}
+      >
+        <BoardRowContent board={board} compact={false} />
+      </Link>
+    </div>
+  );
+}
+
+function boardRowClass(active: boolean, compact: boolean): string {
+  return cn(
+    "flex h-7 items-center gap-2 rounded-[var(--radius-md)] text-sm transition-colors pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-3 pointer-coarse:text-[length:var(--tb-text-body)]",
+    compact ? "justify-center" : "px-2 pointer-coarse:px-3",
+    active
+      ? "bg-surface-active font-medium text-ink"
+      : "text-ink-secondary hover:bg-surface-hover hover:text-ink",
+  );
+}
+
+function BoardRowContent({ board, compact }: { board: BoardListResult[number]; compact: boolean }) {
+  return (
+    <>
+      {board.starred ? (
+        <Star
+          className="h-4 w-4 shrink-0 fill-star text-star pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+          aria-hidden="true"
+        />
+      ) : (
+        <FolderKanban
+          className="h-4 w-4 shrink-0 text-ink-muted pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+          aria-hidden="true"
+        />
+      )}
+      {!compact && (
+        <>
+          <span className="min-w-0 flex-1 truncate">{board.name}</span>
+          {board.openCount > 0 && (
+            <span className="text-2xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+              {board.openCount}
+            </span>
+          )}
+        </>
       )}
     </>
   );

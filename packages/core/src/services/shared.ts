@@ -13,6 +13,16 @@ import { chunks } from "./util";
 export const POSITION_STEP = 1000;
 export const MAX_DUPLICATE_SUBTREE = 1000;
 
+/** The next manual position for a live board (after every existing one). */
+export function nextBoardPosition(ctx: Ctx): number {
+  const row = ctx.db
+    .select({ position: sql<number>`coalesce(max(${schema.boards.position}), 0)` })
+    .from(schema.boards)
+    .where(isNull(schema.boards.deletedAt))
+    .get();
+  return (row?.position ?? 0) + POSITION_STEP;
+}
+
 export type TaskRow = typeof schema.tasks.$inferSelect;
 export type TaskPriority = (typeof schema.TASK_PRIORITIES)[number];
 export type TaskStatus = (typeof schema.TASK_STATUSES)[number];

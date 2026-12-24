@@ -6,7 +6,7 @@ import { normalizeBoardKey, suggestBoardKey } from "../identifiers";
 import * as schema from "../schema";
 import { dayKey } from "../time";
 import { logActivity } from "./activity";
-import { diff } from "./shared";
+import { diff, nextBoardPosition } from "./shared";
 import { assertBoardKeyFree, resolveBoardIdForKey, retireBoardKey, uniqueBoardKey } from "./taskIdentifiers";
 import { batchIdOf, restoreBatch, softDelete } from "./trash";
 
@@ -49,7 +49,7 @@ function liveStages(ctx: Ctx, boardId: string): BoardStage[] {
     .all();
 }
 
-/** Live boards in display order (starred first, then manual order), archived hidden unless asked. */
+/** Live boards in manual order, archived hidden unless asked. */
 export function listBoards(ctx: Ctx, opts: { includeArchived?: boolean } = {}): BoardWithCounts[] {
   const now = ctx.now();
   const today = dayKey(now, ctx.tz);
@@ -88,7 +88,7 @@ export function listBoards(ctx: Ctx, opts: { includeArchived?: boolean } = {}): 
     .select()
     .from(B)
     .where(where)
-    .orderBy(sql`${B.starred} desc`, asc(B.position), asc(B.createdAt))
+    .orderBy(asc(B.position), asc(B.createdAt))
     .all()
     .map((board) => ({
       ...board,
@@ -173,15 +173,6 @@ export type NewBoardInput = {
   stages?: string[];
 };
 
-function nextBoardPosition(ctx: Ctx): number {
-  const row = ctx.db
-    .select({ position: sql<number>`coalesce(max(${B.position}), 0)` })
-    .from(B)
-    .where(liveBoards)
-    .get();
-  return (row?.position ?? 0) + 1000;
-}
-
 /** Creates a board and its stages. The first live board becomes the default. */
 export function createBoard(ctx: Ctx, input: NewBoardInput = {}): Board & { stages: BoardStage[] } {
   return tx(ctx, () => {
@@ -262,6 +253,7 @@ export function updateBoard(ctx: Ctx, idOrKey: string, patch: BoardPatch): Board
   return tx(ctx, () => {
     const before = requireBoard(ctx, idOrKey);
     const id = before.id;
+    const nowIso = ctx.now().toISOString();
     const values: Partial<typeof B.$inferInsert> = {};
     if (patch.name !== undefined) values.name = patch.name?.trim() || "Untitled board";
     if (patch.description !== undefined) values.description = patch.description?.trim() || null;
@@ -275,11 +267,15 @@ export function updateBoard(ctx: Ctx, idOrKey: string, patch: BoardPatch): Board
     }
     if (patch.starred !== undefined) values.starred = patch.starred;
     if (Object.keys(values).length) {
-      values.updatedAt = ctx.now().toISOString();
+      values.updatedAt = nowIso;
       ctx.db.update(B).set(values).where(eq(B.id, id)).run();
+    }
+    if (patch.starred === true && !before.starred && !before.archivedAt) {
+      placeNewlyStarredBoard(ctx, id, nowIso);
     }
     const after = requireBoard(ctx, id);
     const changes = diff(before, after);
+    if (patch.starred !== undefined) delete changes.position;
     if (Object.keys(changes).length) {
       emitChange(ctx, { entity: "board", id, boardId: id, action: "updated" });
       logActivity(ctx, { boardId: id, action: "board.updated", details: { changes } });
@@ -315,29 +311,47 @@ export function setDefaultBoard(ctx: Ctx, idOrKey: string): Board {
   });
 }
 
-/** Reorders boards to an explicit id sequence (starred still sorts first in the list). */
+/** Live, active boards in display order. */
+function activeBoardRows(ctx: Ctx): Pick<Board, "id" | "starred" | "position">[] {
+  return ctx.db
+    .select({ id: B.id, starred: B.starred, position: B.position })
+    .from(B)
+    .where(and(liveBoards, isNull(B.archivedAt)))
+    .orderBy(asc(B.position), asc(B.createdAt))
+    .all();
+}
+
+/** Writes positions for an explicit active-board order, stepped by 1000. */
+function writeBoardPositions(ctx: Ctx, ids: string[], nowIso: string): void {
+  const current = new Map(activeBoardRows(ctx).map((board) => [board.id, board.position]));
+  ids.forEach((id, i) => {
+    const position = (i + 1) * 1000;
+    if (current.get(id) === position) return;
+    ctx.db.update(B).set({ position, updatedAt: nowIso }).where(eq(B.id, id)).run();
+  });
+}
+
+/** Moves a newly starred board just after the last starred board, or to the top if none. */
+function placeNewlyStarredBoard(ctx: Ctx, id: string, nowIso: string): void {
+  const others = activeBoardRows(ctx).filter((board) => board.id !== id);
+  const lastStarred = others.findLastIndex((board) => board.starred);
+  const ids = others.map((board) => board.id);
+  ids.splice(lastStarred + 1, 0, id);
+  writeBoardPositions(ctx, ids, nowIso);
+}
+
+/**
+ * Reorders the active boards to an explicit id sequence. Every live, non-archived board must be
+ * present exactly once; archived boards keep their position. A starred board moves like any other.
+ */
 export function reorderBoards(ctx: Ctx, ids: string[]): void {
   tx(ctx, () => {
-    const known = new Set(
-      ctx.db
-        .select({ id: B.id })
-        .from(B)
-        .where(liveBoards)
-        .all()
-        .map((b) => b.id),
-    );
+    const known = new Set(activeBoardRows(ctx).map((board) => board.id));
     const wanted = [...new Set(ids)];
     if (wanted.length !== ids.length || wanted.length !== known.size || wanted.some((id) => !known.has(id))) {
-      throw new ServiceError("invalid", "ids: the list must contain every board exactly once");
+      throw new ServiceError("invalid", "ids: the list must contain every active board exactly once");
     }
-    const nowIso = ctx.now().toISOString();
-    wanted.forEach((id, i) => {
-      ctx.db
-        .update(B)
-        .set({ position: (i + 1) * 1000, updatedAt: nowIso })
-        .where(eq(B.id, id))
-        .run();
-    });
+    writeBoardPositions(ctx, wanted, ctx.now().toISOString());
     for (const id of wanted) emitChange(ctx, { entity: "board", id, boardId: id, action: "reordered" });
     logActivity(ctx, {
       boardId: wanted[0] ?? null,
@@ -360,7 +374,15 @@ export function archiveBoard(ctx: Ctx, idOrKey: string, archived = true): Board 
     }
     const archivedAt = archived ? ctx.now().toISOString() : null;
     if (before.archivedAt === archivedAt) return before;
-    ctx.db.update(B).set({ archivedAt, updatedAt: ctx.now().toISOString() }).where(eq(B.id, id)).run();
+    ctx.db
+      .update(B)
+      .set({
+        archivedAt,
+        updatedAt: ctx.now().toISOString(),
+        ...(archived ? {} : { position: nextBoardPosition(ctx) }),
+      })
+      .where(eq(B.id, id))
+      .run();
     const after = requireBoard(ctx, id);
     const changes = diff(before, after);
     emitChange(ctx, {
@@ -390,8 +412,6 @@ export function deleteBoard(ctx: Ctx, idOrKey: string): boolean {
 }
 
 export function restoreBoard(ctx: Ctx, idOrKey: string) {
-  return tx(ctx, () => {
-    const id = resolveBoardId(ctx, idOrKey) ?? idOrKey;
-    return restoreBatch(ctx, batchIdOf("board", id));
-  });
+  const id = resolveBoardId(ctx, idOrKey) ?? idOrKey;
+  return restoreBatch(ctx, batchIdOf("board", id));
 }

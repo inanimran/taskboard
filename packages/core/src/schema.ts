@@ -38,7 +38,7 @@ export const boards = t(
     key: text("key").notNull(),
     /** The number the next new task on this board takes. Only ever increments: numbers are never reused. */
     nextTaskNumber: integer("next_task_number").notNull().default(1),
-    /** Pinned to the boards list and sidebar, starred first. */
+    /** Marks the board as starred; it does not change its place in the list. */
     starred: integer("starred", { mode: "boolean" }).notNull().default(false),
     /** Target of home quick-add and task creation without a board. Exactly one board is the default. */
     isDefault: integer("is_default", { mode: "boolean" }).notNull().default(false),
