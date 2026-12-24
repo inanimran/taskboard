@@ -89,7 +89,7 @@ export function NewBoardsSection() {
         They start with these stages. Boards you already have don’t change.
       </p>
       {stages ? (
-        <StageList stages={stages} />
+        <OpenStageList stages={stages} />
       ) : isFetching ? (
         <div className="mt-4 flex items-center gap-2 text-sm text-ink-secondary">
           <Spinner size="sm" />
@@ -102,6 +102,20 @@ export function NewBoardsSection() {
   );
 }
 
+/**
+ * Opens the list before `StageList` reads it: that one stores what it shows, which would delete names not
+ * read yet. Opening writes, so it can't happen while rendering. Nothing is painted in between.
+ */
+function OpenStageList({ stages }: { stages: DefaultStage[] }) {
+  const [opened, setOpened] = useState(false);
+  useLayoutEffect(() => {
+    if (opened) return;
+    openStageList(stages);
+    setOpened(true);
+  }, [opened, stages]);
+  return opened && <StageList stages={stages} />;
+}
+
 function StageList({ stages: loaded }: { stages: DefaultStage[] }) {
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -109,8 +123,6 @@ function StageList({ stages: loaded }: { stages: DefaultStage[] }) {
   /** The newest list, also after this page is gone, so an undo leaves later changes alone. */
   const latest = () => cachedDefaultStages(qc) ?? loaded;
   const stages = latest();
-  // Once, before the list is read.
-  useState(() => openStageList(stages));
   const stored = useSyncExternalStore(subscribeStageList, readStageList);
   const list = useMemo(() => followStages(stored, stages, randomId), [stored, stages]);
   const [announcement, setAnnouncement] = useState("");
