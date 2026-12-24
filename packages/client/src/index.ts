@@ -150,7 +150,9 @@ const enc = encodeURIComponent;
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 export function createClient(options: ClientOptions) {
-  const root = options.baseUrl.replace(/\/+$/, "");
+  let end = options.baseUrl.length;
+  while (end > 0 && options.baseUrl[end - 1] === "/") end -= 1;
+  const root = options.baseUrl.slice(0, end);
   const api = `${root}/api/v1`;
   const fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
   const token = options.token;

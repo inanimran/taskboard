@@ -21,12 +21,23 @@ type ListLine = {
   text: string;
 };
 
-const LIST_LINE = /^((?:[ \t]*>[ \t]?)*)([ \t]*)([-+*]|\d{1,9}[.)])([ \t]+|$)(\[[ xX]\](?:[ \t]+|$))?(.*)$/;
+const LIST_LINE_REST = /^([ \t]*)([-+*]|\d{1,9}[.)])([ \t]+|$)(\[[ xX]\](?:[ \t]+|$))?(.*)$/;
 
-const parseListLine = (line: string): ListLine | null => {
-  const found = LIST_LINE.exec(line);
+/** Reads a list line in one pass, including any quotes in front of it. */
+export const parseListLine = (line: string): ListLine | null => {
+  let quoteEnd = 0;
+  for (;;) {
+    let cursor = quoteEnd;
+    while (line[cursor] === " " || line[cursor] === "\t") cursor += 1;
+    if (line[cursor] !== ">") break;
+    cursor += 1;
+    if (line[cursor] === " " || line[cursor] === "\t") cursor += 1;
+    quoteEnd = cursor;
+  }
+  const found = LIST_LINE_REST.exec(line.slice(quoteEnd));
   if (!found) return null;
-  const [, quote = "", indent = "", bullet = "", space = "", checkbox = "", text = ""] = found;
+  const quote = line.slice(0, quoteEnd);
+  const [, indent = "", bullet = "", space = "", checkbox = "", text = ""] = found;
   return { quote, indent, bullet, space, checkbox, text };
 };
 

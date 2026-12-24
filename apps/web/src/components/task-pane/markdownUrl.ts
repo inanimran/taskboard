@@ -5,8 +5,8 @@ const SAFE_IMAGE_PROTOCOLS = new Set(["http:", "https:"]);
 export function sanitizeMarkdownUrl(url: string, allowMailto = true): string {
   const trimmed = url.trim();
   if (!trimmed) return "";
-  // Reject protocol-relative URLs like //evil.example/path
-  if (trimmed.startsWith("//")) return "";
+  // Reject protocol-relative URLs like //evil.example/path, and their backslash forms
+  if (trimmed.startsWith("//") || trimmed.startsWith("/\\") || trimmed.startsWith("\\")) return "";
   if (trimmed.startsWith("#") || trimmed.startsWith("/")) return trimmed;
   try {
     const parsed = new URL(trimmed);

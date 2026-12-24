@@ -3,7 +3,7 @@ import { EditorSelection, EditorState } from "@codemirror/state";
 import { GFM, parser } from "@lezer/markdown";
 import { expect, it } from "vitest";
 import { changedPart } from "../draftState";
-import { continueMarkup, shiftItems } from "./noteCommands";
+import { continueMarkup, parseListLine, shiftItems } from "./noteCommands";
 import { layoutNotes, rawLines } from "./noteLayout";
 import { applyToSource, toDocument } from "./noteSource";
 import { checkboxChange, notePreview } from "./noteState";
@@ -89,6 +89,53 @@ it("keeps the space between blocks the same for any number of blank lines", () =
   // A line being written on has the room its text will need.
   expect(spaceIn("one\n\n\n\ntwo", 3)).toBe(12 + 22 + 12);
   expect(spaceIn("one\n\n", 3)).toBe(12 + 22);
+});
+
+it("reads list items and their quotes with the same groups", () => {
+  const item = (
+    quote: string,
+    indent: string,
+    bullet: string,
+    space: string,
+    checkbox: string,
+    text: string,
+  ) => ({ quote, indent, bullet, space, checkbox, text });
+  const cases: Array<[string, ReturnType<typeof parseListLine>]> = [
+    ["> > - a", item("> > ", "", "-", " ", "", "a")],
+    [">- a", item(">", "", "-", " ", "", "a")],
+    [">  - a", item("> ", " ", "-", " ", "", "a")],
+    ["\t>\t- a", item("\t>\t", "", "-", " ", "", "a")],
+    ["> >", null],
+    ["- [ ] a", item("", "", "-", " ", "[ ] ", "a")],
+    ["1. a", item("", "", "1.", " ", "", "a")],
+    ["1) a", item("", "", "1)", " ", "", "a")],
+    ["10. a", item("", "", "10.", " ", "", "a")],
+    ["> - [x] done", item("> ", "", "-", " ", "[x] ", "done")],
+    ["> > - [ ] task", item("> > ", "", "-", " ", "[ ] ", "task")],
+    [">  - [X] done", item("> ", " ", "-", " ", "[X] ", "done")],
+    [">- [ ] a", item(">", "", "-", " ", "[ ] ", "a")],
+    ["  >  >  - a", item("  >  > ", " ", "-", " ", "", "a")],
+    ["> -", item("> ", "", "-", "", "", "")],
+    [">-", item(">", "", "-", "", "", "")],
+    [">", null],
+    ["plain text", null],
+    [">   [ ] a", null],
+    [">\t> - a", item(">\t> ", "", "-", " ", "", "a")],
+    [">  ", null],
+    ["- [ ]", item("", "", "-", " ", "[ ]", "")],
+    ["- [z] no", item("", "", "-", " ", "", "[z] no")],
+    ["999999999. a", item("", "", "999999999.", " ", "", "a")],
+    ["1234567890. a", null],
+    ["> > > - *", item("> > > ", "", "-", " ", "", "*")],
+  ];
+  for (const [line, expected] of cases) expect(parseListLine(line), line).toEqual(expected);
+});
+
+it("reads long lines of quotes and spaces in linear time", () => {
+  const lines = [`${">  ".repeat(5000)}x`, `${"> ".repeat(5000)}x`, `${" \t".repeat(5000)}>`];
+  const start = performance.now();
+  for (const line of lines) expect(parseListLine(line)).toBeNull();
+  expect(performance.now() - start).toBeLessThan(250);
 });
 
 it("continues lists on Enter and ends them on an empty item", () => {
