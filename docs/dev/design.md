@@ -102,6 +102,8 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
   the open count, then star and help. The name is cut last. The task pane sits under the bar and never squeezes it.
 - Filter (`F` or `/`) opens one popover: text on top, the filters below. Filters that cannot match anything are left
   out. Active filters are 24px chips in a 32px row under the bar, which opens and closes in 120 ms and stays while the page scrolls.
+- Board columns are 320px (`20rem`), and never wider than the screen less 48px on a phone. The column, its drag preview
+  and the loading placeholder share this width.
 - Adding is a 24px plus in the stage header, or `C`; the field opens in place, stays for the next task, and goes when left
   empty. An empty stage shows "Add task"; while filtering, "No matching tasks" on Board and only the header in List.
 - A card reads top to bottom: stage circle, id, then on the right repeat, robot (an agent changed it) and priority; the

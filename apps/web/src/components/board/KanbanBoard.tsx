@@ -315,7 +315,7 @@ const EMPTY_ENTRIES: CardEntry[] = [];
 
 const ColumnOverlay = memo(function ColumnOverlay({ column }: { column: KanbanColumnModel }) {
   return (
-    <div className="flex h-24 w-[min(15rem,calc(100vw-3rem))] cursor-grabbing flex-col rounded-[var(--radius-lg)] border border-border-strong bg-surface-subtle px-3 py-2 shadow-[var(--tb-shadow-pop)]">
+    <div className="flex h-24 w-[min(20rem,calc(100vw-3rem))] cursor-grabbing flex-col rounded-[var(--radius-lg)] border border-border-strong bg-surface-subtle px-3 py-2 shadow-[var(--tb-shadow-pop)]">
       <span className="text-sm font-semibold text-ink">{column.name}</span>
       <span className="text-xs text-ink-muted">{column.count} tasks</span>
     </div>

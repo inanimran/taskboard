@@ -26,7 +26,7 @@ export function BoardLoading({ stageNames, cardsPerColumn = 3 }: BoardLoadingPro
       {columns.map(({ key, name, index, count }) => (
         <section
           key={key}
-          className="flex w-[min(15rem,calc(100vw-3rem))] shrink-0 flex-col rounded-[var(--radius-lg)] border border-border bg-column"
+          className="flex w-[min(20rem,calc(100vw-3rem))] shrink-0 flex-col rounded-[var(--radius-lg)] border border-border bg-column"
         >
           <header className="flex h-10 shrink-0 items-center gap-1.5 pl-[22px] pr-1.5">
             {name ? (

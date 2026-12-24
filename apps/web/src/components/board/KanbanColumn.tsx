@@ -104,7 +104,7 @@ export const KanbanColumn = memo(function KanbanColumn({
       aria-label={`${column.name} stage`}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cn(
-        "flex w-[min(15rem,calc(100vw-3rem))] shrink-0 snap-start flex-col",
+        "flex w-[min(20rem,calc(100vw-3rem))] shrink-0 snap-start flex-col",
         isDragging && "opacity-40",
       )}
     >
