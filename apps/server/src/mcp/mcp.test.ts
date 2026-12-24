@@ -243,6 +243,30 @@ describe("mcp", () => {
     }
   });
 
+  it("gives a board created without stages the ones from the settings", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const token = await createToken(app, cookie, "agent");
+    const defaultStages = [
+      { name: "Todo", color: null },
+      { name: "Shipped", color: "#3e9e5f" },
+    ];
+    const patched = await app.request("/api/v1/settings", sessionInit(cookie, "PATCH", { defaultStages }));
+    expect(patched.status).toBe(200);
+    const client = await connect(app, token);
+    try {
+      const created = await client.callTool({
+        name: "create_board",
+        arguments: { name: "Fresh", key: "FRS" },
+      });
+      expect(created.isError).toBeFalsy();
+      const res = await app.request("/api/v1/boards/FRS/stages", { headers: { Cookie: cookie } });
+      expect(await json<object[]>(res)).toMatchObject(defaultStages);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("renders custom property values for listed and fetched tasks", async () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();

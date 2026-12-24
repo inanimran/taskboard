@@ -13,6 +13,7 @@ import { cardsQueryFor } from "../components/board/filters";
 import { parseBoardSearch } from "../components/board/search";
 import { buildMondayMonthGrid, dayKey, safeTimezone, stepYearMonth } from "../lib/date";
 import { api, recoverInterval } from "./client";
+import { withPendingDefaultStages } from "./defaultStages";
 import { queryKeys } from "./keys";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -33,7 +34,7 @@ export const boardsQuery = (query?: BoardListQuery) =>
 
 export const settingsQuery = queryOptions({
   queryKey: queryKeys.settings,
-  queryFn: () => api.settings.get(),
+  queryFn: async ({ client }) => withPendingDefaultStages(client, await api.settings.get()),
 });
 
 export const homeQuery = queryOptions({ queryKey: queryKeys.home(), queryFn: () => api.home.get() });

@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import type { DefaultStage } from "../constants";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { ServiceError } from "../errors";
 import { normalizeBoardKey, suggestBoardKey } from "../identifiers";
 import * as schema from "../schema";
+import { getSettings } from "../settings";
 import { dayKey } from "../time";
 import { logActivity } from "./activity";
 import { diff, nextBoardPosition } from "./shared";
@@ -14,7 +16,6 @@ export type Board = typeof schema.boards.$inferSelect;
 export type BoardStage = typeof schema.boardStages.$inferSelect;
 
 export const DEFAULT_BOARD_NAME = "Personal";
-export const DEFAULT_STAGE_NAMES = ["Backlog", "Doing", "Done"] as const;
 
 export type BoardWithCounts = Board & {
   stageCount: number;
@@ -169,7 +170,7 @@ export type NewBoardInput = {
   description?: string | null;
   /** Short uppercase identifier prefix; a unique one is suggested from the name when omitted. */
   key?: string | null;
-  /** Explicit stage names instead of the default Backlog/Doing/Done. */
+  /** Explicit stage names instead of the default stages from the settings. */
   stages?: string[];
 };
 
@@ -186,7 +187,9 @@ export function createBoard(ctx: Ctx, input: NewBoardInput = {}): Board & { stag
       .from(B)
       .where(and(liveBoards, isNull(B.archivedAt)))
       .get();
-    const stageNames = input.stages?.length ? input.stages : [...DEFAULT_STAGE_NAMES];
+    const newStages: DefaultStage[] = input.stages?.length
+      ? input.stages.map((stage) => ({ name: stage.trim() || "Backlog", color: null }))
+      : getSettings(ctx.db).defaultStages;
     ctx.db
       .insert(B)
       .values({
@@ -207,8 +210,7 @@ export function createBoard(ctx: Ctx, input: NewBoardInput = {}): Board & { stag
 
     const stages: BoardStage[] = [];
     let position = 1000;
-    for (const raw of stageNames) {
-      const stageName = raw.trim() || "Backlog";
+    for (const { name: stageName, color } of newStages) {
       const stageId = randomUUID();
       ctx.db
         .insert(S)
@@ -216,6 +218,7 @@ export function createBoard(ctx: Ctx, input: NewBoardInput = {}): Board & { stag
           id: stageId,
           boardId: id,
           name: stageName,
+          color,
           position,
           createdAt: nowIso,
           updatedAt: nowIso,

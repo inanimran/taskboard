@@ -9,6 +9,7 @@ import type {
 import { useEffect } from "react";
 import { invalidateBoardViews } from "../board-hooks";
 import { api } from "../client";
+import { withCachedDefaultStages } from "../defaultStages";
 import { queryKeys } from "../keys";
 import { calendarQuery, homeQuery, preloadAdjacentMonths, settingsQuery } from "../queries";
 import { invalidateTaskViews } from "./taskCaches";
@@ -20,9 +21,9 @@ export function useSettings() {
 export function useUpdateSettings() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (patch: SettingsPatch) => api.settings.update(patch),
+    mutationFn: (patch: Omit<SettingsPatch, "defaultStages">) => api.settings.update(patch),
     onSuccess: (updated) => {
-      qc.setQueryData(queryKeys.settings, updated);
+      qc.setQueryData(queryKeys.settings, withCachedDefaultStages(qc, updated));
       // A new time zone moves every day boundary.
       invalidateTaskViews(qc);
     },

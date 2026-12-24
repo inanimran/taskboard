@@ -3,6 +3,7 @@ import { useTopBar } from "../components/AppShell";
 import { AppearanceSection } from "../components/settings/AppearanceSection";
 import { ArchivedBoardsSection } from "../components/settings/ArchivedBoardsSection";
 import { McpSection } from "../components/settings/McpSection";
+import { NewBoardsSection } from "../components/settings/NewBoardsSection";
 import { PasswordSection } from "../components/settings/PasswordSection";
 import { ProfileSection } from "../components/settings/ProfileSection";
 import { SessionSection } from "../components/settings/SessionSection";
@@ -20,7 +21,7 @@ export function SettingsPage() {
           Settings
         </h1>
         <p className="mt-0.5 text-sm text-ink-secondary pointer-coarse:mt-1.5 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:leading-5">
-          Date and time, username, password, appearance, API tokens and agent access.
+          Date and time, username, password, appearance, new boards, API tokens and agent access.
         </p>
       </div>
 
@@ -28,6 +29,7 @@ export function SettingsPage() {
       <UsernameSection />
       <PasswordSection />
       <AppearanceSection />
+      <NewBoardsSection />
       <TokensSection
         createdToken={createdToken}
         onCreated={setCreatedToken}

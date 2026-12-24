@@ -57,6 +57,8 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 
 - Controls that sit side by side have the same height.
 - Settings: the time format sits under the time zone as a segmented control (Automatic, 12-hour, 24-hour) with a small live example of the current time; choosing one saves at once.
+- Settings: "New boards" lists the stages a new board starts with, one 28px field per row with its handle, stage circle
+  and remove button. Every change saves at once; remove and reset have Undo.
 - Anything clickable is at least 24 x 24, even if it looks smaller.
 - One primary button per view or dialog. The rest are secondary or ghost.
 - Key hints always use `Kbd` with the combo as text (`mod+k`), so Macs get symbols and the rest get `Ctrl K`; one combo is one piece, never a box per key.

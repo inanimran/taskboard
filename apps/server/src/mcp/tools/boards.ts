@@ -70,7 +70,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Create board",
       description:
-        "Create a board with stages (default Backlog, Doing, Done). The key is derived from the name when omitted and is never reused.",
+        "Create a board. Without stages it gets the default stages from Settings. The key is derived from the name when omitted and is never reused.",
       inputSchema: z
         .object({
           name: boardCreateSchema.shape.name.describe("Board name."),
@@ -79,7 +79,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
             "Optional 2-5 character key such as WEB; derived from the name when omitted.",
           ),
           stages: boardCreateSchema.shape.stages.describe(
-            "Optional stage names in order; defaults to Backlog, Doing, Done.",
+            "Optional stage names in order; defaults to the default stages from Settings.",
           ),
         })
         .strict(),

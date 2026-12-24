@@ -1,5 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
+import { BUILT_IN_DEFAULT_STAGES, DEFAULT_STAGES_MAX, type DefaultStage, STAGE_NAME_MAX } from "./constants";
 import type { Db } from "./db";
 import { ServiceError } from "./errors";
 import { settings } from "./schema";
@@ -25,17 +26,39 @@ const timestampField = z
 
 const timeFormatField = z.enum(TIME_FORMATS);
 
+const builtInDefaultStages = (): DefaultStage[] => BUILT_IN_DEFAULT_STAGES.map((stage) => ({ ...stage }));
+
+/** Names may repeat, as they may on a board. */
+const defaultStagesField = z
+  .array(
+    z
+      .object({
+        name: z.string().trim().min(1, "A stage needs a name").max(STAGE_NAME_MAX, "Stage name is too long"),
+        color: z
+          .string()
+          .max(32)
+          .nullable()
+          .transform((value) => value?.trim() || null),
+      })
+      .strict(),
+  )
+  .min(1, "A board needs at least one stage")
+  .max(DEFAULT_STAGES_MAX, `A board can start with at most ${DEFAULT_STAGES_MAX} stages`);
+
 export const settingsSchema = z.object({
   timezone: timezoneField.default(() => defaultTimezone()),
   timeFormat: timeFormatField.default("auto"),
   /** When the owner last marked agent changes seen; null only before the first initialisation. */
   agentSeenAt: timestampField.nullable().default(null),
+  /** The stages a board gets when it is created without its own. */
+  defaultStages: defaultStagesField.default(builtInDefaultStages),
 });
 
 const settingsPatchSchema = z
   .object({
     timezone: timezoneField.optional(),
     timeFormat: timeFormatField.optional(),
+    defaultStages: defaultStagesField.optional(),
   })
   .strict();
 
@@ -60,10 +83,12 @@ export function getSettings(db: Db): Settings {
   const timezone = timezoneField.safeParse(stored.get("timezone"));
   const timeFormat = timeFormatField.safeParse(stored.get("timeFormat"));
   const agentSeenAt = timestampField.safeParse(stored.get("agentSeenAt"));
+  const defaultStages = defaultStagesField.safeParse(stored.get("defaultStages"));
   return {
     timezone: timezone.success ? timezone.data : defaultTimezone(),
     timeFormat: timeFormat.success ? (timeFormat.data as TimeFormat) : "auto",
     agentSeenAt: agentSeenAt.success ? agentSeenAt.data : null,
+    defaultStages: defaultStages.success ? defaultStages.data : builtInDefaultStages(),
   };
 }
 
@@ -145,7 +170,7 @@ export function updateSettings(
     throw new ServiceError("invalid", issue?.message ?? "invalid settings", field ? { field } : undefined);
   }
 
-  const entries: [string, string][] = [];
+  const entries: [string, unknown][] = [];
   for (const [key, value] of Object.entries(parsed.data)) {
     if (value !== undefined) entries.push([key, value]);
   }

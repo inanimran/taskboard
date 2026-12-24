@@ -208,6 +208,25 @@ export function useStoredDraft(key: string): [string | null, (value: string | nu
   return [value, set];
 }
 
+/**
+ * The stored drafts whose key starts with `prefix`, the one saved longest ago first. The map's keys are
+ * what follows the prefix.
+ */
+export function readDraftRecords(prefix: string): Map<string, DraftRecord> {
+  try {
+    const start = `${PREFIX}${prefix}`;
+    const found = Object.keys(localStorage)
+      .filter((key) => key.startsWith(start))
+      .flatMap((key) => {
+        const record = readDraftRecord(key.slice(PREFIX.length));
+        return record ? [[key.slice(start.length), record] as const] : [];
+      });
+    return new Map(found.sort(([, a], [, b]) => a.savedAt - b.savedAt));
+  } catch {
+    return new Map();
+  }
+}
+
 /** A task's stored texts, one per field that has any. */
 function readTaskDrafts(taskId: string): Array<{ field: string; value: string }> {
   try {

@@ -3,6 +3,7 @@ import type { AgentChangesResult, HomeQuestion, HomeTaskGroups, Settings, Task }
 import { ringOf } from "../../lib/dayRing";
 import { noteMotion } from "../../lib/motion";
 import { api } from "../client";
+import { withCachedDefaultStages } from "../defaultStages";
 import { queryKeys } from "../keys";
 import { agentChangesQuery, homeQuery } from "../queries";
 import { type CachedTask, findTaskInCaches, invalidateTaskViews, patchTask } from "./taskCaches";
@@ -46,7 +47,8 @@ export function useMarkAgentChangesSeen() {
       }
       return { previous, marked };
     },
-    onSuccess: (settings) => qc.setQueryData<Settings>(queryKeys.settings, settings),
+    onSuccess: (settings) =>
+      qc.setQueryData<Settings>(queryKeys.settings, withCachedDefaultStages(qc, settings)),
     onError: (_error, _eventId, context) => {
       if (context?.previous) qc.setQueryData(queryKeys.agentChanges, context.previous);
       for (const { id, agentChanged } of context?.marked ?? []) {

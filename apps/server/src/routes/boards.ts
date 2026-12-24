@@ -42,6 +42,7 @@ boardRoutes.post("/boards", async (c) => {
     name: input.name?.trim() || "Untitled board",
     description: input.description?.trim() || null,
     key: input.key !== undefined ? input.key.trim().toUpperCase() : null,
+    // Not the default stages from the settings: those may change before a retry, which must still match.
     stages: input.stages?.length
       ? input.stages.map((stage) => stage.trim() || "Backlog")
       : [...DEFAULT_STAGE_NAMES],
