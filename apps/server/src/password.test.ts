@@ -1,4 +1,4 @@
-import { LoginThrottle } from "@taskboard/core";
+import { LoginThrottle } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
 import { json, sessionInit, setupApp, TEST_USER } from "./test-util";
 

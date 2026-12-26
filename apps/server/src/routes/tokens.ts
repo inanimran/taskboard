@@ -1,4 +1,5 @@
-import { createApiToken, listApiTokens, revokeApiToken, tokenListQuerySchema } from "@taskboard/core";
+import { tokenListQuerySchema } from "@taskboard/core";
+import { createApiToken, listApiTokens, revokeApiToken } from "@taskboard/platform";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { EventHub } from "../events";

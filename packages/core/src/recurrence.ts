@@ -1,4 +1,4 @@
-import { ServiceError } from "./errors";
+import { ServiceError } from "@taskboard/platform/errors";
 import {
   addDays,
   dayKey,

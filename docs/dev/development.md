@@ -16,6 +16,7 @@ The server prints a setup code for your first account. To skip that, set `TASKBO
 | Folder              | What it holds                               |
 | ------------------- | ------------------------------------------- |
 | `packages/database` | Tables, migrations and opening the database |
+| `packages/platform` | Users, sessions, tokens and sign-in limits  |
 | `packages/core`     | All task logic                              |
 | `packages/client`   | Typed client for the REST API               |
 | `apps/server`       | REST API, live updates and MCP (Hono)       |

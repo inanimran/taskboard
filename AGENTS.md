@@ -12,6 +12,7 @@ something new.
 ## Where things go
 
 - All task rules live in `packages/core`. REST, MCP and the CLI only translate; they add no rules.
+- Accounts, sessions and API tokens live in `packages/platform`. It never imports `packages/core`.
 - `packages/client` is the typed API client for the web app and the CLI. Both use it instead of
   writing their own requests.
 - To change the database, edit `packages/database/src/schema.ts` and run

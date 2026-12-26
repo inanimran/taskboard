@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { Db } from "@taskboard/database";
 import { apiTokens } from "@taskboard/database/schema";
 import { and, desc, eq, isNull } from "drizzle-orm";
-import { ServiceError } from "../errors";
+import { ServiceError } from "./errors";
 
 const TOKEN_PREFIX = "tb_";
 const PREFIX_LENGTH = 8;

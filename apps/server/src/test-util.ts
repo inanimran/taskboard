@@ -1,4 +1,5 @@
-import { bootstrapUser, type LoginThrottle, openDb } from "@taskboard/core";
+import { openDb } from "@taskboard/core";
+import { bootstrapUser, type LoginThrottle } from "@taskboard/platform";
 import { createApp } from "./app";
 import { EventHub } from "./events";
 

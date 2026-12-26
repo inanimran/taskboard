@@ -1,7 +1,7 @@
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
-import { ServiceError } from "../errors";
 
 /** A suggested key that no board holds and no board ever retired; collisions gain a digit (WEB, WEB2, ...). */
 export function uniqueBoardKey(ctx: Ctx, base: string): string {

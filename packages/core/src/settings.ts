@@ -1,9 +1,9 @@
 import type { Db } from "@taskboard/database";
 import { settings } from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
 import { BUILT_IN_DEFAULT_STAGES, DEFAULT_STAGES_MAX, type DefaultStage, STAGE_NAME_MAX } from "./constants";
-import { ServiceError } from "./errors";
 import { canonicalTimezone, isValidTimezone, TIME_FORMATS, type TimeFormat } from "./time";
 
 function defaultTimezone(): string {

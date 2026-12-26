@@ -1,7 +1,7 @@
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { type Ctx, emitChange } from "../ctx";
-import { ServiceError } from "../errors";
 import { parseTaskIdentifier } from "../identifiers";
 import { POSITION_STEP } from "./shared";
 import { resolveBoardIdForKey } from "./taskIdentifiers";

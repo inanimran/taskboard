@@ -1,8 +1,8 @@
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { type Ctx, emitChange } from "../ctx";
-import { ServiceError } from "../errors";
 import { taskIdentifierOf } from "../identifiers";
 import { logActivity } from "./activity";
 import type { TaskRow } from "./shared";

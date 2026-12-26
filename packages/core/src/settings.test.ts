@@ -1,11 +1,11 @@
 import { openDb } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { describe, expect, it } from "vitest";
-import { BUILT_IN_DEFAULT_STAGES } from "../constants";
-import { createTestCtx } from "../ctx";
-import { ServiceError } from "../errors";
-import { createBoard, ensureDefaultBoard, listStages } from "../services";
-import { getSettings, updateSettings } from "../settings";
+import { BUILT_IN_DEFAULT_STAGES } from "./constants";
+import { createTestCtx } from "./ctx";
+import { createBoard, ensureDefaultBoard, listStages } from "./services";
+import { getSettings, updateSettings } from "./settings";
 
 describe("settings", () => {
   it("reads defaults from the environment and stores validated updates as JSON", () => {

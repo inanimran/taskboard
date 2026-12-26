@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
-import { ServiceError } from "../errors";
 import { nextDue, shiftDue } from "../recurrence";
 import { daysBetweenDays, splitDue } from "../time";
 import { logActivity } from "./activity";

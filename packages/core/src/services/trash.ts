@@ -1,8 +1,8 @@
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { TRASH_TYPES, type TrashType } from "../constants";
 import { type Ctx, emitChange, tx } from "../ctx";
-import { ServiceError } from "../errors";
 import { logActivity } from "./activity";
 import { emitDependencyNeighborUpdates, pruneRestoredDependencyCycles } from "./dependencies";
 import { purgeIdempotencyKeys } from "./idempotency";

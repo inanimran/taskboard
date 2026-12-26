@@ -1,11 +1,5 @@
-import {
-  type Ctx,
-  type Db,
-  fireDueReminders,
-  getSettings,
-  purgeExpiredSessions,
-  purgeTrash,
-} from "@taskboard/core";
+import { type Ctx, type Db, fireDueReminders, getSettings, purgeTrash } from "@taskboard/core";
+import { purgeExpiredSessions } from "@taskboard/platform";
 import type { EventHub } from "./events";
 
 const REMINDER_INTERVAL_MS = 60_000;

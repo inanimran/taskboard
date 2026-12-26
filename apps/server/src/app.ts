@@ -1,4 +1,5 @@
-import { type Db, ensureAgentSeenAt, LoginThrottle, startMentionIndexing } from "@taskboard/core";
+import { type Db, ensureAgentSeenAt, startMentionIndexing } from "@taskboard/core";
+import { LoginThrottle } from "@taskboard/platform";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { compress } from "hono/compress";

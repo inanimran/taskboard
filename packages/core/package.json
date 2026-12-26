@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@taskboard/database": "workspace:*",
+    "@taskboard/platform": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "zod": "^4.6.7"
   },

@@ -1,4 +1,5 @@
-import { type ApiTokenRecord, type Ctx, ServiceError, type User } from "@taskboard/core";
+import { type Ctx, ServiceError } from "@taskboard/core";
+import type { ApiTokenRecord, User } from "@taskboard/platform";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";

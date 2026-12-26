@@ -1,4 +1,4 @@
-import { ServiceError } from "./errors";
+import { ServiceError } from "@taskboard/platform/errors";
 
 /**
  * Linear-style task identifier rules: a board holds a short uppercase key (`WEB`) and hands every

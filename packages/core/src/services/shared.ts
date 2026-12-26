@@ -1,8 +1,8 @@
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { TASK_TITLE_MAX } from "../constants";
 import type { Ctx } from "../ctx";
-import { ServiceError } from "../errors";
 import { taskIdentifierOf } from "../identifiers";
 import { parseRecurrence, reminderInstant } from "../recurrence";
 import { loadAgentChangedTaskIds } from "./agentActivity";

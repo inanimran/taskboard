@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { bootstrapUser, closeDb, hasUser, openDb, setUserCredentials } from "@taskboard/core";
+import { closeDb, openDb } from "@taskboard/core";
+import { bootstrapUser, hasUser, setUserCredentials } from "@taskboard/platform";
 
 function printUserSetHelp(): void {
   console.log("Usage: pnpm --filter @taskboard/server user:set [--username NAME]");

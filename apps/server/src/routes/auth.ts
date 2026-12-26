@@ -1,7 +1,7 @@
+import type { Db } from "@taskboard/core";
 import {
   bootstrapUser,
   createSession,
-  type Db,
   deleteSession,
   hasUser,
   type LoginThrottle,
@@ -10,7 +10,7 @@ import {
   setUserCredentials,
   setupCodesMatch,
   verifyLogin,
-} from "@taskboard/core";
+} from "@taskboard/platform";
 import type { Context } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";

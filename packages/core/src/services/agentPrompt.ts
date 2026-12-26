@@ -1,5 +1,5 @@
+import { ServiceError } from "@taskboard/platform/errors";
 import type { Ctx } from "../ctx";
-import { ServiceError } from "../errors";
 import { clockOf, dayKey, isDateOnly } from "../time";
 import { agentDisplayName } from "./agentActivity";
 import { getBoard } from "./boards";

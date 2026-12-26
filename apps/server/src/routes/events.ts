@@ -1,4 +1,5 @@
-import { type Db, isApiTokenActive, sessionIdOf, validateSession } from "@taskboard/core";
+import type { Db } from "@taskboard/core";
+import { isApiTokenActive, sessionIdOf, validateSession } from "@taskboard/platform";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { type EventHub, isInvalidation, type ServerEvent } from "../events";

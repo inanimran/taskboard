@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import {
   BOARD_PROPERTIES_MAX,
@@ -9,7 +10,6 @@ import {
   type PropertyType,
 } from "../constants";
 import { type Ctx, emitChange, tx } from "../ctx";
-import { ServiceError } from "../errors";
 import { isDateString } from "../time";
 import { logActivity } from "./activity";
 import { requireBoard } from "./boards";

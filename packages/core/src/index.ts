@@ -13,10 +13,10 @@ export {
   type ServerLock,
   users,
 } from "@taskboard/database";
-export * from "./auth/index";
+export type { ApiTokenRecord, User } from "@taskboard/platform";
+export * from "@taskboard/platform/errors";
 export * from "./constants";
 export * from "./ctx";
-export * from "./errors";
 export * from "./identifiers";
 export * from "./inputs";
 export * from "./mentions";

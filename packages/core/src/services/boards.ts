@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import type { DefaultStage } from "../constants";
 import { type Ctx, emitChange, tx } from "../ctx";
-import { ServiceError } from "../errors";
 import { normalizeBoardKey, suggestBoardKey } from "../identifiers";
 import { getSettings } from "../settings";
 import { dayKey } from "../time";

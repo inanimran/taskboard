@@ -1,7 +1,7 @@
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
-import { ServiceError } from "../errors";
 import { taskIdentifierOf } from "../identifiers";
 import { enrichActivityDetails } from "./activity";
 import {

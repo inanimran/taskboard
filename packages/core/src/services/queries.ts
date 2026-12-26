@@ -1,7 +1,7 @@
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, desc, eq, isNull, type SQL, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
-import { ServiceError } from "../errors";
 import { parseTaskIdentifier } from "../identifiers";
 import { addDays, isDateString, zonedTimeToUtc } from "../time";
 import { requireBoard, resolveBoardId } from "./boards";

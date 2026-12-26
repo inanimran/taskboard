@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, desc, eq, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
-import { ServiceError } from "../errors";
 import { taskIdentifierOf } from "../identifiers";
 import { resolveBoardId } from "./boards";
 import { resolveTaskId } from "./taskRows";

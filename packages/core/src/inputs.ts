@@ -1,3 +1,4 @@
+import { ServiceError } from "@taskboard/platform/errors";
 import { z } from "zod";
 import {
   PROPERTY_NAME_MAX,
@@ -6,7 +7,6 @@ import {
   TASK_TITLE_MAX,
   TRASH_TYPES,
 } from "./constants";
-import { ServiceError } from "./errors";
 import { REMIND_MAX_MINUTES } from "./recurrence";
 import { isDateString } from "./time";
 

@@ -2,15 +2,8 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
-import {
-  acquireServerLock,
-  bootstrapUser,
-  checkDbFile,
-  closeDb,
-  generateSetupCode,
-  openDb,
-  users,
-} from "@taskboard/core";
+import { acquireServerLock, checkDbFile, closeDb, openDb, users } from "@taskboard/core";
+import { bootstrapUser, generateSetupCode } from "@taskboard/platform";
 import { createApp } from "./app";
 import {
   newestBackupPath,
