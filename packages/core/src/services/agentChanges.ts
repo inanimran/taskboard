@@ -1,8 +1,8 @@
+import * as schema from "@taskboard/database/schema";
 import { inArray, sql } from "drizzle-orm";
 import { type Ctx, emitChange } from "../ctx";
 import { ServiceError } from "../errors";
 import { taskIdentifierOf } from "../identifiers";
-import * as schema from "../schema";
 import {
   type AgentSeenCursor,
   ensureAgentSeenAt,

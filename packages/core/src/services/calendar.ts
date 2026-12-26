@@ -1,7 +1,7 @@
+import * as schema from "@taskboard/database/schema";
 import { and, asc, gte, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
 import { ServiceError } from "../errors";
-import * as schema from "../schema";
 import { addDays, dueDay, isDateOnly, isDateString, zonedParts, zonedTimeToUtc } from "../time";
 import { loadReadContext, type Task, type TaskCard, toTaskCard } from "./shared";
 import { getTask, updateTask } from "./tasks";

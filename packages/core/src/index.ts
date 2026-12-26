@@ -1,6 +1,3 @@
-export * from "./auth/index";
-export * from "./constants";
-export * from "./ctx";
 export {
   acquireServerLock,
   backupDb,
@@ -8,17 +5,22 @@ export {
   checkDbFile,
   closeDb,
   type Db,
+  databaseStateFingerprint,
+  hasPendingMigrations,
   type IntegrityCheck,
   type OpenDbOptions,
   openDb,
   type ServerLock,
-} from "./db";
+  users,
+} from "@taskboard/database";
+export * from "./auth/index";
+export * from "./constants";
+export * from "./ctx";
 export * from "./errors";
 export * from "./identifiers";
 export * from "./inputs";
 export * from "./mentions";
 export * from "./recurrence";
-export * from "./schema";
 export * from "./services";
 export * from "./settings";
 export * from "./time";

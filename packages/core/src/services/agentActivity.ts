@@ -1,6 +1,6 @@
+import * as schema from "@taskboard/database/schema";
 import { and, asc, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
-import * as schema from "../schema";
 import { getAgentSeenCursor } from "../settings";
 import { openQuestionWhere } from "./questions";
 import { chunks, isDict } from "./util";

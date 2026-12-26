@@ -1,7 +1,7 @@
+import * as schema from "@taskboard/database/schema";
 import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { type Ctx, emitChange } from "../ctx";
-import * as schema from "../schema";
 import { chunks } from "./util";
 
 const C = schema.taskComments;

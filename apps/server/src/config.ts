@@ -60,7 +60,7 @@ const envSchema = z.object({
   TZ: optionalString,
   /** Built web UI directory; unset means the package's `../frontend/dist` if it exists. */
   WEB_DIST: optionalString,
-  /** Drizzle migrations directory; unset uses the core package's bundled `drizzle/` folder. */
+  /** Drizzle migrations directory; unset uses the database package's bundled `drizzle/` folder. */
   MIGRATIONS_DIR: optionalString,
   /** Built-in backup interval in hours; 0 disables them (default 24). */
   BACKUP_INTERVAL_HOURS: z.preprocess(

@@ -14,8 +14,8 @@ something new.
 - All task rules live in `packages/core`. REST, MCP and the CLI only translate; they add no rules.
 - `packages/client` is the typed API client for the web app and the CLI. Both use it instead of
   writing their own requests.
-- To change the database, edit `packages/core/src/schema.ts` and run
-  `pnpm --filter @taskboard/core db:generate`. Never edit a migration that is already on `main`.
+- To change the database, edit `packages/database/src/schema.ts` and run
+  `pnpm --filter @taskboard/database db:generate`. Never edit a migration that is already on `main`.
 - Support for several users is planned. Don't add code that makes it harder.
 
 ## Before you finish

@@ -1,6 +1,6 @@
+import * as schema from "@taskboard/database/schema";
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
-import * as schema from "../schema";
 import { addDays, dayKey, zonedTimeToUtc } from "../time";
 import { loadCommentMentions, type TaskMentionRef } from "./mentions";
 import { newestOpenQuestionsByTask, type QuestionRow } from "./questions";

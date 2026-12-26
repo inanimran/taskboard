@@ -1,8 +1,8 @@
+import * as schema from "@taskboard/database/schema";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
 import { ServiceError } from "../errors";
 import { taskIdentifierOf } from "../identifiers";
-import * as schema from "../schema";
 import { enrichActivityDetails } from "./activity";
 import {
   agentDisplayName,

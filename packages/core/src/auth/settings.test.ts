@@ -1,9 +1,9 @@
+import { openDb } from "@taskboard/database";
+import * as schema from "@taskboard/database/schema";
 import { describe, expect, it } from "vitest";
 import { BUILT_IN_DEFAULT_STAGES } from "../constants";
 import { createTestCtx } from "../ctx";
-import { openDb } from "../db";
 import { ServiceError } from "../errors";
-import * as schema from "../schema";
 import { createBoard, ensureDefaultBoard, listStages } from "../services";
 import { getSettings, updateSettings } from "../settings";
 

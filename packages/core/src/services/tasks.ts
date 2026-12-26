@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
+import * as schema from "@taskboard/database/schema";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { ServiceError } from "../errors";
 import { parseTaskIdentifier, taskIdentifierOf } from "../identifiers";
 import { normalizeTaskDue, recurrenceDayFor, validateRemindOffset } from "../recurrence";
-import * as schema from "../schema";
 import { clockOf } from "../time";
 import { logActivity, logNotesSaveActivity } from "./activity";
 import {

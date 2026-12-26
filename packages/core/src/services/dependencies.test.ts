@@ -1,3 +1,4 @@
+import { taskDependencies, tasks as tasksTable } from "@taskboard/database/schema";
 import { describe, expect, it } from "vitest";
 import {
   boardCards,
@@ -16,8 +17,6 @@ import {
   restoreTask,
   ServiceError,
   type Task,
-  taskDependencies,
-  tasks as tasksTable,
   undoBatch,
   updateTask,
 } from "../index";

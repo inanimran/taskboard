@@ -1,3 +1,4 @@
+import * as schema from "@taskboard/database/schema";
 import { and, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import {
@@ -20,7 +21,6 @@ import {
   updateComment,
   updateTask,
 } from "../index";
-import * as schema from "../schema";
 
 function mentioned(targetId: string, ctx: ReturnType<typeof createTestCtx>) {
   return listActivity(ctx, { taskId: targetId, limit: 50 }).filter(

@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto";
+import * as schema from "@taskboard/database/schema";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { ServiceError } from "../errors";
 import { normalizeSuggestedAnswers } from "../inputs";
-import * as schema from "../schema";
 import { logActivity } from "./activity";
 import { loadCommentMentions, syncMentions, type TaskMentionRef } from "./mentions";
 import { answerOpenQuestions, isOwnerActor, reopenQuestionsAnsweredBy } from "./questions";

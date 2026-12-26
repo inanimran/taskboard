@@ -24,7 +24,7 @@ import {
 } from "./backups";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-const DRIZZLE_DIR = resolve(ROOT, "packages", "core", "drizzle");
+const DRIZZLE_DIR = resolve(ROOT, "packages", "database", "drizzle");
 
 type Journal = {
   entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[];

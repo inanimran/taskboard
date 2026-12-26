@@ -1,4 +1,4 @@
-import { type Db, openDb } from "./db";
+import { type Db, openDb } from "@taskboard/database";
 import { ensureAgentSeenAt } from "./settings";
 
 export type ChangeEvent = {

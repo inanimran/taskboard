@@ -7,25 +7,20 @@
   "types": "./src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./schema": "./src/schema.ts",
-    "./browser": "./src/browser.ts",
-    "./db": "./src/db.ts"
+    "./browser": "./src/browser.ts"
   },
   "scripts": {
     "build": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run --no-isolate",
-    "db:generate": "drizzle-kit generate"
+    "test": "vitest run --no-isolate"
   },
   "dependencies": {
-    "better-sqlite3": "^13.2.0",
+    "@taskboard/database": "workspace:*",
     "drizzle-orm": "^0.45.4",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.12",
-    "drizzle-kit": "^0.31.11",
     "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }

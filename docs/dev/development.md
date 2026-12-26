@@ -13,13 +13,14 @@ The server prints a setup code for your first account. To skip that, set `TASKBO
 
 ## Folders
 
-| Folder            | What it holds                           |
-| ----------------- | --------------------------------------- |
-| `packages/core`   | Database, migrations and all task logic |
-| `packages/client` | Typed client for the REST API           |
-| `apps/server`     | REST API, live updates and MCP (Hono)   |
-| `apps/frontend`   | Web app (React, Vite, Tailwind)         |
-| `apps/cli`        | Command line tool                       |
+| Folder              | What it holds                               |
+| ------------------- | ------------------------------------------- |
+| `packages/database` | Tables, migrations and opening the database |
+| `packages/core`     | All task logic                              |
+| `packages/client`   | Typed client for the REST API               |
+| `apps/server`       | REST API, live updates and MCP (Hono)       |
+| `apps/frontend`     | Web app (React, Vite, Tailwind)             |
+| `apps/cli`          | Command line tool                           |
 
 [AGENTS.md](../../AGENTS.md) says what belongs where. Read the [design guide](design.md) before changing a screen.
 

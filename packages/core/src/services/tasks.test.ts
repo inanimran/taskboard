@@ -1,3 +1,4 @@
+import { tasks as tasksTable } from "@taskboard/database/schema";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import {
@@ -32,7 +33,6 @@ import {
   setTaskLabels,
   taskBreadcrumb,
   taskDescendantIds,
-  tasks as tasksTable,
   taskTree,
   updateBoard,
   updateProperty,

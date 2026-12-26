@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
+import { openDb } from "@taskboard/database";
+import * as schema from "@taskboard/database/schema";
 import { describe, expect, it } from "vitest";
-import { openDb } from "../db";
-import * as schema from "../schema";
 import { createApiToken, isApiTokenActive, listApiTokens, revokeApiToken, verifyApiToken } from "./tokens";
 
 const T0 = new Date("2026-01-01T00:00:00.000Z");

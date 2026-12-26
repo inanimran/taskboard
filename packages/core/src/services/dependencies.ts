@@ -1,9 +1,9 @@
+import * as schema from "@taskboard/database/schema";
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/sqlite-core";
 import { type Ctx, emitChange } from "../ctx";
 import { ServiceError } from "../errors";
 import { taskIdentifierOf } from "../identifiers";
-import * as schema from "../schema";
 import { logActivity } from "./activity";
 import type { TaskRow } from "./shared";
 import { getTaskRow, inSubtree, requireTaskRow, resolveTaskId } from "./taskRows";

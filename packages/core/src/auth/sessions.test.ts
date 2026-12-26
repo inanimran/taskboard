@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
+import { openDb } from "@taskboard/database";
+import * as schema from "@taskboard/database/schema";
 import { describe, expect, it } from "vitest";
-import { openDb } from "../db";
-import * as schema from "../schema";
 import { createSession, deleteSession, purgeExpiredSessions, validateSession } from "./sessions";
 import { bootstrapUser, getUser } from "./users";
 

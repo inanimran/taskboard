@@ -1,6 +1,6 @@
+import { openDb } from "@taskboard/database";
+import * as schema from "@taskboard/database/schema";
 import { describe, expect, it } from "vitest";
-import { openDb } from "../db";
-import * as schema from "../schema";
 import { bootstrapUser, getUser, setUserCredentials, verifyLogin } from "./users";
 
 const TEST_COST = 2 ** 10;

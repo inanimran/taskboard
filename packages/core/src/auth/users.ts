@@ -1,8 +1,8 @@
 import { randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import type { Db } from "@taskboard/database";
+import { sessions, users } from "@taskboard/database/schema";
 import { eq, sql } from "drizzle-orm";
-import type { Db } from "../db";
 import { ServiceError } from "../errors";
-import { sessions, users } from "../schema";
 
 const DEFAULT_SCRYPT_N = 2 ** 15;
 const SCRYPT_R = 8;

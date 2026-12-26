@@ -1,8 +1,8 @@
+import * as schema from "@taskboard/database/schema";
 import { and, asc, desc, eq, isNull, type SQL, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
 import { ServiceError } from "../errors";
 import { parseTaskIdentifier } from "../identifiers";
-import * as schema from "../schema";
 import { addDays, isDateString, zonedTimeToUtc } from "../time";
 import { requireBoard, resolveBoardId } from "./boards";
 import { type BoardProperty, type PropertyValue, parsePropertyFilterValue } from "./properties";

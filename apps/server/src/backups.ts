@@ -12,8 +12,7 @@ import { chmod, mkdir, open, readdir, readFile, rename, rm, writeFile } from "no
 import { basename, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
-import { backupDb, checkDbCopyFile } from "@taskboard/core";
-import { databaseStateFingerprint, hasPendingMigrations } from "@taskboard/core/db";
+import { backupDb, checkDbCopyFile, databaseStateFingerprint, hasPendingMigrations } from "@taskboard/core";
 
 export const DEFAULT_BACKUP_INTERVAL_HOURS = 24;
 export const DEFAULT_BACKUP_KEEP = 30;

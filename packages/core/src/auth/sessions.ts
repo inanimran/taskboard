@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
+import type { Db } from "@taskboard/database";
+import { sessions } from "@taskboard/database/schema";
 import { eq, lte } from "drizzle-orm";
-import type { Db } from "../db";
-import { sessions } from "../schema";
 import { getUser, type User } from "./users";
 
 const DAY_MS = 24 * 60 * 60 * 1000;

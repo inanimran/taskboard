@@ -1,9 +1,18 @@
-import { describe, expect, it } from "vitest";
 import {
-  type BulkPatch,
   boardProperties as boardPropertiesTable,
   boardStages as boardStagesTable,
   boards as boardsTable,
+  labels as labelsTable,
+  taskActivity as taskActivityTable,
+  taskBatches as taskBatchesTable,
+  taskDependencies as taskDependenciesTable,
+  taskLabels as taskLabelsTable,
+  taskPropertyValues as taskPropertyValuesTable,
+  tasks as tasksTable,
+} from "@taskboard/database/schema";
+import { describe, expect, it } from "vitest";
+import {
+  type BulkPatch,
   bulkUpdateTasks,
   completeTask,
   confirmReminders,
@@ -19,7 +28,6 @@ import {
   deleteTask,
   fireDueReminders,
   getTask,
-  labels as labelsTable,
   listActivity,
   listStages,
   listSubtasks,
@@ -32,12 +40,6 @@ import {
   restoreTask,
   ServiceError,
   setTaskLabels,
-  taskActivity as taskActivityTable,
-  taskBatches as taskBatchesTable,
-  taskDependencies as taskDependenciesTable,
-  taskLabels as taskLabelsTable,
-  taskPropertyValues as taskPropertyValuesTable,
-  tasks as tasksTable,
   undoBatch,
   updateProperty,
   updateTask,

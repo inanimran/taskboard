@@ -16,14 +16,14 @@ RUN ESBUILD=$(find node_modules/.pnpm -path "*@esbuild+linux-$(node -p process.a
       "$ESBUILD" "apps/server/src/${entry%%:*}.ts" --bundle --platform=node --format=esm --target=node26 \
         --external:better-sqlite3 --outfile="/out/${entry##*:}.mjs" --log-level=warning || exit 1; \
     done \
- && cp -r packages/core/drizzle /out/drizzle \
+ && cp -r packages/database/drizzle /out/drizzle \
  && cp -r apps/frontend/dist /out/web \
  && cp package.json LICENSE /out/ \
  && pnpm -r licenses list --prod --json | node scripts/third-party-licenses.mjs > /out/THIRD-PARTY-LICENSES.txt
 
 # better-sqlite3 has no runtime dependencies; keep its JS and the one native addon for this
 # platform, and drop the bundled SQLite sources and the other platforms' prebuilds.
-RUN SRC=$(readlink -f packages/core/node_modules/better-sqlite3) \
+RUN SRC=$(readlink -f packages/database/node_modules/better-sqlite3) \
  && DST=/out/node_modules/better-sqlite3 \
  && mkdir -p "$DST/prebuilds" \
  && cp -r "$SRC/package.json" "$SRC/LICENSE" "$SRC/lib" "$DST/" \

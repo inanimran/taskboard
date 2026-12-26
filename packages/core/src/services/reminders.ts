@@ -1,7 +1,7 @@
+import * as schema from "@taskboard/database/schema";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { reminderInstant } from "../recurrence";
-import * as schema from "../schema";
 import { logActivity } from "./activity";
 import { type Task, taskDto } from "./shared";
 import { resolveTaskId } from "./taskRows";

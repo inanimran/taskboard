@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
+import * as schema from "@taskboard/database/schema";
 import { and, eq, sql } from "drizzle-orm";
 import { type Ctx, tx } from "../ctx";
 import { ServiceError } from "../errors";
-import * as schema from "../schema";
 
 const K = schema.idempotencyKeys;
 const DAY_MS = 86_400_000;

@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
+import type { Db } from "@taskboard/database";
+import * as schema from "@taskboard/database/schema";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
-import type { Db } from "../db";
 import { parseTaskIdentifier, taskIdentifierOf } from "../identifiers";
 import { findMentions, type MentionMatch } from "../mentions";
-import * as schema from "../schema";
 import { logActivity } from "./activity";
 import { chunks } from "./util";
 
