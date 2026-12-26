@@ -2,9 +2,7 @@ import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { HelpCircle, Menu } from "lucide-react";
 import {
   createContext,
-  lazy,
   type ReactNode,
-  Suspense,
   useCallback,
   useContext,
   useEffect,
@@ -18,11 +16,12 @@ import { useEventStream } from "../api/events";
 import { useMe, useTask } from "../api/hooks";
 import { classifySession } from "../api/sessionState";
 import { APP_NAME } from "../lib/appName";
+import { backgroundModule, useBackgroundModule } from "../lib/backgroundModule";
 import { useHotkey } from "../lib/hotkeys";
 import { currentSurface } from "../lib/taskFocus";
 import { useIsMobile } from "../lib/useMediaQuery";
 import { useOpenTask } from "../lib/useOpenTask";
-import { Button, Spinner, Tooltip } from "../ui";
+import { Button, Spinner, Tooltip, useToast } from "../ui";
 import { NewBoardDialog } from "./NewBoardDialog";
 import { NewTaskDialog } from "./NewTaskDialog";
 import { OfflineIndicator } from "./OfflineIndicator";
@@ -35,9 +34,7 @@ import { KeyHints } from "./task-keys/KeyHints";
 import { TaskKeys } from "./task-keys/TaskKeys";
 import { UndoHotkey } from "./UndoHotkey";
 
-const loadCommandPalette = () => import("./CommandPalette");
-
-const LazyCommandPalette = lazy(() => loadCommandPalette().then((m) => ({ default: m.CommandPalette })));
+const commandPalette = backgroundModule(() => import("./CommandPalette"));
 
 const SIDEBAR_COLLAPSED_KEY = "taskboard-sidebar-collapsed";
 
@@ -94,6 +91,7 @@ export function AppShell() {
   const navigate = useNavigate();
   const { closeTask } = useOpenTask();
   const isMobile = useIsMobile();
+  const { toast } = useToast();
 
   const taskParam = useRouterState({
     select: (s) => (s.location.search as { task?: string }).task,
@@ -124,7 +122,6 @@ export function AppShell() {
   const [collapsed, setCollapsed] = useState<boolean>(readCollapsed);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteMounted, setPaletteMounted] = useState(false);
   const [bufferedTick, setBufferedTick] = useState(0);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [newBoardOpen, setNewBoardOpen] = useState(false);
@@ -190,7 +187,6 @@ export function AppShell() {
       document.body.dataset.tbPaletteOpen = "1";
       paletteAwaitingFocusRef.current = true;
       bufferedKeysRef.current = "";
-      setPaletteMounted(true);
     } else {
       delete document.body.dataset.tbPaletteOpen;
       paletteAwaitingFocusRef.current = false;
@@ -199,31 +195,47 @@ export function AppShell() {
     setPaletteOpen(open);
   }, []);
 
+  const palette = useBackgroundModule(commandPalette, paletteOpen);
+
   // Preload the palette chunk once idle after authentication, then mount it closed so opening
-  // never waits for the lazy boundary's fallback delay.
+  // never waits for the module to load.
   useEffect(() => {
     if (!isAuthed) return;
-    let cancelled = false;
     const preload = () => {
-      void loadCommandPalette().then(() => {
-        if (!cancelled) setPaletteMounted(true);
-      });
+      void commandPalette.preload();
     };
     if (typeof window.requestIdleCallback === "function") {
       const id = window.requestIdleCallback(preload);
       return () => {
-        cancelled = true;
         window.cancelIdleCallback(id);
       };
     }
     const timer = window.setTimeout(preload, 1000);
     return () => {
-      cancelled = true;
       window.clearTimeout(timer);
     };
   }, [isAuthed]);
 
-  // Capture keys typed right after Ctrl+K before the lazy palette input mounts and receives focus.
+  // Opening always tries again, even if an earlier background preload failed.
+  useEffect(() => {
+    if (!paletteOpen) return;
+    let cancelled = false;
+    void commandPalette.preload().then((isLoaded) => {
+      if (isLoaded || cancelled) return;
+      openCommandPalette(false);
+      toast({
+        title: "Search could not load",
+        description: "Check your connection and try again.",
+        variant: "danger",
+        action: { label: "Reload", onClick: () => window.location.reload() },
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [paletteOpen, openCommandPalette, toast]);
+
+  // Capture keys typed right after Ctrl+K before the palette input mounts and receives focus.
   useEffect(() => {
     const onCaptureKeyDown = (event: KeyboardEvent) => {
       if (!paletteOpenRef.current || !paletteAwaitingFocusRef.current) return;
@@ -462,7 +474,7 @@ export function AppShell() {
                 />
                 <SearchButton
                   onOpen={() => openCommandPalette(true)}
-                  onPreload={() => void loadCommandPalette()}
+                  onPreload={() => void commandPalette.preload()}
                 />
                 <span className="hidden @min-[480px]/bar:inline-flex">
                   <Tooltip content="Keyboard shortcuts" shortcut="?">
@@ -510,31 +522,26 @@ export function AppShell() {
         {isAuthed && (
           <NewTaskDialog open={newTaskOpen} onOpenChange={setNewTaskOpen} defaultBoardId={boardIdMatch} />
         )}
-        {isAuthed && paletteMounted && (
-          <Suspense
-            fallback={
-              paletteOpen ? (
-                <div data-tb-overlay="true" data-state="open" aria-hidden="true" className="hidden" />
-              ) : null
-            }
-          >
-            <LazyCommandPalette
-              open={paletteOpen}
-              onOpenChange={openCommandPalette}
-              onNewTask={() => setNewTaskOpen(true)}
-              onNewBoard={() => setNewBoardOpen(true)}
-              activeTask={openTaskData ?? null}
-              consumeBufferedQuery={consumeBufferedQuery}
-              bufferedTick={bufferedTick}
-              onInputReady={handlePaletteInputReady}
-              onClosed={() => {
-                const before = paletteReturnRef.current;
-                const isThere = before?.isConnected && before !== document.body && !before.closest("[inert]");
-                if (isThere) before.focus({ preventScroll: true });
-                else currentSurface()?.restoreFocus();
-              }}
-            />
-          </Suspense>
+        {isAuthed && palette.module && (
+          <palette.module.CommandPalette
+            open={paletteOpen}
+            onOpenChange={openCommandPalette}
+            onNewTask={() => setNewTaskOpen(true)}
+            onNewBoard={() => setNewBoardOpen(true)}
+            activeTask={openTaskData ?? null}
+            consumeBufferedQuery={consumeBufferedQuery}
+            bufferedTick={bufferedTick}
+            onInputReady={handlePaletteInputReady}
+            onClosed={() => {
+              const before = paletteReturnRef.current;
+              const isThere = before?.isConnected && before !== document.body && !before.closest("[inert]");
+              if (isThere) before.focus({ preventScroll: true });
+              else currentSurface()?.restoreFocus();
+            }}
+          />
+        )}
+        {isAuthed && paletteOpen && !palette.module && (
+          <div data-tb-overlay="true" data-state="open" aria-hidden="true" className="hidden" />
         )}
         {isAuthed && <UndoHotkey />}
         {isAuthed && <TaskKeys paneTask={taskParam} />}

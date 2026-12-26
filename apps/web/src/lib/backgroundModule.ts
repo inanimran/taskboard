@@ -43,11 +43,11 @@ export function backgroundModule<T>(load: () => Promise<T>): BackgroundModule<T>
   };
 }
 
-/** What is loaded so far. Asks for the rest. */
-export function useBackgroundModule<T>(source: BackgroundModule<T>): Loaded<T> {
+/** What is loaded so far. Asks for the rest while it is wanted. */
+export function useBackgroundModule<T>(source: BackgroundModule<T>, isWanted = true): Loaded<T> {
   const loaded = useSyncExternalStore(source.subscribe, source.get);
   useEffect(() => {
-    if (source.get().state !== "ready") void source.preload();
-  }, [source]);
+    if (isWanted && source.get().state !== "ready") void source.preload();
+  }, [source, isWanted]);
   return loaded;
 }
