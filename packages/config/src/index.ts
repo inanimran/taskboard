@@ -58,7 +58,7 @@ const envSchema = z.object({
   SECURE_COOKIES: booleanEnv(false),
   CORS_ORIGIN: z.preprocess((value) => (value === "" ? undefined : value), z.string().url().optional()),
   TZ: optionalString,
-  /** Built web UI directory; unset means the package's `../frontend/dist` if it exists. */
+  /** Built web UI directory; unset means `apps/frontend/dist` if it exists. */
   WEB_DIST: optionalString,
   /** Drizzle migrations directory; unset uses the database package's bundled `drizzle/` folder. */
   MIGRATIONS_DIR: optionalString,
@@ -91,38 +91,6 @@ export type Config = {
   backupKeep: number;
 };
 
-export type StartupAccountPlan =
-  | { kind: "existing" }
-  | { kind: "bootstrap"; username: string; password: string }
-  | { kind: "setup" }
-  | { kind: "invalid"; message: string };
-
-/** What startup does with the account given whether one exists and the optional env credentials. */
-export function planStartupAccount(input: {
-  hasUser: boolean;
-  username?: string;
-  password?: string;
-}): StartupAccountPlan {
-  if (input.hasUser) return { kind: "existing" };
-  const hasUsername = Boolean(input.username);
-  const hasPassword = Boolean(input.password);
-  if (hasUsername && hasPassword) {
-    return {
-      kind: "bootstrap",
-      username: input.username as string,
-      password: input.password as string,
-    };
-  }
-  if (hasUsername || hasPassword) {
-    return {
-      kind: "invalid",
-      message:
-        "Set both TASKBOARD_USERNAME and TASKBOARD_PASSWORD to create the account from .env, or set neither to use the browser setup code.",
-    };
-  }
-  return { kind: "setup" };
-}
-
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
   const parsed = envSchema.safeParse(env);
   if (!parsed.success) {
@@ -148,4 +116,17 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     backupIntervalHours: data.BACKUP_INTERVAL_HOURS,
     backupKeep: data.BACKUP_KEEP,
   };
+}
+
+// The backup and user commands read only the folders they need, so an unrelated invalid setting
+// cannot stop them. Unlike loadConfig, these trim the value.
+
+export function dataDirFromEnv(env: Record<string, string | undefined> = process.env): string {
+  return env.DATA_DIR?.trim() || "./data";
+}
+
+export function migrationsDirFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  return env.MIGRATIONS_DIR?.trim() || undefined;
 }

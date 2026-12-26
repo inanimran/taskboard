@@ -15,6 +15,7 @@ The server prints a setup code for your first account. To skip that, set `TASKBO
 
 | Folder              | What it holds                               |
 | ------------------- | ------------------------------------------- |
+| `packages/config`   | Environment settings, read and checked      |
 | `packages/database` | Tables, migrations and opening the database |
 | `packages/platform` | Users, sessions, tokens and sign-in limits  |
 | `packages/core`     | All task logic                              |

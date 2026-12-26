@@ -2,6 +2,7 @@ import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
+import { loadConfig } from "@taskboard/config";
 import { acquireServerLock, checkDbFile, closeDb, openDb, users } from "@taskboard/core";
 import { bootstrapUser, generateSetupCode } from "@taskboard/platform";
 import { createApp } from "./app";
@@ -11,9 +12,9 @@ import {
   pruneOldPreMigrationBackups,
   startBackupLoop,
 } from "./backups";
-import { loadConfig, planStartupAccount } from "./config";
 import { EventHub } from "./events";
 import { startReminderLoop } from "./reminders";
+import { planStartupAccount } from "./startupAccount";
 
 // Files created beside the database (WAL, lock, backups) must never be readable by other users.
 process.umask(0o077);

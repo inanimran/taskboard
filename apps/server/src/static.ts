@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { type ServeStaticOptions, serveStatic } from "@hono/node-server/serve-static";
+import { DEFAULT_APP_NAME } from "@taskboard/config";
 import type { MiddlewareHandler } from "hono";
-import { DEFAULT_APP_NAME } from "./config";
 
 const INLINE_SCRIPT_RE = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
 

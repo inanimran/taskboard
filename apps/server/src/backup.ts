@@ -1,5 +1,6 @@
 import { chmodSync, closeSync, existsSync, mkdirSync, openSync, renameSync, rmSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { dataDirFromEnv } from "@taskboard/config";
 import { backupDb } from "@taskboard/core";
 
 const USAGE = "Usage: node backup.mjs <destination.db>  (backs up $DATA_DIR/taskboard.db)";
@@ -12,7 +13,7 @@ async function main(): Promise<void> {
   }
   if (!destArg) throw new Error(USAGE);
 
-  const dataDir = process.env.DATA_DIR?.trim() || "./data";
+  const dataDir = dataDirFromEnv();
   const source = resolve(dataDir, "taskboard.db");
   if (!existsSync(source)) throw new Error(`database not found at ${source}`);
 

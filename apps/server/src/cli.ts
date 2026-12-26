@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { dataDirFromEnv, migrationsDirFromEnv } from "@taskboard/config";
 import { closeDb, openDb } from "@taskboard/core";
 import { bootstrapUser, hasUser, setUserCredentials } from "@taskboard/platform";
 
@@ -85,8 +86,8 @@ async function readPassword(): Promise<string> {
 
 async function runUserSet(argv: string[]): Promise<void> {
   const { username } = parseUserSetArgs(argv);
-  const dataDir = process.env.DATA_DIR?.trim() || "./data";
-  const migrationsDir = process.env.MIGRATIONS_DIR?.trim();
+  const dataDir = dataDirFromEnv();
+  const migrationsDir = migrationsDirFromEnv();
   const db = openDb(
     resolve(dataDir, "taskboard.db"),
     migrationsDir ? { migrationsFolder: migrationsDir } : {},

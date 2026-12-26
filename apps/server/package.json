@@ -14,6 +14,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.13",
     "@modelcontextprotocol/sdk": "^1.32.3",
+    "@taskboard/config": "workspace:*",
     "@taskboard/core": "workspace:*",
     "@taskboard/platform": "workspace:*",
     "hono": "^5.0.4",

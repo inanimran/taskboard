@@ -15,6 +15,7 @@ something new.
 - Accounts, sessions and API tokens live in `packages/platform`. It never imports `packages/core`.
 - `packages/client` is the typed API client for the web app and the CLI. Both use it instead of
   writing their own requests.
+- Environment settings are read and checked in `packages/config`.
 - To change the database, edit `packages/database/src/schema.ts` and run
   `pnpm --filter @taskboard/database db:generate`. Never edit a migration that is already on `main`.
 - Support for several users is planned. Don't add code that makes it harder.
