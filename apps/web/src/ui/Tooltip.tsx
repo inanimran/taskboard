@@ -7,6 +7,7 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
 }
 
 export interface TooltipProps {
+  /** Without content there is no tooltip. */
   content: ReactNode;
   shortcut?: string;
   side?: "top" | "right" | "bottom" | "left";
@@ -17,16 +18,18 @@ export function Tooltip({ content, shortcut, side = "top", children }: TooltipPr
   return (
     <RadixTooltip.Root>
       <RadixTooltip.Trigger asChild>{children}</RadixTooltip.Trigger>
-      <RadixTooltip.Portal>
-        <RadixTooltip.Content
-          side={side}
-          sideOffset={6}
-          className="tb-pop-anim tb-tooltip-pop z-50 inline-flex items-center gap-1.5 rounded-[var(--radius-md)] border border-border bg-ink px-2 py-1 text-xs font-medium text-surface shadow-[var(--tb-shadow-pop)] dark:border-border-strong"
-        >
-          <span>{content}</span>
-          {shortcut && <Kbd variant="inverse">{shortcut}</Kbd>}
-        </RadixTooltip.Content>
-      </RadixTooltip.Portal>
+      {content && (
+        <RadixTooltip.Portal>
+          <RadixTooltip.Content
+            side={side}
+            sideOffset={6}
+            className="tb-pop-anim tb-tooltip-pop z-50 inline-flex items-center gap-1.5 rounded-[var(--radius-md)] border border-border bg-ink px-2 py-1 text-xs font-medium text-surface shadow-[var(--tb-shadow-pop)] dark:border-border-strong"
+          >
+            <span>{content}</span>
+            {shortcut && <Kbd variant="inverse">{shortcut}</Kbd>}
+          </RadixTooltip.Content>
+        </RadixTooltip.Portal>
+      )}
     </RadixTooltip.Root>
   );
 }

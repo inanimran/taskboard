@@ -1,11 +1,18 @@
-import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useRouterState, useSearch } from "@tanstack/react-router";
-import type { BoardStage, CalendarTask, Task } from "@taskboard/client";
+import type { CalendarTask, Task } from "@taskboard/client";
 import { Calendar as CalendarIcon, ChevronLeft, ChevronRight, Plus, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../api/client";
-import { useBoards, useCalendar, useMoveTaskToDay, useSettings, useTasks, useUpdateTask } from "../api/hooks";
-import { calendarQuery, stagesQuery } from "../api/queries";
+import {
+  useCalendar,
+  useMoveTaskToDay,
+  useSettings,
+  useTaskStages,
+  useTasks,
+  useUpdateTask,
+} from "../api/hooks";
+import { calendarQuery } from "../api/queries";
 import { useTopBar } from "../components/AppShell";
 import { CalendarQuickAdd } from "../components/calendar/CalendarQuickAdd";
 import { CalendarTaskLine } from "../components/calendar/CalendarTaskLine";
@@ -17,7 +24,6 @@ import {
   stepMonthStart,
   stepWeekStart,
 } from "../components/calendar/calendarWeeks";
-import type { TaskStage } from "../components/StageIcon";
 import { PageState } from "../components/states/PageState";
 import { cn } from "../lib/cn";
 import { addDays, dayKey, formatCalendarDay, formatMonthDay, safeTimezone, timeFormatOf } from "../lib/date";
@@ -60,7 +66,6 @@ export function CalendarPage() {
   const isNarrow = useIsMobile();
   const { toast } = useToast();
   const qc = useQueryClient();
-  const { data: boards = [] } = useBoards();
 
   const today = dayKey(new Date(), tz);
   const currentWeekStart = startOfWeek(today);
@@ -107,31 +112,7 @@ export function CalendarPage() {
   const todayScrollRef = useRef(false);
   const [rowHeight, setRowHeight] = useState(140);
 
-  const stageQueries = useQueries({ queries: boards.map((board) => stagesQuery(board.id)) });
-  const stagesByBoard = useMemo(() => {
-    const map = new Map<string, BoardStage[]>();
-    boards.forEach((board, index) => {
-      const stages = stageQueries[index]?.data;
-      if (stages) map.set(board.id, stages);
-    });
-    return map;
-  }, [boards, stageQueries]);
-
-  const stageFor = useCallback(
-    (boardId: string, stageId: string | null): TaskStage | null => {
-      const stages = stagesByBoard.get(boardId) ?? [];
-      const index = stageId ? stages.findIndex((stage) => stage.id === stageId) : -1;
-      if (index < 0) return null;
-      const stage = stages[index];
-      return {
-        index,
-        count: stages.length,
-        color: stage?.color ?? null,
-        name: stage?.name ?? "",
-      };
-    },
-    [stagesByBoard],
-  );
+  const { stageFor } = useTaskStages();
 
   const noDateEnabled = drawerOpen && !isNarrow;
   const { data: noDateData, isPending: noDatePending } = useTasks(

@@ -6,7 +6,6 @@ import { ariaKeysFor, keyOf } from "../../lib/taskKeys";
 import type { HomeRow } from "../../routes/homeRows";
 import {
   Button,
-  Checkbox,
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -15,6 +14,8 @@ import {
   Tooltip,
 } from "../../ui";
 import { PriorityIcon, SubtaskProgressButton } from "../board/TaskMeta";
+import type { TaskStage } from "../StageIcon";
+import { CompleteButton } from "../task-pane/CompleteButton";
 import type { HomeTask, QuickDay } from "./homeDates";
 import { ROW_ATTRIBUTE, type RowFocus } from "./useRowFocus";
 
@@ -43,6 +44,10 @@ export type RowHandlers = {
 
 export interface HomeTaskRowProps {
   row: HomeRow<HomeTask>;
+  /** Null for subtasks and unstaged tasks, which get a plain ring. */
+  stage: TaskStage | null;
+  /** The task has a stage that has not arrived yet. */
+  stageLoading: boolean;
   /** The date column, already in words. */
   date: string;
   /** Spoken before `date`, where the heading alone would not make it clear. */
@@ -64,6 +69,8 @@ export interface HomeTaskRowProps {
 /** A task on Home: an agenda line, not a List row. It never repeats what its heading says. */
 export const HomeTaskRow = memo(function HomeTaskRow({
   row,
+  stage,
+  stageLoading,
   date,
   datePrefix,
   active,
@@ -117,13 +124,17 @@ export const HomeTaskRow = memo(function HomeTaskRow({
       >
         {depth > 0 && <NestingLines row={row} />}
         <span className="@max-md/home:flex @max-md/home:h-5 @max-md/home:shrink-0 @max-md/home:items-center @md/home:contents">
-          <Checkbox
-            checked={isDone}
-            aria-label={`Mark ${task.identifier} as ${isDone ? "open" : "done"}`}
-            onCheckedChange={(checked) => handlers.toggleDone(task, checked)}
-            // Easier to hit than it looks.
-            className="tb-done-box relative before:absolute before:-inset-2 before:content-[''] pointer-coarse:before:-inset-[10px]"
-          />
+          {/* Always there, so the button stays the same one when the task is completed or its stage arrives. */}
+          <Tooltip content={isDone ? null : stage?.name}>
+            <CompleteButton
+              task={task}
+              stage={stage}
+              stageLoading={stageLoading && !isDone}
+              onToggle={() => handlers.toggleDone(task, !isDone)}
+              // Takes 16px of the row (20px on touch), and is easier to hit than it looks.
+              className="-mx-1 before:absolute before:-inset-1 before:content-[''] pointer-coarse:-mx-2.5"
+            />
+          </Tooltip>
         </span>
         {/* biome-ignore lint/a11y/useSemanticElements: the row holds a progress button, so it cannot be a button itself */}
         <div
@@ -338,7 +349,8 @@ function NestingLines({ row }: { row: HomeRow<HomeTask> }) {
       />
       <span
         className={cn(line, "top-1/2 h-px @max-md/home:top-[21px]")}
-        style={{ left, width: INDENT - 7 }}
+        // Up to the ring, which starts 2px after the row's indent.
+        style={{ left, width: INDENT - 5 }}
       />
     </span>
   );

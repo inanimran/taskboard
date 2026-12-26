@@ -70,7 +70,7 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - Icons in one column share a size, so the text beside them starts on the same line.
 - Nudge by 1px when an icon looks off-centre although it measures right.
 - `StageIcon` is 14px: dashed empty ring for the first stage, ring with clockwise pie at `index / (count - 1)` for middle stages, full disc for the last; a lone stage stays the empty ring. A task without a stage (a subtask) gets a plain empty ring. A green disc with a check (`done`) replaces it only next to a completed task, never on a stage itself.
-- Next to a task (top left on board cards, far left on List rows) `StageIcon` sits in a 24px complete button: hover or focus shows a faint check inside, click completes or reopens, and it never opens the task or starts a drag. Home keeps its checkboxes.
+- Next to a task (top left on board cards, far left on List rows) `StageIcon` sits in a 24px complete button: hover or focus shows a faint check inside, click completes or reopens, and it never opens the task or starts a drag. Home rows have the same button (40px on touch), with the stage name as its tooltip.
 - It uses the stage colour or ink-muted (first) or warning (others); pie fills animate 180ms on change, never on mount, and not with reduced motion.
 
 - Menus and pickers open on whole rows, never with cut text. When there is more below, an 8px scrollbar is always visible at
@@ -160,10 +160,10 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
   the day's tasks stay the strongest. Counts are plain `text-xs`, never pills.
 - A row never repeats what its heading says. Overdue shows the age, Today the time, Next 7 days a day only on its
   first row, Done today the time it was finished. Red stays on the Overdue heading.
-- The checkbox fills green like the stage circle: it completes. Blue checkboxes select.
-- Rows are 32px (40px on touch): checkbox, title, subtask ring, robot, priority, id (64px), date (80px). The board
+- The stage circle completes and turns into the green check. Blue checkboxes select.
+- Rows are 32px (40px on touch): stage circle, title, subtask ring, robot, priority, id (64px), date (80px). The board
   name is the id's tooltip.
-- Below 448px the row stacks: checkbox and menu sit on the first line beside a title of up to two lines; a muted
+- Below 448px the row stacks: stage circle and menu sit on the first line beside a title of up to two lines; a muted
   second line holds priority, due (overdue as "5 days late" in danger), board name (truncated first), subtask ring,
   robot and "in parent", 10px apart and never wrapping. 11px top and bottom, 44px minimum on touch. Wide rows keep
   the single line above.

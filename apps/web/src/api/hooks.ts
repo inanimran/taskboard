@@ -5,4 +5,5 @@ export * from "./hooks/comments";
 export * from "./hooks/home";
 export * from "./hooks/properties";
 export * from "./hooks/settings";
+export * from "./hooks/taskStages";
 export * from "./hooks/tasks";

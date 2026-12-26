@@ -9,6 +9,7 @@ import {
   useHome,
   useNextDatedTask,
   useSettings,
+  useTaskStages,
   useTokens,
 } from "../api/hooks";
 import { useTopBar } from "../components/AppShell";
@@ -205,6 +206,7 @@ function HomeContents({
   const complete = useTaskCompletion();
   const move = useMoveToDay(tz);
   const nesting = useNesting();
+  const stages = useTaskStages();
   const reviewRef = useRef<AgentReviewHandle>(null);
   const [expanded, setExpanded] = useState<ReadonlySet<HomeSectionKey>>(() => new Set());
   const [doneOpen, setDoneOpen] = useState<boolean | null>(null);
@@ -437,6 +439,7 @@ function HomeContents({
                           entries={expanded.has(key) ? entries : firstEntries(entries, limit)}
                           moving={!isLeaving}
                           nesting={nesting}
+                          stages={stages}
                           activeKey={focus.active}
                           tinted={settled.tinted}
                           handlers={handlers}
@@ -472,6 +475,7 @@ function TaskList({
   entries,
   moving,
   nesting,
+  stages,
   activeKey,
   tinted,
   handlers,
@@ -484,6 +488,7 @@ function TaskList({
   /** False while the whole section closes: then its rows don't as well. */
   moving: boolean;
   nesting: ReturnType<typeof useNesting>;
+  stages: ReturnType<typeof useTaskStages>;
   activeKey: string | null;
   tinted: ReadonlyMap<string, number>;
   handlers: RowHandlers;
@@ -505,6 +510,8 @@ function TaskList({
           <HomeTaskRow
             key={task.id}
             row={row}
+            stage={stages.stageFor(task.boardId, task.stageId)}
+            stageLoading={stages.isStageLoading(task.boardId, task.stageId)}
             date={dateCell(section, task, rows[index - 1]?.task, { tz, timeFormat, now })}
             datePrefix={section === "overdue" ? "Overdue: " : undefined}
             active={activeKey === `task:${task.id}`}

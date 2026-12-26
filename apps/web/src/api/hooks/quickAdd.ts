@@ -1,5 +1,11 @@
-import { type UseQueryResult, useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
-import type { BoardCards, Label, NewTask, Task } from "@taskboard/client";
+import {
+  type QueryClient,
+  type UseQueryResult,
+  useMutation,
+  useQueries,
+  useQueryClient,
+} from "@tanstack/react-query";
+import type { BoardCards, BoardStage, Label, NewTask, Task } from "@taskboard/client";
 import { api } from "../client";
 import { queryKeys } from "../keys";
 import { randomId } from "../ownEvents";
@@ -72,6 +78,15 @@ function placeholderTask(
   };
 }
 
+/** The board's first stage, from its loaded cards or else its stages. Null when neither is loaded. */
+export function cachedFirstStageId(qc: QueryClient, boardId: string): string | null {
+  const cards = resolveBoardKeys(qc, boardId)
+    .flatMap((key) => qc.getQueriesData<BoardCards>({ queryKey: queryKeys.boardCards(key) }))
+    .find(([, data]) => data)?.[1];
+  const column = cards?.columns.find((col) => col.stageId !== null);
+  return column?.stageId ?? qc.getQueryData<BoardStage[]>(queryKeys.stages(boardId))?.[0]?.id ?? null;
+}
+
 /**
  * Creates a task with every quick-add field in one request, showing it at once in the board columns
  * and Home lists. The placeholder is swapped for the real task on success and dropped on failure, so
@@ -84,12 +99,8 @@ export function useQuickCreateTask() {
     onMutate: (vars) => {
       const write = beginTaskWrite(qc, `optimistic-${randomId()}`);
       const { stageId } = vars.input;
-      const cards = resolveBoardKeys(qc, vars.board.id)
-        .flatMap((key) => qc.getQueriesData<BoardCards>({ queryKey: queryKeys.boardCards(key) }))
-        .find(([, data]) => data)?.[1];
-      // No stage means the board's first stage: the first column that has one.
-      const firstStageId = cards?.columns.find((col) => col.stageId !== null)?.stageId ?? null;
-      const task = placeholderTask(vars, write.key, stageId ?? firstStageId);
+      // No stage means the board's first stage.
+      const task = placeholderTask(vars, write.key, stageId ?? cachedFirstStageId(qc, vars.board.id));
       predictTask(qc, write, task);
       return write;
     },

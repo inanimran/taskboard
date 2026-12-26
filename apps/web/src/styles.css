@@ -442,13 +442,6 @@
   }
 }
 
-/* The box that completes a task fills like the stage circle does: green with a check. */
-.tb-done-box[data-state="checked"] {
-  border-color: var(--tb-success);
-  background-color: var(--tb-success);
-  color: var(--tb-surface);
-}
-
 .tb-row-fade-in {
   animation: tb-fade-in 140ms ease-out;
 }
