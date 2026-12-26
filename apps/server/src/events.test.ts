@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { json, readToEnd, sessionInit, setupApp, streamsClosed } from "./test-util";
+import { json, readToEnd, sessionInit, setupApp, streamsClosed, TEST_USER } from "./test-util";
 
 describe("SSE", () => {
   it("delivers a change event to a connected client after a write", async () => {
@@ -95,6 +95,57 @@ describe("SSE", () => {
       await readToEnd(reader);
     } finally {
       await reader.cancel().catch(() => {});
+    }
+    await streamsClosed(events);
+  });
+
+  it("closes session streams but keeps token streams open after a password change", async () => {
+    const { app, events, login } = await setupApp();
+    const { cookie } = await login();
+    const tokenRes = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "streamer" }));
+    const { token } = await json<{ token: string }>(tokenRes);
+
+    const sessionRes = await app.request("/api/v1/events", { headers: { Cookie: cookie } });
+    const tokenStreamRes = await app.request("/api/v1/events", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const sessionReader = sessionRes.body?.getReader();
+    const tokenReader = tokenStreamRes.body?.getReader();
+    if (!sessionReader || !tokenReader) throw new Error("expected SSE stream bodies");
+
+    try {
+      expect(sessionRes.status).toBe(200);
+      expect(tokenStreamRes.status).toBe(200);
+      expect((await sessionReader.read()).done).toBe(false);
+      expect((await tokenReader.read()).done).toBe(false);
+
+      const changed = await app.request(
+        "/api/v1/auth/password",
+        sessionInit(cookie, "POST", { current: TEST_USER.password, next: "new correct horse" }),
+      );
+      expect(changed.status).toBe(200);
+
+      await readToEnd(sessionReader);
+
+      const write = await app.request("/api/v1/boards", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "After password" }),
+      });
+      expect(write.status).toBe(201);
+
+      const decoder = new TextDecoder();
+      let received = "";
+      while (!received.includes('"entity":"board"')) {
+        const { value, done } = await tokenReader.read();
+        if (done) break;
+        received += decoder.decode(value, { stream: true });
+      }
+      expect(received).toContain('"entity":"board"');
+      expect(received).toContain('"action":"created"');
+    } finally {
+      await sessionReader.cancel().catch(() => {});
+      await tokenReader.cancel().catch(() => {});
     }
     await streamsClosed(events);
   });

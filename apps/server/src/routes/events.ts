@@ -50,10 +50,12 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         if (isInvalidation(event)) {
           const matches =
             event.auth === "all" ||
-            (event.auth.kind === streamAuth.kind &&
-              (event.auth.kind === "session"
-                ? event.auth.sessionId === streamAuth.sessionId
-                : event.auth.tokenId === streamAuth.tokenId));
+            (event.auth === "sessions"
+              ? streamAuth.kind === "session"
+              : event.auth.kind === streamAuth.kind &&
+                (event.auth.kind === "session"
+                  ? event.auth.sessionId === streamAuth.sessionId
+                  : event.auth.tokenId === streamAuth.tokenId));
           if (matches) closeStream();
           return;
         }

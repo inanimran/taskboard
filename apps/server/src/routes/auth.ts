@@ -236,7 +236,7 @@ export function authRoutes({
     const sessionToken = createSession(db, auth.user.id, { now: at });
     setSessionCookie(c, sessionToken, { secureCookies, trustProxy });
     // Every old session is gone; close their open streams too. API tokens stay valid.
-    events.closeAll();
+    events.invalidateSessions();
     return c.json({ user: auth.user });
   });
 

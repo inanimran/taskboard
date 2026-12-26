@@ -60,7 +60,7 @@ describe("password change", () => {
 
     let closedStreams = 0;
     events.subscribe((event) => {
-      if ("type" in event && event.type === "invalidate" && event.auth === "all") closedStreams += 1;
+      if ("type" in event && event.type === "invalidate" && event.auth === "sessions") closedStreams += 1;
     });
 
     const res = await app.request(
