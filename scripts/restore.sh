@@ -103,7 +103,7 @@ log "unpacking $BACKUP"
 gzip -dc "$BACKUP" > "$TMP" || die "could not decompress $BACKUP"
 [ -s "$TMP" ] || die "backup is empty: $BACKUP"
 
-# Main tables from packages/database/src/schema.ts.
+# Main tables from packages/database/src/schema.
 SCHEMA_TABLES="boards board_stages labels tasks task_labels task_comments task_activity task_batches retired_board_keys settings users sessions api_tokens"
 
 if command -v sqlite3 >/dev/null 2>&1; then

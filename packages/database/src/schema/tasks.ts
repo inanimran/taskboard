@@ -1,0 +1,85 @@
+import { sql } from "drizzle-orm";
+import {
+  type AnySQLiteColumn,
+  check,
+  index,
+  integer,
+  sqliteTable as t,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/sqlite-core";
+import { boardStages } from "./boardStages";
+import { boards } from "./boards";
+import { createdAt, softDelete, updatedAt } from "./columns";
+
+export const TASK_STATUSES = ["open", "done"] as const;
+export const TASK_PRIORITIES = ["none", "low", "normal", "high"] as const;
+
+export const tasks = t(
+  "tasks",
+  {
+    id: text("id").primaryKey(),
+    /** Nullable: no field is required; displays fall back to "Untitled task". */
+    title: text("title"),
+    notes: text("notes"),
+    /** The board's counter assigned it; `${board.key}-${number}` is the task's identifier. */
+    number: integer("number").notNull(),
+    boardId: text("board_id")
+      .notNull()
+      .references(() => boards.id, { onDelete: "cascade" }),
+    /** Top-level tasks always have one; a subtask follows its parent and stores null. */
+    stageId: text("stage_id").references(() => boardStages.id, { onDelete: "set null" }),
+    status: text("status").notNull().default("open"), // open | done
+    priority: text("priority").notNull().default("none"), // none | low | normal | high
+    /** A date-only value is an all-day due date; with `dueHasTime` it is an ISO instant. */
+    dueAt: text("due_at"),
+    dueHasTime: integer("due_has_time", { mode: "boolean" }).notNull().default(false),
+    /** Minutes before the due instant (09:00 local for an all-day task) to remind; null = no reminder. */
+    remindOffset: integer("remind_offset"),
+    /** Stamp of the fired reminder, so a crash or rerun never fires one twice. */
+    remindedAt: text("reminded_at"),
+    /** When the owner confirmed the fired reminder; null while it is still unconfirmed on Home. */
+    reminderSeenAt: text("reminder_seen_at"),
+    /** Rules: daily, weekdays, weekly, monthly, yearly, "every N days/weeks". */
+    recurrence: text("recurrence"),
+    /** The intended day of month for monthly/yearly rules, so Jan 31 does not drift to Feb 28. */
+    recurrenceDay: integer("recurrence_day"),
+    /**
+     * The intended wall clock (HH:mm in the workspace zone) of a timed recurrence. A step onto a
+     * spring-forward gap fires at the first existing instant (02:30 -> 03:30) without replacing the
+     * intended clock, so the following occurrences return to 02:30.
+     */
+    recurrenceClock: text("recurrence_clock"),
+    /** Any depth. A subtask follows its parent's board and has no stage. */
+    parentTaskId: text("parent_task_id").references((): AnySQLiteColumn => tasks.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+    completedAt: text("completed_at"),
+    /** Actor label of the creator (username or token name). */
+    createdBy: text("created_by"),
+    /** The occurrence this task spawned on completion; a second completion never spawns another. */
+    nextTaskId: text("next_task_id"),
+    ...softDelete(),
+    createdAt: createdAt(),
+    updatedAt: updatedAt(),
+  },
+  (tbl) => [
+    index("tasks_board_idx").on(tbl.boardId, tbl.stageId, tbl.position),
+    check("tasks_status_check", sql`${tbl.status} in ('open', 'done')`),
+    check("tasks_priority_check", sql`${tbl.priority} in ('none', 'low', 'normal', 'high')`),
+    /** Numbers are unique per board and never reused, so a soft-deleted task keeps its own. */
+    uniqueIndex("tasks_board_number_unique").on(tbl.boardId, tbl.number),
+    index("tasks_parent_idx").on(tbl.parentTaskId, tbl.position),
+    index("tasks_due_idx").on(tbl.status, tbl.dueAt),
+    /** Home groups and the calendar window range over a due date; the live-only index keeps them off a table scan. */
+    index("tasks_due_live_idx").on(tbl.dueAt).where(sql`${tbl.deletedAt} is null`),
+    index("tasks_status_completed_idx").on(tbl.status, tbl.completedAt),
+    index("tasks_remind_idx")
+      .on(tbl.remindOffset)
+      .where(sql`${tbl.remindOffset} IS NOT NULL AND ${tbl.remindedAt} IS NULL`),
+    index("tasks_unconfirmed_reminder_idx")
+      .on(tbl.remindedAt)
+      .where(sql`${tbl.remindedAt} is not null and ${tbl.reminderSeenAt} is null`),
+    index("tasks_deleted_at_idx").on(tbl.deletedAt).where(sql`${tbl.deletedAt} is not null`),
+    index("tasks_delete_batch_idx").on(tbl.deleteBatchId).where(sql`${tbl.deleteBatchId} is not null`),
+  ],
+);
