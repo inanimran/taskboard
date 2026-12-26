@@ -54,11 +54,13 @@ function replay<T>(
   return row;
 }
 
+const scopeOf = (ctx: Ctx): string => ctx.idempotencyScope ?? ctx.actor;
+
 function findKey(ctx: Ctx, key: string): typeof K.$inferSelect | undefined {
   return ctx.db
     .select()
     .from(K)
-    .where(and(eq(K.actor, ctx.actor), eq(K.key, key)))
+    .where(and(eq(K.actor, scopeOf(ctx)), eq(K.key, key)))
     .get();
 }
 
@@ -73,7 +75,7 @@ function isKeyConflict(err: unknown): boolean {
 }
 
 /**
- * Runs a create once per actor and key, in one transaction with the key row. A repeat with the same
+ * Runs a create once per scope and key, in one transaction with the key row. A repeat with the same
  * request returns the original row as it is now, or fails with a conflict if the request differs or
  * the row is gone from normal reads. A failed first attempt rolls back and leaves the key unused.
  */
@@ -92,7 +94,7 @@ export function withIdempotency<T extends { id: string }>(
       ctx.db
         .insert(K)
         .values({
-          actor: ctx.actor,
+          actor: scopeOf(ctx),
           key: opts.key,
           kind: opts.kind,
           rowId: created.id,

@@ -359,7 +359,7 @@ export const taskActivity = t(
   ],
 );
 
-/** Keys for idempotent REST creates; a row records the created record for one actor and key. */
+/** Keys for idempotent REST creates; a row records the created record for one scope and key. `actor` holds that scope. */
 export const idempotencyKeys = t(
   "idempotency_keys",
   {

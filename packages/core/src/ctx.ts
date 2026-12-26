@@ -15,6 +15,8 @@ export type ChangeEvent = {
 export type Ctx = {
   db: Db;
   actor: string;
+  /** The scope that Idempotency-Keys belong to; defaults to actor. */
+  idempotencyScope?: string;
   now(): Date;
   tz: string;
   /** Client id (X-Taskboard-Client) of the current request; attached to every emitted event. */

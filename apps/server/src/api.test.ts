@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireServerLock } from "@taskboard/core";
 import { describe, expect, it } from "vitest";
-import { json, sessionInit, setupApp } from "./test-util";
+import { json, sessionInit, setupApp, TEST_USER } from "./test-util";
 
 describe("api", () => {
   it("round-trips custom properties through REST and filters/sorts tasks by property", async () => {
@@ -525,6 +525,65 @@ describe("api", () => {
       }),
     );
     expect(parallelList.tasks.map((item) => item.id)).toEqual([firstId]);
+  });
+
+  it("scopes idempotency keys by API token instead of token name", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const createToken = async () => {
+      const res = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "agent" }));
+      return json<{ token: string; record: { id: string } }>(res);
+    };
+    const postBoard = (token: string) =>
+      app.request("/api/v1/boards", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": "board-1",
+        },
+        body: JSON.stringify({ name: "Agent board" }),
+      });
+
+    const first = await createToken();
+    const initial = await postBoard(first.token);
+    expect(initial.status).toBe(201);
+    const initialBoard = await json<{ id: string }>(initial);
+
+    const revoked = await app.request(`/api/v1/tokens/${first.record.id}`, sessionInit(cookie, "DELETE"));
+    expect(revoked.status).toBe(204);
+
+    const second = await createToken();
+    const retried = await postBoard(second.token);
+    expect(retried.status).toBe(201);
+    expect((await json<{ id: string }>(retried)).id).not.toBe(initialBoard.id);
+  });
+
+  it("keeps session idempotency keys across a username change", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const postBoard = () =>
+      app.request("/api/v1/boards", {
+        ...sessionInit(cookie, "POST", { name: "Username board" }),
+        headers: {
+          ...(sessionInit(cookie, "POST", { name: "Username board" }).headers as Record<string, string>),
+          "Idempotency-Key": "board-username",
+        },
+      });
+
+    const initial = await postBoard();
+    expect(initial.status).toBe(201);
+    const board = await json<{ id: string }>(initial);
+
+    const renamed = await app.request(
+      "/api/v1/auth/username",
+      sessionInit(cookie, "POST", { current: TEST_USER.password, username: "newname" }),
+    );
+    expect(renamed.status).toBe(200);
+
+    const retried = await postBoard();
+    expect(retried.status).toBe(201);
+    expect((await json<{ id: string }>(retried)).id).toBe(board.id);
   });
 
   it("creates a question comment with suggested answers once per idempotency key", async () => {
