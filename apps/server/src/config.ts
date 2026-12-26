@@ -58,7 +58,7 @@ const envSchema = z.object({
   SECURE_COOKIES: booleanEnv(false),
   CORS_ORIGIN: z.preprocess((value) => (value === "" ? undefined : value), z.string().url().optional()),
   TZ: optionalString,
-  /** Built web UI directory; unset means the package's `../web/dist` if it exists. */
+  /** Built web UI directory; unset means the package's `../frontend/dist` if it exists. */
   WEB_DIST: optionalString,
   /** Drizzle migrations directory; unset uses the core package's bundled `drizzle/` folder. */
   MIGRATIONS_DIR: optionalString,

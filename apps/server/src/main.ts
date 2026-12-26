@@ -187,7 +187,7 @@ if (accountPlan.kind === "bootstrap") {
   );
 }
 
-const defaultWebDist = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "web", "dist");
+const defaultWebDist = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "frontend", "dist");
 const webDist = config.webDist ?? defaultWebDist;
 const hasWebUi = existsSync(join(webDist, "index.html"));
 if (!hasWebUi) console.warn(`[web] no built web UI at ${webDist}; serving the API only`);

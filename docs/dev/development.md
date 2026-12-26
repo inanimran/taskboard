@@ -4,8 +4,8 @@ You need Node 26 and pnpm.
 
 ```bash
 pnpm install
-pnpm --filter @taskboard/server dev   # API on 4820
-pnpm --filter @taskboard/web dev      # web app on 4830
+pnpm --filter @taskboard/server dev     # API on 4820
+pnpm --filter @taskboard/frontend dev   # web app on 4830
 ```
 
 The server prints a setup code for your first account. To skip that, set `TASKBOARD_USERNAME` and
@@ -18,7 +18,7 @@ The server prints a setup code for your first account. To skip that, set `TASKBO
 | `packages/core`   | Database, migrations and all task logic |
 | `packages/client` | Typed client for the REST API           |
 | `apps/server`     | REST API, live updates and MCP (Hono)   |
-| `apps/web`        | Web app (React, Vite, Tailwind)         |
+| `apps/frontend`   | Web app (React, Vite, Tailwind)         |
 | `apps/cli`        | Command line tool                       |
 
 [AGENTS.md](../../AGENTS.md) says what belongs where. Read the [design guide](design.md) before changing a screen.

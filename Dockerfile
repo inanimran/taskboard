@@ -8,7 +8,7 @@ COPY . .
 # The pnpm version named in package.json.
 RUN npm install --global "$(node -p "require('./package.json').packageManager")"
 RUN pnpm install --frozen-lockfile
-RUN pnpm --filter @taskboard/web build
+RUN pnpm --filter @taskboard/frontend build
 
 RUN ESBUILD=$(find node_modules/.pnpm -path "*@esbuild+linux-$(node -p process.arch)*/node_modules/@esbuild/*/bin/esbuild" -print -quit) \
  && test -n "$ESBUILD" \
@@ -17,7 +17,7 @@ RUN ESBUILD=$(find node_modules/.pnpm -path "*@esbuild+linux-$(node -p process.a
         --external:better-sqlite3 --outfile="/out/${entry##*:}.mjs" --log-level=warning || exit 1; \
     done \
  && cp -r packages/core/drizzle /out/drizzle \
- && cp -r apps/web/dist /out/web \
+ && cp -r apps/frontend/dist /out/web \
  && cp package.json LICENSE /out/ \
  && pnpm -r licenses list --prod --json | node scripts/third-party-licenses.mjs > /out/THIRD-PARTY-LICENSES.txt
 

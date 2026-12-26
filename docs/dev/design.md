@@ -1,8 +1,8 @@
 # Design guide
 
-Rules for every screen in `apps/web`. The aim is a calm, dense, desktop-first app: few sizes, edges
-that line up, colour only where it means something. If a value is not listed here, use the nearest
-one that is. Do not add new sizes for a single screen.
+Rules for every screen in `apps/frontend`. The aim is a calm, dense, desktop-first app: few sizes,
+edges that line up, colour only where it means something. If a value is not listed here, use the
+nearest one that is. Do not add new sizes for a single screen.
 
 ## Base
 
