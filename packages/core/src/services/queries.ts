@@ -48,11 +48,16 @@ export type TaskFilters = {
   answered?: boolean;
 };
 
-function resolveQueryProperty(ctx: Ctx, boardId: string | undefined, ref: string): BoardProperty | null {
+function resolveQueryProperty(
+  ctx: Ctx,
+  boardId: string | undefined,
+  ref: string,
+  field: "property" | "sortByProperty" = "property",
+): BoardProperty {
   const byId = ctx.db.select().from(BP).where(eq(BP.id, ref)).get();
   if (byId) {
     if (boardId && byId.boardId !== boardId) {
-      throw new ServiceError("invalid", "property: that property is not on this board");
+      throw new ServiceError("invalid", `${field}: that property is not on this board`);
     }
     return byId;
   }
@@ -62,10 +67,14 @@ function resolveQueryProperty(ctx: Ctx, boardId: string | undefined, ref: string
     ? query.where(and(eq(BP.boardId, boardId), sql`lower(${BP.name}) = ${lower}`)).all()
     : query.where(sql`lower(${BP.name}) = ${lower}`).all();
   const only = matches[0];
-  // A property deleted since the filter or sort was saved simply stops applying.
-  if (!only) return null;
+  if (!only) {
+    throw new ServiceError(
+      "invalid",
+      `${field}: there is no property "${ref}"${boardId ? " on this board" : ""}`,
+    );
+  }
   if (matches.length > 1) {
-    throw new ServiceError("invalid", `property: "${ref}" exists on several boards; pass boardId`);
+    throw new ServiceError("invalid", `${field}: "${ref}" exists on several boards; pass boardId`);
   }
   return only;
 }
@@ -78,7 +87,6 @@ function propertyFilterWhere(ctx: Ctx, filters: TaskFilters): SQL | undefined {
     return undefined;
   }
   const def = resolveQueryProperty(ctx, filters.boardId, filters.property);
-  if (!def) return undefined;
   const op = filters.propertyOp ?? "equals";
   const exists = sql`exists (select 1 from task_property_values tpv where tpv.task_id = ${A.id} and tpv.property_id = ${def.id})`;
   if (op === "is_empty") return sql`not ${exists}`;
@@ -104,8 +112,7 @@ function propertyFilterWhere(ctx: Ctx, filters: TaskFilters): SQL | undefined {
 
 function propertySortExpr(ctx: Ctx, filters: TaskFilters): SQL | undefined {
   if (!filters.sortByProperty) return undefined;
-  const def = resolveQueryProperty(ctx, filters.boardId, filters.sortByProperty);
-  if (!def) return undefined;
+  const def = resolveQueryProperty(ctx, filters.boardId, filters.sortByProperty, "sortByProperty");
   if (def.type === "select") {
     return sql`(select (select json_extract(opt.value, '$.name') from json_each(bp.options) opt where json_extract(opt.value, '$.id') = json_extract(tpv.value, '$')) from task_property_values tpv join board_properties bp on bp.id = tpv.property_id where tpv.task_id = ${A.id} and tpv.property_id = ${def.id})`;
   }

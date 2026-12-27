@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  boardCards,
   calendarTasks,
   completeTask,
   createBoard,
+  createProperty,
   createTask,
   createTestCtx,
   homeTaskGroups,
@@ -143,6 +145,61 @@ describe("calendar", () => {
 
     completeTask(ctx, allDay.id);
     expectError(() => moveTaskToDay(ctx, allDay.id, "2026-11-04"), "invalid");
+  });
+});
+
+describe("unknown property in filters and sorts", () => {
+  function expectInvalidMessage(fn: () => unknown, message: string): void {
+    try {
+      fn();
+    } catch (error) {
+      expect(error).toBeInstanceOf(ServiceError);
+      expect((error as ServiceError).code).toBe("invalid");
+      expect((error as ServiceError).message).toBe(message);
+      return;
+    }
+    throw new Error(`expected ServiceError: ${message}`);
+  }
+
+  it("rejects an unknown property name in a filter or sort", () => {
+    const ctx = createTestCtx();
+    const board = createBoard(ctx, { name: "Props" });
+    const other = createBoard(ctx, { name: "Other" });
+    const otherProp = createProperty(ctx, other.id, { name: "Other", type: "text" });
+    createTask(ctx, { boardId: board.id, title: "Task" });
+
+    expectInvalidMessage(
+      () => listTasks(ctx, { property: "Nope", propertyOp: "is_empty" }),
+      'property: there is no property "Nope"',
+    );
+    expectInvalidMessage(
+      () => listTasks(ctx, { boardId: board.id, property: "Nope" }),
+      'property: there is no property "Nope" on this board',
+    );
+    expectInvalidMessage(
+      () => listTasks(ctx, { sortByProperty: "Nope" }),
+      'sortByProperty: there is no property "Nope"',
+    );
+    expectInvalidMessage(
+      () => listTasks(ctx, { boardId: board.id, sortByProperty: "Nope" }),
+      'sortByProperty: there is no property "Nope" on this board',
+    );
+    expectInvalidMessage(
+      () => boardCards(ctx, board.id, { property: "Nope", propertyOp: "is_empty" }),
+      'property: there is no property "Nope" on this board',
+    );
+    expectInvalidMessage(
+      () => boardCards(ctx, board.id, { sortByProperty: "Nope" }),
+      'sortByProperty: there is no property "Nope" on this board',
+    );
+    expectInvalidMessage(
+      () => listTasks(ctx, { boardId: board.id, property: otherProp.id }),
+      "property: that property is not on this board",
+    );
+    expectInvalidMessage(
+      () => listTasks(ctx, { boardId: board.id, sortByProperty: otherProp.id }),
+      "sortByProperty: that property is not on this board",
+    );
   });
 });
 
