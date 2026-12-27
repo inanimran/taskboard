@@ -1,4 +1,4 @@
-import { Bot, Calendar, Ellipsis } from "lucide-react";
+import { Calendar, Ellipsis } from "lucide-react";
 import { memo, type PointerEvent, useRef } from "react";
 import { cn } from "../../lib/cn";
 import type { Entry } from "../../lib/settling";
@@ -52,7 +52,7 @@ export interface HomeTaskRowProps {
   date: string;
   /** Spoken before `date`, where the heading alone would not make it clear. */
   datePrefix?: string;
-  /** Shows the row's actions in place of its id and date. */
+  /** Shows the row's actions in place of its date. */
   active: boolean;
   /** The days that would change something, joined with commas; empty for a done task. */
   quickDays: string;
@@ -95,8 +95,7 @@ export const HomeTaskRow = memo(function HomeTaskRow({
     Boolean(date) ||
     Boolean(task.boardName) ||
     (depth === 0 && Boolean(task.parentTitle)) ||
-    task.progress.total > 0 ||
-    Boolean(task.agentChanged);
+    task.progress.total > 0;
   const pickAfterMenuRef = useRef(false);
 
   return (
@@ -150,7 +149,7 @@ export const HomeTaskRow = memo(function HomeTaskRow({
             handlers.open(task);
           }}
           {...handlers.rowProps}
-          className="flex h-full min-w-0 flex-1 cursor-pointer items-center pl-2 text-left text-sm outline-none pointer-coarse:pl-3 pointer-coarse:text-[length:var(--tb-text-body)] @max-md/home:h-auto @max-md/home:flex-col @max-md/home:items-stretch @max-md/home:justify-center"
+          className="flex h-full min-w-0 flex-1 cursor-pointer items-center pl-2 text-left text-sm outline-none @max-md/home:pointer-coarse:pl-3 @md/home:pl-4 pointer-coarse:text-[length:var(--tb-text-body)] @max-md/home:h-auto @max-md/home:flex-col @max-md/home:items-stretch @max-md/home:justify-center"
         >
           <span
             title={title}
@@ -187,25 +186,17 @@ export const HomeTaskRow = memo(function HomeTaskRow({
               className="ml-1.5 @max-md/home:order-5 @max-md/home:ml-0"
             />
             <span aria-hidden="true" className="min-w-0 flex-1 @max-md/home:hidden" />
-            {task.agentChanged && (
-              <span
-                title="Changed by an agent"
-                className="ml-2 inline-flex shrink-0 text-ink-muted @max-md/home:order-6 @max-md/home:ml-0"
-              >
-                <Bot className="-m-px h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-                <span className="sr-only">Changed by an agent</span>
-              </span>
-            )}
             <span
               className={cn(
-                "ml-2 inline-flex w-4 shrink-0 justify-center @max-md/home:order-1 @max-md/home:ml-0",
+                // It and the id sit left of the title on wide rows; its column stays when empty so titles line up.
+                "inline-flex w-4 shrink-0 justify-center @md/home:-order-1 @md/home:mr-4 @max-md/home:order-1",
                 task.priority === "none" && "@max-md/home:hidden",
               )}
             >
               <PriorityIcon priority={task.priority} />
             </span>
             <Tooltip content={task.boardName}>
-              <span className="ml-2 hidden w-16 shrink-0 truncate text-right text-xs text-ink-muted tabular-nums @md/home:inline pointer-coarse:text-[length:var(--tb-text-secondary)]">
+              <span className="hidden w-16 shrink-0 truncate text-xs text-ink-muted tabular-nums @md/home:-order-1 @md/home:mr-3 @md/home:inline pointer-coarse:text-[length:var(--tb-text-secondary)]">
                 {task.identifier}
               </span>
             </Tooltip>

@@ -161,13 +161,14 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - A row never repeats what its heading says. Overdue shows the age, Today the time, Next 7 days a day only on its
   first row, Done today the time it was finished. Red stays on the Overdue heading.
 - The stage circle completes and turns into the green check. Blue checkboxes select.
-- Rows are 32px (40px on touch): stage circle, title, subtask ring, robot, priority, id (64px), date (80px). The board
-  name is the id's tooltip.
+- Rows are 32px (40px on touch): stage circle, priority, id (64px), title, subtask ring, date (80px), with
+  16px between the circle, priority and id, and 12px before the title. The priority column stays when empty, so
+  titles line up. The board name is the id's tooltip.
 - Below 448px the row stacks: stage circle and menu sit on the first line beside a title of up to two lines; a muted
-  second line holds priority, due (overdue as "5 days late" in danger), board name (truncated first), subtask ring,
-  robot and "in parent", 10px apart and never wrapping. 11px top and bottom, 44px minimum on touch. Wide rows keep
+  second line holds priority, due (overdue as "5 days late" in danger), board name (truncated first), subtask ring
+  and "in parent", 10px apart and never wrapping. 11px top and bottom, 44px minimum on touch. Wide rows keep
   the single line above.
-- The row under a moved pointer, or else the focused one, shows its actions over the id and date: 24px, `surface-active`,
+- The row under a moved pointer, or else the focused one, shows its actions over the date: 24px, `surface-active`,
   each with its key. Scrolling never brings them up. Narrow or on touch they are a visible menu button.
 - The task keys act on that same row, and the focus goes there first.
 - A focused row is tinted over its full width, with a 2px `accent` line at its left edge.
