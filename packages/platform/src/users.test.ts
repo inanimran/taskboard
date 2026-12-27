@@ -1,7 +1,7 @@
 import { openDb } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { describe, expect, it } from "vitest";
-import { bootstrapUser, getUser, setUserCredentials, verifyLogin } from "./users";
+import { bootstrapUser, getUser, resolveScryptCost, setUserCredentials, verifyLogin } from "./users";
 
 const TEST_COST = 2 ** 10;
 
@@ -67,5 +67,13 @@ describe("users", () => {
     expect(await verifyLogin(db, longName, "correct horse", { cost: TEST_COST })).toMatchObject({
       username: longName,
     });
+  });
+
+  it("validates scrypt cost with one shared rule", () => {
+    expect(resolveScryptCost(2 ** 10)).toBe(2 ** 10);
+    expect(resolveScryptCost(2 ** 15)).toBe(2 ** 15);
+    for (const bad of [0, 1023, 1000, 2 ** 21, 1.5, Number.NaN]) {
+      expect(() => resolveScryptCost(bad)).toThrow(/power of two from 1024 to 1048576/);
+    }
   });
 });

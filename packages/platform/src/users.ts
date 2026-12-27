@@ -25,7 +25,8 @@ export type CredentialUpdate = { username?: string; password?: string };
 /** `cost` is the scrypt work factor N (a power of two); tests use 1024, production 32768. */
 export type ScryptOptions = { cost?: number };
 
-function resolveCost(cost?: number): number {
+/** The password-hashing work factor N, validated; reads TASKBOARD_SCRYPT_COST when unset. */
+export function resolveScryptCost(cost?: number): number {
   const raw = cost ?? (process.env.TASKBOARD_SCRYPT_COST?.trim() || DEFAULT_SCRYPT_N);
   const value = typeof raw === "number" ? raw : Number(raw);
   if (!Number.isInteger(value) || value < 2 ** 10 || value > 2 ** 20 || (value & (value - 1)) !== 0) {
@@ -88,7 +89,7 @@ async function hashPassword(password: string, cost?: number): Promise<string> {
     throw new ServiceError("invalid", `password must be at least ${MIN_PASSWORD_LENGTH} characters`);
   }
   assertPasswordBytes(password);
-  const n = resolveCost(cost);
+  const n = resolveScryptCost(cost);
   const salt = randomBytes(SCRYPT_SALT_BYTES);
   const key = await deriveKey(password, salt, n, SCRYPT_R, SCRYPT_P);
   return `scrypt$${n}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString("base64")}$${key.toString("base64")}`;
@@ -131,7 +132,7 @@ async function verifyPassword(password: string, encoded: string): Promise<boolea
 
 /** A dummy hash compared against when the username is unknown, so timing does not reveal accounts. */
 async function dummyVerify(password: string, cost?: number): Promise<false> {
-  const n = resolveCost(cost);
+  const n = resolveScryptCost(cost);
   const key = await deriveKey(password, DUMMY_SALT, n, SCRYPT_R, SCRYPT_P);
   const expected = Buffer.alloc(key.length);
   timingSafeEqual(key, expected);

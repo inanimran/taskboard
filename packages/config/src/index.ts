@@ -10,12 +10,16 @@ const booleanEnv = (fallback: boolean) =>
     return value;
   }, z.boolean());
 
+const blankToUndefined = (value: unknown) =>
+  typeof value === "string" && value.trim() === "" ? undefined : value;
+
 /** Number of reverse-proxy hops to trust (0 = use the socket address; true/1 = one hop). */
 const hopCountEnv = z.preprocess((value) => {
-  if (value === undefined || value === "") return 0;
+  if (value === undefined) return 0;
   if (typeof value === "boolean") return value ? 1 : 0;
   if (typeof value === "string") {
     const normalized = value.trim().toLowerCase();
+    if (normalized === "") return 0;
     if (["true", "yes", "on"].includes(normalized)) return 1;
     if (["false", "no", "off"].includes(normalized)) return 0;
     return normalized;
@@ -26,6 +30,44 @@ const hopCountEnv = z.preprocess((value) => {
 const optionalString = z.preprocess(
   (value) => (value === "" ? undefined : value),
   z.string().min(1).optional(),
+);
+
+const directoryString = z
+  .string()
+  .min(1)
+  .refine((value) => value === value.trim(), "must not have spaces around it");
+
+const optionalDirectoryString = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  directoryString.optional(),
+);
+
+const CORS_ORIGIN_EXAMPLE = "http://localhost:4830";
+
+function isCorsOrigin(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed || /\s/.test(trimmed) || trimmed.includes(",")) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return false;
+  return parsed.pathname === "/" || parsed.pathname === "";
+}
+
+const corsOriginEnv = z.preprocess(
+  (value) => (value === "" ? undefined : value),
+  z
+    .string()
+    .refine(
+      isCorsOrigin,
+      `must be one http or https origin (no list or path), for example ${CORS_ORIGIN_EXAMPLE}`,
+    )
+    .transform((value) => new URL(value.trim()).origin)
+    .optional(),
 );
 
 export const DEFAULT_APP_NAME = "taskboard";
@@ -48,30 +90,24 @@ const appNameEnv = z.preprocess(
 );
 
 const envSchema = z.object({
-  PORT: z.coerce.number().int().min(1).max(65_535).default(4820),
+  PORT: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).max(65_535).default(4820)),
   HOST: z.string().min(1).default("0.0.0.0"),
-  DATA_DIR: z.string().min(1).default("./data"),
+  DATA_DIR: directoryString.default("./data"),
   APP_NAME: appNameEnv,
   TASKBOARD_USERNAME: optionalString,
   TASKBOARD_PASSWORD: optionalString,
   TRUST_PROXY: hopCountEnv,
   SECURE_COOKIES: booleanEnv(false),
-  CORS_ORIGIN: z.preprocess((value) => (value === "" ? undefined : value), z.string().url().optional()),
+  CORS_ORIGIN: corsOriginEnv,
   TZ: optionalString,
   /** Built web UI directory; unset means `apps/frontend/dist` if it exists. */
   WEB_DIST: optionalString,
   /** Drizzle migrations directory; unset uses the database package's bundled `drizzle/` folder. */
-  MIGRATIONS_DIR: optionalString,
+  MIGRATIONS_DIR: optionalDirectoryString,
   /** Built-in backup interval in hours; 0 disables them (default 24). */
-  BACKUP_INTERVAL_HOURS: z.preprocess(
-    (value) => (value === undefined || value === "" ? undefined : value),
-    z.coerce.number().min(0).default(24),
-  ),
+  BACKUP_INTERVAL_HOURS: z.preprocess(blankToUndefined, z.coerce.number().min(0).default(24)),
   /** Built-in backups to keep (default 30). */
-  BACKUP_KEEP: z.preprocess(
-    (value) => (value === undefined || value === "" ? undefined : value),
-    z.coerce.number().int().min(1).default(30),
-  ),
+  BACKUP_KEEP: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).default(30)),
 });
 
 export type Config = {
@@ -119,14 +155,21 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
 }
 
 // The backup and user commands read only the folders they need, so an unrelated invalid setting
-// cannot stop them. Unlike loadConfig, these trim the value.
+// cannot stop them. Empty or all-space values use the default. Paths with spaces around them are
+// refused rather than trimmed, so these commands never open a different folder than the server.
+
+function folderFromEnv(name: "DATA_DIR" | "MIGRATIONS_DIR", value: string | undefined): string | undefined {
+  if (value === undefined || value.trim() === "") return undefined;
+  if (value !== value.trim()) throw new Error(`${name}: must not have spaces around it`);
+  return value;
+}
 
 export function dataDirFromEnv(env: Record<string, string | undefined> = process.env): string {
-  return env.DATA_DIR?.trim() || "./data";
+  return folderFromEnv("DATA_DIR", env.DATA_DIR) ?? "./data";
 }
 
 export function migrationsDirFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): string | undefined {
-  return env.MIGRATIONS_DIR?.trim() || undefined;
+  return folderFromEnv("MIGRATIONS_DIR", env.MIGRATIONS_DIR);
 }

@@ -3,8 +3,8 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { loadConfig } from "@taskboard/config";
-import { acquireServerLock, checkDbFile, closeDb, openDb, users } from "@taskboard/core";
-import { bootstrapUser, generateSetupCode } from "@taskboard/platform";
+import { acquireServerLock, checkDbFile, closeDb, isValidTimezone, openDb, users } from "@taskboard/core";
+import { bootstrapUser, generateSetupCode, resolveScryptCost } from "@taskboard/platform";
 import { createApp } from "./app";
 import {
   newestBackupPath,
@@ -33,7 +33,21 @@ try {
   process.exit(1);
 }
 
-if (config.tz) process.env.TZ = config.tz;
+try {
+  resolveScryptCost();
+} catch (err) {
+  console.error(`Invalid TASKBOARD_SCRYPT_COST: ${err instanceof Error ? err.message : err}`);
+  process.exit(1);
+}
+
+if (config.tz) {
+  if (isValidTimezone(config.tz)) {
+    process.env.TZ = config.tz;
+  } else {
+    process.env.TZ = "UTC";
+    console.warn(`[server] unknown TZ "${config.tz}"; using UTC`);
+  }
+}
 
 const dbPath = resolve(config.dataDir, "taskboard.db");
 const backupsDir = resolve(config.dataDir, "backups");
