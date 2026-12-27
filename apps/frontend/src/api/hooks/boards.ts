@@ -10,13 +10,25 @@ import type {
 } from "@taskboard/client";
 import { useToast } from "../../ui";
 import { invalidateBoardViews, useBoardLabels, useBoardStages } from "../board-hooks";
-import { api, errorMessage, isApiError } from "../client";
+import { api, errorMessage, isApiError, recoverInterval } from "../client";
 import { queryKeys } from "../keys";
 import { boardQuery, boardsQuery } from "../queries";
 import { resolveBoardKeys } from "./taskCaches";
 
 export function useBoards(query?: BoardListQuery) {
   return useQuery(boardsQuery(query));
+}
+
+const onlyArchived = (boards: BoardListResult) => boards.filter((board) => board.archivedAt);
+
+/** The archived boards, or undefined while they are not loaded. */
+export function useArchivedBoards({ enabled = true } = {}): BoardListResult | undefined {
+  return useQuery({
+    ...boardsQuery({ includeArchived: true }),
+    enabled,
+    refetchInterval: recoverInterval,
+    select: onlyArchived,
+  }).data;
 }
 
 export function useBoard(id: string) {

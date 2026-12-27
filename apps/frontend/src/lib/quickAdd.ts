@@ -31,6 +31,8 @@ export type QuickAddOptions = {
   dates?: boolean;
   now?: Date;
   boards?: QuickAddBoard[];
+  /** Boards that take no tasks. A `+BOARD` that only names one of these is reported, not applied. */
+  archivedBoards?: QuickAddBoard[];
   /** Labels of any boards; only those of the target board are matched. */
   labels?: QuickAddLabel[];
   /** Board used when the text names none. */
@@ -50,6 +52,8 @@ export type QuickAddResult = {
   boardId?: string;
   /** A `+BOARD` token was typed where the board is locked. */
   boardIgnored: boolean;
+  /** The archived board that a `+BOARD` token names. */
+  archivedBoard?: QuickAddBoard;
   recurrence?: string;
   tokens: QuickAddToken[];
   unknownLabels: UnknownLabel[];
@@ -319,10 +323,12 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddR
   const now = options.now ?? new Date();
   const ctx: Ctx = { today: dayKey(now, tz), tz, now };
   const boards = options.boards ?? [];
+  const archivedBoards = options.lockedBoardId ? [] : (options.archivedBoards ?? []);
+  const findBoard = (rest: string) => boardHit(rest, boards) ?? boardHit(rest, archivedBoards);
 
   // Pass 1: the board decides which labels can match.
   const firstBoard = scan(text, (rest) => {
-    const hit = boardHit(rest, boards);
+    const hit = findBoard(rest);
     return hit ? { kind: "board", length: hit.length, value: hit.item.id } : null;
   }).hits[0];
   const typedBoard = boards.find((b) => b.id === firstBoard?.value);
@@ -342,7 +348,7 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddR
   const { hits, escapes } = scan(text, (rest, start, escaped) => {
     const label = namedHit(rest, "#", labels, (l) => [l.name]);
     if (label) return accept({ kind: "label", length: label.length, value: label.item.id }, escaped);
-    const board = boardHit(rest, boards);
+    const board = findBoard(rest);
     if (board) return accept({ kind: "board", length: board.length, value: board.item.id }, escaped);
     const unknown = UNKNOWN_LABEL.exec(rest);
     if (unknown?.[1]) {
@@ -383,6 +389,7 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddR
     boardKey: boardIgnored ? undefined : typedBoard?.key,
     boardId: boardIgnored ? undefined : typedBoard?.id,
     boardIgnored,
+    archivedBoard: archivedBoards.find((b) => b.id === firstBoard?.value),
     recurrence,
     tokens,
     unknownLabels,

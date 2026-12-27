@@ -156,6 +156,20 @@ describe("parseQuickAdd", () => {
     expect(parse("C++ +unknown").title).toBe("C++ +unknown");
   });
 
+  it("reports a typed board that is archived, and leaves every other plus alone", () => {
+    const archivedBoards = [{ id: "b-old", key: "OLD", name: "Website 2019" }];
+    const old = parse("Crash +old !high", { archivedBoards });
+    expect(old).toMatchObject({ title: "Crash", priority: "high", archivedBoard: { id: "b-old" } });
+    expect(old.boardId).toBeUndefined();
+    expect(parse("Crash +website 2019", { archivedBoards }).boardKey).toBe("WEB");
+    for (const title of ["Party of 5 +1", "C++ +unknown", "Crash +older"]) {
+      expect(parse(title, { archivedBoards })).toMatchObject({ title, archivedBoard: undefined });
+    }
+    // Not loaded: nobody knows of the archived board, so the word is part of the title.
+    expect(parse("Crash +old").title).toBe("Crash +old");
+    expect(parse("Crash +old", { archivedBoards, lockedBoardId: "b-home" }).title).toBe("Crash +old");
+  });
+
   it("ignores a typed board when the board is locked", () => {
     const r = parse("Fix +WEB #bills", { lockedBoardId: "b-home" });
     expect(r.boardIgnored).toBe(true);

@@ -31,7 +31,7 @@ import {
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../api/client";
-import { useBoards, useLabels, useSettings, useTask, useTasks } from "../api/hooks";
+import { useArchivedBoards, useBoards, useLabels, useSettings, useTask, useTasks } from "../api/hooks";
 import { type QuickCreateVars, useQuickCreateTask } from "../api/hooks/quickAdd";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../api/idempotency";
 import { randomId } from "../api/ownEvents";
@@ -62,6 +62,7 @@ import {
   retryVars,
   setFailedAddKey,
 } from "./quick-add/failedAdds";
+import { archivedReason, listState, quickAddProblem } from "./quick-add/quickAddProblem";
 import { StageIcon } from "./StageIcon";
 
 export interface CommandPaletteProps {
@@ -337,7 +338,9 @@ export function CommandPalette({
   onClosed,
 }: CommandPaletteProps) {
   const qc = useQueryClient();
-  const { data: boards = [] } = useBoards();
+  const boardsQuery = useBoards();
+  const { data: boards = [] } = boardsQuery;
+  const archivedBoards = useArchivedBoards({ enabled: open });
   const { data: settings } = useSettings();
   const tz = safeTimezone(settings?.timezone);
   const timeFormat = timeFormatOf(settings?.timeFormat);
@@ -490,10 +493,11 @@ export function CommandPalette({
     return parseQuickAdd(trimmedQuery, {
       tz,
       boards,
+      archivedBoards,
       labels: defaultLabels,
       defaultBoardId,
     });
-  }, [page, trimmedQuery, tz, boards, defaultLabels, defaultBoardId]);
+  }, [page, trimmedQuery, tz, boards, archivedBoards, defaultLabels, defaultBoardId]);
 
   const canAddFromQuery = Boolean(trimmedQuery && createParsed?.title);
 
@@ -599,8 +603,15 @@ export function CommandPalette({
       boards.find((item) => item.id === (createParsed.boardId ?? defaultBoardId)) ??
       boards.find((item) => item.isDefault) ??
       boards[0];
-    if (!board) {
-      toast({ title: "Could not create task", description: "Create a board first.", variant: "danger" });
+    const { archivedBoard } = createParsed;
+    if (!board || archivedBoard) {
+      toast({
+        title: `Could not add “${createParsed.title}”`,
+        description: archivedBoard
+          ? archivedReason(archivedBoard.name)
+          : quickAddProblem({ list: listState(boardsQuery) }),
+        variant: "danger",
+      });
       return;
     }
     const input = {

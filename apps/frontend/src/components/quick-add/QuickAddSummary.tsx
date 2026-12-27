@@ -50,9 +50,9 @@ function FailedAdds({ quick }: { quick: QuickAdd }) {
   );
 }
 
-/** Under a quick-add field: what the typed tokens will set, label and board hints, and failed adds. */
+/** Under a quick-add field: why nothing was added, what the typed tokens will set, label and board hints, and failed adds. */
 export function QuickAddSummary({ quick, className }: { quick: QuickAdd; className?: string }) {
-  const { parsed, tz, timeFormat, board, defaultDue, unknownLabel } = quick;
+  const { parsed, tz, timeFormat, board, defaultDue, unknownLabel, problem } = quick;
   const ignoredBoard = parsed.boardIgnored ? parsed.tokens.find((t) => t.kind === "board") : undefined;
   const parts: Array<{ key: string; text: string; tone?: string }> = [];
   const due = parsed.due ?? defaultDue;
@@ -69,7 +69,7 @@ export function QuickAddSummary({ quick, className }: { quick: QuickAdd; classNa
   if (parsed.recurrence) parts.push({ key: "recurrence", text: recurrenceLabel(parsed.recurrence) });
 
   const hasFailed = quick.failedAdds.length > 0;
-  if (parts.length === 0 && !unknownLabel && !ignoredBoard && !hasFailed) return null;
+  if (parts.length === 0 && !unknownLabel && !ignoredBoard && !hasFailed && !problem) return null;
 
   return (
     <div
@@ -78,6 +78,11 @@ export function QuickAddSummary({ quick, className }: { quick: QuickAdd; classNa
         className,
       )}
     >
+      {problem && (
+        <p role="alert" className="w-full text-danger">
+          {problem}
+        </p>
+      )}
       {parts.length > 0 && (
         <span className="min-w-0">
           {parts.map((part, i) => (

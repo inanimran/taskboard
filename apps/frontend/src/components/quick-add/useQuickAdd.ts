@@ -1,8 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Label, NewTask, Task } from "@taskboard/client";
 import { type KeyboardEvent, useMemo, useState } from "react";
-import { errorMessage } from "../../api/client";
-import { useBoards, useCreateLabel, useSettings } from "../../api/hooks";
+import { errorMessage, isApiError } from "../../api/client";
+import { useArchivedBoards, useBoard, useBoards, useCreateLabel, useSettings } from "../../api/hooks";
 import { type QuickCreateVars, useLabelsOfBoards, useQuickCreateTask } from "../../api/hooks/quickAdd";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { queryKeys } from "../../api/keys";
@@ -24,6 +24,7 @@ import {
   useFailedAdds,
 } from "./failedAdds";
 import { visibleFailedAdds } from "./failedAddsLogic";
+import { archivedReason, listState, quickAddProblem } from "./quickAddProblem";
 
 export type UseQuickAddOptions = {
   /** Where the field is, to show the adds that failed there. A locked field is its own place. */
@@ -67,7 +68,10 @@ export function useQuickAdd({
   onSubmitted,
 }: UseQuickAddOptions) {
   const qc = useQueryClient();
-  const { data: boards = [] } = useBoards();
+  const boardsQuery = useBoards();
+  const { data: boards = [] } = boardsQuery;
+  const lockedBoard = useBoard(lockedBoardId ?? "");
+  const archivedBoards = useArchivedBoards({ enabled: labelsEnabled && !lockedBoardId });
   const { data: settings } = useSettings();
   const tz = safeTimezone(settings?.timezone);
   const timeFormat = timeFormatOf(settings?.timeFormat);
@@ -77,6 +81,8 @@ export function useQuickAdd({
   );
   const labels = useLabelsOfBoards(boardIds, { enabled: labelsEnabled });
   const [text, setText] = useState("");
+  /** The text that Enter could not add for want of a board; an edit takes the reason away. */
+  const [refusedText, setRefusedText] = useState<string | null>(null);
   const [editingFailedId, setEditingFailedId] = useState<string | null>(null);
   const create = useQuickCreateTask();
   const createLabel = useCreateLabel();
@@ -88,8 +94,16 @@ export function useQuickAdd({
 
   const fallbackBoardId = defaultBoardId ?? boards.find((b) => b.isDefault)?.id ?? boards[0]?.id;
   const parsed = useMemo(
-    () => parseQuickAdd(text, { tz, boards, labels, defaultBoardId: fallbackBoardId, lockedBoardId }),
-    [text, tz, boards, labels, fallbackBoardId, lockedBoardId],
+    () =>
+      parseQuickAdd(text, {
+        tz,
+        boards,
+        archivedBoards,
+        labels,
+        defaultBoardId: fallbackBoardId,
+        lockedBoardId,
+      }),
+    [text, tz, boards, archivedBoards, labels, fallbackBoardId, lockedBoardId],
   );
   const board = boards.find((b) => b.id === (lockedBoardId ?? parsed.boardId ?? fallbackBoardId));
 
@@ -159,7 +173,11 @@ export function useQuickAdd({
   };
 
   const submit = (): boolean => {
-    if (!parsed.title || !board) return false;
+    if (!parsed.title) return false;
+    if (!board || parsed.archivedBoard) {
+      setRefusedText(text);
+      return false;
+    }
     const position = nextPosition?.();
     const due = parsed.due ?? defaultDue;
     const input: NewTask & { boardId: string } = {
@@ -193,7 +211,24 @@ export function useQuickAdd({
     return true;
   };
 
-  const unknownLabel = board ? parsed.unknownLabels[0] : undefined;
+  const boardProblem = parsed.archivedBoard
+    ? archivedReason(parsed.archivedBoard.name)
+    : board
+      ? null
+      : quickAddProblem({
+          list: listState(boardsQuery),
+          ...(lockedBoardId
+            ? {
+                locked: {
+                  board: lockedBoard.data,
+                  deleted: isApiError(lockedBoard.error) && lockedBoard.error.status === 404,
+                },
+              }
+            : {}),
+        });
+  const problem = refusedText !== null && refusedText === text ? boardProblem : null;
+
+  const unknownLabel = board && !parsed.archivedBoard ? parsed.unknownLabels[0] : undefined;
 
   const createUnknownLabel = () => {
     if (!board || !unknownLabel || createLabel.isPending) return;
@@ -236,6 +271,8 @@ export function useQuickAdd({
     tz,
     timeFormat,
     board,
+    /** Why the text could not be added. It is still in the field. */
+    problem,
     defaultDue,
     unknownLabel,
     creatingLabel: createLabel.isPending,
