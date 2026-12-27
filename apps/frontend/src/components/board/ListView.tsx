@@ -33,7 +33,7 @@ import { cn } from "../../lib/cn";
 import { type DueOptions, formatDue } from "../../lib/date";
 import { useHotkey } from "../../lib/hotkeys";
 import type { Entry, SettledView } from "../../lib/settling";
-import { currentSurface, type Direction, useKeptFocus, useTaskSurface } from "../../lib/taskFocus";
+import { type Direction, restoreRowFocus, useKeptFocus, useTaskSurface } from "../../lib/taskFocus";
 import { ariaKeysFor } from "../../lib/taskKeys";
 import { useCoarsePointer } from "../../lib/useMediaQuery";
 import { useSettling } from "../../lib/useSettling";
@@ -877,8 +877,7 @@ export const ListView = memo(function ListView({
         actions={taskActions}
         onClose={() => setCellMenu(null)}
         onClosed={() => {
-          if (document.activeElement === document.body || document.activeElement === null)
-            currentSurface()?.restoreFocus();
+          if (document.activeElement === document.body || document.activeElement === null) restoreRowFocus();
         }}
       />
     </div>

@@ -4,6 +4,8 @@ import type { TaskMenuKind } from "./TaskMenu";
 /** What the task pane does for the shared keys while it is open. */
 export type PaneKeys = {
   taskId: string;
+  /** The task was deleted meanwhile, so no key may change it. */
+  gone: boolean;
   editTitle: () => void;
   openField: (kind: TaskMenuKind) => void;
   remove: () => void;
@@ -23,10 +25,11 @@ export function editTitleOf(taskId: string): void {
 export function usePaneKeys(keys: PaneKeys): void {
   const latest = useRef(keys);
   latest.current = keys;
-  const { taskId } = keys;
+  const { taskId, gone } = keys;
   useEffect(() => {
     const own: PaneKeys = {
       taskId,
+      gone,
       editTitle: () => latest.current.editTitle(),
       openField: (kind) => latest.current.openField(kind),
       remove: () => latest.current.remove(),
@@ -38,5 +41,5 @@ export function usePaneKeys(keys: PaneKeys): void {
     return () => {
       if (pane === own) pane = null;
     };
-  }, [taskId]);
+  }, [taskId, gone]);
 }

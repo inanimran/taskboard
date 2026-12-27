@@ -21,7 +21,14 @@ import { invalidateTaskViews } from "./taskCaches";
 export function useTaskComments(idOrKey: string | null | undefined, query?: CommentPageQuery) {
   return useQuery({
     queryKey: queryKeys.taskComments(idOrKey ?? "", query),
-    queryFn: () => api.comments.list(idOrKey as string, query),
+    queryFn: async ({ client, queryKey }) => {
+      const page = await api.comments.list(idOrKey as string, query);
+      // A deleted task answers with an empty list. Failing instead keeps the comments, and an edit of one, open.
+      if (page.total === 0 && client.getQueryData<CommentListResult>(queryKey)?.total) {
+        await api.tasks.get(idOrKey as string);
+      }
+      return page;
+    },
     enabled: Boolean(idOrKey),
   });
 }

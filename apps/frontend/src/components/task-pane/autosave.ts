@@ -25,7 +25,9 @@ export type AutosaveHandlers = {
   /** The server's value, when `error` says it refused a save because that value had changed. */
   currentValue: (error: unknown) => string | null;
   /** Reports a save that did not work; `conflict` when the text was changed elsewhere. */
-  onFailed: (failure: { message: string; conflict: boolean; visible: boolean }) => void;
+  onFailed: (failure: { message: string; conflict: boolean; missing: boolean; visible: boolean }) => void;
+  /** Nothing is sent while this is set, for example because the task was deleted. Text is kept as a draft. */
+  held?: boolean;
   label: string;
   /** Also save after typing stops for this long. */
   pauseMs?: number;
@@ -189,7 +191,7 @@ export class AutosaveSession {
     do {
       this.saveAgain = false;
       const started = startSave(this.state);
-      if (!started || !this.handlers) break;
+      if (!started || !this.handlers || this.handlers.held) break;
       this.error = null;
       this.update(started);
       try {
@@ -240,7 +242,8 @@ export class AutosaveSession {
     const conflict = next.theirs !== null;
     this.error = conflict ? null : message;
     this.update(next);
-    if (isDirty(next)) this.handlers?.onFailed({ message, conflict, visible: this.mounted > 0 });
+    const missing = isApiError(err) && err.status === 404;
+    if (isDirty(next)) this.handlers?.onFailed({ message, conflict, missing, visible: this.mounted > 0 });
   }
 
   private saveAfterPause() {

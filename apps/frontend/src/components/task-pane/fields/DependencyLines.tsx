@@ -23,6 +23,7 @@ import {
   MAX_DEPENDENCIES,
   pickableDependencies,
 } from "../dependencies";
+import { useTaskGone } from "../taskGone";
 import { type ChipMenuProps, FIELD_GHOST_CLS, FIELD_LABEL_CLS, PropertyRow } from "./Chip";
 
 function StageForDependency({
@@ -57,6 +58,7 @@ function DependencyItem({
   onRemove?: () => void;
 }) {
   const done = dep.status === "done";
+  const gone = useTaskGone();
   return (
     <span className="group/dep relative -ml-[7px] -mr-1.5 flex h-6 w-[calc(100%+13px)] min-w-0 items-center pointer-coarse:h-[var(--tb-row-h)]">
       <button
@@ -82,8 +84,9 @@ function DependencyItem({
         <button
           type="button"
           onClick={onRemove}
+          disabled={gone}
           aria-label={`Remove dependency ${dep.identifier}`}
-          className="absolute inset-y-0 right-0 flex w-6 cursor-pointer items-center justify-center rounded-r-[var(--radius-md)] bg-surface-hover text-ink-muted opacity-0 transition-opacity duration-100 hover:text-ink focus-visible:opacity-100 group-hover/dep:opacity-100 pointer-coarse:w-[var(--tb-hit-sm)] pointer-coarse:bg-transparent pointer-coarse:opacity-100"
+          className="absolute inset-y-0 right-0 flex w-6 cursor-pointer items-center justify-center rounded-r-[var(--radius-md)] bg-surface-hover text-ink-muted opacity-0 transition-opacity duration-100 hover:text-ink focus-visible:opacity-100 disabled:hidden group-hover/dep:opacity-100 pointer-coarse:w-[var(--tb-hit-sm)] pointer-coarse:bg-transparent pointer-coarse:opacity-100"
         >
           <X className="h-3 w-3 pointer-coarse:h-4 pointer-coarse:w-4" aria-hidden="true" />
         </button>
@@ -116,6 +119,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
   const stages = useStages(task.boardId).data ?? [];
   const qc = useQueryClient();
   const updateDependencies = useUpdateDependencies();
+  const gone = useTaskGone();
   const { openTask } = useOpenTask();
   const { toast } = useToast();
   const [query, setQuery] = useState("");
@@ -251,7 +255,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
                   ref={addButtonRef}
                   type="button"
                   aria-label="Add dependency"
-                  disabled={atLimit && !open}
+                  disabled={gone || (atLimit && !open)}
                   title={atLimit ? `At most ${MAX_DEPENDENCIES} dependencies` : "Add dependency"}
                   className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted transition-colors duration-100 hover:bg-surface-hover hover:text-ink data-[state=open]:bg-surface-hover data-[state=open]:text-ink disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
                 >
@@ -283,7 +287,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
                     ref={addButtonRef}
                     type="button"
                     aria-label="Add dependency"
-                    disabled={atLimit && !open}
+                    disabled={gone || (atLimit && !open)}
                     title={atLimit ? `At most ${MAX_DEPENDENCIES} dependencies` : "Add dependency"}
                     className={cn(FIELD_GHOST_CLS, "disabled:cursor-not-allowed disabled:opacity-50")}
                   >

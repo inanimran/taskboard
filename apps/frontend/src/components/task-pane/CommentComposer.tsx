@@ -11,6 +11,7 @@ import { describeActor } from "../board/TaskMeta";
 import { SuggestedAnswers, useSendSuggestedAnswer } from "../home/AnswerField";
 import { useTextareaMentions } from "../mentions/useTextareaMentions";
 import { useDraftSender } from "./drafts";
+import { useTaskGone } from "./taskGone";
 import { useAutosize } from "./useAutosize";
 
 /** The comment field at the bottom of the pane, in reach however long the task is. */
@@ -24,6 +25,7 @@ export function CommentComposer({
   onPosted: () => void;
 }) {
   const createComment = useCreateComment();
+  const gone = useTaskGone();
   const { toast } = useToast();
   const draft = useDraftSender(`${task.id}:comment`);
   const composerDraft = draft.value;
@@ -95,7 +97,7 @@ export function CommentComposer({
   const submitNew = async (e?: FormEvent) => {
     e?.preventDefault();
     const body = (composerDraft ?? "").trim();
-    if (!body || createComment.isPending || draft.sending || suggestion.sending) return;
+    if (!body || gone || createComment.isPending || draft.sending || suggestion.sending) return;
     const idempotencyKey = draft.beginSend(body);
     if (!idempotencyKey) return;
     const result = await sendIdempotent(idempotencyKey, draft.changeSendKey, (key) =>
@@ -156,7 +158,7 @@ export function CommentComposer({
       )}
       <SuggestedAnswers
         suggestions={latestQuestion?.suggestedAnswers}
-        disabled={suggestion.sending || draft.sending || createComment.isPending}
+        disabled={gone || suggestion.sending || draft.sending || createComment.isPending}
         onPick={(text) => {
           if (suggestion.sending || draft.sending || createComment.isPending) return;
           void suggestion.send(text, { onSent: () => requestAnimationFrame(onPosted) });
@@ -182,6 +184,7 @@ export function CommentComposer({
               type="submit"
               size="sm"
               variant="primary"
+              disabled={gone}
               title={formatKeys("mod+enter")}
               loading={createComment.isPending}
               className="pointer-coarse:rounded-l-none"

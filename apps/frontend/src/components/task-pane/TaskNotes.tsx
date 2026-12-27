@@ -13,6 +13,7 @@ import { markNotesSeen, notesSeenAt } from "./notesSeen";
 import { agentNoteLines, type NoteMarks } from "./notesText";
 import { SaveStatus } from "./SaveStatus";
 import { useTaskText } from "./saving";
+import { useTaskGone } from "./taskGone";
 
 const notesEditor = backgroundModule(() => import("./notes-editor/NotesEditor"));
 
@@ -95,6 +96,7 @@ function NotesField({ task }: { task: Task }) {
   const editor = useBackgroundModule(notesEditor);
   const [editing, setEditing] = useState<EditStart | null>(null);
   const isEditing = editing !== null;
+  const gone = useTaskGone();
   const { openTask } = useOpenTask();
   const { toast } = useToast();
 
@@ -130,7 +132,7 @@ function NotesField({ task }: { task: Task }) {
   if (!isEditing && isEmpty) return <EmptyNotes onEdit={() => edit("end")} />;
 
   // Text an earlier visit could not save, with nothing under way that will.
-  const isLeftBehind = !isEditing && notes.unsaved && !notes.saving && notes.theirs === null;
+  const isLeftBehind = !gone && !isEditing && notes.unsaved && !notes.saving && notes.theirs === null;
 
   return (
     <section aria-label="Description" data-draft-key={`${task.id}:notes`} className="space-y-2">

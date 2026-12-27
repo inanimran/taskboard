@@ -13,6 +13,7 @@ import { useToast } from "../../ui";
 import { type AutosaveSession, openSession } from "../task-pane/autosave";
 import { moveCaret } from "../task-pane/draftState";
 import { pruneExpiredDraft } from "../task-pane/drafts";
+import { useTaskGone } from "../task-pane/taskGone";
 
 export type ScalarProperty = BoardProperty & { type: "text" | "number" | "url" };
 
@@ -21,6 +22,8 @@ export interface ScalarEditorOptions {
   property: ScalarProperty;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The editor shows its own errors, and what it is part of says when the task is gone. */
+  inPane?: boolean;
   /** Called after the editor closed with Enter or Escape, so focus can return to its trigger. */
   onClosed?: () => void;
 }
@@ -34,9 +37,11 @@ export function useScalarEditor({
   property,
   open: startOpen,
   onOpenChange,
+  inPane = false,
   onClosed,
 }: ScalarEditorOptions) {
   const updateTask = useUpdateTask();
+  const gone = useTaskGone();
   const { toast } = useToast();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const skipBlurRef = useRef(false);
@@ -84,6 +89,7 @@ export function useScalarEditor({
   useLayoutEffect(() => {
     session.handlers = {
       label: property.name,
+      held: gone,
       save: async (next) => {
         let value: PropertyValue | null;
         if (property.type === "number") {
@@ -109,8 +115,8 @@ export function useScalarEditor({
         return typeof savedValue === "string" ? savedValue : "";
       },
       currentValue: () => null,
-      onFailed: ({ message, conflict, visible }) => {
-        if (conflict && visible) return;
+      onFailed: ({ message, conflict, missing, visible }) => {
+        if ((conflict || (missing && inPane)) && visible) return;
         toast({
           title: conflict ? `${property.name} changed elsewhere` : `Could not update ${property.name}`,
           description: conflict
@@ -195,6 +201,16 @@ export function useScalarEditor({
     return ok;
   };
 
+  // The task is back: save what was typed meanwhile, and close unless it is still being typed in.
+  const wasGoneRef = useRef(gone);
+  useEffect(() => {
+    const isBack = wasGoneRef.current && !gone;
+    wasGoneRef.current = gone;
+    if (!isBack || !editing) return;
+    if (document.activeElement === inputRef.current) void commit();
+    else void commitAndClose();
+  });
+
   const open = () => {
     quietRef.current = false;
     setNumberBad(false);
@@ -245,7 +261,8 @@ export function useScalarEditor({
   };
 
   return {
-    view,
+    view: gone ? { ...view, error: null } : view,
+    gone,
     inputRef,
     editing,
     invalid,

@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { BoardProperty, PropertyOption, Task } from "@taskboard/client";
 import { PROPERTY_OPTIONS_MAX, PROPERTY_TEXT_MAX } from "@taskboard/core/browser";
 import { Check, Plus } from "lucide-react";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { errorMessage } from "../../../api/client";
 import { useUpdateProperty } from "../../../api/hooks";
 import { fetchFreshProperty, parsePropertyUrl, stripUrlScheme } from "../../../api/hooks/properties";
@@ -29,6 +29,7 @@ import { OptionDot } from "../../properties/OptionDot";
 import { useSaveProperty } from "../../properties/useSaveProperty";
 import { type ScalarProperty, useScalarEditor } from "../../properties/useScalarEditor";
 import { ConflictNotice, SaveError } from "../DraftNotices";
+import { useTaskGone } from "../taskGone";
 import { type ChipMenuProps, FIELD_BLOCK_TRIGGER_CLS, FIELD_LABEL_BUTTON_CLS, PropertyRow } from "./Chip";
 
 export interface PropertyChipProps extends ChipMenuProps {
@@ -66,7 +67,13 @@ type EditorProps = Omit<PropertyChipProps, "tz">;
 
 function ScalarChip(props: EditorProps) {
   const { property } = props;
-  const scalar = useScalarEditor({ ...props, property: property as ScalarProperty });
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const scalar = useScalarEditor({
+    ...props,
+    property: property as ScalarProperty,
+    inPane: true,
+    onClosed: () => triggerRef.current?.focus({ preventScroll: true }),
+  });
   const { view, inputRef, editing } = scalar;
   const isNumber = property.type === "number";
   const isUrl = property.type === "url";
@@ -128,7 +135,9 @@ function ScalarChip(props: EditorProps) {
         labelSlot={
           <div className="min-w-0">
             <button
+              ref={triggerRef}
               type="button"
+              disabled={scalar.gone}
               aria-label={`Edit ${property.name}`}
               title={`Edit ${property.name}`}
               onClick={scalar.open}
@@ -155,7 +164,9 @@ function ScalarChip(props: EditorProps) {
   return (
     <PropertyRow label={property.name}>
       <button
+        ref={triggerRef}
         type="button"
+        disabled={scalar.gone}
         aria-label={`${property.name}: ${text || "Empty"}`}
         title={text.length > 32 ? text : undefined}
         onClick={scalar.open}
@@ -173,6 +184,7 @@ function ScalarChip(props: EditorProps) {
 
 function SelectChip({ task, property, open, onOpenChange }: EditorProps) {
   const save = useSaveProperty(task, property);
+  const gone = useTaskGone();
   const raw = task.properties?.[property.id];
   const value = typeof raw === "string" && raw !== "" ? raw : undefined;
   const current = value ? property.options.find((option) => option.id === value) : undefined;
@@ -183,6 +195,7 @@ function SelectChip({ task, property, open, onOpenChange }: EditorProps) {
         <DropdownMenuTrigger asChild>
           <button
             type="button"
+            disabled={gone}
             aria-label={`${property.name}: ${current?.name ?? "Empty"}`}
             className={FIELD_BLOCK_TRIGGER_CLS}
           >
@@ -223,6 +236,7 @@ function SelectChip({ task, property, open, onOpenChange }: EditorProps) {
 
 function MultiSelectChip({ task, property, open, onOpenChange: setOpen }: EditorProps) {
   const save = useSaveProperty(task, property);
+  const gone = useTaskGone();
   const updateProperty = useUpdateProperty();
   const qc = useQueryClient();
   const { toast } = useToast();
@@ -314,6 +328,7 @@ function MultiSelectChip({ task, property, open, onOpenChange: setOpen }: Editor
         <PopoverTrigger asChild>
           <button
             type="button"
+            disabled={gone}
             aria-label={`${property.name}: ${selected.map((option) => option.name).join(", ") || "Empty"}`}
             className={FIELD_BLOCK_TRIGGER_CLS}
           >
@@ -400,6 +415,7 @@ function DateChip({
   onOpenChange: setOpen,
 }: PropertyChipProps) {
   const save = useSaveProperty(task, property);
+  const gone = useTaskGone();
   const raw = task.properties?.[property.id];
   const value = typeof raw === "string" && raw !== "" ? raw : "";
   const formatted = value ? (formatDue(value, { tz, timeFormat }) ?? value) : "";
@@ -411,6 +427,7 @@ function DateChip({
         <PopoverTrigger asChild>
           <button
             type="button"
+            disabled={gone}
             aria-label={`${property.name}: ${formatted || "Empty"}`}
             className={FIELD_BLOCK_TRIGGER_CLS}
           >
@@ -453,6 +470,7 @@ function DateChip({
 
 function CheckboxChip({ task, property }: EditorProps) {
   const save = useSaveProperty(task, property);
+  const gone = useTaskGone();
   const checked = task.properties?.[property.id] === true;
   return (
     <PropertyRow label={property.name}>
@@ -460,6 +478,7 @@ function CheckboxChip({ task, property }: EditorProps) {
       <button
         type="button"
         role="checkbox"
+        disabled={gone}
         aria-checked={checked}
         aria-label={property.name}
         onClick={() => void save(!checked)}

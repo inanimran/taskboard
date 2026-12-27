@@ -5,6 +5,7 @@ import { type CachedTask, findTaskInCaches, matchesTask } from "../../api/hooks/
 import { useCopyForAgent } from "../../lib/agentPrompt";
 import { quickDueDay, safeTimezone } from "../../lib/date";
 import { useHotkey } from "../../lib/hotkeys";
+import { paneKeepsKeys } from "../../lib/lostFocus";
 import {
   currentPlace,
   currentSurface,
@@ -14,6 +15,7 @@ import {
   followTask,
   isInPane,
   onSurfaceChange,
+  restoreRowFocus,
   rowOf,
 } from "../../lib/taskFocus";
 import { TASK_ACTIONS, TASK_KEYS, type TaskAction, worksIn } from "../../lib/taskKeys";
@@ -72,7 +74,7 @@ export function TaskKeys({ paneTask }: { paneTask: string | undefined }) {
   const target = (): Target | null => {
     const active = document.activeElement;
     const focused = focusedTaskId();
-    const inPane = isInPane(active);
+    const inPane = isInPane(active) || paneKeepsKeys();
     const onPage = inPane ? undefined : (currentSurface()?.pointed?.() ?? focused);
     const id = onPage ?? (inPane ? focused : undefined) ?? paneTask;
     const task = id ? findTaskInCaches(qc, id) : undefined;
@@ -90,14 +92,14 @@ export function TaskKeys({ paneTask }: { paneTask: string | undefined }) {
     const surface = currentSurface();
     if (surface?.busy?.()) return false;
     if (action in STEPS) {
-      if (!surface || !worksIn(action, surface.place)) return false;
+      if (!surface || !worksIn(action, surface.place) || paneKeepsKeys()) return false;
       const active = document.activeElement;
       // On anything but a task the arrows scroll, as everywhere else.
       return !combo.startsWith("arrow") || (!isInPane(active) && Boolean(active?.matches(TASK_ROW)));
     }
     const at = target();
     if (!at) return false;
-    if (at.inPane) return worksIn(action, "pane");
+    if (at.inPane) return worksIn(action, "pane") && !currentPane()?.gone;
     if (surface && !worksIn(action, surface.place)) return false;
     if (action in MOVES) return Boolean(surface?.move) && focusedTaskId() === at.task.id;
     return action !== "select" || Boolean(surface?.select);
@@ -222,8 +224,7 @@ export function TaskKeys({ paneTask }: { paneTask: string | undefined }) {
         }}
         onClose={() => setMenu(null)}
         onClosed={() => {
-          if (document.activeElement === document.body || document.activeElement === null)
-            currentSurface()?.restoreFocus();
+          if (document.activeElement === document.body || document.activeElement === null) restoreRowFocus();
         }}
       />
       <span role="status" className="sr-only" key={place}>

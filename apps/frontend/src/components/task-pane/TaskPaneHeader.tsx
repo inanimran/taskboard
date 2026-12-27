@@ -19,6 +19,7 @@ import {
   useToast,
 } from "../../ui";
 import { SaveStatusSlot } from "./SaveStatus";
+import { useTaskGone } from "./taskGone";
 
 export interface TaskPaneHeaderProps {
   task: Task;
@@ -43,6 +44,7 @@ export function TaskPaneHeader({
   onDelete,
   onClose,
 }: TaskPaneHeaderProps) {
+  const gone = useTaskGone();
   const { toast } = useToast();
   const qc = useQueryClient();
   const copyForAgent = useCopyForAgent();
@@ -146,18 +148,18 @@ export function TaskPaneHeader({
       <SaveStatusSlot />
 
       <div className="flex shrink-0 items-center gap-1 pointer-coarse:gap-0">
-        <DropdownMenu onOpenChange={(open) => open && warmAgentPrompt(qc, task.id)}>
+        <DropdownMenu onOpenChange={(open) => open && !gone && warmAgentPrompt(qc, task.id)}>
           <DropdownMenuTrigger asChild>
             <Button size="sm" variant="ghost" iconOnly aria-label="Task actions">
               <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-52">
-            <DropdownMenuItem onSelect={onDuplicate}>
+            <DropdownMenuItem disabled={gone} onSelect={onDuplicate}>
               <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Duplicate</span>
             </DropdownMenuItem>
-            <DropdownMenuItem disabled={!canMoveBoard} onSelect={onOpenMove}>
+            <DropdownMenuItem disabled={gone || !canMoveBoard} onSelect={onOpenMove}>
               <ArrowRightLeft className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Move to board</span>
             </DropdownMenuItem>
@@ -165,13 +167,13 @@ export function TaskPaneHeader({
               <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Copy link</span>
             </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => copyForAgent(task.id, { warmed: true })}>
+            <DropdownMenuItem disabled={gone} onSelect={() => copyForAgent(task.id, { warmed: true })}>
               <Bot className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="flex-1">Copy for agent</span>
               <Kbd variant="plain">{keyOf("copyForAgent")}</Kbd>
             </DropdownMenuItem>
             <DropdownMenuSeparator />
-            <DropdownMenuItem danger onSelect={onDelete}>
+            <DropdownMenuItem danger disabled={gone} onSelect={onDelete}>
               <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="flex-1">Delete</span>
               <Kbd variant="plain">{keyOf("delete")}</Kbd>

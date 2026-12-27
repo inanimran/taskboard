@@ -12,13 +12,14 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { isApiError } from "../api/client";
 import { useEventStream } from "../api/events";
 import { useMe, useTask } from "../api/hooks";
 import { classifySession } from "../api/sessionState";
 import { APP_NAME } from "../lib/appName";
 import { backgroundModule, useBackgroundModule } from "../lib/backgroundModule";
 import { useHotkey } from "../lib/hotkeys";
-import { currentSurface } from "../lib/taskFocus";
+import { restoreRowFocus } from "../lib/taskFocus";
 import { useIsMobile } from "../lib/useMediaQuery";
 import { useOpenTask } from "../lib/useOpenTask";
 import { Button, Spinner, Tooltip, useToast } from "../ui";
@@ -145,7 +146,7 @@ export function AppShell() {
   const session = classifySession(me, meError);
   const isAuthed = session === "authenticated";
   const unavailable = session === "unreachable";
-  const { data: openTaskData } = useTask(isAuthed ? taskParam : undefined);
+  const { data: openTaskData, error: openTaskError } = useTask(isAuthed ? taskParam : undefined);
 
   useEffect(() => {
     // Only a real 401 (or signing out here) goes to login; a missing server stays in the app frame.
@@ -528,7 +529,9 @@ export function AppShell() {
             onOpenChange={openCommandPalette}
             onNewTask={() => setNewTaskOpen(true)}
             onNewBoard={() => setNewBoardOpen(true)}
-            activeTask={openTaskData ?? null}
+            activeTask={
+              isApiError(openTaskError) && openTaskError.status === 404 ? null : (openTaskData ?? null)
+            }
             consumeBufferedQuery={consumeBufferedQuery}
             bufferedTick={bufferedTick}
             onInputReady={handlePaletteInputReady}
@@ -536,7 +539,7 @@ export function AppShell() {
               const before = paletteReturnRef.current;
               const isThere = before?.isConnected && before !== document.body && !before.closest("[inert]");
               if (isThere) before.focus({ preventScroll: true });
-              else currentSurface()?.restoreFocus();
+              else restoreRowFocus();
             }}
           />
         )}

@@ -20,6 +20,7 @@ import { ConflictNotice } from "./DraftNotices";
 import { isDirty, openDraft } from "./draftState";
 import { readDraft, useStoredDraftRecord, writeDraftRecord } from "./drafts";
 import { MarkdownView } from "./MarkdownView";
+import { useTaskGone } from "./taskGone";
 
 export const CommentItem = memo(function CommentItem({
   taskId,
@@ -42,6 +43,7 @@ export const CommentItem = memo(function CommentItem({
   timeTitle?: string;
   settled?: boolean;
 }) {
+  const gone = useTaskGone();
   const updateComment = useUpdateComment();
   const deleteComment = useDeleteComment();
   const restoreComment = useRestoreComment();
@@ -54,11 +56,21 @@ export const CommentItem = memo(function CommentItem({
   const draft = stored ? openDraft(comment.body, stored) : null;
   const hasDraft = Boolean(draft && isDirty(draft));
   const editFieldRef = useRef<HTMLTextAreaElement | null>(null);
+  const itemRef = useRef<HTMLLIElement | null>(null);
+  const hadFocusRef = useRef(false);
   const edit = editing ? (draft ?? openDraft(comment.body, null)) : null;
   const setEdit = (value: string, base: string | null) => writeDraftRecord(draftKey, { value, base });
 
   useEffect(() => {
-    if (!editing) return;
+    if (!editing) {
+      // The field that had the focus is gone, so the keyboard goes on from its comment.
+      if (hadFocusRef.current && document.activeElement === document.body) {
+        itemRef.current?.focus({ preventScroll: true });
+      }
+      hadFocusRef.current = false;
+      return;
+    }
+    hadFocusRef.current = true;
     const field = editFieldRef.current;
     if (!field) return;
     field.focus({ preventScroll: true });
@@ -91,7 +103,7 @@ export const CommentItem = memo(function CommentItem({
   const saveEdit = async (e?: FormEvent) => {
     e?.preventDefault();
     const body = (edit?.text ?? "").trim();
-    if (!edit || edit.base === null || !canSaveCommentEdit(edit) || updateComment.isPending) return;
+    if (!edit || edit.base === null || !canSaveCommentEdit(edit) || gone || updateComment.isPending) return;
     try {
       const updated = await updateComment.mutateAsync({
         id: comment.id,
@@ -181,10 +193,12 @@ export const CommentItem = memo(function CommentItem({
   };
 
   const actionClass =
-    "flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)] pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)]";
+    "flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted disabled:pointer-events-none disabled:opacity-50 pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)] pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)]";
 
   return (
     <li
+      ref={itemRef}
+      tabIndex={-1}
       data-comment-id={comment.id}
       className={cn(
         "group/comment -mx-2 flex gap-2 rounded-[var(--radius-md)] px-2 py-1",
@@ -227,6 +241,7 @@ export const CommentItem = memo(function CommentItem({
                 <button
                   type="button"
                   aria-label="Edit comment"
+                  disabled={gone}
                   onClick={startEdit}
                   className={cn(actionClass, "hover:bg-surface-hover hover:text-ink")}
                 >
@@ -236,6 +251,7 @@ export const CommentItem = memo(function CommentItem({
               <button
                 type="button"
                 aria-label="Delete comment"
+                disabled={gone}
                 onClick={() => void handleDelete()}
                 className={cn(actionClass, "hover:bg-danger-soft hover:text-danger")}
               >
@@ -285,7 +301,7 @@ export const CommentItem = memo(function CommentItem({
                 type="submit"
                 size="sm"
                 variant="primary"
-                disabled={!canSaveCommentEdit(edit)}
+                disabled={gone || !canSaveCommentEdit(edit)}
                 loading={updateComment.isPending}
               >
                 Save
@@ -318,6 +334,7 @@ export const CommentItem = memo(function CommentItem({
                 <button
                   type="button"
                   aria-label="Edit comment"
+                  disabled={gone}
                   onClick={startEdit}
                   className={cn(actionClass, "hover:bg-surface-hover hover:text-ink")}
                 >
@@ -327,6 +344,7 @@ export const CommentItem = memo(function CommentItem({
               <button
                 type="button"
                 aria-label="Delete comment"
+                disabled={gone}
                 onClick={() => void handleDelete()}
                 className={cn(actionClass, "hover:bg-danger-soft hover:text-danger")}
               >
@@ -342,6 +360,7 @@ export const CommentItem = memo(function CommentItem({
 
 /** Under an agent's question: that it waits for an answer, until there is one or it is dismissed. */
 function QuestionState({ comment }: { comment: TaskComment }) {
+  const gone = useTaskGone();
   const dismissComment = useDismissComment();
   const { toast } = useToast();
   if (!comment.needsAnswer || comment.answeredAt) return null;
@@ -374,7 +393,7 @@ function QuestionState({ comment }: { comment: TaskComment }) {
       ) : (
         <span className="text-ink-muted">Question dismissed</span>
       )}
-      <Button size="sm" variant="ghost" onClick={() => change(isOpen)}>
+      <Button size="sm" variant="ghost" disabled={gone} onClick={() => change(isOpen)}>
         {isOpen ? "Dismiss" : "Undo"}
       </Button>
     </div>

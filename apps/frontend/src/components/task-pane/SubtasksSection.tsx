@@ -13,6 +13,7 @@ import { Button, useToast } from "../../ui";
 import { SubtaskRing } from "../board/TaskMeta";
 import { CompleteButton } from "./CompleteButton";
 import { useDraftSender } from "./drafts";
+import { useTaskGone } from "./taskGone";
 
 export interface SubtasksSectionProps {
   task: Task;
@@ -30,6 +31,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
   const tz = settings?.timezone ?? "UTC";
   const timeFormat = timeFormatOf(settings?.timeFormat);
 
+  const gone = useTaskGone();
   const createTask = useCreateTask();
   const toggleDone = useTaskCompletion();
   const reorderTasks = useReorderTasks();
@@ -62,7 +64,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
   const handleAdd = async (e: FormEvent) => {
     e.preventDefault();
     const title = (draft.value ?? "").trim();
-    if (!title || createTask.isPending || draft.sending) return;
+    if (!title || gone || createTask.isPending || draft.sending) return;
     const idempotencyKey = draft.beginSend(title);
     if (!idempotencyKey) return;
     const result = await sendIdempotent(idempotencyKey, draft.changeSendKey, (key) =>
@@ -143,6 +145,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
   };
 
   const handleRowKeyDown = (e: KeyboardEvent<HTMLLIElement>, index: number) => {
+    if (gone) return;
     if (e.altKey && e.key === "ArrowUp") {
       e.preventDefault();
       e.stopPropagation();
@@ -185,7 +188,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
                 key={sub.id}
                 data-subtask-id={sub.id}
                 data-task-id={sub.id}
-                draggable
+                draggable={!gone}
                 onDragStart={(e) => {
                   setDraggingId(sub.id);
                   e.dataTransfer.effectAllowed = "move";
@@ -225,7 +228,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
                   <GripVertical className="h-3 w-3" />
                 </span>
 
-                <CompleteButton task={sub} onToggle={() => toggleDone(sub, !isDone)} />
+                <CompleteButton task={sub} disabled={gone} onToggle={() => toggleDone(sub, !isDone)} />
 
                 <button
                   type="button"
@@ -260,7 +263,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
                   )}
                 </button>
 
-                {subtasks.length > 1 && (
+                {subtasks.length > 1 && !gone && (
                   // Over the end of the row, so nothing in it moves.
                   <div className="absolute inset-y-0 right-0.5 flex items-center bg-surface-hover opacity-0 group-hover/sub:opacity-100 has-focus-visible:opacity-100 pointer-coarse:hidden">
                     <button
@@ -317,6 +320,7 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
             type="submit"
             size="sm"
             variant="ghost"
+            disabled={gone}
             loading={createTask.isPending}
             className="-mr-1 h-5 text-ink pointer-coarse:-mr-2 pointer-coarse:h-[var(--tb-hit-sm)]"
           >

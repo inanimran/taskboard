@@ -7,6 +7,7 @@ import { CompleteButton } from "./CompleteButton";
 import { ConflictNotice, SaveError } from "./DraftNotices";
 import { SaveStatus } from "./SaveStatus";
 import { useTaskText } from "./saving";
+import { useTaskGone } from "./taskGone";
 import { useAutosize } from "./useAutosize";
 
 export interface TaskTitleEditorProps {
@@ -17,6 +18,7 @@ export interface TaskTitleEditorProps {
 }
 
 export function TaskTitleEditor({ task, titleInputRef, onToggleStatus, onClose }: TaskTitleEditorProps) {
+  const gone = useTaskGone();
   const stagesQuery = useStages(task.boardId);
   const stages = stagesQuery.data ?? [];
   const stagesLoading = Boolean(task.stageId) && stagesQuery.data === undefined;
@@ -47,6 +49,7 @@ export function TaskTitleEditor({ task, titleInputRef, onToggleStatus, onClose }
             stage && { index: stageIndex, count: stages.length, color: stage.color ?? null, name: stage.name }
           }
           stageLoading={stagesLoading}
+          disabled={gone}
           onToggle={onToggleStatus}
           className="-ml-[5px] mt-0.5 pointer-coarse:-ml-2 pointer-coarse:-mt-1.5"
         />

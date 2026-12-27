@@ -1,6 +1,6 @@
 import type { PropertyType, Task, TaskPatch } from "@taskboard/client";
 import { Bell, Calendar, Flag, Link2, Repeat, Tag } from "lucide-react";
-import { type Ref, useImperativeHandle, useRef, useState } from "react";
+import { type ReactNode, type Ref, useImperativeHandle, useRef, useState } from "react";
 import { errorMessage } from "../../api/client";
 import { useBoardProperties, useMoveTask, useSettings, useStages, useUpdateTask } from "../../api/hooks";
 import { PROPERTY_TYPE_META } from "../../api/hooks/properties";
@@ -19,6 +19,7 @@ import { hasPropertyValue, PropertyChip } from "./fields/PropertyChip";
 import { ReminderChip } from "./fields/ReminderChip";
 import { RepeatChip } from "./fields/RepeatChip";
 import { StageChip } from "./fields/StageChip";
+import { useTaskGone } from "./taskGone";
 
 export type TaskFieldsHandle = { open: (kind: TaskMenuKind) => void };
 const FIELD_OF: Record<TaskMenuKind, string> = {
@@ -38,6 +39,7 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
   const tz = settings?.timezone ?? "UTC";
   const timeFormat = timeFormatOf(settings?.timeFormat);
   const drafts = useTaskDrafts(task.id);
+  const gone = useTaskGone();
 
   const updateTask = useUpdateTask();
   const moveTask = useMoveTask();
@@ -55,7 +57,7 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
       return next;
     });
   const menu = (key: string) => ({
-    open: openFields.has(key),
+    open: openFields.has(key) && !gone,
     onOpenChange: (open: boolean) => setOpen(key, open),
   });
 
@@ -136,65 +138,67 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
   return (
     // biome-ignore lint/a11y/useSemanticElements: not a form
     <div role="group" aria-label="Properties">
-      <ChipSlot shown={showStatusRow} fallbackFocusRef={addRef}>
-        <PropertyRow label={statusLabel}>
-          <div className="-ml-[7px] flex flex-wrap items-center gap-x-1">
-            {hasStage && (
-              <StageChip
-                task={task}
-                stages={stages}
-                stagesLoading={stagesLoading}
-                {...menu("stage")}
-                onSelect={(stageId) =>
-                  void save("stage", () => moveTask.mutateAsync({ idOrKey: task.id, move: { stageId } }))
-                }
-              />
-            )}
-            <ChipSlot {...slot("priority")}>
-              <PriorityChip
-                task={task}
-                {...menu("priority")}
-                onSelect={(priority) => patch("priority", { priority })}
-              />
-            </ChipSlot>
-          </div>
-        </PropertyRow>
-      </ChipSlot>
+      <WhileThere>
+        <ChipSlot shown={showStatusRow} fallbackFocusRef={addRef}>
+          <PropertyRow label={statusLabel}>
+            <div className="-ml-[7px] flex flex-wrap items-center gap-x-1">
+              {hasStage && (
+                <StageChip
+                  task={task}
+                  stages={stages}
+                  stagesLoading={stagesLoading}
+                  {...menu("stage")}
+                  onSelect={(stageId) =>
+                    void save("stage", () => moveTask.mutateAsync({ idOrKey: task.id, move: { stageId } }))
+                  }
+                />
+              )}
+              <ChipSlot {...slot("priority")}>
+                <PriorityChip
+                  task={task}
+                  {...menu("priority")}
+                  onSelect={(priority) => patch("priority", { priority })}
+                />
+              </ChipSlot>
+            </div>
+          </PropertyRow>
+        </ChipSlot>
 
-      <ChipSlot {...slot("due")}>
-        <PropertyRow label="Due">
-          <div className="-ml-[7px] flex flex-wrap items-center gap-x-1">
-            <DueChip
-              task={task}
-              tz={tz}
-              timeFormat={timeFormat}
-              {...menu("due")}
-              onSave={(dueAt) => patch("due date", { dueAt })}
-            />
-            <ChipSlot {...slot("reminder")}>
-              <ReminderChip
-                task={task}
-                timeFormat={timeFormat}
-                {...menu("reminder")}
-                onSelect={(remindOffset) => patch("reminder", { remindOffset })}
-              />
-            </ChipSlot>
-            <ChipSlot {...slot("repeat")}>
-              <RepeatChip
+        <ChipSlot {...slot("due")}>
+          <PropertyRow label="Due">
+            <div className="-ml-[7px] flex flex-wrap items-center gap-x-1">
+              <DueChip
                 task={task}
                 tz={tz}
                 timeFormat={timeFormat}
-                {...menu("repeat")}
-                onSelect={(recurrence) => patch("repeat", { recurrence })}
+                {...menu("due")}
+                onSave={(dueAt) => patch("due date", { dueAt })}
               />
-            </ChipSlot>
-          </div>
-        </PropertyRow>
-      </ChipSlot>
+              <ChipSlot {...slot("reminder")}>
+                <ReminderChip
+                  task={task}
+                  timeFormat={timeFormat}
+                  {...menu("reminder")}
+                  onSelect={(remindOffset) => patch("reminder", { remindOffset })}
+                />
+              </ChipSlot>
+              <ChipSlot {...slot("repeat")}>
+                <RepeatChip
+                  task={task}
+                  tz={tz}
+                  timeFormat={timeFormat}
+                  {...menu("repeat")}
+                  onSelect={(recurrence) => patch("repeat", { recurrence })}
+                />
+              </ChipSlot>
+            </div>
+          </PropertyRow>
+        </ChipSlot>
 
-      <ChipSlot {...slot("labels")}>
-        <LabelChips task={task} {...menu("labels")} />
-      </ChipSlot>
+        <ChipSlot {...slot("labels")}>
+          <LabelChips task={task} {...menu("labels")} />
+        </ChipSlot>
+      </WhileThere>
 
       {properties.map((property) => (
         <ChipSlot key={property.id} {...slot(property.id)}>
@@ -213,14 +217,23 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
       </ChipSlot>
       {task.requiredBy.length > 0 && <RequiredByLine task={task} />}
 
-      <div>
+      <WhileThere>
         <AddChip
           boardId={task.boardId}
           fields={addable}
           propertyCount={properties.length}
           buttonRef={addRef}
         />
-      </div>
+      </WhileThere>
     </div>
+  );
+}
+
+/** Disables the controls in it once the task was deleted. Text fields stay outside: they can still be typed in. */
+function WhileThere({ children }: { children: ReactNode }) {
+  return (
+    <fieldset disabled={useTaskGone()} className="min-w-0">
+      {children}
+    </fieldset>
   );
 }

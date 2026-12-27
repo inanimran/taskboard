@@ -9,7 +9,6 @@ import { Button, EmptyState, Spinner } from "../ui";
 import { preloadMarkdown } from "./task-pane/MarkdownView";
 import { preloadNotesEditor } from "./task-pane/TaskNotes";
 import { TaskPaneContent } from "./task-pane/TaskPaneContent";
-import { UnsavedTexts } from "./task-pane/UnsavedTexts";
 
 const WIDTH_KEY = "taskboard-pane-width";
 /** Every pane used to store this as its width, whether or not anyone had chosen it. */
@@ -49,7 +48,7 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
   const active = mounted || isOpen;
   const isMobile = useIsMobile();
   const { data: task, isLoading, isPlaceholderData, error } = useTask(active ? displayKey : undefined);
-  // A failed refetch keeps the task it had, and with it whatever is being typed.
+  // A failed refetch keeps the task it had, and with it whatever is being typed: also when it was deleted.
   const isGone = isApiError(error) && error.status === 404;
   const [chosenWidth, setChosenWidth] = useState<number | null>(readPaneWidth);
   const [windowWidth, setWindowWidth] = useState(() => window.innerWidth);
@@ -209,7 +208,7 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
             <span>Loading {displayKey}…</span>
           </DelayedReveal>
         </>
-      ) : isGone || !task ? (
+      ) : !task ? (
         <>
           <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border px-4 pointer-coarse:h-[calc(var(--tb-bar-h)+env(safe-area-inset-top))] pointer-coarse:pt-[env(safe-area-inset-top)] pointer-coarse:pr-1">
             <span className="text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
@@ -221,7 +220,7 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
           </div>
           <div className="p-4">
             <EmptyState
-              title={isGone && task ? `${task.identifier} no longer exists` : "Could not load task"}
+              title="Could not load task"
               description={errorMessage(error, "An unexpected error occurred.")}
               action={
                 <Button size="sm" variant="secondary" onClick={onClose}>
@@ -229,7 +228,6 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
                 </Button>
               }
             />
-            {task && <UnsavedTexts taskId={task.id} />}
           </div>
         </>
       ) : (
@@ -238,6 +236,7 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
           task={task}
           commentId={commentId}
           isPlaceholderData={isPlaceholderData}
+          gone={isGone}
           onClose={onClose}
         />
       )}

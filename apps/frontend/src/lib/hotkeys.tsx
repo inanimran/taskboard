@@ -1,4 +1,5 @@
 import { createContext, type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
+import { isEditableTarget, isTypingCutOff } from "./lostFocus";
 
 export type HotkeyLayer = "dialog" | "menu" | "popover" | "selection" | "pane" | "default";
 
@@ -65,13 +66,6 @@ const HotkeyRegisterContext = createContext<RegisterFn | null>(null);
 const HotkeyListContext = createContext<HotkeyEntries>([]);
 
 const MODIFIER_ONLY_KEYS = new Set(["Shift", "Control", "Meta", "Alt"]);
-
-function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  if (target.isContentEditable) return true;
-  // A closed select picks its options by typing, so letters there are text as well.
-  return target.matches("input, textarea, select, [role=combobox], [role=textbox]");
-}
 
 function isOverlayOpen(): boolean {
   if (typeof document === "undefined") return false;
@@ -237,7 +231,7 @@ export function HotkeyProvider({ children }: { children: ReactNode }) {
     const dispatcher = createHotkeyDispatcher();
     const onKeyDown = (event: KeyboardEvent) => {
       dispatcher.dispatch(event, entriesRef.current.values(), {
-        inInput: isEditableTarget(event.target),
+        inInput: isEditableTarget(event.target) || (event.key !== "Escape" && isTypingCutOff()),
         overlayOpen: isOverlayOpen(),
       });
     };

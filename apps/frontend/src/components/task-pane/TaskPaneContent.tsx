@@ -7,6 +7,7 @@ import { useTaskActions } from "../../lib/useTaskActions";
 import { useToast } from "../../ui";
 import { usePaneKeys } from "../task-keys/paneKeys";
 import { CommentComposer } from "./CommentComposer";
+import { DeletedNotice } from "./DeletedNotice";
 import { HistorySection } from "./HistorySection";
 import { MoveTaskDialog } from "./MoveTaskDialog";
 import { SubtasksSection } from "./SubtasksSection";
@@ -14,11 +15,14 @@ import { TaskFields, type TaskFieldsHandle } from "./TaskFields";
 import { TaskNotes } from "./TaskNotes";
 import { TaskPaneHeader } from "./TaskPaneHeader";
 import { TaskTitleEditor } from "./TaskTitleEditor";
+import { TaskGoneContext } from "./taskGone";
 
 export interface TaskPaneContentProps {
   task: Task;
   commentId?: string;
   isPlaceholderData?: boolean;
+  /** The task was deleted elsewhere while it was open. */
+  gone?: boolean;
   onClose: () => void;
 }
 
@@ -26,6 +30,7 @@ export function TaskPaneContent({
   task,
   commentId,
   isPlaceholderData = false,
+  gone = false,
   onClose,
 }: TaskPaneContentProps) {
   const { openTask } = useOpenTask();
@@ -83,6 +88,7 @@ export function TaskPaneContent({
 
   usePaneKeys({
     taskId: task.id,
+    gone,
     editTitle: () => {
       titleInputRef.current?.focus();
       titleInputRef.current?.select();
@@ -123,7 +129,7 @@ export function TaskPaneContent({
   };
 
   return (
-    <>
+    <TaskGoneContext value={gone}>
       <TaskPaneHeader
         task={task}
         boardName={board?.name}
@@ -135,6 +141,8 @@ export function TaskPaneContent({
         onDelete={handleDelete}
         onClose={onClose}
       />
+
+      <DeletedNotice task={task} parents={breadcrumb} />
 
       <div
         ref={scrollRef}
@@ -181,7 +189,7 @@ export function TaskPaneContent({
 
       <MoveTaskDialog
         task={task}
-        open={moveOpen}
+        open={moveOpen && !gone}
         onOpenChange={setMoveOpen}
         otherBoards={otherBoards}
         targetBoardId={targetBoardId}
@@ -189,6 +197,6 @@ export function TaskPaneContent({
         isPending={moveTask.isPending}
         onSubmit={handleMoveToBoard}
       />
-    </>
+    </TaskGoneContext>
   );
 }

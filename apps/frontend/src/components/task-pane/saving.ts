@@ -8,6 +8,7 @@ import { useToast } from "../../ui";
 import { openSession } from "./autosave";
 import { moveCaret, titleUndoFrom } from "./draftState";
 import { pruneExpiredDraft } from "./drafts";
+import { useTaskGone } from "./taskGone";
 
 export interface TaskTextOptions {
   task: Task;
@@ -85,6 +86,7 @@ async function saveKeepalive(id: string, body: string): Promise<Task> {
  */
 export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions) {
   const updateTask = useUpdateTask();
+  const gone = useTaskGone();
   const { toast, recordUndo, forgetUndo } = useToast();
   const serverValue = task[field] ?? "";
   const draftKey = `${task.id}:${field}`;
@@ -104,6 +106,7 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
       label: field,
       pauseMs,
       savesOnOpen: true,
+      held: gone,
       save: async (next, expected, keepalive = false) => {
         const edit = field === "title" ? editRef.current : null;
         const attempt = edit ? edit.attempt + 1 : 0;
@@ -205,9 +208,9 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
       },
       currentValue: (error) =>
         error instanceof StaleWriteError && error.task ? (error.task[field] ?? "") : null,
-      onFailed: ({ message, conflict, visible }) => {
-        // On screen, the field itself asks which text to keep.
-        if (conflict && visible) return;
+      onFailed: ({ message, conflict, missing, visible }) => {
+        // On screen, the field asks which text to keep, and the pane says that the task is gone.
+        if ((conflict || missing) && visible) return;
         const title = conflict
           ? `The ${name} of ${task.identifier} changed elsewhere`
           : `Could not save the ${name} of ${task.identifier}`;
@@ -256,6 +259,13 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
     caretRef.current = [moveCaret(before, after, start), moveCaret(before, after, end)];
   }, [session, serverValue, field, fieldRef]);
 
+  // After the restored value above, so text typed meanwhile is saved by the usual rules.
+  const wasGoneRef = useRef(gone);
+  useEffect(() => {
+    if (wasGoneRef.current && !gone) void session.commit();
+    wasGoneRef.current = gone;
+  }, [gone, session]);
+
   // Replacing a field's value throws its caret to the end.
   useLayoutEffect(() => {
     const caret = caretRef.current;
@@ -279,6 +289,7 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
 
   return {
     ...view,
+    error: gone ? null : view.error,
     onFocus,
     onChange: session.type,
     onBlur: session.blur,

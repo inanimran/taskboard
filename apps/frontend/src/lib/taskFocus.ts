@@ -1,9 +1,9 @@
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { mayFocusRow, OVERLAY } from "./lostFocus";
 import type { TaskPlace } from "./taskKeys";
 
 /** `data-task-id` marks everything that is about a task; what can have the focus among it is its row. */
 const ROWS = ":is([data-task-id][tabindex], button[data-task-id]):not([inert], [inert] *)";
-const OVERLAY = "[data-tb-overlay], [role=dialog]:not([data-task-pane])";
 
 /** The task the element with the focus belongs to. */
 export const focusedTaskId = (): string | undefined =>
@@ -51,6 +51,10 @@ const changed = () => {
 };
 
 export const currentSurface = () => surface;
+/** Puts the focus that is nowhere back on a row, unless the open pane lost it. */
+export function restoreRowFocus(): void {
+  if (mayFocusRow()) surface?.restoreFocus();
+}
 export const currentPlace = () => surface?.place ?? null;
 export function onSurfaceChange(listener: () => void) {
   listeners.add(listener);
@@ -192,6 +196,7 @@ export function useKeptFocus(
         if (active.closest(OVERLAY) && triesLeft > 0) timer = window.setTimeout(settle, 50, triesLeft - 1);
         return;
       }
+      if (!isInPane(rootRef.current) && !mayFocusRow()) return;
       if (!api.goesAlong(held) && !focusRowElement(api.nearest(held))) heldRef.current = null;
     };
     settle(20);

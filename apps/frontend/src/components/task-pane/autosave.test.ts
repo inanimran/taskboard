@@ -306,3 +306,23 @@ it("retries only unsaved notes drafts once after the connection returns", async 
   title.close();
   conflict.close();
 });
+
+it("sends nothing while it is held, keeps the text, and saves it over the value that came back", async () => {
+  const { session, close } = field("old", { pauseMs: 100 });
+  if (session.handlers) session.handlers.held = true;
+  session.type("mine");
+  await vi.advanceTimersByTimeAsync(1000);
+  session.blur();
+  session.flush();
+  await settle();
+  expect(save).not.toHaveBeenCalled();
+  expect(readDraftRecord(KEY)?.value).toBe("mine");
+  if (session.handlers) session.handlers.held = false;
+  void session.commit();
+  await settle();
+  expect(save).toHaveBeenCalledWith("mine", "old");
+  answers[0]?.resolve("mine");
+  await settle();
+  expect(session.getView().unsaved).toBe(false);
+  close();
+});
