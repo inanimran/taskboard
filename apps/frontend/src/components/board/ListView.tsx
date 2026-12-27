@@ -1324,11 +1324,15 @@ function measureLabelText(text: string): number {
 /** How many of the labels fit in `max` pixels beside a "+N" for the rest, and the width that takes. */
 function fitLabels(labels: Task["labels"], max: number): { shown: number; width: number } {
   const widths = labels.map((label) => 24 + measureLabelText(label.name));
-  for (let shown = labels.length; shown >= 0; shown -= 1) {
+  for (let shown = labels.length; shown > 0; shown -= 1) {
     const pills = widths.slice(0, shown).reduce((sum, width) => sum + width + LIST_LABEL_GAP, 0);
     const rest = labels.length - shown;
-    const width = Math.ceil(rest > 0 ? pills + 14 + measureLabelText(`+${rest}`) : pills - LIST_LABEL_GAP);
-    if (width <= max || shown === 0) return { shown, width };
+    // Measured with zeros, as the count is drawn in digits of equal width.
+    const count = `+${"0".repeat(String(rest).length)}`;
+    const width = Math.ceil(rest > 0 ? pills + 14 + measureLabelText(count) : pills - LIST_LABEL_GAP);
+    if (width <= max) return { shown, width };
+    // Always one name, shortened if it has to be.
+    if (shown === 1) return { shown, width: max };
   }
   return { shown: 0, width: 0 };
 }
@@ -1361,14 +1365,19 @@ function ListLabels({ labels, width }: { labels: Task["labels"]; width: number }
       {labels.slice(0, shown).map((label) => (
         <span
           key={label.id}
-          className={cn(PILL_CLASS, "shrink-0 border-border bg-surface-subtle text-ink-secondary")}
+          title={shown === 1 ? label.name : undefined}
+          className={cn(
+            PILL_CLASS,
+            "border-border bg-surface-subtle text-ink-secondary",
+            shown === 1 ? "min-w-0" : "shrink-0",
+          )}
         >
           <span
             aria-hidden="true"
             className="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-muted"
             style={label.color ? { backgroundColor: label.color } : undefined}
           />
-          <span>{label.name}</span>
+          <span className="truncate">{label.name}</span>
         </span>
       ))}
       {hidden > 0 && (
