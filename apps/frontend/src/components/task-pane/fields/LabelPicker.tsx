@@ -2,16 +2,21 @@ import type { Label, Task } from "@taskboard/client";
 import { Check, Plus } from "lucide-react";
 import { useMemo, useState } from "react";
 import { errorMessage } from "../../../api/client";
-import { useCreateLabel, useLabels, useSetTaskLabels } from "../../../api/hooks";
+import { useCreateLabel, useLabels } from "../../../api/hooks";
 import { cn } from "../../../lib/cn";
+import { useTaskActions } from "../../../lib/useTaskActions";
 import { Button, Input, PopoverList, useToast } from "../../../ui";
 
 const LABEL_COLORS = ["#4654d8", "#1f845a", "#b56817", "#c93b3b", "#0f766e", "#7c3aed", "#be185d", "#475569"];
 
 /** Ticks a task's labels, or makes a new one from what was typed. */
-export function LabelPicker({ task }: { task: Pick<Task, "id" | "boardId" | "labels"> }) {
+export function LabelPicker({
+  task,
+}: {
+  task: Pick<Task, "id" | "identifier" | "title" | "boardId" | "labels">;
+}) {
   const { data: boardLabels = [] } = useLabels(task.boardId);
-  const setTaskLabels = useSetTaskLabels();
+  const { setLabel } = useTaskActions();
   const createLabel = useCreateLabel();
   const { toast } = useToast();
 
@@ -29,31 +34,8 @@ export function LabelPicker({ task }: { task: Pick<Task, "id" | "boardId" | "lab
   const trimmedQuery = query.trim();
   const exactExists = boardLabels.some((l) => l.name.toLowerCase() === trimmedQuery.toLowerCase());
 
-  const applyLabels = async (nextLabels: Label[] | Task["labels"]) => {
-    const labelIds = nextLabels.map((l) => l.id);
-    try {
-      await setTaskLabels.mutateAsync({
-        idOrKey: task.id,
-        labelIds,
-        optimisticLabels: nextLabels.map((l) => ({ id: l.id, name: l.name, color: l.color })),
-      });
-    } catch (err) {
-      toast({
-        title: "Could not update labels",
-        description: errorMessage(err, "Failed to save labels."),
-        variant: "danger",
-        group: {
-          key: "failed:label",
-          title: (count) => `Could not update ${count} labels`,
-        },
-      });
-    }
-  };
-
-  const toggleLabel = (label: Label) => {
-    const exists = selectedIds.has(label.id);
-    const next = exists ? task.labels.filter((l) => l.id !== label.id) : [...task.labels, label];
-    void applyLabels(next);
+  const toggleLabel = ({ id, name, color }: Label) => {
+    setLabel(task, { id, name, color }, !selectedIds.has(id));
   };
 
   const handleCreateInline = async () => {
@@ -64,7 +46,7 @@ export function LabelPicker({ task }: { task: Pick<Task, "id" | "boardId" | "lab
         input: { name: trimmedQuery, color: newColor },
       });
       setQuery("");
-      await applyLabels([...task.labels, created]);
+      setLabel(task, { id: created.id, name: created.name, color: created.color }, true);
     } catch (err) {
       toast({
         title: "Could not create label",

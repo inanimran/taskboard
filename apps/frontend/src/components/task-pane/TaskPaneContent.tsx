@@ -1,10 +1,13 @@
 import type { Task } from "@taskboard/client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
-import { errorMessage } from "../../api/client";
-import { useBoard, useBoards, useDuplicateTask, useMoveTask, useTaskBreadcrumb } from "../../api/hooks";
+import { useBulkTasks } from "../../api/board-hooks";
+import { api, errorMessage } from "../../api/client";
+import { useBoard, useBoards, useDuplicateTask, useTaskBreadcrumb } from "../../api/hooks";
+import { noteMotion } from "../../lib/motion";
 import { useOpenTask } from "../../lib/useOpenTask";
 import { useTaskActions } from "../../lib/useTaskActions";
 import { useToast } from "../../ui";
+import { useUndoToast } from "../board/undo";
 import { usePaneKeys } from "../task-keys/paneKeys";
 import { CommentComposer } from "./CommentComposer";
 import { DeletedNotice } from "./DeletedNotice";
@@ -41,7 +44,8 @@ export function TaskPaneContent({
   const { data: breadcrumb = [] } = useTaskBreadcrumb(task.id);
 
   const duplicateTask = useDuplicateTask();
-  const moveTask = useMoveTask();
+  const bulk = useBulkTasks();
+  const undoToast = useUndoToast();
   const actions = useTaskActions();
 
   const [moveOpen, setMoveOpen] = useState(false);
@@ -108,13 +112,22 @@ export function TaskPaneContent({
     e.preventDefault();
     if (!targetBoardId) return;
     try {
-      const moved = await moveTask.mutateAsync({
-        idOrKey: task.id,
-        move: { boardId: targetBoardId },
-      });
+      // The bulk edit moves one task the same way, and can be undone with its old number, stage and labels.
+      const { batchId } = await bulk.mutateAsync({ ids: [task.id], boardId: targetBoardId });
+      // Moved either way; without this answer only its new number is unknown.
+      const moved = await api.tasks.get(task.id).catch(() => null);
       setMoveOpen(false);
-      toast({ title: `Moved to ${moved.identifier}`, variant: "success" });
-      openTask(moved.identifier);
+      const board = otherBoards.find(({ id }) => id === targetBoardId);
+      const title = `Moved to ${moved?.identifier ?? board?.name ?? "another board"}`;
+      if (batchId) {
+        undoToast({
+          title,
+          undoMessage: `Moved ${task.identifier} back`,
+          undo: () => api.tasks.undoBatch(batchId).finally(() => noteMotion(task.id, "move")),
+          onUndone: () => openTask(task.identifier),
+        });
+      } else toast({ title, variant: "success" });
+      openTask(moved?.identifier ?? task.id);
     } catch (err) {
       toast({
         title: "Could not move task",
@@ -194,7 +207,7 @@ export function TaskPaneContent({
         otherBoards={otherBoards}
         targetBoardId={targetBoardId}
         onTargetBoardChange={setTargetBoardId}
-        isPending={moveTask.isPending}
+        isPending={bulk.isPending}
         onSubmit={handleMoveToBoard}
       />
     </TaskGoneContext>

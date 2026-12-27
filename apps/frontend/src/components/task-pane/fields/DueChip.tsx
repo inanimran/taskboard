@@ -14,6 +14,7 @@ import {
   zonedParts,
 } from "../../../lib/date";
 import { parseTimeText } from "../../../lib/quickAdd";
+import type { DateEdit } from "../../../lib/useTaskActions";
 import { Button, Input, Popover, PopoverContent, PopoverTrigger } from "../../../ui";
 import { DayPicker } from "../../DayPicker";
 import { type ChipMenuProps, FIELD_INLINE_TRIGGER_CLS } from "./Chip";
@@ -46,7 +47,8 @@ export function DueChip({
   task: Task;
   tz: string;
   timeFormat?: TimeFormat;
-  onSave: (dueAt: string | null) => void;
+  /** `edit` is the same for all changes made while the picker stays open. */
+  onSave: (dueAt: string | null, edit: DateEdit) => void;
 }) {
   const parsed = splitDue(task.dueAt, tz);
   const initialTime = parsed?.time ?? "";
@@ -57,6 +59,17 @@ export function DueChip({
   const [timeClock, setTimeClock] = useState(initialTime);
   const [timeEdited, setTimeEdited] = useState(false);
   const lastCommittedRef = useRef<string | null>(null);
+
+  const editRef = useRef<DateEdit | null>(null);
+  if (!open) editRef.current = null;
+  const save = (dueAt: string | null) => {
+    const { remindOffset, recurrence } = task;
+    editRef.current ??= {
+      key: `due:${task.id}:${Date.now()}`,
+      before: { dueAt: task.dueAt, remindOffset, recurrence },
+    };
+    onSave(dueAt, editRef.current);
+  };
 
   useEffect(() => {
     const next = splitDue(task.dueAt, tz);
@@ -100,7 +113,7 @@ export function DueChip({
     if (!next) return false;
     if (next !== task.dueAt && next !== lastCommittedRef.current) {
       lastCommittedRef.current = next;
-      onSave(next);
+      save(next);
     }
     return true;
   };
@@ -138,7 +151,7 @@ export function DueChip({
     setTimeClock("");
     setTimeEdited(false);
     if (task.dueAt !== null) {
-      onSave(null);
+      save(null);
     }
     setOpen(false);
   };

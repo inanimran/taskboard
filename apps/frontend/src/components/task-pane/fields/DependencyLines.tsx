@@ -7,6 +7,7 @@ import { useStages, useTasks, useUpdateDependencies } from "../../../api/hooks";
 import { findTaskInCaches } from "../../../api/hooks/taskCaches";
 import { cn } from "../../../lib/cn";
 import { useOpenTask } from "../../../lib/useOpenTask";
+import { useTaskActions } from "../../../lib/useTaskActions";
 import {
   Input,
   Popover,
@@ -119,6 +120,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
   const stages = useStages(task.boardId).data ?? [];
   const qc = useQueryClient();
   const updateDependencies = useUpdateDependencies();
+  const { addDependency } = useTaskActions();
   const gone = useTaskGone();
   const { openTask } = useOpenTask();
   const { toast } = useToast();
@@ -153,23 +155,21 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
     return latest.dependsOn;
   };
 
-  const addDependency = async (dep: TaskDependencyRef, quiet = false) => {
+  /** Undoes a removal, so it offers no Undo of its own. */
+  const restoreDependency = async (dep: TaskDependencyRef) => {
     const current = latestDependsOn();
     if (current.some((item) => item.id === dep.id)) return false;
-    const optimisticDependsOn = [...current, dep];
     try {
       await updateDependencies.mutateAsync({
         idOrKey: task.id,
         patch: { addDependsOn: [dep.id] },
-        optimisticDependsOn,
+        optimisticDependsOn: [...current, dep],
       });
       return true;
     } catch (err) {
-      if (quiet) {
-        if (!findTaskInCaches(qc, task.id)) return false;
-        if (isApiError(err) && err.status === 404) return false;
-        if (isApiError(err) && (err.status === 0 || err.status >= 500)) return "failed";
-      }
+      if (!findTaskInCaches(qc, task.id)) return false;
+      if (isApiError(err) && err.status === 404) return false;
+      if (isApiError(err) && (err.status === 0 || err.status >= 500)) return "failed";
       toast({
         title: "Could not add dependency",
         description: errorMessage(err, "Failed to add the dependency."),
@@ -199,7 +199,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
         duration: 8000,
         action: {
           label: "Undo",
-          onClick: () => addDependency(dep, true),
+          onClick: () => restoreDependency(dep),
         },
       });
     } catch (err) {
@@ -216,7 +216,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
   };
 
   const pick = (candidate: Task) => {
-    void addDependency(dependencyRef(candidate));
+    addDependency(task, dependencyRef(candidate));
   };
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {

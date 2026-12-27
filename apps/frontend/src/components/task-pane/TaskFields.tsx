@@ -1,12 +1,11 @@
-import type { PropertyType, Task, TaskPatch } from "@taskboard/client";
+import type { PropertyType, Task } from "@taskboard/client";
 import { Bell, Calendar, Flag, Link2, Repeat, Tag } from "lucide-react";
 import { type ReactNode, type Ref, useImperativeHandle, useRef, useState } from "react";
-import { errorMessage } from "../../api/client";
-import { useBoardProperties, useMoveTask, useSettings, useStages, useUpdateTask } from "../../api/hooks";
+import { useBoardProperties, useSettings, useStages } from "../../api/hooks";
 import { PROPERTY_TYPE_META } from "../../api/hooks/properties";
 import { timeFormatOf } from "../../lib/date";
 import { keyOf } from "../../lib/taskKeys";
-import { useToast } from "../../ui";
+import { useTaskActions } from "../../lib/useTaskActions";
 import type { TaskMenuKind } from "../task-keys/TaskMenu";
 import { useTaskDrafts } from "./drafts";
 import { type AddableField, AddChip } from "./fields/AddChip";
@@ -14,7 +13,7 @@ import { ChipSlot, PropertyRow } from "./fields/Chip";
 import { DependsOnLine, RequiredByLine } from "./fields/DependencyLines";
 import { DueChip } from "./fields/DueChip";
 import { LabelChips } from "./fields/LabelChips";
-import { PriorityChip } from "./fields/PriorityChip";
+import { PRIORITIES, PriorityChip } from "./fields/PriorityChip";
 import { hasPropertyValue, PropertyChip } from "./fields/PropertyChip";
 import { ReminderChip } from "./fields/ReminderChip";
 import { RepeatChip } from "./fields/RepeatChip";
@@ -41,9 +40,7 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
   const drafts = useTaskDrafts(task.id);
   const gone = useTaskGone();
 
-  const updateTask = useUpdateTask();
-  const moveTask = useMoveTask();
-  const { toast } = useToast();
+  const actions = useTaskActions();
   const addRef = useRef<HTMLButtonElement | null>(null);
 
   /** The fields whose menu or editor is open. */
@@ -62,24 +59,6 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
   });
 
   useImperativeHandle(ref, () => ({ open: (kind) => setOpen(FIELD_OF[kind], true) }));
-
-  const save = async (label: string, change: () => Promise<unknown>) => {
-    try {
-      await change();
-    } catch (err) {
-      toast({
-        title: `Could not update ${label}`,
-        description: errorMessage(err, "An unexpected error occurred."),
-        variant: "danger",
-        group: {
-          key: `failed:field:${label}`,
-          title: () => `Could not update ${label}`,
-        },
-      });
-    }
-  };
-  const patch = (label: string, change: TaskPatch) =>
-    void save(label, () => updateTask.mutateAsync({ idOrKey: task.id, patch: change }));
 
   const dependsOnCount = task.dependsOn.length;
   const has: Record<string, boolean> = {
@@ -113,14 +92,14 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
       label: property.name,
       icon: (PROPERTY_TYPE_META[property.type as PropertyType] ?? PROPERTY_TYPE_META.text).icon,
       // There is nothing to choose for a checkbox: adding it ticks it.
-      tick: property.type === "checkbox",
+      ...(property.type === "checkbox" ? { tick: () => void actions.setProperty(task, property, true) } : {}),
     })),
   ]
     .filter(({ key }) => !has[key])
     .map((field) => ({
       ...field,
       onSelect: () => {
-        if ("tick" in field && field.tick) patch(field.label, { properties: { [field.key]: true } });
+        if ("tick" in field && field.tick) field.tick();
         else setOpen(field.key, true);
       },
     }));
@@ -149,7 +128,11 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
                   stagesLoading={stagesLoading}
                   {...menu("stage")}
                   onSelect={(stageId) =>
-                    void save("stage", () => moveTask.mutateAsync({ idOrKey: task.id, move: { stageId } }))
+                    actions.setStage(
+                      task,
+                      stageId,
+                      stages.find((stage) => stage.id === stageId)?.name ?? "another stage",
+                    )
                   }
                 />
               )}
@@ -157,7 +140,13 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
                 <PriorityChip
                   task={task}
                   {...menu("priority")}
-                  onSelect={(priority) => patch("priority", { priority })}
+                  onSelect={(priority) =>
+                    actions.setPriority(
+                      task,
+                      priority,
+                      PRIORITIES.find(({ value }) => value === priority)?.label ?? priority,
+                    )
+                  }
                 />
               </ChipSlot>
             </div>
@@ -172,14 +161,16 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
                 tz={tz}
                 timeFormat={timeFormat}
                 {...menu("due")}
-                onSave={(dueAt) => patch("due date", { dueAt })}
+                onSave={(dueAt, edit) =>
+                  dueAt === null ? actions.clearDay(task, edit) : actions.setDue(task, dueAt, edit)
+                }
               />
               <ChipSlot {...slot("reminder")}>
                 <ReminderChip
                   task={task}
                   timeFormat={timeFormat}
                   {...menu("reminder")}
-                  onSelect={(remindOffset) => patch("reminder", { remindOffset })}
+                  onSelect={(remindOffset) => actions.setReminder(task, remindOffset)}
                 />
               </ChipSlot>
               <ChipSlot {...slot("repeat")}>
@@ -188,7 +179,7 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
                   tz={tz}
                   timeFormat={timeFormat}
                   {...menu("repeat")}
-                  onSelect={(recurrence) => patch("repeat", { recurrence })}
+                  onSelect={(recurrence) => actions.setRepeat(task, recurrence)}
                 />
               </ChipSlot>
             </div>

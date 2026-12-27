@@ -7,8 +7,11 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { queryClient } from "../../api/client";
 import { useUpdateTask } from "../../api/hooks";
 import { parsePropertyNumber, parsePropertyUrl, propertyInputValue } from "../../api/hooks/properties";
+import { findTaskInCaches } from "../../api/hooks/taskCaches";
+import { useTaskActions } from "../../lib/useTaskActions";
 import { useToast } from "../../ui";
 import { type AutosaveSession, openSession } from "../task-pane/autosave";
 import { moveCaret } from "../task-pane/draftState";
@@ -42,6 +45,7 @@ export function useScalarEditor({
 }: ScalarEditorOptions) {
   const updateTask = useUpdateTask();
   const gone = useTaskGone();
+  const { propertySaved } = useTaskActions();
   const { toast } = useToast();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const skipBlurRef = useRef(false);
@@ -104,10 +108,12 @@ export function useScalarEditor({
           const text = next.trim();
           value = text ? text : null;
         }
+        const before = findTaskInCaches(queryClient, task.id) ?? task;
         const saved = await updateTask.mutateAsync({
           idOrKey: task.id,
           patch: { properties: { [property.id]: value } },
         });
+        propertySaved(before, saved, property);
         const savedValue = saved.properties?.[property.id] as PropertyValue | undefined;
         if (property.type === "number") {
           return typeof savedValue === "number" && Number.isFinite(savedValue) ? String(savedValue) : "";
