@@ -48,6 +48,30 @@ describe("number settings", () => {
   });
 });
 
+describe("log settings", () => {
+  it("defaults to info and text, and treats blank as unset", () => {
+    expect(loadConfig({})).toMatchObject({ logLevel: "info", logFormat: "text" });
+    expect(loadConfig({ LOG_LEVEL: "", LOG_FORMAT: "   " })).toMatchObject({
+      logLevel: "info",
+      logFormat: "text",
+    });
+  });
+
+  it("accepts each level and format", () => {
+    for (const level of ["debug", "info", "warn", "error"] as const) {
+      expect(loadConfig({ LOG_LEVEL: level }).logLevel).toBe(level);
+    }
+    for (const format of ["text", "json"] as const) {
+      expect(loadConfig({ LOG_FORMAT: format }).logFormat).toBe(format);
+    }
+  });
+
+  it("refuses other values", () => {
+    expect(() => loadConfig({ LOG_LEVEL: "verbose" })).toThrow(/LOG_LEVEL/);
+    expect(() => loadConfig({ LOG_FORMAT: "pretty" })).toThrow(/LOG_FORMAT/);
+  });
+});
+
 describe("CORS_ORIGIN", () => {
   it("accepts one http or https origin and drops a trailing slash", () => {
     expect(loadConfig({ CORS_ORIGIN: "" }).corsOrigin).toBeUndefined();

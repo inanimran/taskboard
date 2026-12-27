@@ -70,6 +70,9 @@ const corsOriginEnv = z.preprocess(
     .optional(),
 );
 
+export type LogLevel = "debug" | "info" | "warn" | "error";
+export type LogFormat = "text" | "json";
+
 export const DEFAULT_APP_NAME = "taskboard";
 export const APP_NAME_MAX_LENGTH = 40;
 
@@ -108,6 +111,10 @@ const envSchema = z.object({
   BACKUP_INTERVAL_HOURS: z.preprocess(blankToUndefined, z.coerce.number().min(0).default(24)),
   /** Built-in backups to keep (default 30). */
   BACKUP_KEEP: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).default(30)),
+  /** Lowest log level to write (default info). */
+  LOG_LEVEL: z.preprocess(blankToUndefined, z.enum(["debug", "info", "warn", "error"]).default("info")),
+  /** Log format: text for people or json for log collectors (default text). */
+  LOG_FORMAT: z.preprocess(blankToUndefined, z.enum(["text", "json"]).default("text")),
 });
 
 export type Config = {
@@ -125,6 +132,8 @@ export type Config = {
   migrationsDir?: string;
   backupIntervalHours: number;
   backupKeep: number;
+  logLevel: LogLevel;
+  logFormat: LogFormat;
 };
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -151,6 +160,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     migrationsDir: data.MIGRATIONS_DIR,
     backupIntervalHours: data.BACKUP_INTERVAL_HOURS,
     backupKeep: data.BACKUP_KEEP,
+    logLevel: data.LOG_LEVEL,
+    logFormat: data.LOG_FORMAT,
   };
 }
 

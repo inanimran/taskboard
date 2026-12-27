@@ -8,6 +8,7 @@ import { etag, RETAINED_304_HEADERS } from "hono/etag";
 import { createAuthMiddleware } from "./auth";
 import type { EventHub } from "./events";
 import { type AppEnv, errorBody, mapError } from "./http";
+import { log } from "./log";
 import { handleMcpRequest } from "./mcp";
 import { activityRoutes } from "./routes/activity";
 import { agentChangeRoutes } from "./routes/agentChanges";
@@ -56,7 +57,9 @@ export function createApp(deps: CreateAppDeps) {
   const now = deps.now ?? (() => new Date());
   ensureAgentSeenAt(db, now().toISOString());
   // Index existing notes/comments once after the upgrade without holding up startup.
-  void startMentionIndexing(db);
+  void startMentionIndexing(db, {
+    onError: (message, err) => log.error({ component: "server", err }, message),
+  });
   const throttle = deps.throttle ?? new LoginThrottle();
   const usernameThrottle =
     deps.usernameThrottle ?? new LoginThrottle({ maxAttempts: 20, windowMs: 15 * 60_000 });
@@ -79,8 +82,7 @@ export function createApp(deps: CreateAppDeps) {
     await next();
     if (c.req.path === "/healthz") return;
     const ms = Math.round(performance.now() - start);
-    const status = c.res?.status ?? 500;
-    console.log(`${c.req.method} ${c.req.path} ${status} ${ms}ms`);
+    log.info({ method: c.req.method, path: c.req.path, status: c.res?.status ?? 500, ms }, "request");
   });
 
   // API responses are private to the browser and must be revalidated; the SSE stream sets its own.
@@ -181,7 +183,7 @@ export function createApp(deps: CreateAppDeps) {
 
   app.onError((err, c) => {
     const mapping = mapError(err);
-    if (mapping.status >= 500) console.error("[error]", err);
+    if (mapping.status >= 500) log.error({ component: "server", err }, "request failed");
     return c.json(errorBody(mapping), mapping.status);
   });
 

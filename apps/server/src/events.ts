@@ -1,4 +1,5 @@
 import type { ChangeEvent, ReminderEvent } from "@taskboard/core";
+import { log } from "./log";
 
 export type { ReminderEvent };
 export type ServerEvent = ChangeEvent | ReminderEvent;
@@ -50,7 +51,7 @@ export class EventHub {
       try {
         listener(event);
       } catch (err) {
-        console.error("[events] listener failed", err);
+        log.error({ component: "events", err }, "listener failed");
       }
     }
   }

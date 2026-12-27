@@ -37,6 +37,12 @@ docker compose exec taskboard node /app/user.mjs
 
 This signs out every browser. API tokens keep working.
 
+## Logs
+
+Logs go to stdout and `docker compose logs taskboard`. `LOG_LEVEL` can be `debug`, `info`, `warn` or `error`
+(default `info`). `LOG_FORMAT=text` (default) is for people; `LOG_FORMAT=json` writes one JSON object per line
+for a log collector.
+
 ## HTTPS and reverse proxies
 
 taskboard is made for a home network or a VPN such as Tailscale. To reach it from the internet, put it behind a

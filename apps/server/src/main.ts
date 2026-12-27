@@ -13,6 +13,7 @@ import {
   startBackupLoop,
 } from "./backups";
 import { EventHub } from "./events";
+import { configureLogging, log } from "./log";
 import { startReminderLoop } from "./reminders";
 import { planStartupAccount } from "./startupAccount";
 
@@ -25,18 +26,27 @@ function pauseBeforeExit(): Promise<void> {
   return new Promise((done) => setTimeout(done, ms));
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 let config: ReturnType<typeof loadConfig>;
 try {
   config = loadConfig();
 } catch (err) {
-  console.error(err instanceof Error ? err.message : err);
+  configureLogging({
+    level: "error",
+    format: process.env.LOG_FORMAT === "json" ? "json" : "text",
+  });
+  log.error({ component: "server" }, errorMessage(err));
   process.exit(1);
 }
+configureLogging({ level: config.logLevel, format: config.logFormat });
 
 try {
   resolveScryptCost();
 } catch (err) {
-  console.error(`Invalid TASKBOARD_SCRYPT_COST: ${err instanceof Error ? err.message : err}`);
+  log.error({ component: "server" }, `Invalid TASKBOARD_SCRYPT_COST: ${errorMessage(err)}`);
   process.exit(1);
 }
 
@@ -45,7 +55,7 @@ if (config.tz) {
     process.env.TZ = config.tz;
   } else {
     process.env.TZ = "UTC";
-    console.warn(`[server] unknown TZ "${config.tz}"; using UTC`);
+    log.warn({ component: "server" }, `unknown TZ ${JSON.stringify(config.tz)}; using UTC`);
   }
 }
 
@@ -57,7 +67,7 @@ let serverLock: ReturnType<typeof acquireServerLock>;
 try {
   serverLock = acquireServerLock(config.dataDir);
 } catch (err) {
-  console.error(err instanceof Error ? err.message : err);
+  log.error({ component: "server" }, errorMessage(err));
   process.exit(1);
 }
 
@@ -67,33 +77,33 @@ for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal
   try {
     chmodSync(file, 0o600);
   } catch (err) {
-    console.warn(`[server] could not set mode 0600 on ${file}: ${err instanceof Error ? err.message : err}`);
+    log.warn({ component: "server", err }, `could not set mode 0600 on ${file}`);
   }
 }
 mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
 try {
   chmodSync(backupsDir, 0o700);
 } catch (err) {
-  console.warn(
-    `[server] could not set mode 0700 on ${backupsDir}: ${err instanceof Error ? err.message : err}`,
-  );
+  log.warn({ component: "server", err }, `could not set mode 0700 on ${backupsDir}`);
 }
 
 if (existsSync(dbPath)) {
   const integrity = checkDbFile(dbPath, { tempRoot: config.dataDir });
   if (!integrity.ok) {
     if (integrity.kind === "io_error") {
-      console.warn(
-        `[server] could not check database integrity for ${dbPath}: ${integrity.messages.join("; ")}; continuing without the check`,
+      log.warn(
+        { component: "server" },
+        `could not check database integrity for ${dbPath}: ${integrity.messages.join("; ")}; continuing without the check`,
       );
     } else {
       const newest = newestBackupPath(backupsDir);
       const restoreTarget = newest ?? join(backupsDir, "taskboard-YYYYmmdd-HHMMSS.db.gz");
-      console.error(
-        `[server] database integrity check failed for ${dbPath}: ${integrity.messages.join("; ")}\n` +
-          `[server] backups directory: ${backupsDir} (newest backup: ${newest ?? "none"})\n` +
-          `[server] restore with: scripts/restore.sh ${restoreTarget}\n` +
-          `[server] refusing to start without modifying anything; waiting 30s before exiting`,
+      log.error(
+        { component: "server" },
+        `database integrity check failed for ${dbPath}: ${integrity.messages.join("; ")}\n` +
+          `backups directory: ${backupsDir} (newest backup: ${newest ?? "none"})\n` +
+          `restore with: scripts/restore.sh ${restoreTarget}\n` +
+          `refusing to start without modifying anything; waiting 30s before exiting`,
       );
       await pauseBeforeExit();
       process.exit(1);
@@ -110,47 +120,39 @@ try {
     ...(migrationsFolder ? { migrationsFolder } : {}),
   });
 } catch (err) {
-  console.error(
-    `[server] could not prepare the pre-migration backup, refusing to migrate: ${
-      err instanceof Error ? err.message : err
-    }`,
-  );
+  log.error({ component: "server", err }, "could not prepare the pre-migration backup, refusing to migrate");
   serverLock.release();
   process.exit(1);
 }
 if (preMigrationBackup) {
-  console.log(`[server] pending migrations: wrote pre-migration backup ${preMigrationBackup}`);
+  log.info({ component: "server" }, `pending migrations: wrote pre-migration backup ${preMigrationBackup}`);
 }
 
 let db: ReturnType<typeof openDb>;
 try {
   db = openDb(dbPath, migrationsFolder ? { migrationsFolder } : {});
 } catch (err) {
-  const message = err instanceof Error ? err.message : String(err);
   if (preMigrationBackup) {
-    console.error(
-      `[server] database migration failed: ${message}\n` +
-        `[server] pre-migration backup: ${preMigrationBackup}\n` +
-        `[server] restore with: scripts/restore.sh ${preMigrationBackup}`,
+    log.error(
+      { component: "server", err },
+      `database migration failed\n` +
+        `pre-migration backup: ${preMigrationBackup}\n` +
+        `restore with: scripts/restore.sh ${preMigrationBackup}`,
     );
     try {
       const removed = await pruneOldPreMigrationBackups(config.dataDir, preMigrationBackup);
       if (removed.length > 0) {
-        console.log(`[backup] removed ${removed.length} older pre-migration backup(s)`);
+        log.info({ component: "backup" }, `removed ${removed.length} older pre-migration backup(s)`);
       }
     } catch (pruneErr) {
-      console.warn(
-        `[backup] could not remove old pre-migration backups: ${
-          pruneErr instanceof Error ? pruneErr.message : pruneErr
-        }`,
-      );
+      log.warn({ component: "backup", err: pruneErr }, "could not remove old pre-migration backups");
     }
-    console.error("[server] waiting 30s before exiting");
+    log.error({ component: "server" }, "waiting 30s before exiting");
     serverLock.release();
     await pauseBeforeExit();
     process.exit(1);
   }
-  console.error(`[server] database startup failed: ${message}`);
+  log.error({ component: "server", err }, "database startup failed");
   serverLock.release();
   process.exit(1);
 }
@@ -158,12 +160,10 @@ if (preMigrationBackup) {
   try {
     const removed = await pruneOldPreMigrationBackups(config.dataDir, preMigrationBackup);
     if (removed.length > 0) {
-      console.log(`[backup] removed ${removed.length} older pre-migration backup(s)`);
+      log.info({ component: "backup" }, `removed ${removed.length} older pre-migration backup(s)`);
     }
   } catch (err) {
-    console.warn(
-      `[backup] could not remove old pre-migration backups: ${err instanceof Error ? err.message : err}`,
-    );
+    log.warn({ component: "backup", err }, "could not remove old pre-migration backups");
   }
 }
 
@@ -174,7 +174,7 @@ const accountPlan = planStartupAccount({
   password: config.password,
 });
 if (accountPlan.kind === "invalid") {
-  console.error(accountPlan.message);
+  log.error({ component: "server" }, accountPlan.message);
   closeDb(db);
   process.exit(1);
 }
@@ -182,23 +182,24 @@ let setupCode: string | undefined;
 if (accountPlan.kind === "bootstrap") {
   try {
     await bootstrapUser(db, { username: accountPlan.username, password: accountPlan.password });
-    console.log(`[auth] bootstrapped user "${accountPlan.username}"`);
+    log.info({ component: "auth" }, `bootstrapped user ${JSON.stringify(accountPlan.username)}`);
   } catch (err) {
-    console.error(`[auth] could not bootstrap user: ${err instanceof Error ? err.message : err}`);
+    log.error({ component: "auth" }, `could not bootstrap user: ${errorMessage(err)}`);
     closeDb(db);
     process.exit(1);
   }
 } else if (accountPlan.kind === "setup") {
   setupCode = generateSetupCode();
-  console.log(
-    `[auth] No account yet. Open taskboard in your browser and create it with this setup code:\n\n  ${setupCode}\n`,
+  const setupLog = log.child({}, { level: "info" });
+  setupLog.info(
+    `No account yet. Open taskboard in your browser and create it with this setup code:\n\n  ${setupCode}\n`,
   );
 }
 
 const defaultWebDist = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "frontend", "dist");
 const webDist = config.webDist ?? defaultWebDist;
 const hasWebUi = existsSync(join(webDist, "index.html"));
-if (!hasWebUi) console.warn(`[web] no built web UI at ${webDist}; serving the API only`);
+if (!hasWebUi) log.warn({ component: "web" }, `no built web UI at ${webDist}; serving the API only`);
 
 const events = new EventHub();
 const app = createApp({
@@ -213,7 +214,7 @@ const app = createApp({
 });
 
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
-  console.log(`taskboard listening on http://${config.host}:${info.port}`);
+  log.info({ component: "server" }, `taskboard listening on http://${config.host}:${info.port}`);
 });
 const stopReminders = startReminderLoop({ db, now: () => new Date(), events });
 const stopBackups = startBackupLoop({
@@ -234,7 +235,7 @@ function closeDatabase() {
 function shutdown(signal: string) {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`[server] ${signal} received, shutting down`);
+  log.info({ component: "server" }, `${signal} received, shutting down`);
   stopReminders();
   const backupsStopped = stopBackups();
   server.close(() => {
@@ -254,14 +255,14 @@ function shutdown(signal: string) {
 process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("unhandledRejection", (reason) => {
-  console.error("[server] unhandled rejection", reason);
+  log.error({ component: "server", err: reason }, "unhandled rejection");
   stopReminders();
   void stopBackups();
   closeDatabase();
   process.exit(1);
 });
 process.on("uncaughtException", (err) => {
-  console.error("[server] uncaught exception", err);
+  log.error({ component: "server", err }, "uncaught exception");
   stopReminders();
   void stopBackups();
   closeDatabase();

@@ -10,11 +10,14 @@ RUN npm install --global "$(node -p "require('./package.json').packageManager")"
 RUN pnpm install --frozen-lockfile
 RUN pnpm --filter @taskboard/frontend build
 
+# pino is CommonJS and needs a require function in esbuild's ESM bundles.
 RUN ESBUILD=$(find node_modules/.pnpm -path "*@esbuild+linux-$(node -p process.arch)*/node_modules/@esbuild/*/bin/esbuild" -print -quit) \
  && test -n "$ESBUILD" \
  && for entry in main:server backup:backup cli:user; do \
       "$ESBUILD" "apps/server/src/${entry%%:*}.ts" --bundle --platform=node --format=esm --target=node26 \
-        --external:better-sqlite3 --outfile="/out/${entry##*:}.mjs" --log-level=warning || exit 1; \
+        --external:better-sqlite3 --outfile="/out/${entry##*:}.mjs" --log-level=warning \
+        --banner:js="import { createRequire as __createRequire } from 'node:module'; const require = __createRequire(import.meta.url);" \
+        || exit 1; \
     done \
  && cp -r packages/database/drizzle /out/drizzle \
  && cp -r apps/frontend/dist /out/web \

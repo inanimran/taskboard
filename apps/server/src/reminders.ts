@@ -1,6 +1,7 @@
 import { type Ctx, type Db, fireDueReminders, getSettings, purgeTrash } from "@taskboard/core";
 import { purgeExpiredSessions } from "@taskboard/platform";
 import type { EventHub } from "./events";
+import { log } from "./log";
 
 const REMINDER_INTERVAL_MS = 60_000;
 const SESSION_PURGE_INTERVAL_MS = 60 * 60_000;
@@ -19,16 +20,17 @@ function systemCtx(db: Db, now: () => Date, events: EventHub): Ctx {
     now,
     tz: getSettings(db).timezone,
     onChange: (event) => events.publish(event),
+    onError: (message, err) => log.error({ component: "events", err }, message),
   };
 }
 
 /** Starts the reminder, session-purge and trash-purge timers; returns a stop function. */
 export function startReminderLoop({ db, now, events }: ReminderLoopDeps): () => void {
-  const safeTick = (name: string, fn: () => void) => {
+  const safeTick = (component: "reminders" | "sessions" | "trash", fn: () => void) => {
     try {
       fn();
     } catch (err) {
-      console.error(`[${name}] failed`, err);
+      log.error({ component, err }, "failed");
     }
   };
 
@@ -38,19 +40,19 @@ export function startReminderLoop({ db, now, events }: ReminderLoopDeps): () => 
       const ctx = systemCtx(db, now, events);
       const fired = fireDueReminders(ctx, at);
       for (const task of fired) events.publish({ type: "reminder", task });
-      if (fired.length > 0) console.log(`[reminders] fired ${fired.length}`);
+      if (fired.length > 0) log.info({ component: "reminders" }, `fired ${fired.length}`);
     });
 
   const sessionTick = () =>
     safeTick("sessions", () => {
       const purged = purgeExpiredSessions(db, now());
-      if (purged > 0) console.log(`[sessions] purged ${purged} expired`);
+      if (purged > 0) log.info({ component: "sessions" }, `purged ${purged} expired`);
     });
 
   const trashTick = () =>
     safeTick("trash", () => {
       const purged = purgeTrash(systemCtx(db, now, events));
-      if (purged > 0) console.log(`[trash] purged ${purged} rows`);
+      if (purged > 0) log.info({ component: "trash" }, `purged ${purged} rows`);
     });
 
   reminderTick();

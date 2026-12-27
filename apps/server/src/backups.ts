@@ -13,6 +13,7 @@ import { basename, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import { backupDb, checkDbCopyFile, databaseStateFingerprint, hasPendingMigrations } from "@taskboard/core";
+import { log } from "./log";
 
 export const DEFAULT_BACKUP_INTERVAL_HOURS = 24;
 export const DEFAULT_BACKUP_KEEP = 30;
@@ -176,9 +177,7 @@ export async function cleanupTempBackups(backupsDir: string): Promise<string[]> 
       await rm(join(backupsDir, entry.name), { force: true });
       removed.push(entry.name);
     } catch (err) {
-      console.error(
-        `[backup] could not remove leftover temporary file ${entry.name}: ${err instanceof Error ? err.message : err}`,
-      );
+      log.error({ component: "backup", err }, `could not remove leftover temporary file ${entry.name}`);
     }
   }
   return removed;
@@ -205,9 +204,7 @@ async function createBackup(opts: CreateBackupOptions, kind: BackupKind = "daily
   try {
     await chmod(backupsDir, 0o700);
   } catch (err) {
-    console.warn(
-      `[backup] could not set mode 0700 on ${backupsDir}: ${err instanceof Error ? err.message : err}`,
-    );
+    log.warn({ component: "backup", err }, `could not set mode 0700 on ${backupsDir}`);
   }
 
   const tmpBase = `.taskboard-backup-${process.pid}-${randomBytes(6).toString("hex")}`;
@@ -353,9 +350,7 @@ export async function pruneOldPreMigrationBackups(
       await rm(preMigrationStatePath(backupsDir, entry.name), { force: true });
       removed.push(entry.name);
     } catch (err) {
-      console.error(
-        `[backup] could not delete old pre-migration backup ${entry.name}: ${err instanceof Error ? err.message : err}`,
-      );
+      log.error({ component: "backup", err }, `could not delete old pre-migration backup ${entry.name}`);
     }
   }
   return removed;
@@ -368,8 +363,9 @@ export async function runBackupCheck(opts: BackupManagerOptions): Promise<Backup
   const names = await listBackupNames(backupsDir);
   const futureNames = names.filter((name) => isFutureDated(name, now()));
   if (futureNames.length > 0) {
-    console.warn(
-      `[backup] ignoring ${futureNames.length} future-dated backup file(s) (clock skew?): ${futureNames.join(", ")}`,
+    log.warn(
+      { component: "backup" },
+      `ignoring ${futureNames.length} future-dated backup file(s) (clock skew?): ${futureNames.join(", ")}`,
     );
   }
   if (!Number.isFinite(opts.intervalHours) || opts.intervalHours <= 0) {
@@ -390,9 +386,7 @@ export async function runBackupCheck(opts: BackupManagerOptions): Promise<Backup
       await rm(join(backupsDir, name), { force: true });
       removed.push(name);
     } catch (err) {
-      console.error(
-        `[backup] could not delete old backup ${name}: ${err instanceof Error ? err.message : err}`,
-      );
+      log.error({ component: "backup", err }, `could not delete old backup ${name}`);
     }
   }
   return { created, removed };
@@ -415,14 +409,13 @@ export function startBackupLoop(opts: BackupManagerOptions): () => Promise<void>
         const outcome = await runBackupCheck(opts);
         if (outcome.created) {
           const path = join(resolve(opts.dataDir, "backups"), outcome.created);
-          console.log(
-            `[backup] wrote ${path}${outcome.removed.length ? ` (removed ${outcome.removed.length} old)` : ""}`,
+          log.info(
+            { component: "backup" },
+            `wrote ${path}${outcome.removed.length ? ` (removed ${outcome.removed.length} old)` : ""}`,
           );
         }
       } catch (err) {
-        console.error(
-          `[backup] failed; will retry at the next hourly check: ${err instanceof Error ? err.message : err}`,
-        );
+        log.error({ component: "backup", err }, "failed; will retry at the next hourly check");
       } finally {
         running = false;
         inFlight = null;
@@ -434,13 +427,11 @@ export function startBackupLoop(opts: BackupManagerOptions): () => Promise<void>
   void cleanupTempBackups(backupsDir)
     .then((removed) => {
       if (removed.length > 0) {
-        console.log(`[backup] removed ${removed.length} leftover temporary backup file(s)`);
+        log.info({ component: "backup" }, `removed ${removed.length} leftover temporary backup file(s)`);
       }
     })
     .catch((err) => {
-      console.error(
-        `[backup] could not clean leftover temporary backups: ${err instanceof Error ? err.message : err}`,
-      );
+      log.error({ component: "backup", err }, "could not clean leftover temporary backups");
     });
 
   if (!Number.isFinite(opts.intervalHours) || opts.intervalHours <= 0) {

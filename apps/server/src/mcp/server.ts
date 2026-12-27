@@ -6,6 +6,7 @@ import type { Db } from "@taskboard/core";
 import { verifyApiToken } from "@taskboard/platform";
 import { bearerToken, createRequestCtx, requestOrigin } from "../auth";
 import type { EventHub } from "../events";
+import { log } from "../log";
 import { registerTools } from "./tools";
 
 export const MCP_PATH = "/mcp";
@@ -112,7 +113,7 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
     headers.set("cache-control", "no-store");
     return new Response(response.body, { status: response.status, headers });
   } catch (err) {
-    console.error("[mcp] request failed", err);
+    log.error({ component: "mcp", err }, "request failed");
     return rpcError(500, ErrorCode.InternalError, "internal error");
   }
 }

@@ -703,14 +703,18 @@ export async function indexExistingMentions(
 }
 
 /** Starts the one-time existing-text index in the background, yielding between batches. */
-export function startMentionIndexing(db: Db, opts: { batchSize?: number } = {}): Promise<void> {
+export function startMentionIndexing(
+  db: Db,
+  opts: { batchSize?: number; onError?: (message: string, err: unknown) => void } = {},
+): Promise<void> {
   const ctx: Ctx = { db, actor: "system", now: () => new Date(), tz: "UTC" };
   return new Promise<void>((resolve) => {
     setImmediate(() => {
       void indexExistingMentions(ctx, opts)
         .then(() => resolve())
         .catch((err) => {
-          console.error("[mentions] existing text index failed", err);
+          if (opts.onError) opts.onError("[mentions] existing text index failed", err);
+          else console.error("[mentions] existing text index failed", err);
           resolve();
         });
     });

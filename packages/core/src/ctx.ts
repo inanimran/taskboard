@@ -25,6 +25,8 @@ export type Ctx = {
   baseUrl?: string;
   /** Called after transactions commit, so the server can turn changes into SSE events. */
   onChange?: (e: ChangeEvent) => void;
+  /** Called instead of console.error when a listener fails; the server sends this to its log. */
+  onError?: (message: string, err: unknown) => void;
 };
 
 /** An in-memory context for tests; callers may override any field, e.g. `tz` or a fixed clock. */
@@ -43,7 +45,8 @@ function notify(ctx: Ctx, event: ChangeEvent): void {
   try {
     ctx.onChange?.(tagged);
   } catch (err) {
-    console.error("[onChange] listener failed", err);
+    if (ctx.onError) ctx.onError("[onChange] listener failed", err);
+    else console.error("[onChange] listener failed", err);
   }
 }
 

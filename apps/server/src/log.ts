@@ -1,0 +1,199 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import type { LogFormat, LogLevel } from "@taskboard/config";
+import pino, { type Logger } from "pino";
+
+// Fixed field names: requestId, actor, method, path, status, ms, tool, ok, ip, reason, err, component.
+// requestId and actor come from the request context; never log passwords, tokens, cookies,
+// search text, task titles or notes.
+
+type RequestLog = { requestId: string; actor?: string };
+type ErrorValue = { type: string; message: string; code?: unknown; stack?: string; cause?: unknown };
+type LogOutput = (line: string) => void;
+
+const requestLog = new AsyncLocalStorage<RequestLog>();
+const FIELD_ORDER = "tool ok method path status ms actor ip reason component requestId".split(" ");
+
+let stdout: ReturnType<typeof pino.destination> | undefined;
+
+function outputStream(): ReturnType<typeof pino.destination> {
+  stdout ??= pino.destination({ dest: 1, sync: true });
+  return stdout;
+}
+
+/** Live binding: silent until `configureLogging` runs. */
+export let log: Logger = pino({ level: "silent", enabled: false }, { write() {} });
+
+function isControl(char: string): boolean {
+  const code = char.codePointAt(0) ?? 0;
+  return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+}
+
+function escapeControl(char: string): string {
+  if (char === "\n") return "\\n";
+  if (char === "\r") return "\\r";
+  if (char === "\t") return "\\t";
+  return `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`;
+}
+
+function formatString(value: string): string {
+  let quoted = value === "";
+  let out = "";
+  for (const char of value) {
+    if (char === '"' || char === "\\") {
+      quoted = true;
+      out += `\\${char}`;
+    } else if (isControl(char)) {
+      quoted = true;
+      out += escapeControl(char);
+    } else {
+      if (char === "=" || char.trim() === "") quoted = true;
+      out += char;
+    }
+  }
+  return quoted ? `"${out}"` : out;
+}
+
+function formatFieldValue(value: unknown): string {
+  if (typeof value === "string") return formatString(value);
+  if (
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint" ||
+    value === null
+  ) {
+    return String(value);
+  }
+  try {
+    return formatString(JSON.stringify(value) ?? String(value));
+  } catch {
+    return formatString(String(value));
+  }
+}
+
+/** Async drivers wrap failed queries with query and params; log only the query, never the params. */
+function sanitizedError(err: Error): { message: string; stack?: string } {
+  const candidate = err as Error & { query?: unknown; params?: unknown };
+  if (typeof candidate.query !== "string" || !("params" in candidate)) {
+    return { message: err.message, ...(err.stack ? { stack: err.stack } : {}) };
+  }
+  const atLines = (err.stack ?? "").split(/\r?\n/).filter((line) => line.startsWith("    at "));
+  return {
+    message: `Failed query: ${candidate.query}`,
+    ...(atLines.length > 0 ? { stack: atLines.join("\n") } : {}),
+  };
+}
+
+function serializeError(value: unknown, seen = new WeakSet<object>()): ErrorValue {
+  if (!(value instanceof Error)) {
+    if (typeof value === "string") return { type: "Error", message: value };
+    if (value === null || value === undefined) return { type: String(value), message: String(value) };
+    const type = typeof value === "object" ? value.constructor?.name || "Object" : typeof value;
+    try {
+      return { type, message: JSON.stringify(value) ?? String(value) };
+    } catch {
+      return { type, message: String(value) };
+    }
+  }
+  const type = value.name && value.name !== "Error" ? value.name : value.constructor?.name || "Error";
+  if (seen.has(value)) return { type, message: "[circular]" };
+  seen.add(value);
+  const { message, stack } = sanitizedError(value);
+  const code = (value as { code?: unknown }).code;
+  return {
+    type,
+    message,
+    ...(code !== undefined ? { code } : {}),
+    ...(stack !== undefined ? { stack } : {}),
+    ...(value.cause !== undefined ? { cause: serializeError(value.cause, seen) } : {}),
+  };
+}
+
+function errorSummary(err: unknown): string {
+  if (!err || typeof err !== "object") return formatFieldValue(err);
+  const { type = "Error", message, code } = err as Partial<ErrorValue>;
+  const text = typeof message === "string" ? message : formatFieldValue(message);
+  return formatString(`${String(type)}: ${text}${code !== undefined ? ` (${String(code)})` : ""}`);
+}
+
+function appendStackLines(err: unknown, lines: string[]): void {
+  if (!err || typeof err !== "object") return;
+  const value = err as ErrorValue;
+  if (typeof value.stack === "string") {
+    // The first lines repeat the message, which comes from outside and could pass for a log line.
+    for (const line of value.stack.split(/\r?\n/)) {
+      if (!line.startsWith("    at ")) continue;
+      lines.push([...line].map((char) => (isControl(char) ? escapeControl(char) : char)).join(""));
+    }
+  }
+  if (value.cause !== undefined) {
+    lines.push(`caused by ${errorSummary(value.cause)}`);
+    appendStackLines(value.cause, lines);
+  }
+}
+
+function formatTextLine(line: string): string {
+  const record = JSON.parse(line) as Record<string, unknown>;
+  const { level, time, msg, err, ...rest } = record;
+  const message = typeof msg === "string" ? msg : msg === undefined ? "" : formatFieldValue(msg);
+  const keys = Object.keys(rest).filter((key) => rest[key] !== undefined);
+  const ordered = [
+    ...FIELD_ORDER.filter((key) => keys.includes(key)),
+    ...keys.filter((key) => !FIELD_ORDER.includes(key)).sort(),
+  ];
+  const fields = ordered.map((key) => `${key}=${formatFieldValue(rest[key])}`);
+  if (err !== undefined) fields.push(`err=${errorSummary(err)}`);
+  const [firstLine = "", ...remaining] = message.split("\n");
+  let text = [String(time ?? ""), String(level ?? ""), firstLine, ...fields].join(" ");
+  if (remaining.length > 0) text += `\n${remaining.join("\n")}`;
+  if (err !== undefined) {
+    const stackLines: string[] = [];
+    appendStackLines(err, stackLines);
+    if (stackLines.length > 0) text += `\n${stackLines.join("\n")}`;
+  }
+  return `${text}\n`;
+}
+
+function buildLogger(level: LogLevel, format: LogFormat, write?: LogOutput): Logger {
+  const output: LogOutput = write ?? ((line) => outputStream().write(line));
+  const options: pino.LoggerOptions = {
+    level,
+    base: undefined,
+    timestamp: pino.stdTimeFunctions.isoTime,
+    formatters: { level: (label) => ({ level: label }) },
+    mixin: () => {
+      const store = requestLog.getStore();
+      return store ? { requestId: store.requestId, ...(store.actor ? { actor: store.actor } : {}) } : {};
+    },
+    serializers: { err: (value: unknown) => serializeError(value) },
+  };
+  const destination: pino.DestinationStream =
+    format === "text"
+      ? { write: (chunk: string) => output(formatTextLine(chunk)) }
+      : write
+        ? { write: (chunk: string) => write(chunk) }
+        : outputStream();
+  return pino(options, destination);
+}
+
+export function configureLogging(opts: {
+  level: LogLevel;
+  format: LogFormat;
+  /** Test hook: receives each complete output line without writing to stdout. */
+  write?: LogOutput;
+}): void {
+  log = buildLogger(opts.level, opts.format, opts.write);
+}
+
+export function runWithRequest<T>(requestId: string, fn: () => T): T {
+  return requestLog.run({ requestId }, fn);
+}
+
+export function setActor(actor: string): void {
+  const store = requestLog.getStore();
+  if (store) store.actor = actor;
+}
+
+export function withRequestId(message: string): string {
+  const requestId = requestLog.getStore()?.requestId;
+  return requestId ? `${message} (request ${requestId})` : message;
+}

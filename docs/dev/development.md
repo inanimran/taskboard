@@ -32,6 +32,14 @@ The server prints a setup code for your first account. To skip that, set `TASKBO
 pnpm typecheck && pnpm lint && pnpm test
 ```
 
+## Logging
+
+The server logs with `log` from `apps/server/src/log.ts`; that is the only file that imports pino. Use the
+fixed fields (`requestId`, `actor`, `method`, `path`, `status`, `ms`, `tool`, `ok`, `ip`, `reason`, `err`,
+`component`). Messages are fixed words and values go in fields; settings paths at startup are the exception.
+Never log passwords, tokens, cookies, search text, task titles or notes. Set `LOG_FORMAT=json` to see JSON
+lines.
+
 ## Docker image
 
 ```bash

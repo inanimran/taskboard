@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ServiceError } from "@taskboard/core";
 import { z } from "zod";
+import { log } from "../../log";
 
 export const boardRef = z.string().min(1).describe("Board id or key.");
 export const taskRef = z.string().min(1).describe("Task id or identifier.");
@@ -52,7 +53,7 @@ export function runTool(fn: () => unknown | Promise<unknown>): Promise<CallToolR
           const path = issue?.path.length ? `${issue.path.join(".")}: ` : "";
           return toolError(`${path}${issue?.message ?? "Invalid input"}`);
         }
-        console.error("[mcp] tool failed", err);
+        log.error({ component: "mcp", err }, "tool failed");
         return toolError("Internal error");
       },
     );

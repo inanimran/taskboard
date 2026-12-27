@@ -16,6 +16,7 @@ something new.
 - `packages/client` is the typed API client for the web app and the CLI. Both use it instead of
   writing their own requests.
 - Environment settings are read and checked in `packages/config`.
+- Server logs go through `apps/server/src/log.ts`; only that file imports pino.
 - Only `packages/core` and `packages/platform` use `packages/database`; apps never import it.
 - To change the database, edit the table's file in `packages/database/src/schema` and run
   `pnpm --filter @taskboard/database db:generate`. Never edit a migration that is already on `main`.

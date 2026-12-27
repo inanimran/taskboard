@@ -51,12 +51,75 @@ describe("startup settings", () => {
         timeout: 20_000,
       });
       expect(result.status).toBe(1);
-      expect(result.stderr).toContain("TASKBOARD_SCRYPT_COST");
-      expect(result.stderr).toContain("power of two from 1024 to 1048576");
+      expect(result.stdout).toContain("TASKBOARD_SCRYPT_COST");
+      expect(result.stdout).toContain("power of two from 1024 to 1048576");
+      expect(result.stdout).not.toContain("    at ");
     } finally {
       rmSync(dataDir, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
+
+  it("refuses an invalid LOG_FORMAT with a clear message", () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "taskboard-logformat-"));
+    try {
+      const result = spawnSync(process.execPath, ["--import", "tsx", "src/main.ts"], {
+        cwd: SERVER_DIR,
+        env: { ...baseEnv(dataDir, 4898), LOG_FORMAT: "pretty" },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain("LOG_FORMAT");
+      expect(result.stdout).toContain("Invalid environment configuration");
+      expect(result.stdout).not.toContain("    at ");
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it("prints the setup code on its own line even when LOG_LEVEL is error", async () => {
+    const dataDir = mkdtempSync(join(tmpdir(), "taskboard-setup-level-"));
+    const port = await freePort();
+    const child = spawn(process.execPath, ["--import", "tsx", "src/main.ts"], {
+      cwd: SERVER_DIR,
+      env: { ...baseEnv(dataDir, port), LOG_LEVEL: "error" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let output = "";
+    const append = (chunk: Buffer) => {
+      output += chunk.toString();
+    };
+    child.stdout.on("data", append);
+    child.stderr.on("data", append);
+    try {
+      const code = await new Promise<string>((resolveCode, rejectCode) => {
+        const timer = setTimeout(() => rejectCode(new Error(`setup code missing: ${output}`)), 20_000);
+        const check = () => {
+          const found = output.match(/^ {2}([A-Z0-9]{4}-[A-Z0-9]{4})$/m)?.[1];
+          if (!found) return;
+          clearTimeout(timer);
+          resolveCode(found);
+        };
+        child.stdout.on("data", check);
+        child.on("exit", (exitCode, signal) => {
+          clearTimeout(timer);
+          rejectCode(new Error(`server exited early (${exitCode ?? signal}): ${output}`));
+        });
+        check();
+      });
+      expect(code).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+      expect(output).toContain("No account yet.");
+      expect(output).not.toContain("taskboard listening");
+    } finally {
+      if (child.exitCode === null) {
+        const exited = new Promise<void>((resolveExit) => child.once("exit", () => resolveExit()));
+        child.kill("SIGTERM");
+        await Promise.race([exited, new Promise<void>((resolveTimeout) => setTimeout(resolveTimeout, 5000))]);
+        if (child.exitCode === null) child.kill("SIGKILL");
+      }
+      rmSync(dataDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   it("warns once about an unknown TZ, uses UTC and still starts", async () => {
     const dataDir = mkdtempSync(join(tmpdir(), "taskboard-tz-"));
