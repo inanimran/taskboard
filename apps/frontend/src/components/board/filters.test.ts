@@ -10,6 +10,7 @@ import {
   matchesPropertyFilter,
   matchesText,
   sortTasksByProperty,
+  usableSearch,
 } from "./filters";
 import { activeFilterCount, EMPTY_FILTERS, parseBoardSearch, patchBoardSearch } from "./search";
 
@@ -296,5 +297,31 @@ describe("filter chips", () => {
     expect(defsFor({}).map((d) => d.key)).toEqual(["priority", "labels", "due", "status", "property"]);
     expect(defsFor({ needsYou: true, waiting: "ready" }).map((d) => d.key)).toContain("needsYou");
     expect(defsFor({ needsYou: true, waiting: "ready" }).map((d) => d.key)).toContain("waiting");
+  });
+});
+
+describe("usableSearch", () => {
+  const filters = { ...EMPTY_FILTERS, prop: "effort", propVal: "3" };
+  const sort = { prop: "effort", dir: "desc" } as const;
+  const effort = property("effort", "number");
+
+  it("asks for a filter and a sort by a property the board has", () => {
+    expect(usableSearch(filters, sort, [effort])).toEqual({ filters, sort, drop: null });
+  });
+
+  it("drops both once their property is gone, and only then", () => {
+    const gone = usableSearch(filters, sort, []);
+    expect(gone.filters).toEqual(EMPTY_FILTERS);
+    expect(gone.sort).toBeNull();
+    const url = { prop: "effort", propVal: "3", sortProp: "effort", sortDir: "desc", due: "today" };
+    expect(patchBoardSearch(url, gone.drop ?? {})).toEqual({ due: "today" });
+    // Still loading, offline, or refused by the server.
+    expect(usableSearch(filters, sort, undefined)).toEqual({ filters, sort, drop: null });
+  });
+
+  it("drops a value that does not fit and keeps the sort", () => {
+    const result = usableSearch({ ...filters, propVal: "many" }, sort, [effort]);
+    expect(result.drop).toEqual({ prop: null, propOp: "equals", propVal: "" });
+    expect(result.sort).toBe(sort);
   });
 });

@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import type { SubscribeStatus, TaskboardEvent } from "@taskboard/client";
+import type { BoardProperty, SubscribeStatus, TaskboardEvent } from "@taskboard/client";
 import { useEffect, useRef, useState } from "react";
 import { retryUnsavedDrafts } from "../components/task-pane/autosave";
 import { noteMotion } from "../lib/motion";
@@ -226,6 +226,16 @@ export function useEventStream(enabled = true): EventStreamStatus {
 
       enqueue(...boardKeys.map((key) => queryKeys.board(key)));
       if (entity === "property") {
+        // Gone at once, so a board filtered or sorted by it doesn't ask the server for it again.
+        if (action === "deleted") {
+          for (const key of boardKeys) {
+            qc.setQueryData<BoardProperty[]>(queryKeys.properties(key), (list) =>
+              list?.filter((property) => property.id !== id),
+            );
+            // Taking one out says nothing about the rest, so the list stays as old as it was.
+            void qc.invalidateQueries({ queryKey: queryKeys.properties(key), refetchType: "none" });
+          }
+        }
         enqueue(...boardKeys.map((key) => queryKeys.properties(key)));
         if (action === "updated" || action === "deleted") {
           if (boardId) pendingTaskBoards.add(boardId);

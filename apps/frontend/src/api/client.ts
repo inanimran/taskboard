@@ -36,10 +36,7 @@ function isUnauthorized(error: unknown): boolean {
 }
 
 function shouldRetry(failureCount: number, error: unknown): boolean {
-  if (
-    isApiError(error) &&
-    (error.status === 401 || error.status === 403 || error.status === 404 || error.status === 429)
-  ) {
+  if (isApiError(error) && [400, 401, 403, 404, 429].includes(error.status)) {
     return false;
   }
   return failureCount < 2;

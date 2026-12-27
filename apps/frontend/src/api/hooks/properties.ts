@@ -19,7 +19,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { formatDue, type TimeFormat } from "../../lib/date";
-import { api } from "../client";
+import { api, recoverInterval } from "../client";
 import { queryKeys } from "../keys";
 import { propertiesQuery } from "../queries";
 import { invalidateTaskViews, resolveBoardKeys } from "./taskCaches";
@@ -265,7 +265,11 @@ function invalidateBoard(propertiesBoardId: string, qc: QueryClient) {
 }
 
 export function useBoardProperties(boardId: string | undefined) {
-  return useQuery({ ...propertiesQuery(boardId ?? ""), enabled: Boolean(boardId) });
+  return useQuery({
+    ...propertiesQuery(boardId ?? ""),
+    enabled: Boolean(boardId),
+    refetchInterval: recoverInterval,
+  });
 }
 
 export function useCreateProperty() {

@@ -9,19 +9,13 @@ import { BoardHeader, ViewSwitch } from "../components/board/BoardHeader";
 import { BoardLoading } from "../components/board/BoardLoading";
 import { BAR_BUTTON, BoardFilterButton, BoardFilterChips } from "../components/board/BoardToolbar";
 import { boardFilterDefs } from "../components/board/filterDefs";
-import {
-  cardsQueryFor,
-  clientCardFilter,
-  filterCards,
-  isValidPropertyFilterValue,
-} from "../components/board/filters";
+import { cardsQueryFor, clientCardFilter, filterCards, usableSearch } from "../components/board/filters";
 import { KanbanBoard } from "../components/board/KanbanBoard";
 import { ListView } from "../components/board/ListView";
 import { PropertiesDialog } from "../components/board/PropertiesDialog";
 import {
   activeFilterCount,
   type BoardFilters,
-  type BoardSearch,
   type BoardSort,
   EMPTY_FILTERS,
   useBoardSearch,
@@ -75,45 +69,34 @@ export function BoardPage() {
   const today = dayKey(now, timeZone);
 
   const propertiesQuery = useBoardProperties(boardId);
-  const { data: properties = [] } = propertiesQuery;
-  const propertyIds = useMemo(() => new Set(properties.map((property) => property.id)), [properties]);
-  const filterProperty = urlFilters.prop
-    ? (properties.find((property) => property.id === urlFilters.prop) ?? null)
-    : null;
-  const filterValid =
-    urlFilters.prop === null ||
-    (propertiesQuery.isSuccess &&
-      filterProperty !== null &&
-      isValidPropertyFilterValue(filterProperty, urlFilters.propOp, urlFilters.propVal));
-  const sortKnown = sort === null || (propertiesQuery.isSuccess && propertyIds.has(sort.prop));
-  const queryFilters = useMemo(
-    () => (filterValid ? urlFilters : { ...urlFilters, prop: null, propOp: "equals" as const, propVal: "" }),
-    [urlFilters, filterValid],
+  const { data: properties = [], refetch: refetchProperties } = propertiesQuery;
+  // A list kept from an earlier visit may miss a new property or still have a deleted one, so it only
+  // counts from the server's next answer on. A failed or paused request says nothing.
+  const knownForRef = useRef("");
+  if (boardId && propertiesQuery.isSuccess && !propertiesQuery.isStale) knownForRef.current = boardId;
+  const propertiesKnown = boardId !== "" && knownForRef.current === boardId;
+  const usable = useMemo(
+    () => usableSearch(urlFilters, sort, propertiesKnown ? propertiesQuery.data : undefined),
+    [urlFilters, sort, propertiesKnown, propertiesQuery.data],
   );
-  const querySort = sortKnown ? sort : null;
+  const { filters: queryFilters, sort: querySort, drop } = usable;
+  const filterProperty = properties.find((property) => property.id === queryFilters.prop) ?? null;
+  const usesProperty = Boolean(urlFilters.prop || sort);
 
   // A stale or invalid property filter or sort left in the URL must not break the board.
   useEffect(() => {
-    if (!propertiesQuery.isSuccess) return;
-    const patch: Partial<BoardSearch> = {};
-    if (urlFilters.prop && !filterValid) {
-      patch.prop = null;
-      patch.propOp = "equals";
-      patch.propVal = "";
-    }
-    if (sort && !propertyIds.has(sort.prop)) {
-      patch.sortProp = null;
-      patch.sortDir = "asc";
-    }
-    if (Object.keys(patch).length > 0) update(patch, { replace: true });
-  }, [propertiesQuery.isSuccess, propertyIds, urlFilters.prop, filterValid, sort, update]);
+    if (drop) update(drop, { replace: true });
+  }, [drop, update]);
 
   // The query only changes with the menus or the day, not with the text or every tick of `now`.
   const freshQuery = cardsQueryFor(queryFilters, today, view, querySort);
   const queryId = JSON.stringify(freshQuery);
   // biome-ignore lint/correctness/useExhaustiveDependencies: queryId stands for the query's content
   const cardsQueryParams = useMemo(() => freshQuery, [queryId]);
-  const cardsQuery = useBoardCardsView(boardId, cardsQueryParams);
+  const cardsQuery = useBoardCardsView(boardId, cardsQueryParams, {
+    // Without an answer the server has to judge the filter itself.
+    enabled: !usesProperty || propertiesKnown || !propertiesQuery.isFetching,
+  });
   const { data: labels = [] } = useBoardLabels(boardId);
   const cards = cardsQuery.data;
 
@@ -212,7 +195,16 @@ export function BoardPage() {
 
   const refreshFailure = (error: unknown) =>
     isApiError(error) && error.status !== 0 && error.status !== 401 && error.status !== 404 ? error : null;
-  const refreshError = refreshFailure(boardError) ?? refreshFailure(cardsQuery.error);
+  // The property may have been deleted unnoticed, for example while offline. Look before saying anything.
+  const cardsRefused = usesProperty && isApiError(cardsQuery.error) && cardsQuery.error.status === 400;
+  const refusedAt = cardsRefused ? cardsQuery.errorUpdatedAt : 0;
+  const checkingProperties =
+    cardsRefused && propertiesQuery.dataUpdatedAt < refusedAt && !propertiesQuery.isError;
+  useEffect(() => {
+    if (refusedAt) void refetchProperties();
+  }, [refusedAt, refetchProperties]);
+  const refreshError =
+    refreshFailure(boardError) ?? (checkingProperties ? null : refreshFailure(cardsQuery.error));
   const refetchCards = cardsQuery.refetch;
 
   useEffect(() => {
@@ -298,7 +290,7 @@ export function BoardPage() {
         />
       </TopBarRow>
 
-      {cardsQuery.isError && !cards ? (
+      {cardsQuery.isError && !cards && !checkingProperties ? (
         <PageState
           title="Could not load the tasks"
           description={errorMessage(cardsQuery.error)}
@@ -319,7 +311,7 @@ export function BoardPage() {
             cardFilter={cardFilter}
             filtered={filtered}
             filterKey={filterKey}
-            filterProperty={filterValid ? filterProperty : null}
+            filterProperty={filterProperty}
             dueOpts={dueOpts}
             onOpenTask={openTask}
           />

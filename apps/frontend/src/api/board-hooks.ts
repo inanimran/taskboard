@@ -44,11 +44,11 @@ export function invalidateBoardViews(qc: QueryClient, boardId?: string) {
  * Card columns for the board page, filtered on the server by `query`. Changing the filters keeps the
  * previous columns on screen until the new ones arrive.
  */
-export function useBoardCardsView(boardId: string, query: BoardCardsQuery) {
+export function useBoardCardsView(boardId: string, query: BoardCardsQuery, { enabled = true } = {}) {
   const options = cardsQuery(boardId, query);
   const result = useQuery({
     ...options,
-    enabled: Boolean(boardId),
+    enabled: enabled && Boolean(boardId),
     refetchInterval: recoverInterval,
     placeholderData: (previous, previousQuery) =>
       previousQuery?.queryKey[1] === boardId ? previous : undefined,

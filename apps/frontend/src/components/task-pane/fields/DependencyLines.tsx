@@ -73,7 +73,7 @@ function DependencyItem({
         )}
       >
         <StageForDependency dep={dep} stages={stages} />
-        <span className="w-12 shrink-0 text-ink-muted tabular-nums pointer-coarse:w-16 pointer-coarse:text-[length:var(--tb-text-secondary)]">
+        <span className="min-w-16 shrink-0 whitespace-nowrap text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
           {dep.identifier}
         </span>
         <span className={cn("min-w-0 flex-1 truncate", done && "text-ink-muted")}>
@@ -362,7 +362,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
                   dep={{ stageId: candidate.stageId, status: candidate.status }}
                   stages={stages}
                 />
-                <span className="w-12 shrink-0 text-2xs tabular-nums text-ink-muted">
+                <span className="min-w-16 shrink-0 whitespace-nowrap text-2xs tabular-nums text-ink-muted">
                   {candidate.identifier}
                 </span>
                 <span className="min-w-0 flex-1 truncate">{candidate.title?.trim() || "Untitled task"}</span>

@@ -248,7 +248,11 @@ export function BoardHeader({
                 {archived ? "Unarchive" : "Archive"}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem danger onSelect={() => setDeleting(true)}>
+              <DropdownMenuItem
+                danger
+                onSelect={() => setDeleting(true)}
+                disabled={board.isDefault && !archived}
+              >
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 Delete board…
               </DropdownMenuItem>

@@ -1,7 +1,7 @@
 import type { BoardCardsQuery, BoardProperty, Task } from "@taskboard/client";
 import { PROPERTY_TEXT_MAX } from "@taskboard/core/browser";
 import { addDays, type DueOptions, dueDay, dueState, isDateString, safeTimezone } from "../../lib/date";
-import type { BoardFilters, BoardSearch, BoardView, PropertyFilterOp, SortDir } from "./search";
+import type { BoardFilters, BoardSearch, BoardSort, BoardView, PropertyFilterOp, SortDir } from "./search";
 
 /** End of the current week (Sunday) as a day key; "this week" runs from today to then. */
 function endOfWeekKey(today: string): string {
@@ -133,6 +133,33 @@ export function isValidPropertyFilterValue(
     default:
       return false;
   }
+}
+
+/**
+ * The filters and sort to ask the server for, which refuses a property it doesn't know. `drop` takes what
+ * can't work any more out of the URL. Until the board's `properties` are known everything stays as it is.
+ */
+export function usableSearch(
+  filters: BoardFilters,
+  sort: BoardSort | null,
+  properties: readonly BoardProperty[] | undefined,
+): { filters: BoardFilters; sort: BoardSort | null; drop: Partial<BoardSearch> | null } {
+  if (!properties) return { filters, sort, drop: null };
+  const property = properties.find(({ id }) => id === filters.prop);
+  const filterWorks =
+    filters.prop === null ||
+    Boolean(property && isValidPropertyFilterValue(property, filters.propOp, filters.propVal));
+  const sortWorks = sort === null || properties.some(({ id }) => id === sort.prop);
+  const noFilter = { prop: null, propOp: "equals", propVal: "" } as const;
+  const drop: Partial<BoardSearch> = {
+    ...(filterWorks ? {} : noFilter),
+    ...(sortWorks ? {} : { sortProp: null, sortDir: "asc" }),
+  };
+  return {
+    filters: filterWorks ? filters : { ...filters, ...noFilter },
+    sort: sortWorks ? sort : null,
+    drop: filterWorks && sortWorks ? null : drop,
+  };
 }
 
 /** Whether a task's stored value matches a property filter, like the server's filter does. */
