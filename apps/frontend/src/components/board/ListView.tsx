@@ -14,6 +14,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import type { BoardCards, BoardProperty, Task, TaskMove } from "@taskboard/client";
 import { ArrowDown, ArrowUp, ChevronRight, MoreHorizontal } from "lucide-react";
 import {
+  type CSSProperties,
   type KeyboardEvent,
   type MouseEvent,
   memo,
@@ -32,6 +33,7 @@ import { subtasksQuery } from "../../api/queries";
 import { cn } from "../../lib/cn";
 import { type DueOptions, formatDue } from "../../lib/date";
 import { useHotkey } from "../../lib/hotkeys";
+import { idColumnWidth } from "../../lib/idColumn";
 import type { Entry, SettledView } from "../../lib/settling";
 import { type Direction, restoreRowFocus, useKeptFocus, useTaskSurface } from "../../lib/taskFocus";
 import { ariaKeysFor } from "../../lib/taskKeys";
@@ -74,7 +76,7 @@ const COLUMN = {
   select: "w-4 shrink-0 pointer-coarse:w-10 pointer-coarse:justify-center",
   chevron: "hidden w-4 shrink-0 sm:flex pointer-coarse:w-10 pointer-coarse:justify-center",
   stage: "w-6 shrink-0 pointer-coarse:w-10 pointer-coarse:justify-center",
-  id: "hidden w-16 shrink-0 sm:block",
+  id: "hidden min-w-[var(--id-column,64px)] shrink-0 whitespace-nowrap sm:block",
   title: "flex min-w-0 flex-1 items-center gap-2",
   marks: "flex shrink-0 items-center justify-end sm:w-10 pointer-coarse:min-w-10",
   due: "flex shrink-0 items-center",
@@ -510,6 +512,7 @@ export const ListView = memo(function ListView({
   );
   const labelsWidth = useMemo(() => labelColumnWidth(drawn), [drawn]);
   const dueWidth = useMemo(() => dueColumnWidth(drawn, dueOpts), [drawn, dueOpts]);
+  const idColumn = useMemo(() => idColumnWidth(drawn.map((task) => task.identifier)), [drawn]);
 
   // Selection only ever covers rows that are on screen; filtering or completing drops the rest.
   const visibleSelection = useMemo(() => rows.filter((t) => selected.has(t.id)), [rows, selected]);
@@ -802,16 +805,16 @@ export const ListView = memo(function ListView({
       coarse ? 40 : 16, // select
       coarse ? 40 : 16, // chevron
       coarse ? 40 : 24, // stage circle
-      64, // identifier
       TITLE_MIN_WIDTH + maxDepth * NEST_INDENT,
       coarse ? 40 : 32, // robot and priority
       dueWidth,
       ...listProps.map((property) => propertyColumnPixels(property.type)),
       ...(labelsWidth ? [labelsWidth] : []),
     ];
-    const gaps = coarse ? 0 : (columns.length - 1) * 8;
-    return columns.reduce((sum, width) => sum + width, gaps + (coarse ? 10 : 18)); // borders and side padding
-  }, [coarse, labelsWidth, dueWidth, listProps, maxDepth]);
+    const gaps = coarse ? 0 : columns.length * 8;
+    const fixed = columns.reduce((sum, width) => sum + width, gaps + (coarse ? 10 : 18)); // borders and side padding
+    return `calc(${fixed + 20}px + ${idColumn})`;
+  }, [coarse, labelsWidth, dueWidth, listProps, maxDepth, idColumn]);
 
   return (
     <div
@@ -819,14 +822,17 @@ export const ListView = memo(function ListView({
       data-list-root
       className={cn("@container/list flex flex-col pb-20", hasProps ? "-mr-5 pr-5" : "max-sm:-mx-2")}
       // Wider than the page scrolls the page itself sideways, which is what lets the header stick.
-      style={{
-        ...(hasProps ? { width: `max(calc(100% + 20px), ${listMinWidth + 20}px)` } : {}),
-        ...(anySelected && bulkHeight !== null
-          ? {
-              paddingBottom: `max(80px, calc(${bulkHeight}px + max(16px, env(safe-area-inset-bottom)) + 12px))`,
-            }
-          : {}),
-      }}
+      style={
+        {
+          "--id-column": idColumn,
+          ...(hasProps ? { width: `max(calc(100% + 20px), ${listMinWidth})` } : {}),
+          ...(anySelected && bulkHeight !== null
+            ? {
+                paddingBottom: `max(80px, calc(${bulkHeight}px + max(16px, env(safe-area-inset-bottom)) + 12px))`,
+              }
+            : {}),
+        } as CSSProperties
+      }
     >
       {total === 0 && filtered && !searching ? (
         <PageState title="No matching tasks" description="Try a different search or clear the filters." />

@@ -1,6 +1,6 @@
 import type { HomeTaskGroups } from "@taskboard/client";
 import { ChevronRight } from "lucide-react";
-import { Fragment, type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type CSSProperties, Fragment, type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import {
   useAgentChanges,
   useBoards,
@@ -41,6 +41,7 @@ import { cn } from "../lib/cn";
 import { addDays, dayKey, formatDue, isDateOnly, quickDueDay, safeTimezone, timeFormatOf } from "../lib/date";
 import { ringText } from "../lib/dayRing";
 import { useHotkey } from "../lib/hotkeys";
+import { idColumnWidth } from "../lib/idColumn";
 import { type Entry, isGone } from "../lib/settling";
 import { followTask, isInPane, useKeptFocus, useTaskSurface } from "../lib/taskFocus";
 import { useContainerBelow } from "../lib/useMediaQuery";
@@ -250,6 +251,10 @@ function HomeContents({
     [home?.reminders],
   );
   const questions = useMemo(() => home?.needsYou ?? NO_QUESTIONS, [home?.needsYou]);
+  const idColumn = useMemo(
+    () => idColumnWidth(SECTIONS.flatMap(({ key }) => (shown[key] ?? []).map(({ item }) => item.identifier))),
+    [shown],
+  );
 
   const moveToQuickDay = (task: HomeTask, day: QuickDay) => {
     if (task.status !== "done") move.moveOne(task, quickDueDay(day, new Date(), tz));
@@ -351,7 +356,7 @@ function HomeContents({
             onOpen={openTask}
           />
 
-          <div onPointerLeave={focus.clearHover}>
+          <div onPointerLeave={focus.clearHover} style={{ "--id-column": idColumn } as CSSProperties}>
             {SECTIONS.map(({ key, title }) => {
               const entries = shown[key] ?? [];
               const nothing = key === "today" && (

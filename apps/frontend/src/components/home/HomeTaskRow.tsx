@@ -196,7 +196,7 @@ export const HomeTaskRow = memo(function HomeTaskRow({
               <PriorityIcon priority={task.priority} />
             </span>
             <Tooltip content={task.boardName}>
-              <span className="hidden w-16 shrink-0 truncate text-xs text-ink-muted tabular-nums @md/home:-order-1 @md/home:mr-3 @md/home:inline pointer-coarse:text-[length:var(--tb-text-secondary)]">
+              <span className="hidden min-w-[var(--id-column,64px)] shrink-0 whitespace-nowrap text-xs text-ink-muted tabular-nums @md/home:-order-1 @md/home:mr-3 @md/home:inline pointer-coarse:text-[length:var(--tb-text-secondary)]">
                 {task.identifier}
               </span>
             </Tooltip>
