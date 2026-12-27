@@ -24,7 +24,10 @@ import { tokenRoutes } from "./routes/tokens";
 import { trashRoutes } from "./routes/trash";
 import { webUiMiddlewares } from "./static";
 
-const BODY_LIMIT_BYTES = 1_048_576;
+const AUTH_BODY_LIMIT_BYTES = 1_048_576;
+// A save sends the old and new text together. Each text may be 200,000 characters and each
+// character may take up to 6 bytes in JSON, so two texts need 2.4 MB plus room for the rest.
+const BODY_LIMIT_BYTES = 3 * 1024 * 1024;
 
 export type CreateAppDeps = {
   db: Db;
@@ -105,13 +108,18 @@ export function createApp(deps: CreateAppDeps) {
     );
   }
 
-  app.use(
-    "/api/v1/*",
-    bodyLimit({
-      maxSize: BODY_LIMIT_BYTES,
-      onError: (c) =>
-        c.json(errorBody({ status: 413, code: "payload_too_large", message: "Request body too large" }), 413),
-    }),
+  const payloadTooLarge: Parameters<typeof bodyLimit>[0]["onError"] = (c) => {
+    const res = c.json(
+      errorBody({ status: 413, code: "payload_too_large", message: "Request body too large" }),
+      413,
+    );
+    res.headers.set("Connection", "close");
+    return res;
+  };
+  const authBodyLimit = bodyLimit({ maxSize: AUTH_BODY_LIMIT_BYTES, onError: payloadTooLarge });
+  const apiBodyLimit = bodyLimit({ maxSize: BODY_LIMIT_BYTES, onError: payloadTooLarge });
+  app.use("/api/v1/*", (c, next) =>
+    (c.req.path.startsWith("/api/v1/auth/") ? authBodyLimit : apiBodyLimit)(c, next),
   );
 
   app.use("/api/v1/*", createAuthMiddleware({ db, now, events, secureCookies, trustProxy }));

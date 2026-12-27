@@ -187,8 +187,35 @@ describe("api", () => {
       body: JSON.stringify({ username: "alex", password: "x".repeat(1_048_577) }),
     });
     expect(res.status).toBe(413);
+    expect(res.headers.get("connection")).toBe("close");
     const body = await json<{ error: { code: string } }>(res);
     expect(body.error.code).toBe("payload_too_large");
+  });
+
+  it("edits a 180,000-character Japanese description", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Long notes" })),
+    );
+    const first = "あ".repeat(180_000);
+    const second = "い".repeat(180_000);
+    const created = await app.request(
+      "/api/v1/tasks",
+      sessionInit(cookie, "POST", { title: "Long", notes: first, boardId: board.id }),
+    );
+    expect(created.status).toBe(201);
+    const task = await json<{ id: string }>(created);
+
+    const edited = await app.request(
+      `/api/v1/tasks/${task.id}`,
+      sessionInit(cookie, "PATCH", {
+        notes: second,
+        expected: { notes: first },
+      }),
+    );
+    expect(edited.status).toBe(200);
+    expect((await json<{ notes: string }>(edited)).notes).toBe(second);
   });
 
   it("returns 409 stale_write with the current task and guards text PATCHes", async () => {
