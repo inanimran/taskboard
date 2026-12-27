@@ -18,6 +18,7 @@ import { clearSessionCookie, setSessionCookie } from "../auth";
 import type { EventHub } from "../events";
 import { type AppEnv, errorBody, parseBody, requireSession } from "../http";
 import { clientIp } from "../ip";
+import { log, setActor } from "../log";
 
 const loginSchema = z
   .object({
@@ -84,6 +85,7 @@ export function authRoutes({
 
   function throttleReply(c: Context<AppEnv>, status: LoginThrottleStatus): Response {
     const retryAfterSeconds = Math.max(1, Math.ceil(status.retryAfterMs / 1000));
+    log.warn({ component: "auth", ip: clientIp(c, trustProxy), reason: "throttled" }, "sign-in failed");
     c.header("Retry-After", String(retryAfterSeconds));
     return c.json(
       errorBody({
@@ -115,6 +117,7 @@ export function authRoutes({
 
     const verified = await verifyLogin(db, username, current);
     if (!verified) {
+      log.warn({ component: "auth", ip, reason: "current_password" }, "sign-in failed");
       return c.json(
         errorBody({
           status: 401,
@@ -159,6 +162,7 @@ export function authRoutes({
     setupThrottle.reserve(ip, at);
     setupCodeThrottle.reserve("setup-code", at);
     if (!activeSetupCode || !setupCodesMatch(activeSetupCode, code)) {
+      log.warn({ component: "auth", ip, reason: "setup_code" }, "sign-in failed");
       return c.json(
         errorBody({
           status: 401,
@@ -177,6 +181,8 @@ export function authRoutes({
 
     const sessionToken = createSession(db, user.id, { now: at });
     setSessionCookie(c, sessionToken, { secureCookies, trustProxy });
+    setActor(user.username);
+    log.info({ component: "auth", ip }, "signed in");
     return c.json({ user });
   });
 
@@ -208,6 +214,7 @@ export function authRoutes({
 
     const user = await verifyLogin(db, username, password);
     if (!user) {
+      log.warn({ component: "auth", ip, reason: "credentials" }, "sign-in failed");
       return c.json(
         errorBody({ status: 401, code: "invalid_credentials", message: "Invalid username or password" }),
         401,
@@ -218,6 +225,8 @@ export function authRoutes({
 
     const sessionToken = createSession(db, user.id, { now: at });
     setSessionCookie(c, sessionToken, { secureCookies, trustProxy });
+    setActor(user.username);
+    log.info({ component: "auth", ip }, "signed in");
     return c.json({ user });
   });
 

@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { type Db, ensureAgentSeenAt, startMentionIndexing } from "@taskboard/core";
 import { LoginThrottle } from "@taskboard/platform";
 import { Hono, type MiddlewareHandler } from "hono";
@@ -8,7 +9,7 @@ import { etag, RETAINED_304_HEADERS } from "hono/etag";
 import { createAuthMiddleware } from "./auth";
 import type { EventHub } from "./events";
 import { type AppEnv, errorBody, mapError } from "./http";
-import { log } from "./log";
+import { log, runWithRequest, withRequestId } from "./log";
 import { handleMcpRequest } from "./mcp";
 import { activityRoutes } from "./routes/activity";
 import { agentChangeRoutes } from "./routes/agentChanges";
@@ -78,11 +79,27 @@ export function createApp(deps: CreateAppDeps) {
   });
 
   app.use("*", async (c, next) => {
-    const start = performance.now();
-    await next();
-    if (c.req.path === "/healthz") return;
-    const ms = Math.round(performance.now() - start);
-    log.info({ method: c.req.method, path: c.req.path, status: c.res?.status ?? 500, ms }, "request");
+    const requestId = randomBytes(16).toString("hex");
+    await runWithRequest(requestId, async () => {
+      const start = performance.now();
+      await next();
+      const status = c.res?.status ?? 500;
+      c.res.headers.set("X-Request-Id", requestId);
+      if (c.req.path === "/healthz") return;
+      const ms = Math.round(performance.now() - start);
+      const fields = { method: c.req.method, path: c.req.path, status, ms };
+      if (status >= 500) log.error(fields, "request");
+      else if (
+        c.req.path === "/api" ||
+        c.req.path.startsWith("/api/") ||
+        c.req.path === "/mcp" ||
+        c.req.path.startsWith("/mcp/")
+      ) {
+        log.info(fields, "request");
+      } else {
+        log.debug(fields, "request");
+      }
+    });
   });
 
   // API responses are private to the browser and must be revalidated; the SSE stream sets its own.
@@ -106,6 +123,7 @@ export function createApp(deps: CreateAppDeps) {
           "Idempotency-Key",
         ],
         allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
+        exposeHeaders: ["X-Request-Id"],
       }),
     );
   }
@@ -183,7 +201,10 @@ export function createApp(deps: CreateAppDeps) {
 
   app.onError((err, c) => {
     const mapping = mapError(err);
-    if (mapping.status >= 500) log.error({ component: "server", err }, "request failed");
+    if (mapping.status >= 500) {
+      log.error({ component: "server", err }, "request failed");
+      return c.json(errorBody({ ...mapping, message: withRequestId(mapping.message) }), mapping.status);
+    }
     return c.json(errorBody(mapping), mapping.status);
   });
 

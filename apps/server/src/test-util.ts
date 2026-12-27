@@ -13,6 +13,8 @@ export async function setupApp(
     usernameThrottle?: LoginThrottle;
     trustProxy?: number;
     secureCookies?: boolean;
+    corsOrigin?: string;
+    webDist?: string;
   } = {},
 ) {
   const db = openDb(":memory:");
@@ -25,6 +27,8 @@ export async function setupApp(
     usernameThrottle: opts.usernameThrottle,
     trustProxy: opts.trustProxy,
     secureCookies: opts.secureCookies,
+    corsOrigin: opts.corsOrigin,
+    webDist: opts.webDist,
   });
 
   async function login(

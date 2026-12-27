@@ -4,6 +4,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { EventHub } from "./events";
 import { ApiError, type AppEnv, type AuthInfo } from "./http";
+import { log, setActor } from "./log";
 
 export const SESSION_COOKIE = "tb_session";
 export const SESSION_MAX_AGE_SECONDS = DEFAULT_SESSION_TTL_DAYS * 24 * 60 * 60;
@@ -110,6 +111,7 @@ export function createRequestCtx(
     ...(baseUrl ? { baseUrl } : {}),
     ...(idempotencyScope ? { idempotencyScope } : {}),
     onChange: (event) => deps.events.publish(event),
+    onError: (message, err) => log.error({ component: "events", err }, message),
   };
 }
 
@@ -159,6 +161,7 @@ export function createAuthMiddleware({
       actor = state.user.username;
       idempotencyScope = `user:${state.user.id}`;
     }
+    setActor(actor);
 
     c.set("auth", auth);
     c.set(

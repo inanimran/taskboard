@@ -6,7 +6,7 @@ import type { Db } from "@taskboard/core";
 import { verifyApiToken } from "@taskboard/platform";
 import { bearerToken, createRequestCtx, requestOrigin } from "../auth";
 import type { EventHub } from "../events";
-import { log } from "../log";
+import { log, setActor, withRequestId } from "../log";
 import { registerTools } from "./tools";
 
 export const MCP_PATH = "/mcp";
@@ -77,6 +77,7 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
       "www-authenticate": 'Bearer realm="taskboard"',
     });
   }
+  setActor(`token:${token.name}`);
 
   // Stateless: there is no session to delete and no standalone SSE stream to open. 405 on GET is
   // what MCP clients expect from servers that do not offer a server-initiated stream.
@@ -114,6 +115,6 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
     return new Response(response.body, { status: response.status, headers });
   } catch (err) {
     log.error({ component: "mcp", err }, "request failed");
-    return rpcError(500, ErrorCode.InternalError, "internal error");
+    return rpcError(500, ErrorCode.InternalError, withRequestId("internal error"));
   }
 }
