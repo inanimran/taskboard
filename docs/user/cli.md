@@ -36,6 +36,9 @@ taskboard reopen WEB-12
 taskboard rm WEB-12 --yes
 ```
 
+`done` with several tasks completes the ones it can. It prints an error for each of the others and then exits
+with 1. Without a connection or a valid token it stops at the first one.
+
 Every command has `--help`.
 
 ## In scripts

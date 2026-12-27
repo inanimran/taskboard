@@ -1,6 +1,5 @@
 #!/usr/bin/env -S tsx
 import { readFileSync } from "node:fs";
-import { TaskboardApiError } from "@taskboard/client";
 import { printHelp } from "./args";
 import * as add from "./commands/add";
 import * as boards from "./commands/boards";
@@ -17,10 +16,10 @@ import * as props from "./commands/props";
 import * as reopen from "./commands/reopen";
 import * as rm from "./commands/rm";
 import * as show from "./commands/show";
-import { CliError, UsageError } from "./errors";
+import { describeError, UsageError } from "./errors";
 
 type Command = {
-  run: (args: string[]) => Promise<void>;
+  run: (args: string[]) => Promise<unknown>;
   help: string;
 };
 
@@ -159,24 +158,18 @@ async function main(argv: string[]): Promise<number> {
         `Unknown command "${parsed.command}". Run 'taskboard --help' for a list of commands.`,
       );
     }
-    await command.run(parsed.args);
-    return 0;
+    const result = await command.run(parsed.args);
+    return typeof result === "number" ? result : 0;
   } catch (err) {
-    if (err instanceof UsageError) {
-      process.stderr.write(`error: ${err.message}\n`);
-      return 2;
-    }
-    if (err instanceof TaskboardApiError) {
-      process.stderr.write(`error: ${err.message}\n`);
-      return 1;
-    }
-    if (err instanceof CliError) {
-      process.stderr.write(`error: ${err.message}\n`);
-      return 1;
-    }
-    process.stderr.write(`error: ${err instanceof Error ? err.message : String(err)}\n`);
-    return 1;
+    const { message, exitCode } = describeError(err);
+    process.stderr.write(`error: ${message}\n`);
+    return exitCode;
   }
 }
+
+process.stdout.on("error", (err: NodeJS.ErrnoException) => {
+  if (err.code === "EPIPE") process.exit(0);
+  throw err;
+});
 
 process.exitCode = await main(process.argv.slice(2));

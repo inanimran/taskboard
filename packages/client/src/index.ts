@@ -97,6 +97,8 @@ export class TaskboardApiError extends Error {
     readonly details?: unknown,
     readonly task?: Task,
     readonly comment?: TaskComment,
+    /** Server base URL for network failures, without any token. */
+    readonly url?: string,
   ) {
     super(message);
     this.name = "TaskboardApiError";
@@ -221,7 +223,15 @@ export function createClient(options: ClientOptions) {
         : err instanceof Error
           ? err.message
           : "Network request failed";
-      throw new TaskboardApiError(0, "network", message || "Network request failed");
+      throw new TaskboardApiError(
+        0,
+        "network",
+        message || "Network request failed",
+        undefined,
+        undefined,
+        undefined,
+        root,
+      );
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
