@@ -1,5 +1,4 @@
 import type { Task } from "@taskboard/client";
-import { Check } from "lucide-react";
 import { cn } from "../lib/cn";
 import { stageFraction } from "../lib/stageFraction";
 
@@ -20,7 +19,7 @@ export interface StageIconProps {
   className?: string;
 }
 
-/** A 14px stage marker: dashed first ring, pie-filled middle stages, full last disc. */
+/** A 16px stage marker: dashed first ring, pie-filled middle stages, full last disc. */
 export function StageIcon({ index, count, color, done = false, empty = false, className }: StageIconProps) {
   const first = !empty && !done && (count <= 1 || index <= 0);
   const full = done || (!empty && !first && index >= count - 1);
@@ -34,7 +33,7 @@ export function StageIcon({ index, count, color, done = false, empty = false, cl
       viewBox="0 0 14 14"
       aria-hidden="true"
       focusable="false"
-      className={cn("h-3.5 w-3.5 shrink-0", className)}
+      className={cn("h-4 w-4 shrink-0", className)}
     >
       {empty && !done && (
         <circle cx="7" cy="7" r="5.25" fill="none" stroke={resolvedColor} strokeWidth="1.5" />
@@ -83,6 +82,31 @@ export function StageIcon({ index, count, color, done = false, empty = false, cl
   );
 }
 
+/** Sits over an incomplete task's circle: hover or focus shows it full, in muted green with a check. */
+export function CompleteFill({ className }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 14 14"
+      aria-hidden="true"
+      focusable="false"
+      className={cn(
+        "pointer-events-none absolute left-1/2 top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 opacity-0 transition-opacity duration-100 group-hover/stage:opacity-100 group-focus-visible/stage:opacity-100",
+        className,
+      )}
+    >
+      <circle cx="7" cy="7" r="6" fill="color-mix(in oklab, var(--tb-success) 70%, var(--tb-surface))" />
+      <path
+        d="M4.3 7.2 6.2 9.1 9.8 4.8"
+        fill="none"
+        stroke="var(--tb-surface)"
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 export type TaskStage = {
   index: number;
   count: number;
@@ -92,7 +116,8 @@ export type TaskStage = {
 
 /**
  * The task's stage marker as its complete button: a 24px hit area that never opens the task or
- * starts a drag. Hover or focus shows a faint check inside; a click completes, a click again reopens.
+ * starts a drag. Hover or focus fills the circle in muted green with a check; a click completes, a click
+ * again reopens.
  */
 export function StageCompleteButton({
   task,
@@ -111,8 +136,6 @@ export function StageCompleteButton({
   const label = done
     ? `Reopen ${task.identifier}${stageSuffix}`
     : `Complete ${task.identifier}${stageSuffix}`;
-  const filled =
-    Boolean(stage) && stage !== null && stage !== undefined && stage.count > 1 && stage.index > 0;
   return (
     <button
       type="button"
@@ -126,28 +149,20 @@ export function StageCompleteButton({
       }}
       onKeyDown={(event) => event.stopPropagation()}
       className={cn(
-        "tb-hit-40 group/stage relative inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-transform duration-100 focus-visible:ring-2 focus-visible:ring-accent/30 active:scale-90",
+        "tb-hit-40 group/stage relative isolate inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-transform duration-100 focus-visible:ring-2 focus-visible:ring-accent/30 active:scale-90",
         className,
       )}
     >
+      {/* Stays under the done check so completing while hovered doesn't blink. */}
+      <CompleteFill className={done ? "z-0" : "z-10"} />
       <StageIcon
         index={stage?.index ?? 0}
         count={stage?.count ?? 0}
         color={stage?.color}
         empty={!stage}
         done={done}
-        className={done ? "tb-check-pop" : undefined}
+        className={cn("relative", done ? "tb-check-pop z-10" : "z-0")}
       />
-      {!done && (
-        <Check
-          aria-hidden="true"
-          strokeWidth={2.5}
-          className={cn(
-            "pointer-events-none absolute h-2 w-2 opacity-0 transition-opacity duration-100 group-hover/stage:opacity-70 group-focus-visible/stage:opacity-70",
-            filled ? "text-surface" : "text-ink-muted",
-          )}
-        />
-      )}
     </button>
   );
 }

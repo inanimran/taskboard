@@ -51,7 +51,7 @@ export function StageChip({
   if (stagesLoading) {
     return (
       <span role="status" aria-label="Loading stage" aria-busy="true" className={FIELD_INLINE_TRIGGER_CLS}>
-        <Skeleton className="h-3.5 w-3.5 shrink-0 rounded-full" />
+        <Skeleton className="h-4 w-4 shrink-0 rounded-full" />
         <Skeleton className="h-3.5 w-14" />
       </span>
     );

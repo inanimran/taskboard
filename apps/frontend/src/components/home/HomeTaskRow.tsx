@@ -340,8 +340,8 @@ function NestingLines({ row }: { row: HomeRow<HomeTask> }) {
       />
       <span
         className={cn(line, "top-1/2 h-px @max-md/home:top-[21px]")}
-        // Up to the ring, which starts 2px after the row's indent.
-        style={{ left, width: INDENT - 5 }}
+        // Up to the ring, which starts 1px after the row's indent.
+        style={{ left, width: INDENT - 6 }}
       />
     </span>
   );

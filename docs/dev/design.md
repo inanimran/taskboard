@@ -69,8 +69,8 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - 16px in the sidebar, 14px in buttons, menus and property rows, 12px in pills. Nothing else.
 - Icons in one column share a size, so the text beside them starts on the same line.
 - Nudge by 1px when an icon looks off-centre although it measures right.
-- `StageIcon` is 14px: dashed empty ring for the first stage, ring with clockwise pie at `index / (count - 1)` for middle stages, full disc for the last; a lone stage stays the empty ring. A task without a stage (a subtask) gets a plain empty ring. A green disc with a check (`done`) replaces it only next to a completed task, never on a stage itself.
-- Next to a task (top left on board cards, far left on List rows) `StageIcon` sits in a 24px complete button: hover or focus shows a faint check inside, click completes or reopens, and it never opens the task or starts a drag. Home rows have the same button (40px on touch), with the stage name as its tooltip.
+- `StageIcon` is 16px: dashed empty ring for the first stage, ring with clockwise pie at `index / (count - 1)` for middle stages, full disc for the last; a lone stage stays the empty ring. A task without a stage (a subtask) gets a plain empty ring. A green disc with a check (`done`) replaces it only next to a completed task, never on a stage itself.
+- Next to a task (top left on board cards, far left on List rows) `StageIcon` sits in a 24px complete button: hover or focus fills the circle in a muted green with a check (green always means completed, whatever colours the stages have); click completes or reopens, and it never opens the task or starts a drag. Home rows have the same button (40px on touch), with the stage name as its tooltip.
 - It uses the stage colour or ink-muted (first) or warning (others); pie fills animate 180ms on change, never on mount, and not with reduced motion.
 
 - Menus and pickers open on whole rows, never with cut text. When there is more below, an 8px scrollbar is always visible at
@@ -224,7 +224,7 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - `@` at the start of a word opens one shared list at the cursor in the description editor, comment fields (new
   and edit) and answers on Home. It flips near the edges and never covers the line being written.
 - The list follows `PopoverList`: up to eight whole 28px rows, 8px scrollbar at the right edge. Each row shows
-  the 14px stage circle, a fixed-width id column, title and, for another board, the board name, so titles align
+  the 16px stage circle, a fixed-width id column, title and, for another board, the board name, so titles align
   across boards. Matches rank by id and title as in the palette, then this board first, open before done and
   recently opened first.
 - Up, Down, Enter and Tab pick; Escape closes only the list and keeps the text; a space after no match closes
