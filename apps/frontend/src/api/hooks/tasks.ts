@@ -26,7 +26,6 @@ import {
   invalidateTaskViews,
   matchesTask,
   removeTask,
-  updateDependencyNeighbors,
 } from "./taskCaches";
 import {
   beginTaskWrite,
@@ -34,6 +33,7 @@ import {
   commitNewTask,
   commitTask,
   endTaskWrite,
+  predictDependencyNeighbors,
   predictStatus,
   predictTask,
   rollBackTaskWrite,
@@ -110,7 +110,7 @@ function useTaskWrite<TVars extends { idOrKey: string; motion?: MotionKind }>(
         noteMotion(write.key, vars.motion ?? "move");
         const predicted = { ...predict(write.before, vars), updatedAt: new Date().toISOString() };
         predictTask(qc, write, predicted);
-        updateDependencyNeighbors(qc, predicted, { predicted: true });
+        predictDependencyNeighbors(qc, write, predicted);
       }
       return write;
     },
@@ -297,10 +297,16 @@ export function useReopenTask() {
   });
 }
 
+export type DuplicateTaskVars = { idOrKey: string; idempotencyKey?: string };
+
 export function useDuplicateTask() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (idOrKey: string) => api.tasks.duplicate(idOrKey),
+    mutationFn: (vars: string | DuplicateTaskVars) => {
+      const idOrKey = typeof vars === "string" ? vars : vars.idOrKey;
+      const idempotencyKey = typeof vars === "string" ? undefined : vars.idempotencyKey;
+      return api.tasks.duplicate(idOrKey, { idempotencyKey });
+    },
     // Copied subtasks aren't in the answer, and Home or the calendar may show them.
     onSuccess: ({ task, subtasks }) => endTaskWrite(qc, undefined, !commitNewTask(qc, task) || subtasks > 0),
     onError: () => invalidateTaskViews(qc),

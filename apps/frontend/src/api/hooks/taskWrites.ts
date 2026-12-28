@@ -7,14 +7,24 @@ import {
   adjustBoardCounts,
   type CachedTask,
   cancelTaskFetches,
+  composeTaskDependencyChanges,
+  type DependencyFieldChanges,
+  dependencyFieldChanges,
+  emptyTaskDependencyChanges,
   findTaskInCaches,
+  hasDependencyChanges,
   invalidateMentioningTasks,
   invalidateTaskViews,
   placeTask,
   refetchQueries,
+  refreshTaskDependencyFields,
+  refreshTaskDependencyRefs,
   restoreTask,
+  restoreTaskDependencyChanges,
   snapshotTask,
+  type TaskDependencyChanges,
   type TaskSnapshot,
+  taskDependencyChanges,
   updateDependencyNeighbors,
 } from "./taskCaches";
 
@@ -27,10 +37,18 @@ export type TaskWrite = {
   snapshot: TaskSnapshot | undefined;
   /** The newest answer to an overlapping write to this task: truer than `snapshot`, which predates it. */
   confirmed?: CachedTask;
+  /** Dependency fields changed by the successful write that supplied `confirmed`; others stay as cached now. */
+  confirmedDeps?: DependencyFieldChanges;
   /** Someone else changed the task meanwhile, so the answer may be older than what the caches hold. */
   raced?: boolean;
   /** Fetches this write stopped; they run again once it settles. */
   stopped: Query[];
+  /** Dependency ref changes this write made on other tasks, to undo one ref at a time. */
+  neighbors?: Map<string, TaskDependencyChanges>;
+  /** Dependency ref changes this write made on its own task. */
+  depChanges?: TaskDependencyChanges;
+  /** Dependency fields this write's own prediction changed. */
+  changedDeps?: DependencyFieldChanges;
 };
 
 /** Task writes in flight. Overlapping ones can answer out of order, so they end with a refetch. */
@@ -63,22 +81,55 @@ export function beginTaskWrite(qc: QueryClient, idOrKey: string): TaskWrite {
 export function predictTask(qc: QueryClient, write: TaskWrite, task: CachedTask): void {
   placeTask(qc, task, { before: write.before, predicted: true });
   write.predicted = task;
+  if (write.before) {
+    write.changedDeps = dependencyFieldChanges(write.before, task);
+    write.depChanges = taskDependencyChanges(write.before, task);
+  }
+}
+
+/** Updates dependency refs for a prediction and remembers what to restore if it fails. */
+export function predictDependencyNeighbors(qc: QueryClient, write: TaskWrite, task: CachedTask): void {
+  updateDependencyNeighbors(qc, task, {
+    predicted: true,
+    onChange: (change) => {
+      if (!hasDependencyChanges(change.changes)) return;
+      const neighbors = write.neighbors ?? new Map();
+      const existing = neighbors.get(change.id);
+      neighbors.set(
+        change.id,
+        existing
+          ? composeTaskDependencyChanges(existing, change.changes)
+          : composeTaskDependencyChanges(emptyTaskDependencyChanges(), change.changes),
+      );
+      write.neighbors = neighbors;
+    },
+  });
 }
 
 /** The other writes to the same task that are still waiting, oldest first. */
 const overlapping = (write: TaskWrite) =>
   [...writes].filter((other) => other !== write && other.key === write.key);
 
-function confirm(write: TaskWrite, task: CachedTask | undefined): void {
-  if (task && !(write.confirmed && write.confirmed.updatedAt > task.updatedAt)) write.confirmed = task;
+function confirm(write: TaskWrite, task: CachedTask | undefined, source?: TaskWrite | "all"): void {
+  if (!task || (write.confirmed && write.confirmed.updatedAt > task.updatedAt)) return;
+  write.confirmed = task;
+  if (source === "all") {
+    write.confirmedDeps = { dependsOn: true, requiredBy: true };
+  } else if (source?.changedDeps) {
+    const current = write.confirmedDeps ?? { dependsOn: false, requiredBy: false };
+    write.confirmedDeps = {
+      dependsOn: current.dependsOn || source.changedDeps.dependsOn,
+      requiredBy: current.requiredBy || source.changedDeps.requiredBy,
+    };
+  }
 }
 
 /**
  * Leaves the caches alone while other writes to the same task are waiting: what they predicted should
  * stay. They keep the answer instead, in case they fail. Returns whether there were any.
  */
-function deferTo(others: TaskWrite[], task: CachedTask): boolean {
-  for (const other of others) confirm(other, task);
+function deferTo(others: TaskWrite[], task: CachedTask, source?: TaskWrite): boolean {
+  for (const other of others) confirm(other, task, source);
   return others.length > 0;
 }
 
@@ -106,17 +157,83 @@ export function endTaskWrite(qc: QueryClient, write: TaskWrite | undefined, refe
  */
 export function rollBackTaskWrite(qc: QueryClient, write: TaskWrite | undefined, error?: unknown): void {
   if (!write) return;
-  if (error instanceof StaleWriteError) confirm(write, error.task);
+  if (error instanceof StaleWriteError) confirm(write, error.task, "all");
   const all = [...writes];
   const newer = all.slice(all.indexOf(write) + 1).find((other) => other.key === write.key);
   if (newer) {
     newer.snapshot = write.snapshot;
     newer.before = write.before;
     confirm(newer, write.confirmed);
+    if (write.confirmedDeps) {
+      const current = newer.confirmedDeps ?? { dependsOn: false, requiredBy: false };
+      newer.confirmedDeps = {
+        dependsOn: current.dependsOn || write.confirmedDeps.dependsOn,
+        requiredBy: current.requiredBy || write.confirmedDeps.requiredBy,
+      };
+    }
+    if (write.changedDeps) {
+      const changed = newer.changedDeps ?? { dependsOn: false, requiredBy: false };
+      newer.changedDeps = {
+        dependsOn: changed.dependsOn || write.changedDeps.dependsOn,
+        requiredBy: changed.requiredBy || write.changedDeps.requiredBy,
+      };
+    }
+    if (write.depChanges) {
+      newer.depChanges = newer.depChanges
+        ? composeTaskDependencyChanges(write.depChanges, newer.depChanges)
+        : composeTaskDependencyChanges(emptyTaskDependencyChanges(), write.depChanges);
+    }
+    if (write.neighbors) {
+      const neighbors = newer.neighbors ?? new Map();
+      for (const [id, changes] of write.neighbors) {
+        const existing = neighbors.get(id);
+        neighbors.set(
+          id,
+          existing
+            ? composeTaskDependencyChanges(changes, existing)
+            : composeTaskDependencyChanges(emptyTaskDependencyChanges(), changes),
+        );
+      }
+      newer.neighbors = neighbors;
+    }
     return;
   }
-  if (write.snapshot) restoreTask(write.snapshot);
-  if (write.confirmed) placeTask(qc, write.confirmed, { before: write.before, predicted: true });
+  const current = findTaskInCaches(qc, write.key);
+  const known = [write.before?.updatedAt, write.predicted?.updatedAt];
+  const liveChanged = Boolean(write.raced && current && !known.includes(current.updatedAt));
+  if (write.snapshot && !liveChanged) {
+    restoreTask(write.snapshot, { qc });
+    if (write.depChanges) restoreTaskDependencyChanges(qc, write.key, write.depChanges);
+    refreshTaskDependencyFields(qc, write.key);
+    const restored = findTaskInCaches(qc, write.key);
+    if (restored) updateDependencyNeighbors(qc, restored, { predicted: true });
+  }
+  if (write.neighbors) {
+    for (const [id, changes] of write.neighbors) {
+      restoreTaskDependencyChanges(qc, id, changes);
+    }
+  }
+  if (write.confirmed) {
+    const current = findTaskInCaches(qc, write.key);
+    const confirmed = refreshTaskDependencyRefs(qc, write.confirmed);
+    const changed = write.changedDeps;
+    const applyDeps = write.confirmedDeps;
+    const applyDependsOn = applyDeps?.dependsOn === true || changed?.dependsOn === true;
+    const applyRequiredBy = applyDeps?.requiredBy === true || changed?.requiredBy === true;
+    const task =
+      current && !(applyDependsOn && applyRequiredBy)
+        ? {
+            ...confirmed,
+            ...(applyDependsOn ? {} : { dependsOn: current.dependsOn }),
+            ...(applyRequiredBy ? {} : { requiredBy: current.requiredBy }),
+            openDependencies: (applyDependsOn ? confirmed.dependsOn : current.dependsOn).filter(
+              (ref) => ref.status === "open",
+            ).length,
+          }
+        : confirmed;
+    placeTask(qc, task, { before: write.before, predicted: true });
+    updateDependencyNeighbors(qc, task, { predicted: true });
+  }
 }
 
 /**
@@ -124,22 +241,23 @@ export function rollBackTaskWrite(qc: QueryClient, write: TaskWrite | undefined,
  * Returns false when something stale is left that only a refetch can fix.
  */
 export function commitTask(qc: QueryClient, task: Task, write: TaskWrite): boolean {
-  if (deferTo(overlapping(write), task)) return true;
+  if (deferTo(overlapping(write), task, write)) return true;
   if (write.raced) {
     // Neither what the write found nor what it predicted, so fetched since: don't step back from it.
     const cached = findTaskInCaches(qc, task.id);
     const known = [write.before?.updatedAt, write.predicted?.updatedAt];
     if (cached && !known.includes(cached.updatedAt) && cached.updatedAt > task.updatedAt) return false;
   }
-  qc.setQueryData(queryKeys.task(task.id), task);
-  qc.setQueryData(queryKeys.task(task.identifier), task);
+  const resolved = refreshTaskDependencyRefs(qc, task);
+  qc.setQueryData(queryKeys.task(task.id), resolved);
+  qc.setQueryData(queryKeys.task(task.identifier), resolved);
   const { before } = write;
-  placeTask(qc, task, { before: write.predicted ?? before });
-  updateDependencyNeighbors(qc, task, { predicted: true });
+  placeTask(qc, resolved, { before: write.predicted ?? before });
+  updateDependencyNeighbors(qc, resolved, { predicted: true });
   if (!before) return false;
-  adjustBoardCounts(qc, before, task);
+  adjustBoardCounts(qc, before, resolved);
   // A new board renumbers the task and its subtasks; a new parent shifts progress on both sides.
-  return before.boardId === task.boardId && before.parentTaskId === task.parentTaskId;
+  return before.boardId === resolved.boardId && before.parentTaskId === resolved.parentTaskId;
 }
 
 /** Adds a task the server just created. */
@@ -159,7 +277,7 @@ export function predictStatus(qc: QueryClient, write: TaskWrite, status: Task["s
   if (!write.before) return;
   const task = { ...write.before, ...statusFields(status, new Date().toISOString()) };
   predictTask(qc, write, task);
-  updateDependencyNeighbors(qc, task, { predicted: true });
+  predictDependencyNeighbors(qc, write, task);
 }
 
 const statusFields = (status: Task["status"], now: string) =>
@@ -174,7 +292,7 @@ export function commitCompleted(qc: QueryClient, write: TaskWrite): boolean {
   // The oldest write saw the task before any of them predicted something.
   const oldest = [...writes].find((other) => other.key === write.key);
   const known = write.confirmed ?? oldest?.before;
-  if (known && deferTo(others, { ...known, ...done })) return true;
+  if (known && deferTo(others, { ...known, ...done }, write)) return true;
   if (!write.before) return false;
   const task = { ...write.before, ...done };
   placeTask(qc, task, { before: write.predicted ?? write.before });

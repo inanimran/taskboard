@@ -1,10 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
 import { useCallback, useRef } from "react";
-import { errorMessage, isApiError } from "../api/client";
+import { api, errorMessage, isApiError } from "../api/client";
 import { useCompleteTask, useReopenTask } from "../api/hooks";
 import { findTaskInCaches } from "../api/hooks/taskCaches";
 import { useToast } from "../ui";
+import { checkCompletionUndo } from "./completionUndo";
 
 /** The second click of a double click must not take the first one back. */
 const DOUBLE_CLICK_MS = 300;
@@ -55,8 +56,19 @@ export function useTaskCompletion() {
           } catch {
             return false;
           }
-          const current = findTaskInCaches(qc, task.id);
-          if (current?.status !== "done") return false;
+          const check = await checkCompletionUndo(findTaskInCaches(qc, task.id), () =>
+            api.tasks.get(task.id),
+          );
+          if (check.state === "skip") return false;
+          if (check.state === "failed") return "failed";
+          if (check.state === "error") {
+            failed(
+              "Could not undo",
+              "failed:complete-undo",
+              (count) => `Could not undo ${count} completions`,
+            )(check.error);
+            return false;
+          }
           try {
             await reopen.mutateAsync({
               idOrKey: task.id,

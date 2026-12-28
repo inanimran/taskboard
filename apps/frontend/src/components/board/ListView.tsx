@@ -37,6 +37,7 @@ import { idColumnWidth } from "../../lib/idColumn";
 import type { Entry, SettledView } from "../../lib/settling";
 import { type Direction, restoreRowFocus, useKeptFocus, useTaskSurface } from "../../lib/taskFocus";
 import { ariaKeysFor } from "../../lib/taskKeys";
+import { LIST_OPEN_PREFIX, onTaskStorageCleared } from "../../lib/taskStorage";
 import { useCoarsePointer } from "../../lib/useMediaQuery";
 import { useSettling } from "../../lib/useSettling";
 import { useTaskActions } from "../../lib/useTaskActions";
@@ -136,8 +137,6 @@ const compareText = (a: string | null | undefined, b: string | null | undefined)
 const compareDefaultOrder = (a: Task, b: Task) =>
   a.position - b.position || compareText(a.createdAt, b.createdAt) || compareText(a.id, b.id);
 
-const OPEN_STORAGE_PREFIX = "taskboard:list-open:";
-
 function removeId(prev: Set<string>, id: string): Set<string> {
   if (!prev.has(id)) return prev;
   const next = new Set(prev);
@@ -147,7 +146,7 @@ function removeId(prev: Set<string>, id: string): Set<string> {
 
 function readOpenIds(boardId: string): Set<string> {
   try {
-    const raw = localStorage.getItem(`${OPEN_STORAGE_PREFIX}${boardId}`);
+    const raw = localStorage.getItem(`${LIST_OPEN_PREFIX}${boardId}`);
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : []);
   } catch {
@@ -157,7 +156,9 @@ function readOpenIds(boardId: string): Set<string> {
 
 function writeOpenIds(boardId: string, ids: ReadonlySet<string>): void {
   try {
-    localStorage.setItem(`${OPEN_STORAGE_PREFIX}${boardId}`, JSON.stringify([...ids]));
+    const key = `${LIST_OPEN_PREFIX}${boardId}`;
+    if (ids.size === 0) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify([...ids]));
   } catch {
     // Storage may be unavailable (private mode); the open state then only lives in memory.
   }
@@ -336,6 +337,16 @@ export const ListView = memo(function ListView({
     }
     writeOpenIds(boardId, openIds);
   }, [boardId, openIds]);
+
+  useEffect(
+    () =>
+      onTaskStorageCleared(() => {
+        setOpenIds(new Set());
+        setClosingIds(new Set());
+        setOpeningIds(new Set());
+      }),
+    [],
+  );
 
   useEffect(
     () => () => {

@@ -89,6 +89,35 @@ describe("placeTask", () => {
     expect(qc.getQueryState(OPEN)?.isInvalidated).toBe(true);
   });
 
+  it("orders Home tasks by local day, all-day first, then instant", () => {
+    const timed = card("timed", { dueAt: "2026-12-29T02:00:00.000Z" });
+    const allDay = task("all-day", { dueAt: "2026-12-29" });
+    const home = (tasks: CachedTask[], tz: string) => {
+      qc.setQueryData(queryKeys.settings, { timezone: tz });
+      qc.setQueryData(HOME, {
+        overdue: tasks,
+        today: [],
+        upcoming: [],
+        noDate: [],
+        doneToday: [],
+        counts: { overdue: tasks.length, today: 0, upcoming: 0, noDate: 0, doneToday: 0 },
+      });
+    };
+    const titles = () => qc.getQueryData<HomeTaskGroups>(HOME)?.overdue.map((t) => t.title);
+
+    // 02:00 UTC on the 29th is still the 28th in New York, so the timed task comes first.
+    vi.setSystemTime(new Date("2026-12-30T12:00:00.000Z"));
+    home([timed], "America/New_York");
+    placeTask(qc, allDay);
+    expect(titles()).toEqual(["timed", "all-day"]);
+
+    // In Auckland both are on the 29th: the all-day task comes first.
+    vi.setSystemTime(new Date("2026-12-29T12:00:00.000Z"));
+    home([timed], "Pacific/Auckland");
+    placeTask(qc, allDay);
+    expect(titles()).toEqual(["all-day", "timed"]);
+  });
+
   it("keeps the totals of a capped Home group right for a task it doesn't show", () => {
     const at = (day: number) => ({ createdAt: `2026-02-${String(day).padStart(2, "0")}T00:00:00.000Z` });
     const shown = Array.from({ length: 20 }, (_, i) => card(`n${i}`, at(28 - i)));

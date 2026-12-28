@@ -218,6 +218,29 @@ export function formatDue(
   return timeLabel ? `${dayLabel}, ${timeLabel}` : dayLabel;
 }
 
+/**
+ * Orders two due values by local calendar day in `tz`; within a day all-day tasks come first,
+ * then timed tasks by instant. Undated tasks sort last.
+ */
+export function compareDueAt(a: string | null | undefined, b: string | null | undefined, tz: string): number {
+  if (!a && !b) return 0;
+  if (!a) return 1;
+  if (!b) return -1;
+  const safeTz = safeTimezone(tz);
+  const dayA = dueDay(a, safeTz) ?? "";
+  const dayB = dueDay(b, safeTz) ?? "";
+  if (dayA !== dayB) return dayA < dayB ? -1 : 1;
+  const timedA = !isDateOnly(a);
+  const timedB = !isDateOnly(b);
+  if (timedA !== timedB) return timedA ? 1 : -1;
+  if (!timedA) return 0;
+  const atA = Date.parse(a);
+  const atB = Date.parse(b);
+  if (Number.isFinite(atA) && Number.isFinite(atB) && atA !== atB) return atA < atB ? -1 : 1;
+  if (a === b) return 0;
+  return a < b ? -1 : 1;
+}
+
 export function dueState(dueAt: string | null | undefined, { tz, now = new Date() }: DueOptions): DueState {
   if (!dueAt) return "none";
   const safeTz = safeTimezone(tz);

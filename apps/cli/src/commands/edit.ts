@@ -124,22 +124,24 @@ export async function run(args: string[]): Promise<void> {
   if (propFlags.length && current) {
     patch.properties = buildPropertyMap(propFlags, await ctx.client.properties.list(current.boardId));
   }
-  let nextLabelIds: string[] | undefined;
+  let addLabelIds: string[] = [];
+  let removeLabelIds: string[] = [];
   if (current && (labels.length > 0 || unlabels.length > 0)) {
     const boardLabels = await createResolver(ctx.client).labels(current.boardId);
-    const ids = new Set(current.labels.map((label) => label.id));
-    for (const ref of labels) ids.add(pickLabel(boardLabels, ref).id);
-    for (const ref of unlabels) ids.delete(pickLabel(boardLabels, ref).id);
-    const before = current.labels.map((label) => label.id).sort();
-    const after = [...ids].sort();
-    if (before.length !== after.length || before.some((id, index) => id !== after[index])) {
-      nextLabelIds = [...ids];
-    }
+    addLabelIds = [...new Set(labels.map((ref) => pickLabel(boardLabels, ref).id))];
+    removeLabelIds = [...new Set(unlabels.map((ref) => pickLabel(boardLabels, ref).id))];
   }
   if (dependsOn.length) patch.addDependsOn = dependsOn;
   if (removeDependsOn.length) patch.removeDependsOn = removeDependsOn;
   let task = Object.keys(patch).length > 0 ? await ctx.client.tasks.update(key, patch) : current;
-  if (nextLabelIds) task = await ctx.client.tasks.setLabels(key, nextLabelIds);
+  if (current && (addLabelIds.length > 0 || removeLabelIds.length > 0)) {
+    await ctx.client.tasks.bulk({
+      ids: [current.id],
+      ...(addLabelIds.length ? { addLabelIds } : {}),
+      ...(removeLabelIds.length ? { removeLabelIds } : {}),
+    });
+    task = await ctx.client.tasks.get(key);
+  }
   if (!task) task = await ctx.client.tasks.get(key);
   if (ctx.json) {
     writeJson(task);

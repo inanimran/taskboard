@@ -61,6 +61,33 @@ export function DialogContent({
   );
 }
 
+/** A side drawer on phones, built on the same dialog so focus and dismissal behave the same. */
+export function DialogDrawerContent({
+  className,
+  children,
+  ...props
+}: ComponentPropsWithoutRef<typeof RadixDialog.Content>) {
+  return (
+    <RadixDialog.Portal>
+      <RadixDialog.Overlay
+        aria-hidden="true"
+        className="tb-overlay-anim fixed inset-0 z-50 bg-black/40 md:hidden"
+      />
+      <RadixDialog.Content
+        aria-modal="true"
+        data-tb-overlay="true"
+        className={cn(
+          "tb-drawer-in fixed inset-y-0 left-0 z-50 flex w-54 max-w-[85vw] flex-col border-r border-border bg-rail text-ink outline-none md:hidden pointer-coarse:w-[var(--tb-drawer-w)] pointer-coarse:pl-[env(safe-area-inset-left)]",
+          className,
+        )}
+        {...props}
+      >
+        {children}
+      </RadixDialog.Content>
+    </RadixDialog.Portal>
+  );
+}
+
 export function DialogHeader({ className, ...props }: HTMLAttributes<HTMLDivElement>) {
   return <div className={cn("mb-4 flex flex-col gap-1 pr-6 pointer-coarse:pr-10", className)} {...props} />;
 }

@@ -1,4 +1,4 @@
-import type { TaskQuery } from "@taskboard/client";
+import type { Task, TaskQuery } from "@taskboard/client";
 import { type CliOptions, commonFlags, commonOptions, flagString, parseCli, printHelp } from "../args";
 import { createContext, getWorkspaceDisplay } from "../context";
 import { UsageError } from "../errors";
@@ -68,6 +68,13 @@ export async function run(args: string[]): Promise<void> {
     limit = Number(limitRaw);
   }
   const ctx = await createContext(flags);
+  // A completed task is never overdue for display, which only lists open tasks anyway.
+  if (status === "done" && due === "overdue") {
+    const result: { tasks: Task[]; total: number } = { tasks: [], total: 0 };
+    if (ctx.json) writeJson(result);
+    else process.stdout.write("No tasks.\n");
+    return;
+  }
   const resolver = createResolver(ctx.client);
   let display: Awaited<ReturnType<typeof getWorkspaceDisplay>> | undefined;
   const getDisplay = async (): Promise<Awaited<ReturnType<typeof getWorkspaceDisplay>>> => {
@@ -104,7 +111,8 @@ export async function run(args: string[]): Promise<void> {
     const zone = await getTz();
     const today = dayKey(ctx.now, zone);
     if (due === "overdue") {
-      filters.dueTo = addDays(today, -1);
+      // Timed tasks earlier today are overdue too; the server narrows by day, then we filter like the display.
+      filters.dueTo = today;
     } else if (due === "today") {
       filters.dueFrom = today;
       filters.dueTo = today;
@@ -113,7 +121,27 @@ export async function run(args: string[]): Promise<void> {
       filters.dueTo = addDays(today, 7);
     }
   }
-  const result = await ctx.client.tasks.list({ ...filters, limit });
+  let result: { tasks: Task[]; total: number };
+  if (due === "overdue") {
+    const { timezone: zone, timeFormat } = await getDisplay();
+    const all: Task[] = [];
+    let offset = 0;
+    let serverTotal = 0;
+    for (;;) {
+      const page = await ctx.client.tasks.list({ ...filters, limit: 500, offset });
+      all.push(...page.tasks);
+      serverTotal = page.total;
+      offset += page.tasks.length;
+      if (page.tasks.length === 0 || offset >= serverTotal) break;
+    }
+    const overdue = all.filter(
+      (task) =>
+        task.status !== "done" && dueDisplay(task.dueAt, ctx.now, zone, timeFormat).tone === "overdue",
+    );
+    result = { tasks: overdue.slice(0, limit), total: overdue.length };
+  } else {
+    result = await ctx.client.tasks.list({ ...filters, limit });
+  }
   if (ctx.json) {
     writeJson(result);
     return;

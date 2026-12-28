@@ -6,6 +6,20 @@ export const IDEMPOTENCY_GONE_MESSAGE =
 
 export type IdempotencyDecision = "retry" | "gone" | "fail";
 
+export type IdempotentAttempt = { action: string; key: string };
+
+/**
+ * The key for an attempted action: the same while it is the same action, and a new one for another
+ * action or after the previous attempt succeeded and was cleared.
+ */
+export function actionIdempotencyKey(
+  previous: IdempotentAttempt | null,
+  action: string,
+  makeKey: () => string = randomId,
+): IdempotentAttempt {
+  return previous?.action === action ? previous : { action, key: makeKey() };
+}
+
 /** What a failed create calls for: one new-key retry on conflict, a new key after gone, else fail. */
 export function idempotencyDecision(error: unknown, retried: boolean): IdempotencyDecision {
   if (!isApiError(error) || error.status !== 409) return "fail";

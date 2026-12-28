@@ -87,11 +87,14 @@ function DeferredMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
 }
 
 const COMPONENTS: Components = {
-  a: ({ href, children, node: _node, ...props }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
-      {children}
-    </a>
-  ),
+  a: ({ href, children, node: _node, ...props }) =>
+    href ? (
+      <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
+        {children}
+      </a>
+    ) : (
+      children
+    ),
   img: ({ src, alt }) => <DeferredMarkdownImage src={typeof src === "string" ? src : undefined} alt={alt} />,
   span: ({ node: _node, ...props }) => {
     const data = props as Record<string, unknown>;

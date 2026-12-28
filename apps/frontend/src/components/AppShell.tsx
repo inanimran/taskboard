@@ -112,6 +112,8 @@ export function AppShell() {
   });
 
   const mainRef = useRef<HTMLElement | null>(null);
+  const menuButtonRef = useRef<HTMLButtonElement | null>(null);
+  const wasMobileOpenRef = useRef(false);
   const scrollMapRef = useRef<Map<string, number>>(new Map());
   const activeKeyRef = useRef<string | null>(null);
   const prevPathnameRef = useRef<string | null>(null);
@@ -155,6 +157,15 @@ export function AppShell() {
     }
   }, [session, navigate]);
 
+  useEffect(() => {
+    if (!isMobile) setMobileOpen(false);
+  }, [isMobile]);
+
+  useEffect(() => {
+    if (wasMobileOpenRef.current && !mobileOpen) menuButtonRef.current?.focus({ preventScroll: true });
+    wasMobileOpenRef.current = mobileOpen;
+  }, [mobileOpen]);
+
   const retrySession = useCallback(() => {
     setRetryingSession(true);
     void refetchMe().finally(() => setRetryingSession(false));
@@ -180,6 +191,10 @@ export function AppShell() {
   }, [meta.title, openTaskData, taskParam, unavailable]);
 
   const streamStatus = useEventStream(isAuthed);
+
+  const openNewBoard = useCallback(() => {
+    if (!unavailable) setNewBoardOpen(true);
+  }, [unavailable]);
 
   const openCommandPalette = useCallback((open: boolean) => {
     paletteOpenRef.current = open;
@@ -432,14 +447,14 @@ export function AppShell() {
 
   return (
     <TopBarContext.Provider value={topBarValue}>
-      <div className="flex h-dvh w-full overflow-hidden bg-bg text-ink">
+      <div className="flex h-dvh w-full overflow-hidden bg-bg text-ink" inert={mobileOpen}>
         <Sidebar
           collapsed={collapsed}
           onToggleCollapse={toggleCollapsed}
           mobileOpen={mobileOpen}
           onCloseMobile={() => setMobileOpen(false)}
-          onOpenNewBoard={() => setNewBoardOpen(true)}
-          inert={restInert || unavailable}
+          onOpenNewBoard={openNewBoard}
+          inert={restInert}
           offline={unavailable}
         />
 
@@ -450,10 +465,13 @@ export function AppShell() {
           >
             <div className="flex min-w-0 flex-1 items-center gap-1 @min-[480px]/bar:gap-2 pointer-coarse:gap-0">
               <Button
+                ref={menuButtonRef}
                 size="sm"
                 variant="ghost"
                 iconOnly
                 aria-label="Open navigation menu"
+                aria-haspopup="dialog"
+                aria-expanded={mobileOpen}
                 onClick={() => setMobileOpen(true)}
                 className="md:hidden"
               >
@@ -519,7 +537,7 @@ export function AppShell() {
           </div>
         </div>
 
-        {isAuthed && <NewBoardDialog open={newBoardOpen} onOpenChange={setNewBoardOpen} />}
+        {(isAuthed || unavailable) && <NewBoardDialog open={newBoardOpen} onOpenChange={setNewBoardOpen} />}
         {isAuthed && (
           <NewTaskDialog open={newTaskOpen} onOpenChange={setNewTaskOpen} defaultBoardId={boardIdMatch} />
         )}
@@ -528,7 +546,8 @@ export function AppShell() {
             open={paletteOpen}
             onOpenChange={openCommandPalette}
             onNewTask={() => setNewTaskOpen(true)}
-            onNewBoard={() => setNewBoardOpen(true)}
+            onNewBoard={openNewBoard}
+            canCreateBoard={!unavailable}
             activeTask={
               isApiError(openTaskError) && openTaskError.status === 404 ? null : (openTaskData ?? null)
             }

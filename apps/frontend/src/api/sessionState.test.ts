@@ -1,6 +1,6 @@
 import { TaskboardApiError } from "@taskboard/client";
 import { describe, expect, it } from "vitest";
-import { idempotencyDecision } from "./idempotency";
+import { actionIdempotencyKey, idempotencyDecision } from "./idempotency";
 import { classifySession, isServerUnreachable, isUnauthorizedError } from "./sessionState";
 
 const user = { id: "u1", username: "alex", createdAt: "2026-01-01T00:00:00.000Z" };
@@ -55,5 +55,19 @@ describe("idempotency recovery", () => {
     expect(idempotencyDecision(gone, true)).toBe("gone");
     expect(idempotencyDecision(new TaskboardApiError(409, "conflict", "other"), false)).toBe("fail");
     expect(idempotencyDecision(new TaskboardApiError(0, "network", "offline"), false)).toBe("fail");
+  });
+
+  it("reuses the key for a retry of one action and makes a new one for another", () => {
+    let next = 0;
+    const makeKey = () => `key-${++next}`;
+    const stage = actionIdempotencyKey(null, "stage:Review", makeKey);
+    expect(stage).toEqual({ action: "stage:Review", key: "key-1" });
+    expect(actionIdempotencyKey(stage, "stage:Review", makeKey)).toBe(stage);
+    expect(actionIdempotencyKey(stage, "stage:QA", makeKey)).toEqual({ action: "stage:QA", key: "key-2" });
+    // A finished action clears its attempt, so doing the same thing again gets a new key.
+    expect(actionIdempotencyKey(null, "stage:Review", makeKey)).toEqual({
+      action: "stage:Review",
+      key: "key-3",
+    });
   });
 });

@@ -6,6 +6,7 @@ import { queryClient, setUnauthorizedHandler } from "./api/client";
 import { persistCache, restoreCache } from "./api/persist";
 import { meQuery } from "./api/queries";
 import { HotkeyProvider } from "./lib/hotkeys";
+import "./lib/taskStorage";
 import { ThemeProvider } from "./lib/theme";
 import { preloadPages, router } from "./router";
 import "@fontsource-variable/inter";

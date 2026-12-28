@@ -36,7 +36,7 @@ import { APP_NAME } from "../lib/appName";
 import { cn } from "../lib/cn";
 import { useTheme } from "../lib/theme";
 import { useCoarsePointer } from "../lib/useMediaQuery";
-import { Button, Tooltip } from "../ui";
+import { Button, Dialog, DialogDrawerContent, Tooltip } from "../ui";
 import { DayRing } from "./DayRing";
 
 export interface SidebarProps {
@@ -98,6 +98,7 @@ export function Sidebar({
         {!isCompact && (
           <Link
             to="/"
+            inert={offline}
             onClick={isMobile ? onCloseMobile : undefined}
             className="flex min-w-0 items-center gap-2 rounded-[var(--radius-md)] px-1 py-0.5 text-base font-semibold tracking-tight text-ink hover:text-accent pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:gap-2.5 pointer-coarse:text-[length:var(--tb-text-heading)]"
           >
@@ -138,7 +139,11 @@ export function Sidebar({
       </div>
 
       {/* Primary navigation */}
-      <nav aria-label="Main navigation" className="tb-scroll-thin flex-1 overflow-y-auto px-2 py-2">
+      <nav
+        aria-label="Main navigation"
+        inert={offline}
+        className="tb-scroll-thin flex-1 overflow-y-auto px-2 py-2"
+      >
         <div className="space-y-0.5">
           <NavItem
             to="/"
@@ -192,22 +197,24 @@ export function Sidebar({
                 Boards
               </span>
             )}
-            <Tooltip content="New board" side="right">
-              <Button
-                size="sm"
-                variant="ghost"
-                iconOnly
-                aria-label="New board"
-                onClick={() => {
-                  if (isMobile) onCloseMobile();
-                  onOpenNewBoard();
-                }}
-                // Puts the plus itself, not its hit area, on the right edge of the counts below.
-                className={cn("text-ink-muted hover:text-ink", !isCompact && "-mr-2 pointer-coarse:mr-0")}
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            </Tooltip>
+            {!offline && (
+              <Tooltip content="New board" side="right">
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  iconOnly
+                  aria-label="New board"
+                  onClick={() => {
+                    if (isMobile) onCloseMobile();
+                    onOpenNewBoard();
+                  }}
+                  // Puts the plus itself, not its hit area, on the right edge of the counts below.
+                  className={cn("text-ink-muted hover:text-ink", !isCompact && "-mr-2 pointer-coarse:mr-0")}
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              </Tooltip>
+            )}
           </div>
 
           <div className="space-y-0.5">
@@ -248,7 +255,10 @@ export function Sidebar({
       </nav>
 
       {/* Bottom utilities */}
-      <div className="border-t border-border px-2 py-2 space-y-0.5 pointer-coarse:pb-[max(8px,env(safe-area-inset-bottom))]">
+      <div
+        inert={offline}
+        className="border-t border-border px-2 py-2 space-y-0.5 pointer-coarse:pb-[max(8px,env(safe-area-inset-bottom))]"
+      >
         <NavItem
           to="/trash"
           active={pathname === "/trash"}
@@ -305,7 +315,7 @@ export function Sidebar({
       {/* Desktop sidebar */}
       <aside
         aria-label="Sidebar"
-        inert={inert}
+        inert={inert || offline}
         className={cn(
           "hidden md:flex md:shrink-0 md:flex-col border-r border-border",
           collapsed ? "w-12" : "w-50",
@@ -316,22 +326,20 @@ export function Sidebar({
 
       {/* Mobile drawer (< 768px) */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 flex md:hidden" inert={inert}>
-          <div
-            aria-hidden="true"
-            data-state="open"
-            onClick={onCloseMobile}
-            className="tb-overlay-anim fixed inset-0 bg-black/40"
-          />
-          <aside
-            data-tb-overlay="true"
-            data-state="open"
+        <Dialog
+          open={mobileOpen}
+          onOpenChange={(open) => {
+            if (!open) onCloseMobile();
+          }}
+        >
+          <DialogDrawerContent
             aria-label="Mobile navigation"
-            className="tb-drawer-in relative z-10 flex w-54 max-w-[85vw] flex-col border-r border-border bg-rail pointer-coarse:w-[var(--tb-drawer-w)] pointer-coarse:pl-[env(safe-area-inset-left)]"
+            inert={inert}
+            onCloseAutoFocus={(event) => event.preventDefault()}
           >
             {renderContent(false, true)}
-          </aside>
-        </div>
+          </DialogDrawerContent>
+        </Dialog>
       )}
     </>
   );

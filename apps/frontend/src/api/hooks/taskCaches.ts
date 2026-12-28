@@ -12,7 +12,7 @@ import type {
   TaskDependencyRef,
   TaskListResult,
 } from "@taskboard/client";
-import { addDays, dayKey, dueDay, dueState, isDateOnly, safeTimezone } from "../../lib/date";
+import { addDays, compareDueAt, dayKey, dueDay, dueState, isDateOnly, safeTimezone } from "../../lib/date";
 import { noteMotion } from "../../lib/motion";
 import { queryKeys } from "../keys";
 
@@ -204,13 +204,14 @@ export function patchTask(qc: QueryClient, idOrKey: string, patch: (task: Cached
 const textOrder = (a: string | null | undefined, b: string | null | undefined) =>
   (a ?? "").localeCompare(b ?? "");
 
-function compareTasks(view: TaskView, list: string): (a: CachedTask, b: CachedTask) => number {
+function compareTasks(view: TaskView, list: string, tz?: string): (a: CachedTask, b: CachedTask) => number {
   if (list === "noDate") return (a, b) => textOrder(b.createdAt, a.createdAt);
-  if (list === "doneToday") return (a, b) => textOrder(b.completedAt, a.completedAt);
+  if (list === "doneToday") return (a, b) => textOrder(b.completedAt, a.completedAt) || textOrder(b.id, a.id);
   // Where the server leaves ties in stored order, creation order comes closest.
   const created = (a: CachedTask, b: CachedTask) => textOrder(a.createdAt, b.createdAt);
   if (view === "home") {
-    return (a, b) => textOrder(a.dueAt, b.dueAt) || textOrder(a.title, b.title) || created(a, b);
+    return (a, b) =>
+      compareDueAt(a.dueAt, b.dueAt, tz ?? "UTC") || textOrder(a.title, b.title) || created(a, b);
   }
   if (view === "calendar") {
     type Row = CachedTask & Partial<ViewFields>;
@@ -397,7 +398,7 @@ export function placeTask(
       if (list !== target) {
         return index < 0 ? tasks : tasks.toSpliced(index, 1);
       }
-      const compare = compareTasks(view, list);
+      const compare = compareTasks(view, list, placing.tz);
       const before = tasks[index - 1];
       const after = tasks[index + 1];
       // A dragged card already sits between its new neighbours; only move it when the order says so.
@@ -442,12 +443,27 @@ function refillHome(qc: QueryClient, query: Query): void {
   else if (missing(GROUP_CAP)) query.invalidate();
 }
 
+/** Tasks whose delete is predicted, so other updates don't put their rows back before it settles. */
+const deletingTasks = new WeakMap<QueryClient, Set<string>>();
+
+function deletingSet(qc: QueryClient): Set<string> {
+  let set = deletingTasks.get(qc);
+  if (!set) {
+    set = new Set();
+    deletingTasks.set(qc, set);
+  }
+  return set;
+}
+
+const isDeleting = (qc: QueryClient, id: string) => deletingTasks.get(qc)?.has(id) ?? false;
+
 /** Takes a deleted task out of every list. */
 export function removeTask(
   qc: QueryClient,
   task: CachedTask,
   { predicted = false }: { predicted?: boolean } = {},
 ): void {
+  if (predicted) deletingSet(qc).add(task.id);
   const placing = placingOf(qc);
   for (const query of taskQueries(qc)) {
     const { queryKey } = query;
@@ -519,6 +535,7 @@ export function dropDeletedTask(
     }
   }
   noteMotion(deleted.keys(), "move");
+  for (const id of deleted.keys()) deletingTasks.get(qc)?.delete(id);
   for (const task of deleted.values()) if (task !== root || !rowsRemoved) removeTask(qc, task);
   if (rowsRemoved)
     for (const query of qc.getQueryCache().findAll({ queryKey: queryKeys.home() })) refillHome(qc, query);
@@ -611,6 +628,86 @@ function syncDependencyRef(
   return dependencySort(has ? list.map((dep) => (dep.id === ref.id ? ref : dep)) : [...list, ref]);
 }
 
+export type DependencyFields = Pick<CachedTask, "dependsOn" | "requiredBy" | "openDependencies">;
+export type DependencyRefChange = {
+  before: TaskDependencyRef | undefined;
+  after: TaskDependencyRef | undefined;
+};
+export type DependencyRefChanges = Map<string, DependencyRefChange>;
+/** Changes to one task's dependency refs, by ref id in each field. */
+export type TaskDependencyChanges = {
+  dependsOn: DependencyRefChanges;
+  requiredBy: DependencyRefChanges;
+};
+export type DependencyNeighborChange = { id: string; changes: TaskDependencyChanges };
+
+export function emptyTaskDependencyChanges(): TaskDependencyChanges {
+  return { dependsOn: new Map(), requiredBy: new Map() };
+}
+
+function fieldDependencyChanges(
+  before: TaskDependencyRef[] | undefined,
+  after: TaskDependencyRef[] | undefined,
+): DependencyRefChanges {
+  const beforeById = new Map((Array.isArray(before) ? before : []).map((ref) => [ref.id, ref] as const));
+  const afterById = new Map((Array.isArray(after) ? after : []).map((ref) => [ref.id, ref] as const));
+  const changes: DependencyRefChanges = new Map();
+  for (const id of new Set([...beforeById.keys(), ...afterById.keys()])) {
+    const oldRef = beforeById.get(id);
+    const newRef = afterById.get(id);
+    if (oldRef && newRef && sameRef(oldRef, newRef)) continue;
+    if (!oldRef && !newRef) continue;
+    changes.set(id, { before: oldRef, after: newRef });
+  }
+  return changes;
+}
+
+/** Dependency ref changes from one cached task state to another. */
+export function taskDependencyChanges(
+  before: Pick<CachedTask, "dependsOn" | "requiredBy">,
+  after: Pick<CachedTask, "dependsOn" | "requiredBy">,
+): TaskDependencyChanges {
+  return {
+    dependsOn: fieldDependencyChanges(before.dependsOn, after.dependsOn),
+    requiredBy: fieldDependencyChanges(before.requiredBy, after.requiredBy),
+  };
+}
+
+export function hasDependencyChanges(changes: TaskDependencyChanges): boolean {
+  return changes.dependsOn.size > 0 || changes.requiredBy.size > 0;
+}
+
+export function composeTaskDependencyChanges(
+  older: TaskDependencyChanges,
+  newer: TaskDependencyChanges,
+): TaskDependencyChanges {
+  const composeField = (first: DependencyRefChanges, second: DependencyRefChanges): DependencyRefChanges => {
+    const out: DependencyRefChanges = new Map();
+    for (const [id, change] of first) out.set(id, { ...change });
+    for (const [id, change] of second) {
+      const previous = out.get(id);
+      if (!previous) {
+        out.set(id, { ...change });
+        continue;
+      }
+      const combined = { before: previous.before, after: change.after };
+      if (
+        (!combined.before && !combined.after) ||
+        (combined.before && combined.after && sameRef(combined.before, combined.after))
+      ) {
+        out.delete(id);
+      } else {
+        out.set(id, combined);
+      }
+    }
+    return out;
+  };
+  return {
+    dependsOn: composeField(older.dependsOn, newer.dependsOn),
+    requiredBy: composeField(older.requiredBy, newer.requiredBy),
+  };
+}
+
 /**
  * Updates the dependency refs in other cached tasks after one task changes title, status or stage, or
  * its own dependency list. Keeps `openDependencies` right so waiting pills and the Waiting/Ready filter
@@ -619,7 +716,7 @@ function syncDependencyRef(
 export function updateDependencyNeighbors(
   qc: QueryClient,
   task: CachedTask,
-  opts: { predicted?: boolean } = {},
+  opts: { predicted?: boolean; onChange?: (change: DependencyNeighborChange) => void } = {},
 ): void {
   const ref: TaskDependencyRef = {
     id: task.id,
@@ -667,11 +764,16 @@ export function updateDependencyNeighbors(
       !sameDependencyList(requiredBy, current.requiredBy) ||
       openDependencies !== current.openDependencies;
     if (!changed) continue;
-    placeTask(
-      qc,
-      { ...current, dependsOn, requiredBy, openDependencies },
-      { before: current, predicted: opts.predicted ?? true },
-    );
+    const nextTask = { ...current, dependsOn, requiredBy, openDependencies };
+    opts.onChange?.({ id, changes: taskDependencyChanges(current, nextTask) });
+    if (isDeleting(qc, id)) {
+      patchTask(qc, id, () => nextTask);
+    } else {
+      placeTask(qc, nextTask, {
+        before: current,
+        predicted: opts.predicted ?? true,
+      });
+    }
   }
 }
 
@@ -679,16 +781,337 @@ function sameDependencyList(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+export type DependencyFieldChanges = { dependsOn: boolean; requiredBy: boolean };
+
+export function dependencyFieldChanges(
+  before: Pick<CachedTask, "dependsOn" | "requiredBy">,
+  after: Pick<CachedTask, "dependsOn" | "requiredBy">,
+): DependencyFieldChanges {
+  return {
+    dependsOn: !sameDependencyList(before.dependsOn, after.dependsOn),
+    requiredBy: !sameDependencyList(before.requiredBy, after.requiredBy),
+  };
+}
+
+const isOpenRef = (ref: TaskDependencyRef) => ref.status === "open";
+
+function sameRef(a: TaskDependencyRef, b: TaskDependencyRef): boolean {
+  return (
+    a.id === b.id &&
+    a.identifier === b.identifier &&
+    a.title === b.title &&
+    a.status === b.status &&
+    a.stageId === b.stageId
+  );
+}
+
+function restoreFieldChanges(
+  current: TaskDependencyRef[] | undefined,
+  changes: DependencyRefChanges,
+): { list: TaskDependencyRef[] | undefined; changed: boolean } {
+  if (!Array.isArray(current) || changes.size === 0) {
+    return { list: current, changed: false };
+  }
+  let next = [...current];
+  let changed = false;
+  for (const [id, change] of changes) {
+    const at = next.findIndex((ref) => ref.id === id);
+    const currentRef = at >= 0 ? next[at] : undefined;
+    if (change.after) {
+      if (!currentRef) continue;
+      if (!change.before) {
+        // This change added the ref; a later update to its fields doesn't make it someone else's.
+        next.splice(at, 1);
+        changed = true;
+      } else if (sameRef(currentRef, change.after)) {
+        next[at] = change.before;
+        changed = true;
+      }
+    } else if (change.before && !currentRef) {
+      next.push(change.before);
+      changed = true;
+    }
+  }
+  if (changed) next = dependencySort(next);
+  return { list: next, changed };
+}
+
+function changesOpenDelta(changes: DependencyRefChanges): number {
+  let delta = 0;
+  for (const { before, after } of changes.values()) {
+    delta += (before && isOpenRef(before) ? 1 : 0) - (after && isOpenRef(after) ? 1 : 0);
+  }
+  return delta;
+}
+
+function applyTaskDependencyChanges(task: CachedTask, changes: TaskDependencyChanges): CachedTask {
+  if (!hasDependencyChanges(changes)) return task;
+  const depends = restoreFieldChanges(
+    Array.isArray(task.dependsOn) ? task.dependsOn : undefined,
+    changes.dependsOn,
+  );
+  const required = restoreFieldChanges(
+    Array.isArray(task.requiredBy) ? task.requiredBy : undefined,
+    changes.requiredBy,
+  );
+  let openDependencies = task.openDependencies;
+  if (depends.changed && depends.list) {
+    openDependencies = depends.list.filter(isOpenRef).length;
+  } else if (!Array.isArray(task.dependsOn) && changes.dependsOn.size > 0) {
+    openDependencies += changesOpenDelta(changes.dependsOn);
+  }
+  let changed = false;
+  const next: CachedTask = { ...task };
+  if (depends.changed && depends.list) {
+    next.dependsOn = depends.list;
+    changed = true;
+  }
+  if (required.changed && required.list) {
+    next.requiredBy = required.list;
+    changed = true;
+  }
+  if (openDependencies !== task.openDependencies) {
+    next.openDependencies = openDependencies;
+    changed = true;
+  }
+  return changed ? next : task;
+}
+
+/** Undoes one prediction's dependency changes, one ref at a time, leaving later changes alone. */
+export function restoreTaskDependencyChanges(
+  qc: QueryClient,
+  id: string,
+  changes: TaskDependencyChanges,
+): void {
+  if (!hasDependencyChanges(changes)) return;
+  patchTask(qc, id, (task) => applyTaskDependencyChanges(task, changes));
+  refreshTaskDependencyFields(qc, id);
+}
+
 // ---------------------------------------------------------------------------
 // Rollback
 // ---------------------------------------------------------------------------
 
-type SavedEntry = { list: string; index: number; entry: CachedTask } | null;
-export type TaskSnapshot = { id: string; saved: Array<[Query, SavedEntry | CachedTask]> };
+type SavedEntry = {
+  list: string;
+  index: number;
+  entry: CachedTask;
+  order?: string[];
+  sorted?: boolean;
+} | null;
+type SavedAttention = {
+  reminders: Array<{
+    index: number;
+    entry: HomeTaskGroups["reminders"][number];
+    order?: string[];
+    sorted?: boolean;
+  }>;
+  needsYou: Array<{ index: number; entry: HomeTaskGroups["needsYou"][number]; order?: string[] }>;
+};
+export type TaskSnapshot = {
+  id: string;
+  saved: Array<[Query, SavedEntry | CachedTask]>;
+  attention: Array<[Query, SavedAttention]>;
+};
+
+const EMPTY_DEPS: DependencyFields = { dependsOn: [], requiredBy: [], openDependencies: 0 };
+
+function depsOf(task: Pick<CachedTask, "dependsOn" | "requiredBy" | "openDependencies">): DependencyFields {
+  const dependsOn = Array.isArray(task.dependsOn) ? task.dependsOn : [];
+  const requiredBy = Array.isArray(task.requiredBy) ? task.requiredBy : [];
+  return {
+    dependsOn,
+    requiredBy,
+    openDependencies: Array.isArray(task.dependsOn)
+      ? dependsOn.filter(isOpenRef).length
+      : task.openDependencies,
+  };
+}
+
+function currentDeps(task: CachedTask, fallback: DependencyFields): DependencyFields {
+  const dependsOn = Array.isArray(task.dependsOn) ? task.dependsOn : fallback.dependsOn;
+  const requiredBy = Array.isArray(task.requiredBy) ? task.requiredBy : fallback.requiredBy;
+  return {
+    dependsOn,
+    requiredBy,
+    openDependencies: Array.isArray(task.dependsOn)
+      ? task.dependsOn.filter(isOpenRef).length
+      : task.openDependencies,
+  };
+}
+
+function dependencyRef({ id, identifier, title, status, stageId }: CachedTask): TaskDependencyRef {
+  return { id, identifier, title, status, stageId };
+}
+
+function cachedTaskCopies(qc: QueryClient): Array<{ task: CachedTask; inView: boolean }> {
+  const copies: Array<{ task: CachedTask; inView: boolean }> = [];
+  for (const query of taskQueries(qc)) {
+    const { queryKey, state } = query;
+    const { data } = state;
+    if (queryKey[0] === "task" && queryKey.length === 2) {
+      if (isTaskObject(data)) copies.push({ task: data, inView: false });
+      continue;
+    }
+    const view = viewOf(queryKey);
+    if (!view) continue;
+    for (const [, tasks] of listsOf(view, data)) {
+      for (const task of tasks) copies.push({ task, inView: true });
+    }
+    if (view === "home") {
+      const home = data as HomeTaskGroups;
+      for (const task of home.reminders ?? []) copies.push({ task, inView: true });
+      for (const question of home.needsYou ?? []) copies.push({ task: question.task, inView: true });
+    }
+  }
+  return copies;
+}
+
+/** The task's dependency fields as the caches show them right now, for a re-inserted entry. */
+function liveDependencyFields(
+  copies: Array<{ task: CachedTask; inView: boolean }>,
+  id: string,
+  fallback: DependencyFields,
+): DependencyFields {
+  const byId = new Map<string, CachedTask>();
+  for (const { task } of copies) {
+    const held = byId.get(task.id);
+    if (!held || task.updatedAt > held.updatedAt) byId.set(task.id, task);
+  }
+  const others = [...byId.values()].filter((task) => task.id !== id);
+  const knownIds = new Set(byId.keys());
+  const dependsOn = others
+    .filter((other) => Array.isArray(other.requiredBy) && other.requiredBy.some((ref) => ref.id === id))
+    .map(dependencyRef);
+  const requiredBy = others
+    .filter((other) => Array.isArray(other.dependsOn) && other.dependsOn.some((ref) => ref.id === id))
+    .map(dependencyRef);
+  for (const ref of fallback.dependsOn) {
+    if (!knownIds.has(ref.id) && !dependsOn.some((held) => held.id === ref.id)) dependsOn.push(ref);
+  }
+  for (const ref of fallback.requiredBy) {
+    if (!knownIds.has(ref.id) && !requiredBy.some((held) => held.id === ref.id)) requiredBy.push(ref);
+  }
+  const sortedDependsOn = dependencySort(dependsOn);
+  return {
+    dependsOn: sortedDependsOn,
+    requiredBy: dependencySort(requiredBy),
+    openDependencies: sortedDependsOn.filter(isOpenRef).length,
+  };
+}
+
+/** Refreshes a task's dependency ref fields from the newest cached copies of those tasks. */
+export function refreshTaskDependencyRefs(qc: QueryClient, task: CachedTask): CachedTask {
+  const copies = cachedTaskCopies(qc);
+  const byId = new Map<string, CachedTask>();
+  for (const { task: copy } of copies) {
+    const held = byId.get(copy.id);
+    if (!held || copy.updatedAt > held.updatedAt) byId.set(copy.id, copy);
+  }
+  const refresh = (refs: TaskDependencyRef[]) =>
+    dependencySort(
+      refs.map((ref) => {
+        const latest = byId.get(ref.id);
+        return latest ? dependencyRef(latest) : ref;
+      }),
+    );
+  const dependsOn = refresh(task.dependsOn);
+  return {
+    ...task,
+    dependsOn,
+    requiredBy: refresh(task.requiredBy),
+    openDependencies: dependsOn.filter(isOpenRef).length,
+  };
+}
+
+/** Updates a cached task's dependency refs to match the newest cached copies of those tasks. */
+export function refreshTaskDependencyFields(qc: QueryClient, id: string): void {
+  const task = findTaskInCaches(qc, id);
+  if (!task) return;
+  const refreshed = refreshTaskDependencyRefs(qc, task);
+  patchTask(qc, task.id, (entry) => ({
+    ...entry,
+    dependsOn: refreshed.dependsOn,
+    requiredBy: refreshed.requiredBy,
+    openDependencies: refreshed.openDependencies,
+  }));
+}
+
+/** Uses the newest cached copy of each referenced task so restored refs are not stale predictions. */
+function refreshDependencyFields(
+  copies: Array<{ task: CachedTask; inView: boolean }>,
+  deps: DependencyFields,
+): DependencyFields {
+  const byId = new Map<string, CachedTask>();
+  for (const { task } of copies) {
+    const held = byId.get(task.id);
+    if (!held || task.updatedAt > held.updatedAt) byId.set(task.id, task);
+  }
+  const refresh = (refs: TaskDependencyRef[]) =>
+    dependencySort(
+      refs.map((ref) => {
+        const latest = byId.get(ref.id);
+        return latest ? dependencyRef(latest) : ref;
+      }),
+    );
+  const dependsOn = refresh(deps.dependsOn);
+  return {
+    dependsOn,
+    requiredBy: refresh(deps.requiredBy),
+    openDependencies: dependsOn.filter(isOpenRef).length,
+  };
+}
+
+function taskEntryInQuery(query: Query, id: string): CachedTask | undefined {
+  const { data } = query.state;
+  if (data === undefined) return undefined;
+  const view = viewOf(query.queryKey);
+  if (!view) {
+    return query.queryKey[0] === "task" && query.queryKey.length === 2 && isTaskObject(data) && data.id === id
+      ? data
+      : undefined;
+  }
+  for (const [, tasks] of listsOf(view, data)) {
+    const found = tasks.find((task) => task.id === id);
+    if (found) return found;
+  }
+  if (view === "home") {
+    const home = data as HomeTaskGroups;
+    const reminder = (home.reminders ?? []).find((task) => task.id === id);
+    if (reminder) return reminder;
+    return (home.needsYou ?? []).find((question) => question.task.id === id)?.task;
+  }
+  return undefined;
+}
+
+function snapshotDeps(snapshot: TaskSnapshot): DependencyFields {
+  for (const [, before] of snapshot.saved) {
+    if (!before) continue;
+    if (isTaskObject(before) && !("list" in before)) return depsOf(before);
+    if (typeof before === "object" && "entry" in before) return depsOf(before.entry);
+  }
+  for (const [, attention] of snapshot.attention) {
+    const reminder = attention.reminders[0]?.entry;
+    if (reminder) return depsOf(reminder);
+    const question = attention.needsYou[0]?.entry;
+    if (question) return depsOf(question.task);
+  }
+  return EMPTY_DEPS;
+}
+
+export type RestoreTaskOptions = {
+  qc?: QueryClient;
+  /** Keep dependencies as cached now; dependency writes roll their own ref changes back separately. */
+  keepCurrentDeps?: boolean;
+};
 
 /** Remembers one task's entry and place in each cache, so undoing it never touches other tasks. */
 export function snapshotTask(qc: QueryClient, id: string): TaskSnapshot {
   const saved: TaskSnapshot["saved"] = [];
+  const attention: TaskSnapshot["attention"] = [];
+  const tz = safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.timezone);
+  const isSorted = <T>(list: readonly T[], compare: (a: T, b: T) => number) =>
+    list.every((item, index) => index === 0 || compare(list[index - 1] as T, item) <= 0);
   for (const query of taskQueries(qc)) {
     const { data } = query.state;
     const view = viewOf(query.queryKey);
@@ -697,34 +1120,205 @@ export function snapshotTask(qc: QueryClient, id: string): TaskSnapshot {
       for (const [list, tasks] of listsOf(view, data)) {
         const index = tasks.findIndex((t) => t.id === id);
         const entry = tasks[index];
-        if (entry) place = { list, index, entry };
+        if (entry) {
+          place = {
+            list,
+            index,
+            entry,
+            order: tasks.map((task) => task.id),
+            sorted: isSorted(tasks, compareTasks(view, list, tz)),
+          };
+        }
       }
       saved.push([query, place]);
+      if (view === "home") {
+        const home = data as HomeTaskGroups;
+        const reminderOrder = (home.reminders ?? []).map((entry) => entry.id);
+        const reminderCompare = compareTasks("home", "", tz);
+        const reminderSorted = isSorted(home.reminders ?? [], reminderCompare);
+        const questionOrder = (home.needsYou ?? []).map((entry) => entry.task.id);
+        const reminders = (home.reminders ?? []).flatMap((entry, index) =>
+          entry.id === id ? [{ index, entry, order: reminderOrder, sorted: reminderSorted }] : [],
+        );
+        const needsYou = (home.needsYou ?? []).flatMap((entry, index) =>
+          entry.task.id === id ? [{ index, entry, order: questionOrder }] : [],
+        );
+        if (reminders.length || needsYou.length) attention.push([query, { reminders, needsYou }]);
+      }
     } else if (query.queryKey[0] === "task" && query.queryKey.length === 2) {
       if (isTaskObject(data) && data.id === id) saved.push([query, data]);
     }
   }
-  return { id, saved };
+  return { id, saved, attention };
 }
 
-export function restoreTask({ id, saved }: TaskSnapshot): void {
+function insertionIndex(order: string[] | undefined, id: string, currentIds: string[], fallback: number) {
+  const current = new Map(currentIds.map((currentId, index) => [currentId, index]));
+  const at = order?.indexOf(id) ?? -1;
+  if (order && at >= 0) {
+    for (let i = at - 1; i >= 0; i -= 1) {
+      const index = current.get(order[i] as string);
+      if (index !== undefined) return index + 1;
+    }
+    for (let i = at + 1; i < order.length; i += 1) {
+      const index = current.get(order[i] as string);
+      if (index !== undefined) return index;
+    }
+  }
+  return Math.min(fallback, currentIds.length);
+}
+
+/** Places by sort order within the bounds its saved neighbours still allow. */
+function sortedInsertionIndex(
+  order: string[] | undefined,
+  id: string,
+  currentIds: string[],
+  sortedPosition: number,
+) {
+  const current = new Map(currentIds.map((currentId, index) => [currentId, index]));
+  let min = 0;
+  let max = currentIds.length;
+  const at = order?.indexOf(id) ?? -1;
+  if (order && at >= 0) {
+    for (let i = at - 1; i >= 0; i -= 1) {
+      const index = current.get(order[i] as string);
+      if (index !== undefined) {
+        min = index + 1;
+        break;
+      }
+    }
+    for (let i = at + 1; i < order.length; i += 1) {
+      const index = current.get(order[i] as string);
+      if (index !== undefined) {
+        max = index;
+        break;
+      }
+    }
+  }
+  if (min > max) return sortedPosition;
+  return Math.max(min, Math.min(max, sortedPosition));
+}
+
+function restoreSavedEntries<T>(
+  current: T[] | undefined,
+  saved: Array<{ index: number; entry: T; order?: string[]; sorted?: boolean }>,
+  id: string,
+  idOf: (entry: T) => string,
+  compare?: (a: T, b: T) => number,
+): T[] | undefined {
+  if (!current || saved.length === 0) return current;
+  const next = [...current];
+  for (const { index, entry, order, sorted } of saved) {
+    const at = next.findIndex((item) => idOf(item) === id);
+    if (at >= 0) {
+      next[at] = entry;
+      continue;
+    }
+    let position: number;
+    if (sorted && compare) {
+      const found = next.findIndex((item) => compare(entry, item) < 0);
+      const sortedPosition = found < 0 ? next.length : found;
+      position = sortedInsertionIndex(order, id, next.map(idOf), sortedPosition);
+    } else {
+      position = insertionIndex(order, id, next.map(idOf), index);
+    }
+    next.splice(position, 0, entry);
+  }
+  return next;
+}
+
+export function restoreTask(
+  snapshot: TaskSnapshot,
+  { qc, keepCurrentDeps = true }: RestoreTaskOptions = {},
+): void {
+  const { id, saved, attention = [] } = snapshot;
+  if (qc) deletingTasks.get(qc)?.delete(id);
+  const fallback = snapshotDeps(snapshot);
+  const copies = qc ? cachedTaskCopies(qc) : [];
+  const liveDeps = qc ? liveDependencyFields(copies, id, fallback) : fallback;
+  const resolveDeps = (current: CachedTask | undefined, entryDeps: DependencyFields): DependencyFields => {
+    const refreshedEntry = qc ? refreshDependencyFields(copies, entryDeps) : entryDeps;
+    if (keepCurrentDeps) return current ? currentDeps(current, entryDeps) : liveDeps;
+    return refreshedEntry;
+  };
+
   for (const [query, before] of saved) {
     const view = viewOf(query.queryKey);
     if (query.state.data === undefined) continue;
+    const current = taskEntryInQuery(query, id);
     if (!view) {
-      writeQuery(query, before);
+      const entry = before as CachedTask;
+      writeQuery(query, { ...entry, ...resolveDeps(current, depsOf(entry)) });
       continue;
     }
     const place = before as SavedEntry;
+    if (!place) {
+      writeQuery(
+        query,
+        mapLists(view, query.state.data, (tasks) => {
+          const index = tasks.findIndex((t) => t.id === id);
+          return index < 0 ? tasks : tasks.toSpliced(index, 1);
+        }),
+      );
+      continue;
+    }
+    const restored = { ...place.entry, ...resolveDeps(current, depsOf(place.entry)) };
     writeQuery(
       query,
       mapLists(view, query.state.data, (tasks, list) => {
         const index = tasks.findIndex((t) => t.id === id);
-        if (index < 0 && list !== place?.list) return tasks;
+        if (index < 0 && list !== place.list) return tasks;
         const others = index < 0 ? tasks : tasks.toSpliced(index, 1);
-        return place && list === place.list ? others.toSpliced(place.index, 0, place.entry) : others;
+        if (list !== place.list) return others;
+        let at: number;
+        if (place.sorted) {
+          const tz = qc ? safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.timezone) : "UTC";
+          const compare = compareTasks(view, list, tz);
+          const found = others.findIndex((task) => compare(restored, task) < 0);
+          at = found < 0 ? others.length : found;
+        } else {
+          at = insertionIndex(
+            place.order,
+            id,
+            others.map((task) => task.id),
+            place.index,
+          );
+        }
+        return others.toSpliced(at, 0, restored);
       }),
     );
+  }
+  for (const [query, before] of attention) {
+    const home = query.state.data as HomeTaskGroups | undefined;
+    if (!home) continue;
+    const current = taskEntryInQuery(query, id);
+    const remindersSaved = before.reminders.map(({ index, entry, order, sorted }) => ({
+      index,
+      order,
+      sorted,
+      entry: { ...entry, ...resolveDeps(current, depsOf(entry)) },
+    }));
+    const needsYouSaved = before.needsYou.map(({ index, entry, order }) => ({
+      index,
+      order,
+      entry: { ...entry, task: { ...entry.task, ...resolveDeps(current, depsOf(entry.task)) } },
+    }));
+    const tz = qc ? safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.timezone) : "UTC";
+    const reminders = restoreSavedEntries(
+      home.reminders,
+      remindersSaved,
+      id,
+      (entry) => entry.id,
+      compareTasks("home", "", tz),
+    );
+    const needsYou = restoreSavedEntries(home.needsYou, needsYouSaved, id, (entry) => entry.task.id);
+    if (reminders !== home.reminders || needsYou !== home.needsYou) {
+      writeQuery(query, {
+        ...home,
+        ...(reminders !== home.reminders ? { reminders } : {}),
+        ...(needsYou !== home.needsYou ? { needsYou } : {}),
+      });
+    }
   }
 }
 

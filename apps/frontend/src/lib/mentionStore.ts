@@ -9,8 +9,8 @@ import type {
 } from "@taskboard/client";
 import { isApiError } from "../api/client";
 import { findTaskInCaches } from "../api/hooks/taskCaches";
+import { onTaskStorageCleared, RECENT_TASKS_KEY } from "./taskStorage";
 
-const RECENTS_KEY = "taskboard-recent-tasks";
 const HOME_GROUPS = ["overdue", "today", "upcoming", "noDate", "doneToday"] as const;
 
 const pickedMentions = new Map<string, TaskMentionRef>();
@@ -54,6 +54,12 @@ export function subscribePickedMentions(listener: () => void): () => void {
   };
 }
 
+onTaskStorageCleared(() => {
+  if (pickedMentions.size === 0) return;
+  pickedMentions.clear();
+  for (const listener of listeners) listener();
+});
+
 export function lookupCachedMentionRef(qc: QueryClient, identifier: string): TaskMentionRef | undefined {
   const cached = findTaskInCaches(qc, identifier);
   if (!cached) return undefined;
@@ -64,7 +70,7 @@ export function lookupCachedMentionRef(qc: QueryClient, identifier: string): Tas
 export function readRecentTaskOrder(): Map<string, number> {
   const order = new Map<string, number>();
   try {
-    const raw = localStorage.getItem(RECENTS_KEY);
+    const raw = localStorage.getItem(RECENT_TASKS_KEY);
     if (!raw) return order;
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return order;

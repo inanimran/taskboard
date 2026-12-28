@@ -49,6 +49,7 @@ import {
 } from "../lib/date";
 import { parseQuickAdd } from "../lib/quickAdd";
 import { keyOf, TASK_KEYS, type TaskAction } from "../lib/taskKeys";
+import { onTaskStorageCleared, RECENT_TASKS_KEY } from "../lib/taskStorage";
 import { useTheme } from "../lib/theme";
 import { useOpenTask } from "../lib/useOpenTask";
 import { useTaskActions } from "../lib/useTaskActions";
@@ -70,6 +71,8 @@ export interface CommandPaletteProps {
   onOpenChange: (open: boolean) => void;
   onNewTask: () => void;
   onNewBoard: () => void;
+  /** False while the server cannot be reached; new boards cannot be made then. */
+  canCreateBoard?: boolean;
   activeTask?: Task | null;
   consumeBufferedQuery?: () => string;
   bufferedTick?: number;
@@ -109,7 +112,6 @@ const QUICK_DUE: Record<string, "today" | "tomorrow" | "next-week"> = {
 };
 /** The key that does the same outside the palette. */
 const TaskKeyHint = ({ action }: { action: TaskAction }) => <Kbd variant="plain">{keyOf(action)}</Kbd>;
-const RECENTS_KEY = "taskboard-recent-tasks";
 const MAX_RECENTS = 5;
 
 function isTaskLike(value: unknown): value is Task {
@@ -192,7 +194,7 @@ function pickPaletteTask(task: PaletteTask): PaletteTask {
 
 function readRecents(): PaletteTask[] {
   try {
-    const raw = localStorage.getItem(RECENTS_KEY);
+    const raw = localStorage.getItem(RECENT_TASKS_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -220,7 +222,7 @@ function sameTaskSnapshot(a: PaletteTask, b: PaletteTask): boolean {
 
 function writeRecents(tasks: PaletteTask[]): void {
   try {
-    localStorage.setItem(RECENTS_KEY, JSON.stringify(tasks));
+    localStorage.setItem(RECENT_TASKS_KEY, JSON.stringify(tasks));
   } catch {
     // Ignore storage errors.
   }
@@ -331,6 +333,7 @@ export function CommandPalette({
   onOpenChange,
   onNewTask,
   onNewBoard,
+  canCreateBoard = true,
   activeTask,
   consumeBufferedQuery,
   bufferedTick,
@@ -397,6 +400,8 @@ export function CommandPalette({
   useEffect(() => {
     if (activeTask) recordRecent(activeTask as PaletteTask);
   }, [activeTask, recordRecent]);
+
+  useEffect(() => onTaskStorageCleared(() => setRecents([])), []);
 
   useLayoutEffect(() => {
     if (!open || bufferedTick === -1) return;
@@ -726,7 +731,7 @@ export function CommandPalette({
       }
       rootGroups.push({
         title: "Actions",
-        ids: ["action:new-task", "action:new-board", "action:theme"],
+        ids: ["action:new-task", ...(canCreateBoard ? ["action:new-board"] : []), "action:theme"],
       });
     } else {
       if (keyJumpIdentifier) rootGroups.push({ title: "Direct jump", ids: [`jump:${keyJumpIdentifier}`] });
@@ -747,7 +752,8 @@ export function CommandPalette({
       }
       const matchingActions: string[] = [];
       if (labelMatchesQuery("New task", trimmedQuery)) matchingActions.push("action:new-task");
-      if (labelMatchesQuery("New board", trimmedQuery)) matchingActions.push("action:new-board");
+      if (canCreateBoard && labelMatchesQuery("New board", trimmedQuery))
+        matchingActions.push("action:new-board");
       if (labelMatchesQuery("Toggle theme", trimmedQuery)) matchingActions.push("action:theme");
       if (matchingActions.length > 0) rootGroups.push({ title: "Actions", ids: matchingActions });
       const goToEntries: Array<{ id: string; label: string }> = [
@@ -962,7 +968,7 @@ export function CommandPalette({
       return;
     }
     if (id === "action:new-board") {
-      run(onNewBoard);
+      if (canCreateBoard) run(onNewBoard);
       return;
     }
     if (id === "action:theme") {
@@ -1298,6 +1304,7 @@ export function CommandPalette({
                       );
                     }
                     if (id === "action:new-board") {
+                      if (!canCreateBoard) return null;
                       return (
                         <PaletteItem
                           key={id}

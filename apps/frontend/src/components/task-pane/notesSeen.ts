@@ -1,8 +1,10 @@
+import { NOTES_SEEN_KEY } from "../../lib/taskStorage";
+
 /**
  * When each task's notes were last on this screen, as the time of its newest change back then. Kept per
  * device: losing it only means that agents' new lines aren't marked once.
  */
-const KEY = "taskboard-notes-seen";
+const KEY = NOTES_SEEN_KEY;
 const MAX_TASKS = 300;
 
 function readAll(): Record<string, string> {

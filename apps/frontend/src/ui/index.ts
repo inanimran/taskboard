@@ -5,6 +5,7 @@ export {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogDrawerContent,
   DialogFooter,
   DialogHeader,
   DialogTitle,

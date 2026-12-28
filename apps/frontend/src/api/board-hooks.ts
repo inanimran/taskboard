@@ -159,11 +159,14 @@ export function useBulkTasks() {
 // Stages
 // ---------------------------------------------------------------------------
 
+export type CreateStageVars = NewStageInput & { boardId?: string; idempotencyKey?: string };
+
 export function useCreateStage(boardId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: NewStageInput) => api.stages.create(boardId, input),
-    onSettled: () => invalidateBoardViews(qc, boardId),
+    mutationFn: ({ boardId: targetBoardId, idempotencyKey, ...input }: CreateStageVars) =>
+      api.stages.create(targetBoardId ?? boardId, input, { idempotencyKey }),
+    onSettled: (_data, _error, vars) => invalidateBoardViews(qc, vars?.boardId ?? boardId),
   });
 }
 

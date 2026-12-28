@@ -1,47 +1,100 @@
 import { Plus } from "lucide-react";
-import { forwardRef, type KeyboardEvent, memo, useState } from "react";
+import { forwardRef, type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
 import { useCreateStage } from "../../api/board-hooks";
 import { errorMessage } from "../../api/client";
+import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { useToast } from "../../ui";
+import {
+  claimStageAttempt,
+  releaseStageAttempt,
+  replaceStageAttempt,
+  restoreStageName,
+  shouldRestoreStageName,
+  stageFailureTitle,
+  stageKeysForBoard,
+} from "./addStageLogic";
 
 /** The "Add stage" field after the last column. */
 export const AddStageColumn = memo(
   forwardRef<HTMLInputElement, { boardId: string }>(function AddStageColumn({ boardId }, ref) {
-    const [name, setName] = useState("");
+    const [names, setNames] = useState<ReadonlyMap<string, string>>(() => new Map());
+    const namesRef = useRef(names);
+    const pendingKeysRef = useRef(new Map<string, Map<string, string>>());
+    const boardRef = useRef(boardId);
+    boardRef.current = boardId;
+    const mountedRef = useRef(true);
     const createStage = useCreateStage(boardId);
     const { toast } = useToast();
 
-    const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        mountedRef.current = false;
+      };
+    }, []);
+
+    const name = names.get(boardId) ?? "";
+
+    const setNameFor = (targetBoardId: string, value: string) => {
+      const next = new Map(namesRef.current);
+      if (value) next.set(targetBoardId, value);
+      else next.delete(targetBoardId);
+      namesRef.current = next;
+      setNames(next);
+    };
+
+    const onKeyDown = async (event: KeyboardEvent<HTMLInputElement>) => {
       if (event.nativeEvent.isComposing) return;
+      const pressedBoardId = boardId;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        setName("");
+        const typed = (namesRef.current.get(pressedBoardId) ?? "").trim();
+        if (typed) stageKeysForBoard(pendingKeysRef.current, pressedBoardId).delete(typed);
+        setNameFor(pressedBoardId, "");
         event.currentTarget.blur();
         return;
       }
       if (event.key !== "Enter") return;
       event.preventDefault();
-      const text = name.trim();
+      const text = (namesRef.current.get(pressedBoardId) ?? "").trim();
       if (!text) return;
-      setName("");
-      createStage.mutate(
-        { name: text },
-        {
-          onError: (error) => {
-            setName(text);
-            toast({
-              title: "Could not add the stage",
-              description: errorMessage(error),
-              variant: "danger",
+      const boardKeys = stageKeysForBoard(pendingKeysRef.current, pressedBoardId);
+      const attempt = claimStageAttempt(boardKeys, text);
+      let currentKey = attempt.key;
+      setNameFor(pressedBoardId, "");
+      const result = await sendIdempotent(
+        attempt.key,
+        (key) => {
+          replaceStageAttempt(boardKeys, text, currentKey, key);
+          currentKey = key;
+        },
+        (idempotencyKey) => createStage.mutateAsync({ boardId: pressedBoardId, name: text, idempotencyKey }),
+      );
+      if (result.ok) {
+        releaseStageAttempt(boardKeys, text, currentKey);
+        return;
+      }
+      const restored = shouldRestoreStageName(
+        mountedRef.current,
+        pressedBoardId,
+        boardRef.current,
+        namesRef.current.get(pressedBoardId) ?? "",
+      );
+      if (restored) setNameFor(pressedBoardId, restoreStageName("", text).next);
+      toast({
+        title: stageFailureTitle(text, restored),
+        description: result.gone ? IDEMPOTENCY_GONE_MESSAGE : errorMessage(result.error),
+        variant: "danger",
+        ...(result.gone || !restored
+          ? {}
+          : {
               group: {
                 key: "failed:stage",
                 title: (count) => `Could not update ${count} stages`,
               },
-            });
-          },
-        },
-      );
+            }),
+      });
     };
 
     return (
@@ -51,7 +104,7 @@ export const AddStageColumn = memo(
           <input
             ref={ref}
             value={name}
-            onChange={(event) => setName(event.target.value)}
+            onChange={(event) => setNameFor(boardId, event.target.value)}
             onKeyDown={onKeyDown}
             placeholder="Add stage"
             aria-label="New stage name"

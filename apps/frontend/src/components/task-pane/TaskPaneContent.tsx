@@ -2,7 +2,13 @@ import type { Task } from "@taskboard/client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useBulkTasks } from "../../api/board-hooks";
 import { api, errorMessage } from "../../api/client";
-import { useBoard, useBoards, useDuplicateTask, useTaskBreadcrumb } from "../../api/hooks";
+import { useBoard, useBoards, useDuplicateTask, useTaskBreadcrumb, useTaskSubtasks } from "../../api/hooks";
+import {
+  actionIdempotencyKey,
+  IDEMPOTENCY_GONE_MESSAGE,
+  type IdempotentAttempt,
+  sendIdempotent,
+} from "../../api/idempotency";
 import { noteMotion } from "../../lib/motion";
 import { useOpenTask } from "../../lib/useOpenTask";
 import { useTaskActions } from "../../lib/useTaskActions";
@@ -11,6 +17,12 @@ import { useUndoToast } from "../board/undo";
 import { usePaneKeys } from "../task-keys/paneKeys";
 import { CommentComposer } from "./CommentComposer";
 import { DeletedNotice } from "./DeletedNotice";
+import {
+  duplicateTaskAction,
+  duplicateTaskVersion,
+  keepKnownDuplicateVersion,
+  sameDuplicateTaskVersion,
+} from "./duplicateTaskAction";
 import { HistorySection } from "./HistorySection";
 import { MoveTaskDialog } from "./MoveTaskDialog";
 import { SubtasksSection } from "./SubtasksSection";
@@ -42,6 +54,7 @@ export function TaskPaneContent({
   const { data: board } = useBoard(task.boardId);
   const { data: boards = [] } = useBoards();
   const { data: breadcrumb = [] } = useTaskBreadcrumb(task.id);
+  const { data: subtasks } = useTaskSubtasks(task.id);
 
   const duplicateTask = useDuplicateTask();
   const bulk = useBulkTasks();
@@ -54,6 +67,10 @@ export function TaskPaneContent({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fieldsRef = useRef<TaskFieldsHandle>(null);
+  const duplicateAttemptRef = useRef<
+    (IdempotentAttempt & { version: ReturnType<typeof duplicateTaskVersion> }) | null
+  >(null);
+  const duplicateTaskIdRef = useRef(task.id);
 
   // Only focus the title on open for untitled tasks; otherwise keep focus free so one Esc closes the pane.
   const isUntitled = !task.title?.trim();
@@ -65,22 +82,49 @@ export function TaskPaneContent({
     return () => cancelAnimationFrame(id);
   }, [isUntitled]);
 
+  useEffect(() => {
+    if (duplicateTaskIdRef.current === task.id) return;
+    duplicateTaskIdRef.current = task.id;
+    duplicateAttemptRef.current = null;
+  }, [task.id]);
+
   const handleDuplicate = async () => {
-    try {
-      const res = await duplicateTask.mutateAsync(task.id);
+    const version = duplicateTaskVersion(task, subtasks);
+    const previous = duplicateAttemptRef.current;
+    const attempt =
+      previous && sameDuplicateTaskVersion(previous.version, version)
+        ? { ...previous, version: keepKnownDuplicateVersion(previous.version, version) }
+        : { ...actionIdempotencyKey(null, duplicateTaskAction(version)), version };
+    duplicateAttemptRef.current = attempt;
+    const result = await sendIdempotent(
+      attempt.key,
+      (key) => {
+        duplicateAttemptRef.current = { action: attempt.action, key, version: attempt.version };
+      },
+      (idempotencyKey) => duplicateTask.mutateAsync({ idOrKey: task.id, idempotencyKey }),
+    );
+    if (result.ok) {
+      duplicateAttemptRef.current = null;
+      const res = result.value;
       toast({ title: `Duplicated as ${res.task.identifier}`, variant: "success" });
       openTask(res.task.identifier);
-    } catch (err) {
-      toast({
-        title: "Could not duplicate task",
-        description: errorMessage(err, "Failed to duplicate task."),
-        variant: "danger",
-        group: {
-          key: "failed:duplicate",
-          title: (count) => `Could not duplicate ${count} tasks`,
-        },
-      });
+      return;
     }
+    toast({
+      title: "Could not duplicate task",
+      description: result.gone
+        ? IDEMPOTENCY_GONE_MESSAGE
+        : errorMessage(result.error, "Failed to duplicate task."),
+      variant: "danger",
+      ...(result.gone
+        ? {}
+        : {
+            group: {
+              key: "failed:duplicate",
+              title: (count) => `Could not duplicate ${count} tasks`,
+            },
+          }),
+    });
   };
 
   const handleDelete = () => {

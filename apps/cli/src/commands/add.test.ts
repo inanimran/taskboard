@@ -81,13 +81,13 @@ describe("due dates for agents", () => {
     expect(parseDueInput("2026-12-30\t17:30")).toEqual({ kind: "datetime", value: "2026-12-30T17:30" });
   });
 
-  it("adds and removes labels with edit", async () => {
+  it("adds and removes labels with edit through the bulk endpoint", async () => {
     const dir = mkdtempSync(join(tmpdir(), "taskboard-cli-"));
     const oldXdg = process.env.XDG_CONFIG_HOME;
     const oldUrl = process.env.TASKBOARD_URL;
     const oldToken = process.env.TASKBOARD_TOKEN;
     const originalFetch = globalThis.fetch;
-    let putBody: unknown;
+    let bulkBody: unknown;
     try {
       process.env.XDG_CONFIG_HOME = dir;
       process.env.TASKBOARD_URL = "http://edit.example:4820";
@@ -98,11 +98,12 @@ describe("due dates for agents", () => {
         boardId: "b1",
         labels: [{ id: "l1", name: "bug", color: null }],
       };
+      let labels = task.labels;
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         const method = init?.method ?? "GET";
         if (url.endsWith("/api/v1/tasks/WEB-1") && method === "GET") {
-          return new Response(JSON.stringify(task), {
+          return new Response(JSON.stringify({ ...task, labels }), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           });
@@ -116,19 +117,24 @@ describe("due dates for agents", () => {
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
         }
-        if (url.endsWith("/api/v1/tasks/WEB-1/labels") && method === "PUT") {
-          putBody = JSON.parse(String(init?.body));
-          return new Response(
-            JSON.stringify({ ...task, labels: [{ id: "l2", name: "urgent", color: null }] }),
-            { status: 200, headers: { "Content-Type": "application/json" } },
-          );
+        if (url.endsWith("/api/v1/tasks/bulk") && method === "POST") {
+          bulkBody = JSON.parse(String(init?.body));
+          // Someone else added l3; the server's add/remove keeps it.
+          labels = [
+            { id: "l2", name: "urgent", color: null },
+            { id: "l3", name: "later", color: null },
+          ];
+          return new Response(JSON.stringify({ batchId: "b1", dryRun: false, tasks: 1, subtasks: 0 }), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
         }
         throw new Error(`Unexpected request: ${method} ${url}`);
       }) as typeof fetch;
 
       const { run } = await import("./edit");
       await run(["WEB-1", "--label", "urgent", "--unlabel", "bug"]);
-      expect(putBody).toEqual({ labelIds: ["l2"] });
+      expect(bulkBody).toEqual({ ids: ["t1"], addLabelIds: ["l2"], removeLabelIds: ["l1"] });
     } finally {
       globalThis.fetch = originalFetch;
       if (oldXdg === undefined) delete process.env.XDG_CONFIG_HOME;
