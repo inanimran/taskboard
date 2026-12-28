@@ -65,7 +65,10 @@ describe("ls --due overdue", () => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       calls.push(`${init?.method ?? "GET"} ${url}`);
       if (url.endsWith("/api/v1/settings")) {
-        return jsonResponse({ timezone: "UTC", timeFormat: "24h" });
+        return jsonResponse({
+          personal: { timezone: "UTC", timeFormat: "24h" },
+          shared: { timezone: "UTC" },
+        });
       }
       if (url.endsWith("/api/v1/boards/b1/stages")) return jsonResponse([]);
       if (url.includes("/api/v1/tasks?")) return jsonResponse(respond(new URL(url)));

@@ -1,10 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
-import { apiTokens, users } from "@taskboard/database/schema";
-import { and, desc, eq, isNull, or } from "drizzle-orm";
+import { apiTokens, userSettings, users } from "@taskboard/database/schema";
+import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { timezonesFromRows } from "./accountState";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
-import { canManageMember } from "./roles";
+import { canManageMember, manageableRoles, type UserRole } from "./roles";
 import { platformTransaction } from "./transaction";
 import { actorOf, assertCanManageMember, lockUsers, touchUserActivity } from "./users";
 
@@ -101,8 +102,10 @@ export async function listAllApiTokens(
     if (!canManageMember(actor.role, "member")) {
       throw new ServiceError("forbidden", "Only an admin can do that");
     }
-    const visible =
-      actor.role === "owner" ? undefined : or(eq(apiTokens.userId, actor.id), eq(users.role, "member"));
+    const managedRoles = manageableRoles(actor.role);
+    const visible = managedRoles.length
+      ? or(eq(apiTokens.userId, actor.id), inArray(users.role, managedRoles))
+      : eq(apiTokens.userId, actor.id);
     const filters = [
       ...(visible ? [visible] : []),
       ...(opts.includeRevoked ? [] : [isNull(apiTokens.revokedAt)]),
@@ -135,22 +138,13 @@ export async function isApiTokenActive(db: Db, id: string): Promise<boolean> {
   return Boolean(row) && row?.revokedAt === null && row?.disabledAt === null;
 }
 
-/** Revokes an active token. Revoking twice is a no-op and keeps the first revocation timestamp. */
-export async function revokeApiToken(db: Db, userId: string, id: string, now: Date): Promise<boolean> {
-  const result = await db
-    .update(apiTokens)
-    .set({ revokedAt: now.toISOString() })
-    .where(and(eq(apiTokens.id, id), eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)));
-  return (result.rowCount ?? 0) > 0;
-}
-
 /** Revokes an actor's own key or one belonging to an account below them. */
 export async function revokeAnyApiToken(
   db: Db,
   actorId: string,
   id: string,
   now: Date,
-): Promise<{ revoked: boolean; ownerId: string | null }> {
+): Promise<{ revoked: boolean; ownerId: string | null; ownerRole: UserRole | null }> {
   return await platformTransaction(db, async (tx) => {
     const txDb = tx as unknown as Db;
     const [peek] = await tx
@@ -158,19 +152,17 @@ export async function revokeAnyApiToken(
       .from(apiTokens)
       .where(eq(apiTokens.id, id))
       .limit(1);
-    if (!peek) return { revoked: false, ownerId: null };
+    if (!peek) return { revoked: false, ownerId: null, ownerRole: null };
     const locked = await lockUsers(txDb, [actorId, peek.userId]);
     const actor = actorOf(locked, actorId);
-    if (actor.id !== peek.userId) {
-      const owner = locked.get(peek.userId);
-      if (!owner) throw new ServiceError("forbidden", "Only an admin can do that");
-      assertCanManageMember(actor, owner.role);
-    }
+    const owner = locked.get(peek.userId);
+    if (!owner) throw new ServiceError("forbidden", "Only an admin can do that");
+    if (actor.id !== peek.userId) assertCanManageMember(actor, owner.role);
     const result = await tx
       .update(apiTokens)
       .set({ revokedAt: now.toISOString() })
       .where(and(eq(apiTokens.id, id), isNull(apiTokens.revokedAt)));
-    return { revoked: (result.rowCount ?? 0) > 0, ownerId: peek.userId };
+    return { revoked: (result.rowCount ?? 0) > 0, ownerId: peek.userId, ownerRole: owner.role };
   });
 }
 
@@ -178,17 +170,29 @@ export async function revokeAnyApiToken(
  * Looks a raw token up by hash through the unique index and rejects revoked tokens and tokens of
  * disabled accounts. Touches lastUsedAt at most once a minute.
  */
-export async function verifyApiToken(db: Db, raw: string, now: Date): Promise<ApiTokenRecord | null> {
+export async function verifyApiToken(
+  db: Db,
+  raw: string,
+  now: Date,
+): Promise<(ApiTokenRecord & { tz: string; sharedTz: string }) | null> {
   const [row] = await db
-    .select({ token: apiTokens, disabledAt: users.disabledAt })
+    .select({
+      token: apiTokens,
+      disabledAt: users.disabledAt,
+      lastActiveAt: users.lastActiveAt,
+      personalTimezone: userSettings.timezone,
+      sharedRaw: sql<string | null>`(select value from settings where key = 'timezone')`,
+    })
     .from(apiTokens)
     .innerJoin(users, eq(users.id, apiTokens.userId))
+    .leftJoin(userSettings, eq(userSettings.userId, apiTokens.userId))
     .where(eq(apiTokens.tokenHash, hashToken(raw)))
     .limit(1);
   if (!row || row.token.revokedAt !== null || row.disabledAt !== null) return null;
 
   const token = row.token;
-  await touchUserActivity(db, token.userId, now);
+  const timezones = timezonesFromRows(row.personalTimezone, row.sharedRaw);
+  await touchUserActivity(db, token.userId, now, row.lastActiveAt);
   const nowMs = now.getTime();
   const lastUsedMs = token.lastUsedAt ? Date.parse(token.lastUsedAt) : Number.NaN;
   let lastUsedAt = token.lastUsedAt;
@@ -205,5 +209,6 @@ export async function verifyApiToken(db: Db, raw: string, now: Date): Promise<Ap
     lastUsedAt,
     createdAt: token.createdAt,
     revokedAt: token.revokedAt,
+    ...timezones,
   };
 }

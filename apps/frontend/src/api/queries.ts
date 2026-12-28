@@ -164,7 +164,9 @@ export function preloadBoard(qc: QueryClient, idOrKey: string, search: Record<st
         qc.getQueryData<Board>(queryKeys.board(idOrKey))?.id ?? (UUID.test(idOrKey) ? idOrKey : undefined);
       if (!id) return false;
       const settings = qc.getQueryData<Settings>(queryKeys.settings);
-      const tz = safeTimezone(settings?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
+      const tz = safeTimezone(
+        settings?.personal.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+      );
       const parsed = parseBoardSearch(search);
       const { view: _view, ...filters } = parsed;
       // A property filter or sort is only valid once the board's properties are known.
@@ -186,7 +188,7 @@ export function preloadCalendar(qc: QueryClient, month: string | undefined): voi
     void qc.prefetchQuery(settingsQuery);
     const settings = qc.getQueryData<Settings>(queryKeys.settings);
     const { from, to } = buildMondayMonthGrid(
-      month ?? dayKey(new Date(), safeTimezone(settings?.timezone)).slice(0, 7),
+      month ?? dayKey(new Date(), safeTimezone(settings?.personal.timezone)).slice(0, 7),
     );
     void qc.prefetchQuery(calendarQuery({ from, to }));
   });

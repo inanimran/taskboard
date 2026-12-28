@@ -33,9 +33,9 @@ export type WorkspaceDisplay = { timezone: string; timeFormat: TimeFormat };
 
 export async function getWorkspaceDisplay(client: TaskboardClient): Promise<WorkspaceDisplay> {
   const settings = await client.settings.get();
-  const format = settings.timeFormat;
+  const format = settings.personal.timeFormat;
   return {
-    timezone: settings.timezone,
+    timezone: settings.personal.timezone,
     timeFormat: format === "12h" || format === "24h" ? format : "auto",
   };
 }

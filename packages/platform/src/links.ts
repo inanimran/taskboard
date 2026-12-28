@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Db } from "@taskboard/database";
 import { sessions, userLinks, users } from "@taskboard/database/schema";
 import { and, desc, eq, gt, inArray, isNull, lt, or } from "drizzle-orm";
+import { initializeAccount, normalizeTimezone } from "./accountState";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
 import { canManageAccount, type UserRole } from "./roles";
@@ -22,15 +23,20 @@ import {
 } from "./users";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-export const USER_LINK_TTL_DAYS = 7;
-export const PURGE_USER_LINK_DAYS = 30;
+const USER_LINK_TTL_DAYS = 7;
+const PURGE_USER_LINK_DAYS = 30;
 
 type UserLinkRow = typeof userLinks.$inferSelect;
 export type UserLinkRecord = Omit<UserLinkRow, "tokenHash">;
 export type UserLinkInput = { kind: "invite"; role: string } | { kind: "reset"; userId: string };
 export type AdminLinkOptions = { actorId: string };
 export type InspectedLink = { kind: "invite" } | { kind: "reset"; username: string };
-export type AcceptLinkInput = { username?: string; email?: string; password: string };
+export type AcceptLinkInput = {
+  username?: string;
+  email?: string;
+  password: string;
+  timezone?: string;
+};
 export type AcceptedLink = {
   kind: "invite" | "reset";
   user: User;
@@ -73,6 +79,14 @@ type ResolvedLink = {
   target?: User;
 };
 
+/** A link already checked as usable now, for passing from inspection into accept without a reread. */
+export type ResolvedUserLink = {
+  linkId: string;
+  kind: "invite" | "reset";
+  creator: User;
+  target?: User;
+};
+
 async function findUser(db: Db, id: string): Promise<User | undefined> {
   const [row] = await db.select().from(users).where(eq(users.id, id)).limit(1);
   return row ? userFromRow(row) : undefined;
@@ -92,6 +106,18 @@ async function resolveValidLink(db: Db, rawToken: string, now: Date): Promise<Re
   if (!target || target.disabledAt !== null) return null;
   if (!canManageAccount(creator.role, target.role)) return null;
   return { link, creator, target };
+}
+
+/** Resolves a raw token to a link that would work right now, or throws the shared invalid error. */
+export async function resolveUserLink(db: Db, rawToken: string, now: Date): Promise<ResolvedUserLink> {
+  const resolved = await resolveValidLink(db, rawToken, now);
+  if (!resolved) throw linkError();
+  return {
+    linkId: resolved.link.id,
+    kind: resolved.link.kind,
+    creator: resolved.creator,
+    ...(resolved.target ? { target: resolved.target } : {}),
+  };
 }
 
 /** Mints an invite or reset link. The raw token is returned once; only its SHA-256 hash is stored. */
@@ -200,33 +226,13 @@ export async function listOpenUserLinks(db: Db, actorId: string, now: Date): Pro
   });
 }
 
-/** One link by id without its token, for server logging after a change. */
-export async function getUserLink(db: Db, id: string): Promise<UserLinkRecord | null> {
-  const [row] = await db
-    .select({
-      id: userLinks.id,
-      kind: userLinks.kind,
-      role: userLinks.role,
-      userId: userLinks.userId,
-      createdByUserId: userLinks.createdByUserId,
-      createdAt: userLinks.createdAt,
-      expiresAt: userLinks.expiresAt,
-      usedAt: userLinks.usedAt,
-      revokedAt: userLinks.revokedAt,
-    })
-    .from(userLinks)
-    .where(eq(userLinks.id, id))
-    .limit(1);
-  return row ?? null;
-}
-
-/** Revokes an open link as an enabled manager who could have made it. */
+/** Revokes an open link as an enabled manager who could have made it; returns the link when revoked. */
 export async function revokeUserLink(
   db: Db,
   id: string,
   now: Date,
   opts: AdminLinkOptions,
-): Promise<boolean> {
+): Promise<UserLinkRecord | null> {
   return await platformTransaction(db, async (tx) => {
     const txDb = tx as unknown as Db;
     const [peek] = await tx.select().from(userLinks).where(eq(userLinks.id, id)).limit(1);
@@ -235,19 +241,20 @@ export async function revokeUserLink(
     const locked = await lockUsers(txDb, lockedIds);
     const actor = actorOf(locked, opts.actorId);
     if (!canManageAccount(actor.role, "member")) throw managerError();
-    if (!peek) return false;
+    if (!peek) return null;
     const [link] = await tx.select().from(userLinks).where(eq(userLinks.id, id)).limit(1).for("update");
-    if (!link) return false;
+    if (!link) return null;
     if (link.kind === "invite") {
       assertCanManage(actor, link.role);
     } else {
       assertCanManage(actor, locked.get(link.userId ?? "")?.role ?? null);
     }
-    const result = await tx
+    const [updated] = await tx
       .update(userLinks)
       .set({ revokedAt: now.toISOString() })
-      .where(and(eq(userLinks.id, id), isNull(userLinks.usedAt), isNull(userLinks.revokedAt)));
-    return (result.rowCount ?? 0) > 0;
+      .where(and(eq(userLinks.id, id), isNull(userLinks.usedAt), isNull(userLinks.revokedAt)))
+      .returning();
+    return updated ? recordOf(updated) : null;
   });
 }
 
@@ -264,37 +271,39 @@ export async function purgeOldUserLinks(db: Db, now: Date): Promise<number> {
 
 /** Tells what a link does, or throws the shared invalid-link error. */
 export async function inspectUserLink(db: Db, rawToken: string, now: Date): Promise<InspectedLink> {
-  const resolved = await resolveValidLink(db, rawToken, now);
-  if (!resolved) throw linkError();
-  if (resolved.link.kind === "invite") return { kind: "invite" };
+  const resolved = await resolveUserLink(db, rawToken, now);
+  if (resolved.kind === "invite") return { kind: "invite" };
   return { kind: "reset", username: (resolved.target as User).username };
 }
 
 /**
  * Accepts an invite (creating the account with the link's role) or a reset (setting the password and
- * ending sessions). Checks the link, creator and target before looking at the form or hashing, and
- * rechecks all of them under lock. Marking the link used, changing the account and creating its
- * session commit together; a failure such as a taken username rolls all of it back and leaves the
- * link usable.
+ * ending sessions). Resolves the link once before looking at the form or hashing (unless the caller
+ * already resolved it), and rechecks all of it under lock in the transaction. Marking the link used,
+ * changing the account and creating its session commit together; a failure such as a taken username
+ * rolls all of it back and leaves the link usable.
  */
 export async function acceptUserLink(
   db: Db,
-  rawToken: string,
+  tokenOrResolved: string | ResolvedUserLink,
   input: AcceptLinkInput,
   now: Date,
   opts: ScryptOptions = {},
 ): Promise<AcceptedLink> {
-  const resolved = await resolveValidLink(db, rawToken, now);
-  if (!resolved || (resolved.link.kind !== "reset" && resolved.link.kind !== "invite")) {
-    throw linkError();
-  }
-  const kind = resolved.link.kind;
-  const linkId = resolved.link.id;
+  const resolved =
+    typeof tokenOrResolved === "string" ? await resolveUserLink(db, tokenOrResolved, now) : tokenOrResolved;
+  const kind = resolved.kind;
+  const linkId = resolved.linkId;
   let username: string | undefined;
   let email: string | undefined;
+  let timezone: string | null = null;
   if (kind === "invite") {
     username = validateUsername(input.username ?? "");
     email = validateEmail(input.email ?? "");
+    if (input.timezone !== undefined) {
+      timezone = normalizeTimezone(input.timezone);
+      if (!timezone) throw new ServiceError("invalid", "Unknown timezone");
+    }
   }
   const passwordHash = await hashPassword(input.password, opts.cost);
   const nowIso = now.toISOString();
@@ -309,7 +318,14 @@ export async function acceptUserLink(
         const [link] = await tx
           .select()
           .from(userLinks)
-          .where(validLinkWhere(rawToken, now))
+          .where(
+            and(
+              eq(userLinks.id, linkId),
+              isNull(userLinks.usedAt),
+              isNull(userLinks.revokedAt),
+              gt(userLinks.expiresAt, now.toISOString()),
+            ),
+          )
           .limit(1)
           .for("update");
         if (!link) throw linkError();
@@ -328,6 +344,7 @@ export async function acceptUserLink(
           })
           .returning();
         if (!row) throw new ServiceError("not_found", "user not found");
+        await initializeAccount(txDb, row.id, now, timezone !== null ? { timezone } : {});
         await tx.update(userLinks).set({ usedAt: nowIso }).where(eq(userLinks.id, link.id));
         const sessionToken = await createSession(txDb, row.id, { now });
         return { kind: "invite" as const, user: userFromRow(row), sessionToken };
@@ -342,7 +359,14 @@ export async function acceptUserLink(
       const [link] = await tx
         .select()
         .from(userLinks)
-        .where(validLinkWhere(rawToken, now))
+        .where(
+          and(
+            eq(userLinks.id, linkId),
+            isNull(userLinks.usedAt),
+            isNull(userLinks.revokedAt),
+            gt(userLinks.expiresAt, now.toISOString()),
+          ),
+        )
         .limit(1)
         .for("update");
       if (!link) throw linkError();

@@ -34,7 +34,7 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<Task[]> {
     .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
   const firedRows: (typeof A.$inferSelect)[] = [];
   for (const row of due) {
-    const instant = reminderInstant(dueFieldsOf(row).dueAt, row.remindOffset, ctx.tz);
+    const instant = reminderInstant(dueFieldsOf(row).dueAt, row.remindOffset, ctx.sharedTz);
     if (!instant || instant.getTime() > at.getTime()) continue;
     let after: typeof A.$inferSelect | null;
     try {
@@ -49,7 +49,7 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<Task[]> {
         ) {
           return null;
         }
-        const freshInstant = reminderInstant(dueFieldsOf(fresh).dueAt, fresh.remindOffset, ctx.tz);
+        const freshInstant = reminderInstant(dueFieldsOf(fresh).dueAt, fresh.remindOffset, ctx.sharedTz);
         if (!freshInstant || freshInstant.getTime() > at.getTime()) return null;
         const result = await ctx.db
           .update(A)
@@ -92,7 +92,7 @@ export function reminderStateFor(
   remindOffset: number | null,
   now: Date = ctx.now(),
 ): ReminderState {
-  const instant = reminderInstant(dueAt, remindOffset, ctx.tz);
+  const instant = reminderInstant(dueAt, remindOffset, ctx.sharedTz);
   if (instant && instant.getTime() < now.getTime()) {
     const nowIso = now.toISOString();
     return { remindedAt: nowIso, reminderSeenAt: nowIso };
@@ -116,8 +116,8 @@ export function reminderStateAfterEdit(
   nextRemindOffset: number | null,
   now: Date = ctx.now(),
 ): ReminderState | null {
-  const nextRemind = reminderInstant(nextDueAt, nextRemindOffset, ctx.tz)?.toISOString() ?? null;
-  const prevRemind = reminderInstant(before.dueAt, before.remindOffset, ctx.tz)?.toISOString() ?? null;
+  const nextRemind = reminderInstant(nextDueAt, nextRemindOffset, ctx.sharedTz)?.toISOString() ?? null;
+  const prevRemind = reminderInstant(before.dueAt, before.remindOffset, ctx.sharedTz)?.toISOString() ?? null;
   if (nextRemind === null || nextRemind !== prevRemind) {
     return reminderStateFor(ctx, nextDueAt, nextRemindOffset, now);
   }

@@ -14,7 +14,7 @@ export function generateSetupCode(): string {
 }
 
 /** Upper case with spaces and dashes removed, as typed by a person. */
-export function normalizeSetupCode(input: string): string {
+function normalizeSetupCode(input: string): string {
   return input.replace(/[\s-]+/g, "").toUpperCase();
 }
 

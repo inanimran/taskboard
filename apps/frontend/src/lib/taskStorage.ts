@@ -1,4 +1,4 @@
-import { onSignOut } from "../api/client";
+import { onAccountChange, onSignOut } from "../api/client";
 
 /** Task-derived browser storage, cleared whenever this browser is signed out. */
 export const RECENT_TASKS_KEY = "taskboard-recent-tasks";
@@ -28,3 +28,4 @@ export function clearTaskStorage(): void {
 }
 
 onSignOut(clearTaskStorage);
+onAccountChange(clearTaskStorage);

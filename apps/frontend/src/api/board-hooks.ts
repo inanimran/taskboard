@@ -1,7 +1,9 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
+  Board,
   BoardCards,
   BoardCardsQuery,
+  BoardListResult,
   LabelPatch,
   NewLabelInput,
   NewStageInput,
@@ -83,6 +85,27 @@ export function useBoardAction() {
       else if (action === "setDefault") await api.boards.setDefault(id);
       else if (action === "delete") await api.boards.delete(id);
       else await api.boards.restore(id);
+    },
+    onMutate: async ({ id, action }) => {
+      if (action !== "setDefault") return;
+      await qc.cancelQueries({ queryKey: queryKeys.boards() });
+      const previous = qc.getQueryData<BoardListResult>(queryKeys.boards());
+      qc.setQueryData<BoardListResult>(queryKeys.boards(), (boards) =>
+        boards?.map((board) =>
+          board.id === id ? { ...board, isDefault: true } : { ...board, isDefault: false },
+        ),
+      );
+      const previousBoards: Array<[readonly unknown[], Board]> = [];
+      for (const [key, board] of qc.getQueriesData<Board>({ queryKey: ["board"] })) {
+        if (key.length !== 2 || !board) continue;
+        previousBoards.push([key, board]);
+        qc.setQueryData<Board>(key, { ...board, isDefault: board.id === id });
+      }
+      return { previous, previousBoards };
+    },
+    onError: (_err, _vars, ctx) => {
+      if (ctx?.previous !== undefined) qc.setQueryData(queryKeys.boards(), ctx.previous);
+      for (const [key, board] of ctx?.previousBoards ?? []) qc.setQueryData(key, board);
     },
     onSettled: (_data, err, { id, action }) => {
       if (action === "delete" && !err) {

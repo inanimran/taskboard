@@ -1,4 +1,6 @@
+import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import {
   createBoard,
@@ -24,16 +26,93 @@ describe("comment restore permission", () => {
     const first = await createComment(member, task.id, "Member comment");
     expect(await deleteComment(owner, first.id)).toBe(true);
     await expect(restoreComment(other, first.id)).rejects.toMatchObject({ code: "forbidden" });
-    expect((await restoreComment(member, first.id)).restored.comment).toBe(1);
+    await expect(restoreComment(member, first.id)).rejects.toMatchObject({ code: "forbidden" });
+    expect((await restoreComment(owner, first.id)).restored.comment).toBe(1);
 
     const second = await createComment(member, task.id, "Second member comment");
     expect(await deleteComment(member, second.id)).toBe(true);
     await expect(restoreComment(other, second.id)).rejects.toMatchObject({ code: "forbidden" });
-    expect((await restoreComment(owner, second.id)).restored.comment).toBe(1);
+    expect((await restoreComment(member, second.id)).restored.comment).toBe(1);
 
     const third = await createComment(member, task.id, "Kept with task");
     expect(await deleteTask(owner, task.id)).toBe(true);
     expect((await restoreTask(member, task.id)).restored.task).toBe(1);
     expect((await listComments(member, task.id)).map((comment) => comment.id)).toContain(third.id);
+  });
+
+  it("keeps disabled members' and their agents' comments manageable while refusing disabled actors", async () => {
+    const { db } = await useTestDb();
+    const owner = await createTestCtx({ db, actor: "owner", role: "owner" });
+    const member = await createTestCtx({ db, actor: "member", role: "member" });
+    const other = await createTestCtx({ db, actor: "other", role: "member" });
+    const agent = { ...member, actor: "token:helper", role: null };
+    const board = await createBoard(owner, { name: "Disabled comments" });
+    const task = await createTask(owner, { boardId: board.id, title: "Task" });
+
+    const byMember = await createComment(member, task.id, "By member");
+    const byAgent = await createComment(agent, task.id, "By member's agent");
+    if (!member.userId) throw new Error("member has no account id");
+    await db
+      .update(schema.users)
+      .set({ disabledAt: new Date().toISOString() })
+      .where(eq(schema.users.id, member.userId));
+
+    // A disabled member can no longer delete even their own or their own agent's comment.
+    await expect(deleteComment(member, byMember.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(deleteComment(member, byAgent.id)).rejects.toMatchObject({ code: "forbidden" });
+
+    // Managers can still delete and restore them because the author's role still counts.
+    expect(await deleteComment(owner, byMember.id)).toBe(true);
+    await expect(restoreComment(other, byMember.id)).rejects.toMatchObject({ code: "forbidden" });
+    expect((await restoreComment(owner, byMember.id)).restored.comment).toBe(1);
+
+    expect(await deleteComment(owner, byAgent.id)).toBe(true);
+    await expect(restoreComment(member, byAgent.id)).rejects.toMatchObject({ code: "forbidden" });
+    expect((await restoreComment(owner, byAgent.id)).restored.comment).toBe(1);
+  });
+
+  it("lets the writer restore only after their own deletion, and managers after a manager's deletion", async () => {
+    const { db } = await useTestDb();
+    const owner = await createTestCtx({ db, actor: "owner", role: "owner" });
+    const member = await createTestCtx({ db, actor: "member", role: "member" });
+    const other = await createTestCtx({ db, actor: "other", role: "member" });
+    const agent = { ...member, actor: "token:helper", role: null };
+    const board = await createBoard(owner, { name: "Restore matrix" });
+    const task = await createTask(owner, { boardId: board.id, title: "Task" });
+
+    const writerDeleted = await createComment(member, task.id, "Writer deleted");
+    expect(await deleteComment(member, writerDeleted.id)).toBe(true);
+    await expect(restoreComment(other, writerDeleted.id)).rejects.toMatchObject({ code: "forbidden" });
+    expect((await restoreComment(member, writerDeleted.id)).restored.comment).toBe(1);
+
+    const writerDeletedManagerRestores = await createComment(
+      member,
+      task.id,
+      "Writer deleted, manager restores",
+    );
+    expect(await deleteComment(member, writerDeletedManagerRestores.id)).toBe(true);
+    expect((await restoreComment(owner, writerDeletedManagerRestores.id)).restored.comment).toBe(1);
+
+    const agentDeleted = await createComment(agent, task.id, "Agent deleted");
+    expect(await deleteComment(agent, agentDeleted.id)).toBe(true);
+    await expect(restoreComment(other, agentDeleted.id)).rejects.toMatchObject({ code: "forbidden" });
+    expect((await restoreComment(agent, agentDeleted.id)).restored.comment).toBe(1);
+
+    const managerDeleted = await createComment(member, task.id, "Manager deleted");
+    expect(await deleteComment(owner, managerDeleted.id)).toBe(true);
+    await expect(restoreComment(member, managerDeleted.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(restoreComment(other, managerDeleted.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(restoreComment(agent, managerDeleted.id)).rejects.toMatchObject({ code: "forbidden" });
+    expect((await restoreComment(owner, managerDeleted.id)).restored.comment).toBe(1);
+
+    const agentWrittenManagerDeleted = await createComment(agent, task.id, "Agent written, manager deleted");
+    expect(await deleteComment(owner, agentWrittenManagerDeleted.id)).toBe(true);
+    await expect(restoreComment(member, agentWrittenManagerDeleted.id)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(restoreComment(agent, agentWrittenManagerDeleted.id)).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    expect((await restoreComment(owner, agentWrittenManagerDeleted.id)).restored.comment).toBe(1);
   });
 });

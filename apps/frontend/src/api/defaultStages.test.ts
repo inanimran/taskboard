@@ -11,8 +11,10 @@ import {
 import { queryKeys } from "./keys";
 
 const list = (...names: string[]): DefaultStage[] => names.map((name) => ({ name, color: null }));
-const settings = (stages: DefaultStage[], timezone = "UTC") =>
-  ({ timezone, timeFormat: "auto", agentSeenAt: null, defaultStages: stages }) as Settings;
+const settings = (stages: DefaultStage[], timezone = "UTC"): Settings => ({
+  personal: { timezone, timeFormat: "auto", defaultBoardId: null, agentSeenAt: null },
+  shared: { timezone: "UTC", defaultStages: stages },
+});
 
 let qc: QueryClient;
 let sent: { stages: DefaultStage[]; answer: () => void; fail: () => void }[];
@@ -23,8 +25,9 @@ beforeEach(() => {
   qc.setQueryData(queryKeys.settings, settings(list("A", "B")));
   sent = [];
   vi.spyOn(api.settings, "update").mockImplementation(
-    ({ defaultStages: stages = [] }) =>
+    (patch) =>
       new Promise((resolve, reject) => {
+        const stages = patch.shared?.defaultStages ?? [];
         sent.push({
           stages,
           answer: () => resolve(settings(stages)),
@@ -52,12 +55,12 @@ describe("saving the default stages", () => {
     const saving = saveDefaultStages(qc, list("A", "X"));
     qc.setQueryData<Settings>(
       queryKeys.settings,
-      (current) => current && { ...current, timezone: "Asia/Karachi" },
+      (current) => current && { ...current, personal: { ...current.personal, timezone: "Asia/Karachi" } },
     );
     sent[0]?.answer();
     await saving;
     expect(shown()).toEqual(["A", "X"]);
-    expect(qc.getQueryData<Settings>(queryKeys.settings)?.timezone).toBe("Asia/Karachi");
+    expect(qc.getQueryData<Settings>(queryKeys.settings)?.personal.timezone).toBe("Asia/Karachi");
   });
 
   it("keeps a newer list on screen when an older one lands, and goes back to that one", async () => {

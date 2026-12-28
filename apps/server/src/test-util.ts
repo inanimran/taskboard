@@ -1,7 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { type Db, type User, users } from "@taskboard/core";
 import { useTestDb } from "@taskboard/database/testing";
-import { bootstrapUser, hashPassword, type LoginThrottle, type UserRole } from "@taskboard/platform";
+import {
+  bootstrapUser,
+  hashPassword,
+  initializeAccount,
+  type LoginThrottle,
+  type UserRole,
+} from "@taskboard/platform";
 import { createApp } from "./app";
 import { EventHub } from "./events";
 
@@ -64,7 +70,7 @@ export async function addAccount(
   db: Db,
   username: string,
   password: string,
-  opts: { email?: string; role?: UserRole; disabled?: boolean } = {},
+  opts: { email?: string; role?: UserRole; disabled?: boolean; timezone?: string; now?: Date } = {},
 ): Promise<User> {
   const passwordHash = await hashPassword(password);
   const normalized = username.toLowerCase();
@@ -80,6 +86,12 @@ export async function addAccount(
     })
     .returning();
   if (!row) throw new Error("test account was not created");
+  await initializeAccount(
+    db,
+    row.id,
+    opts.now ?? new Date(),
+    opts.timezone ? { timezone: opts.timezone } : {},
+  );
   return {
     id: row.id,
     username: row.username,

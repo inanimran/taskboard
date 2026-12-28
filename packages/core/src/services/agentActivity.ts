@@ -1,5 +1,5 @@
 import * as schema from "@taskboard/database/schema";
-import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
 import { getAgentSeenCursor } from "../settings";
 import { openQuestionWhere } from "./questions";
@@ -69,34 +69,16 @@ export function agentDisplayName(actor: string | null | undefined): string | nul
   return actor.startsWith("token:") ? actor.slice("token:".length) : actor;
 }
 
-export type SeenMarker = { at: string; rowId: number | null };
+export type SeenMarker = { at: string; seq: number };
 
-/** Resolves the stored seen marker, including the event row order when an event id is stored. */
+/** The caller's stored seen marker. */
 export async function resolveAgentSeenMarker(ctx: Ctx): Promise<SeenMarker | null> {
-  const cursor = await getAgentSeenCursor(ctx.db);
-  if (!cursor) return null;
-  let rowId = cursor.rowId;
-  if (rowId === null && cursor.eventId) {
-    const [row] = await ctx.db
-      .select({ at: A.at, rowId: A.seq })
-      .from(A)
-      .where(eq(A.id, cursor.eventId))
-      .limit(1);
-    if (row && row.at === cursor.at) rowId = Number(row.rowId);
-  }
-  return { at: cursor.at, rowId };
+  return await getAgentSeenCursor(ctx);
 }
 
 function unseenWhere(marker: SeenMarker) {
   const agent = sql`left(${A.actor}, 6) = 'token:'`;
-  if (marker.rowId !== null) {
-    return and(
-      agent,
-      isNotNull(A.taskId),
-      sql`(${A.at}, ${A.seq}) > (${marker.at}::timestamptz, ${marker.rowId}::bigint)`,
-    );
-  }
-  return and(agent, isNotNull(A.taskId), sql`${A.at} > ${marker.at}::timestamptz`);
+  return and(agent, isNotNull(A.taskId), sql`${A.seq} > ${marker.seq}::bigint`);
 }
 
 /** Unseen agent activity rows (all visible changes), oldest first. */

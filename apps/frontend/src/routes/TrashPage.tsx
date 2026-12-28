@@ -39,8 +39,8 @@ export function TrashPage() {
   });
   const restoreTrash = useRestoreTrash();
   const { data: settings } = useSettings();
-  const tz = safeTimezone(settings?.timezone);
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const tz = safeTimezone(settings?.personal.timezone);
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const { toast } = useToast();
   const notifiedRefreshRef = useRef<string | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);

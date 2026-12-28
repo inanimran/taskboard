@@ -59,7 +59,7 @@ const NOW = "2026-03-02T12:00:00.000Z";
 beforeEach(() => {
   vi.useFakeTimers({ now: new Date(NOW), toFake: ["Date"] });
   qc = new QueryClient();
-  qc.setQueryData(queryKeys.settings, { timezone: "UTC" });
+  qc.setQueryData(queryKeys.settings, { personal: { timezone: "UTC" }, shared: {} });
   qc.setQueryData(queryKeys.boards(), [{ id: "b1", key: "WEB", name: "Website" }]);
   return () => vi.useRealTimers();
 });
@@ -94,7 +94,7 @@ describe("placeTask", () => {
     const timed = card("timed", { dueAt: "2026-12-29T02:00:00.000Z" });
     const allDay = task("all-day", { dueAt: "2026-12-29" });
     const home = (tasks: CachedTask[], tz: string) => {
-      qc.setQueryData(queryKeys.settings, { timezone: tz });
+      qc.setQueryData(queryKeys.settings, { personal: { timezone: tz }, shared: {} });
       qc.setQueryData(HOME, {
         overdue: tasks,
         today: [],

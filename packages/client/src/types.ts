@@ -95,7 +95,13 @@ export type CreateTokenResponse = { token: string; record: ApiTokenRecord };
 export type ListedApiToken = ApiTokenRecord & { username: string };
 export type LoginResponse = { user: User };
 export type SetupStatus = { needed: boolean };
-export type SetupAccountInput = { code: string; username: string; email: string; password: string };
+export type SetupAccountInput = {
+  code: string;
+  username: string;
+  email: string;
+  password: string;
+  timezone?: string;
+};
 export type UsernameChangeInput = { current: string; username: string };
 export type EmailChangeInput = { current: string; email: string };
 export type UserRole = User["role"];
@@ -129,7 +135,13 @@ export type UserLink = {
 export type CreateUserLinkInput = { kind: "invite"; role: UserRole } | { kind: "reset"; userId: string };
 export type CreatedUserLink = { link: UserLink; path: string };
 export type InspectedLink = { kind: "invite" } | { kind: "reset"; username: string };
-export type AcceptLinkInput = { token: string; password: string; username?: string; email?: string };
+export type AcceptLinkInput = {
+  token: string;
+  password: string;
+  username?: string;
+  email?: string;
+  timezone?: string;
+};
 export type MeResponse = {
   user: User | null;
   token: Pick<ApiTokenRecord, "id" | "name" | "prefix"> | null;

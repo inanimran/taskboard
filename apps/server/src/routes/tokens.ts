@@ -1,5 +1,11 @@
 import { tokenListQuerySchema } from "@taskboard/core";
-import { createApiToken, listAllApiTokens, listApiTokens, revokeAnyApiToken } from "@taskboard/platform";
+import {
+  createApiToken,
+  listAllApiTokens,
+  listApiTokens,
+  revokeAnyApiToken,
+  rolesManaging,
+} from "@taskboard/platform";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { EventHub } from "../events";
@@ -34,7 +40,7 @@ export function tokenRoutes({ events }: { events: EventHub }) {
         action: "created",
         ...(ctx.origin ? { origin: ctx.origin } : {}),
       },
-      { roles: ["owner", "admin"], userIds: [auth.user.id] },
+      { roles: rolesManaging(auth.user.role), userIds: [auth.user.id], sessionsOnly: true },
     );
     log.info({ component: "auth", userId: auth.user.id }, "token created");
     return c.json(created, 201);
@@ -44,7 +50,7 @@ export function tokenRoutes({ events }: { events: EventHub }) {
     const auth = requireSession(c);
     const id = c.req.param("id");
     const ctx = c.get("ctx");
-    const { revoked, ownerId } = await revokeAnyApiToken(ctx.db, auth.user.id, id, ctx.now());
+    const { revoked, ownerId, ownerRole } = await revokeAnyApiToken(ctx.db, auth.user.id, id, ctx.now());
     if (!revoked) throw new ApiError(404, "not_found", "Token not found");
     const keyOwnerId = ownerId ?? auth.user.id;
     events.invalidate({ kind: "token", tokenId: id, userId: keyOwnerId });
@@ -56,7 +62,7 @@ export function tokenRoutes({ events }: { events: EventHub }) {
         action: "revoked",
         ...(ctx.origin ? { origin: ctx.origin } : {}),
       },
-      { roles: ["owner", "admin"], userIds: [keyOwnerId] },
+      { roles: rolesManaging(ownerRole), userIds: [keyOwnerId], sessionsOnly: true },
     );
     log.info({ component: "auth", userId: keyOwnerId }, "token revoked");
     return c.body(null, 204);

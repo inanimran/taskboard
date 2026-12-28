@@ -28,8 +28,8 @@ const SUBTASK_ROWS = {
 export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
   const { data: subtasks = [] } = useTaskSubtasks(task.id);
   const { data: settings } = useSettings();
-  const tz = settings?.timezone ?? "UTC";
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const tz = settings?.personal.timezone ?? "UTC";
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
 
   const gone = useTaskGone();
   const createTask = useCreateTask();

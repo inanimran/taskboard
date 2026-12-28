@@ -21,7 +21,7 @@ export function useSettings() {
 export function useUpdateSettings() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (patch: Omit<SettingsPatch, "defaultStages">) => api.settings.update(patch),
+    mutationFn: (patch: SettingsPatch) => api.settings.update(patch),
     onSuccess: (updated) => {
       qc.setQueryData(queryKeys.settings, withCachedDefaultStages(qc, updated));
       // A new time zone moves every day boundary.

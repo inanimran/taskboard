@@ -117,17 +117,34 @@ export function reorderBoardIds(
   return arrayMove(ids, from, to);
 }
 
-/** The cached board list in the requested order, or unchanged when there is none. */
+function sharedBoardOrder(a: BoardListResult[number], b: BoardListResult[number]): number {
+  return (
+    (a.position ?? 0) - (b.position ?? 0) ||
+    (a.createdAt ?? "").localeCompare(b.createdAt ?? "") ||
+    a.id.localeCompare(b.id)
+  );
+}
+
+/** The caller's board order: starred boards first, each group in the shared order. */
+export function orderBoardsForCaller(boards: BoardListResult): BoardListResult {
+  return [...boards].sort((a, b) => Number(b.starred) - Number(a.starred) || sharedBoardOrder(a, b));
+}
+
+/** The cached board list in the requested order, with starred boards still shown first. */
 export function optimisticReorderBoards(
   boards: BoardListResult | undefined,
   ids: string[],
 ): BoardListResult | undefined {
   if (!boards) return boards;
-  const order = new Map(ids.map((id, index) => [id, index]));
-  return [...boards].sort((a, b) => (order.get(a.id) ?? ids.length) - (order.get(b.id) ?? ids.length));
+  const order = new Map(ids.map((id, index) => [id, (index + 1) * 1000]));
+  const reordered = boards.map((board) => {
+    const position = order.get(board.id);
+    return position === undefined ? board : { ...board, position };
+  });
+  return orderBoardsForCaller(reordered);
 }
 
-/** Sets a board's star and, when newly starring, moves it after the last starred board. */
+/** Sets a board's star and moves it into its group in the shared order; others keep their places. */
 export function optimisticSetBoardStar(
   boards: BoardListResult | undefined,
   id: string,
@@ -137,13 +154,7 @@ export function optimisticSetBoardStar(
   const current = boards.find((board) => board.id === id);
   if (!current || current.starred === starred) return boards;
   const next = boards.map((board) => (board.id === id ? { ...board, starred } : board));
-  if (!starred || current.archivedAt) return next;
-  const moved = next.find((board) => board.id === id);
-  if (!moved) return next;
-  const others = next.filter((board) => board.id !== id);
-  const lastStarred = others.findLastIndex((board) => board.starred);
-  others.splice(lastStarred + 1, 0, moved);
-  return others;
+  return orderBoardsForCaller(next);
 }
 
 export function useReorderBoards() {

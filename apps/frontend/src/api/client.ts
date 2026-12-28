@@ -1,5 +1,6 @@
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
-import { createClient, TaskboardApiError } from "@taskboard/client";
+import { createClient, type MeResponse, TaskboardApiError } from "@taskboard/client";
+import { accountKeyOf } from "./accountKey";
 import { queryKeys } from "./keys";
 import { clientId } from "./ownEvents";
 
@@ -64,6 +65,36 @@ export function onSignOut(listener: SignOutListener): () => void {
   };
 }
 
+const ACCOUNT_MARKER_KEY = "taskboard-account";
+
+function readAccountMarker(): string | null {
+  try {
+    return localStorage.getItem(ACCOUNT_MARKER_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeAccountMarker(key: string): void {
+  try {
+    localStorage.setItem(ACCOUNT_MARKER_KEY, key);
+  } catch {
+    // Storage access errors leave the in-memory marker in charge.
+  }
+}
+
+/** The account whose data this browser last held; kept across sign-out to keep one person's drafts. */
+let activeAccount = readAccountMarker();
+const accountChangeListeners = new Set<(previous: string) => void>();
+
+/** Runs `listener` when a different account signs in in this browser. */
+export function onAccountChange(listener: (previous: string) => void): () => void {
+  accountChangeListeners.add(listener);
+  return () => {
+    accountChangeListeners.delete(listener);
+  };
+}
+
 /** Forgets everything loaded for the user, in memory and on disk. */
 export function signOutLocally(deliberate = false) {
   queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0] });
@@ -111,6 +142,21 @@ export const queryClient = new QueryClient({
       networkMode: "always",
     },
   },
+});
+
+queryClient.getQueryCache().subscribe((event) => {
+  if (event.type !== "updated" || event.query.queryKey[0] !== queryKeys.auth[0]) return;
+  if (event.action.type !== "success") return;
+  const next = accountKeyOf(event.query.state.data as MeResponse | null | undefined);
+  if (!next) return;
+  if (activeAccount !== null && activeAccount !== next) {
+    queryClient.removeQueries({
+      predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0],
+    });
+    for (const listener of [...accountChangeListeners]) listener(activeAccount);
+  }
+  activeAccount = next;
+  writeAccountMarker(next);
 });
 
 declare module "@tanstack/react-query" {

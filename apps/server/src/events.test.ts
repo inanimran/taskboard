@@ -1,5 +1,6 @@
 import type { ChangeEvent } from "@taskboard/core";
-import { describe, expect, it } from "vitest";
+import * as schema from "@taskboard/database/schema";
+import { describe, expect, it, vi } from "vitest";
 import type { ServerEvent } from "./events";
 import {
   addAccount,
@@ -311,7 +312,7 @@ describe("SSE", () => {
         action: "created",
         origin: "tab-origin",
       });
-      expect(linkEvent?.audience).toEqual({ roles: ["owner", "admin"] });
+      expect(linkEvent?.audience).toEqual({ roles: ["owner", "admin"], sessionsOnly: true });
 
       const patchRes = await app.request(
         `/api/v1/users/${member.id}`,
@@ -340,7 +341,11 @@ describe("SSE", () => {
         action: "created",
         origin: "tab-origin",
       });
-      expect(tokenEvent?.audience).toEqual({ roles: ["owner", "admin"], userIds: [member.id] });
+      expect(tokenEvent?.audience).toEqual({
+        roles: ["owner", "admin"],
+        userIds: [member.id],
+        sessionsOnly: true,
+      });
 
       const revokeRes = await app.request(
         `/api/v1/tokens/${token.record.id}`,
@@ -354,7 +359,11 @@ describe("SSE", () => {
         action: "revoked",
         origin: "tab-origin",
       });
-      expect(revokedEvent?.audience).toEqual({ roles: ["owner", "admin"], userIds: [member.id] });
+      expect(revokedEvent?.audience).toEqual({
+        roles: ["owner", "admin"],
+        userIds: [member.id],
+        sessionsOnly: true,
+      });
       expect(invalidations).toContainEqual({
         type: "invalidate",
         auth: { kind: "token", tokenId: token.record.id, userId: member.id },
@@ -372,7 +381,7 @@ describe("SSE", () => {
         action: "revoked",
         origin: "tab-origin",
       });
-      expect(revokedLink?.audience).toEqual({ roles: ["owner", "admin"] });
+      expect(revokedLink?.audience).toEqual({ roles: ["owner", "admin"], sessionsOnly: true });
     } finally {
       unsubscribe();
     }
@@ -405,6 +414,311 @@ describe("SSE", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("delivers personal changes only to that person's streams and shared changes to all", async () => {
+    const { app, events, db, login } = await setupApp();
+    const { cookie: alexCookie } = await login();
+    await addAccount(db, "blair", "blair password");
+    const { cookie: blairCookie } = await login("blair", "blair password");
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(alexCookie, "POST", { name: "Personal" })),
+    );
+
+    const openStream = async (cookie: string) => {
+      const res = await app.request("/api/v1/events", { headers: { Cookie: cookie } });
+      expect(res.status).toBe(200);
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error("expected an SSE stream body");
+      expect((await reader.read()).done).toBe(false);
+      return reader;
+    };
+    const readUntil = async (reader: ReadableStreamDefaultReader<Uint8Array>, needle: string) => {
+      const decoder = new TextDecoder();
+      let received = "";
+      const deadline = Date.now() + 4000;
+      while (!received.includes(needle)) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error(`timed out waiting for ${needle}; got ${received}`);
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), remaining)),
+        ]);
+        if (!chunk) throw new Error(`timed out waiting for ${needle}; got ${received}`);
+        if (chunk.done) break;
+        received += decoder.decode(chunk.value, { stream: true });
+      }
+      return received;
+    };
+
+    const alexReader = await openStream(alexCookie);
+    const blairReader = await openStream(blairCookie);
+    try {
+      expect(
+        (await app.request(`/api/v1/boards/${board.id}`, sessionInit(alexCookie, "PATCH", { starred: true })))
+          .status,
+      ).toBe(200);
+      expect(
+        (
+          await app.request(
+            "/api/v1/settings",
+            sessionInit(alexCookie, "PATCH", { personal: { timezone: "Europe/Berlin" } }),
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await app.request(
+            "/api/v1/agent-changes/seen",
+            sessionInit(alexCookie, "POST", { at: new Date().toISOString() }),
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (await app.request(`/api/v1/boards/${board.id}/default`, sessionInit(alexCookie, "POST"))).status,
+      ).toBe(200);
+      expect(
+        (
+          await app.request(
+            "/api/v1/settings",
+            sessionInit(alexCookie, "PATCH", { shared: { timezone: "Asia/Tokyo" } }),
+          )
+        ).status,
+      ).toBe(200);
+
+      const alexText = await readUntil(alexReader, '"id":"shared"');
+      expect(alexText).toContain('"id":"personal"');
+      expect(alexText).toContain('"id":"agentSeenAt"');
+      expect(alexText).toContain('"entity":"board"');
+      expect(alexText).toContain('"id":"shared"');
+
+      const blairText = await readUntil(blairReader, '"id":"shared"');
+      expect(blairText).toContain('"id":"shared"');
+      expect(blairText).not.toContain('"id":"personal"');
+      expect(blairText).not.toContain('"id":"agentSeenAt"');
+      expect(blairText).not.toContain('"entity":"board"');
+    } finally {
+      await alexReader.cancel().catch(() => {});
+      await blairReader.cancel().catch(() => {});
+    }
+    await streamsClosed(events);
+  });
+
+  it("sends link, token and personal events only to the sessions allowed to see them", async () => {
+    const { app, events, db, login } = await setupApp();
+    const { cookie: ownerCookie } = await login();
+    const admin = await addAccount(db, "admin", "admin password", { role: "admin" });
+    const member = await addAccount(db, "member", "member password", { role: "member" });
+    const { cookie: adminCookie } = await login("admin", "admin password");
+    const { cookie: memberCookie } = await login("member", "member password");
+
+    const createKey = async (cookie: string, name: string) => {
+      const res = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name }));
+      expect(res.status).toBe(201);
+      return (await json<{ token: string }>(res)).token;
+    };
+    const ownerKey = await createKey(ownerCookie, "owner-key");
+    const adminKey = await createKey(adminCookie, "admin-key");
+    const memberKey = await createKey(memberCookie, "member-key");
+
+    const createBoardAsMember = async (name: string) => {
+      const res = await app.request("/api/v1/boards", sessionInit(memberCookie, "POST", { name }));
+      expect(res.status).toBe(201);
+      return await json<{ id: string }>(res);
+    };
+    const starBoard = await createBoardAsMember("Star board");
+    const defaultBoard = await createBoardAsMember("Default board");
+    await db
+      .update(schema.userWorkspaceState)
+      .set({ agentSeenAt: "2000-01-01T00:00:00.000Z", agentSeenSeq: 0 });
+
+    const open = async (headers: Record<string, string>) => {
+      const res = await app.request("/api/v1/events", { headers });
+      expect(res.status).toBe(200);
+      const reader = res.body?.getReader();
+      if (!reader) throw new Error("expected an SSE stream body");
+      expect((await reader.read()).done).toBe(false);
+      return reader;
+    };
+    const readers = {
+      owner: await open({ Cookie: ownerCookie }),
+      admin: await open({ Cookie: adminCookie }),
+      member: await open({ Cookie: memberCookie }),
+      ownerKey: await open({ Authorization: `Bearer ${ownerKey}` }),
+      adminKey: await open({ Authorization: `Bearer ${adminKey}` }),
+      memberKey: await open({ Authorization: `Bearer ${memberKey}` }),
+    };
+    const readUntil = async (reader: ReadableStreamDefaultReader<Uint8Array>, needle: string) => {
+      const decoder = new TextDecoder();
+      let text = "";
+      const deadline = Date.now() + 4000;
+      while (!text.includes(needle)) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error(`timed out waiting for ${needle}; got ${text}`);
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), remaining)),
+        ]);
+        if (!chunk) throw new Error(`timed out waiting for ${needle}; got ${text}`);
+        if (chunk.done) throw new Error(`stream ended before ${needle}; got ${text}`);
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      return text;
+    };
+    const containsId = (text: string, id: string) => text.includes(`"id":"${id}"`);
+
+    try {
+      const createLink = async (cookie: string, body: Record<string, unknown>) => {
+        const res = await app.request("/api/v1/users/links", sessionInit(cookie, "POST", body));
+        expect(res.status).toBe(201);
+        return (await json<{ link: { id: string } }>(res)).link.id;
+      };
+      const linkAdmin = await createLink(ownerCookie, { kind: "invite", role: "admin" });
+      const linkMember = await createLink(adminCookie, { kind: "invite", role: "member" });
+      const resetAdmin = await createLink(ownerCookie, { kind: "reset", userId: admin.id });
+      const resetMember = await createLink(adminCookie, { kind: "reset", userId: member.id });
+
+      const createTargetKey = async (cookie: string, name: string) => {
+        const res = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name }));
+        expect(res.status).toBe(201);
+        return await json<{ token: string; record: { id: string } }>(res);
+      };
+      const tokenOwner = await createTargetKey(ownerCookie, "target-owner");
+      const tokenAdmin = await createTargetKey(adminCookie, "target-admin");
+      const tokenMember = await createTargetKey(memberCookie, "target-member");
+
+      expect(
+        (
+          await app.request(
+            "/api/v1/settings",
+            sessionInit(memberCookie, "PATCH", { personal: { timezone: "Europe/Berlin" } }),
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await app.request(
+            "/api/v1/agent-changes/seen",
+            sessionInit(adminCookie, "POST", { at: new Date().toISOString() }),
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await app.request(
+            `/api/v1/boards/${starBoard.id}`,
+            sessionInit(memberCookie, "PATCH", { starred: true }),
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (await app.request(`/api/v1/boards/${defaultBoard.id}/default`, sessionInit(memberCookie, "POST")))
+          .status,
+      ).toBe(200);
+      expect(
+        (
+          await app.request(
+            "/api/v1/settings",
+            sessionInit(ownerCookie, "PATCH", { shared: { timezone: "Africa/Cairo" } }),
+          )
+        ).status,
+      ).toBe(200);
+
+      const texts = {
+        owner: await readUntil(readers.owner, '"id":"shared"'),
+        admin: await readUntil(readers.admin, '"id":"shared"'),
+        member: await readUntil(readers.member, '"id":"shared"'),
+        ownerKey: await readUntil(readers.ownerKey, '"id":"shared"'),
+        adminKey: await readUntil(readers.adminKey, '"id":"shared"'),
+        memberKey: await readUntil(readers.memberKey, '"id":"shared"'),
+      };
+
+      const linkIds = [linkAdmin, linkMember, resetAdmin, resetMember];
+      const tokenIds = [tokenOwner.record.id, tokenAdmin.record.id, tokenMember.record.id];
+      const personalIds = ["personal", "agentSeenAt", starBoard.id, defaultBoard.id];
+
+      // Owner sees every link and key; admins see member-level ones and their own keys.
+      for (const id of [...linkIds, ...tokenIds]) expect(containsId(texts.owner, id)).toBe(true);
+      for (const id of [linkAdmin, resetAdmin, tokenOwner.record.id]) {
+        expect(containsId(texts.admin, id)).toBe(false);
+      }
+      for (const id of [linkMember, resetMember, tokenAdmin.record.id, tokenMember.record.id]) {
+        expect(containsId(texts.admin, id)).toBe(true);
+      }
+      // Members see their own token and only their own personal events.
+      expect(containsId(texts.member, tokenMember.record.id)).toBe(true);
+      for (const id of [...linkIds, tokenAdmin.record.id, tokenOwner.record.id]) {
+        expect(containsId(texts.member, id)).toBe(false);
+      }
+      for (const id of ["personal", starBoard.id, defaultBoard.id]) {
+        expect(containsId(texts.member, id)).toBe(true);
+      }
+      expect(containsId(texts.member, "agentSeenAt")).toBe(false);
+      // Personal events and link/token events never reach API keys.
+      for (const text of [texts.ownerKey, texts.adminKey, texts.memberKey]) {
+        for (const id of [...linkIds, ...tokenIds]) expect(containsId(text, id)).toBe(false);
+        for (const id of personalIds) expect(containsId(text, id)).toBe(false);
+      }
+      for (const text of [texts.owner, texts.admin]) {
+        expect(containsId(text, "personal")).toBe(false);
+        expect(containsId(text, starBoard.id)).toBe(false);
+        expect(containsId(text, defaultBoard.id)).toBe(false);
+      }
+      expect(containsId(texts.admin, "agentSeenAt")).toBe(true);
+      expect(containsId(texts.owner, "agentSeenAt")).toBe(false);
+    } finally {
+      for (const reader of Object.values(readers)) await reader.cancel().catch(() => {});
+    }
+    await streamsClosed(events);
+  });
+
+  it("leaves last_active_at unchanged when an open stream idles", async () => {
+    const { app, events, db, login, user } = await setupApp();
+    const { cookie } = await login();
+    const intervals: Array<() => void> = [];
+    const spy = vi.spyOn(globalThis, "setInterval").mockImplementation(((callback: () => void) => {
+      intervals.push(callback);
+      return 0 as unknown as ReturnType<typeof setInterval>;
+    }) as typeof setInterval);
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      const res = await app.request("/api/v1/events", { headers: { Cookie: cookie } });
+      expect(res.status).toBe(200);
+      reader = res.body?.getReader();
+      if (!reader) throw new Error("expected an SSE stream body");
+      for (let i = 0; i < 100 && intervals.length === 0; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(intervals.length).toBeGreaterThan(0);
+
+      const idle = "2001-01-01T00:00:00.000Z";
+      await db.update(schema.users).set({ lastActiveAt: idle });
+      const heartbeat = intervals[0];
+      if (!heartbeat) throw new Error("expected a heartbeat interval");
+      heartbeat();
+
+      const decoder = new TextDecoder();
+      let text = "";
+      const deadline = Date.now() + 4000;
+      while (!text.includes(": heartbeat")) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error("timed out waiting for heartbeat");
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), remaining)),
+        ]);
+        if (!chunk) throw new Error("timed out waiting for heartbeat");
+        if (chunk.done) break;
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(text).toContain(": heartbeat");
+      const row = (await db.select().from(schema.users)).find((item) => item.id === user.id);
+      expect(row?.lastActiveAt).toBe(idle);
+    } finally {
+      spy.mockRestore();
+      await reader?.cancel().catch(() => {});
+    }
+    await streamsClosed(events);
   });
 
   it("ends the old cookie session and closes its stream on sign-in and link accept", async () => {

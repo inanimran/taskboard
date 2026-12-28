@@ -1,7 +1,8 @@
 import { randomBytes } from "node:crypto";
 import type { Db } from "@taskboard/database";
-import { sessions, userLinks, users } from "@taskboard/database/schema";
-import { and, eq, isNull, lte } from "drizzle-orm";
+import { sessions, userLinks, userSettings, users } from "@taskboard/database/schema";
+import { and, eq, isNull, lte, sql } from "drizzle-orm";
+import { timezonesFromRows } from "./accountState";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
 import { platformTransaction } from "./transaction";
@@ -109,7 +110,13 @@ export async function changePasswordAndCreateSession(
   });
 }
 
-export type SessionValidation = { user: User; slid: boolean; expiresAt: Date };
+export type SessionValidation = {
+  user: User;
+  slid: boolean;
+  expiresAt: Date;
+  tz: string;
+  sharedTz: string;
+};
 
 /**
  * Resolves a session token to its user and whether this use slid the expiry forward. Once more than
@@ -126,22 +133,32 @@ export async function validateSessionState(
 
   const id = hashToken(token);
   const [row] = await db
-    .select({ session: sessions, user: users })
+    .select({
+      session: sessions,
+      user: users,
+      personalTimezone: userSettings.timezone,
+      sharedRaw: sql<string | null>`(select value from settings where key = 'timezone')`,
+    })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
+    .leftJoin(userSettings, eq(userSettings.userId, sessions.userId))
     .where(eq(sessions.id, id))
     .limit(1);
   if (!row) return null;
   const { session } = row;
   const user = userFromRow(row.user);
+  const timezones = timezonesFromRows(row.personalTimezone, row.sharedRaw);
 
   const nowMs = now.getTime();
   const currentExpires = new Date(session.expiresAt);
   if (currentExpires.getTime() <= nowMs) return null;
   if (user.disabledAt !== null) return null;
 
-  // Touch the account before the session row so history-changing writes keep the same lock order.
-  await touchUserActivity(db, user.id, now);
+  // A stream heartbeat checks validity without counting as activity. Otherwise touch the account
+  // before the session row so history-changing writes keep the same lock order.
+  if (opts.slide !== false) {
+    await touchUserActivity(db, user.id, now, row.user.lastActiveAt);
+  }
   let expiresAt = currentExpires;
   let slid = false;
   const lastSeenMs = Date.parse(session.lastSeenAt ?? session.createdAt);
@@ -162,7 +179,7 @@ export async function validateSessionState(
     slid = true;
   }
 
-  return { user, slid, expiresAt };
+  return { user, slid, expiresAt, ...timezones };
 }
 
 /** Resolves a session token to its user, optionally without sliding the expiry forward. */

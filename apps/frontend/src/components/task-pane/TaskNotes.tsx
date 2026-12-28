@@ -84,7 +84,7 @@ function useNewNoteLines(taskId: string): NoteMarks | undefined {
     if (latest) markNotesSeen(taskId, latest);
   }, [taskId, latest]);
   // On a first visit, whatever the owner hasn't marked as seen yet is new.
-  const since = lastVisit ?? settings?.agentSeenAt;
+  const since = lastVisit ?? settings?.personal.agentSeenAt;
   return useMemo(() => (entries && since ? agentNoteLines(entries, since) : undefined), [entries, since]);
 }
 

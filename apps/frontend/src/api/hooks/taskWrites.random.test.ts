@@ -89,7 +89,7 @@ const baseTask = (id: string, i: number): Task => ({
 
 function setup(tasks: Task[]) {
   const qc = new QueryClient();
-  qc.setQueryData(queryKeys.settings, { timezone: "UTC" });
+  qc.setQueryData(queryKeys.settings, { personal: { timezone: "UTC" }, shared: {} });
   qc.setQueryData(queryKeys.boards(), [{ id: "b1", key: "WEB", name: "Website" }]);
   for (const t of tasks) qc.setQueryData(queryKeys.task(t.id), structuredClone(t));
   const cards = tasks.map((t) => {

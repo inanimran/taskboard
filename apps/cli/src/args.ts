@@ -265,7 +265,7 @@ export function parseDueInput(raw: string, opts: { allowNone?: boolean } = {}): 
   return time ? { ...parsed, time } : parsed;
 }
 
-/** True when the due input needs the owner's timezone and clock to resolve. */
+/** True when the due input needs your owner's time zone and clock to resolve. */
 export function dueNeedsTimezone(due: DueInput): boolean {
   return due.kind === "word" || due.kind === "weekday" || due.kind === "monthDay" || due.kind === "time";
 }
@@ -283,7 +283,7 @@ function nextMonthDay(today: string, month: number, day: number): string {
   return today;
 }
 
-/** The due value to send to the API; relative days use the owner's time zone. */
+/** The due value to send to the API; relative days use your owner's time zone. */
 export function dueValue(due: DueInput, tz: string, now: Date): string | null {
   if (due.kind === "none") return null;
   if (due.kind === "date" || due.kind === "datetime") return due.value;

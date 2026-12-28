@@ -104,7 +104,7 @@ function setup(extraToday: Task[] = [], extraQuestions: Task[] = []) {
     dependsOn: [ref("t1", "WEB-1", "Main")],
     openDependencies: 1,
   });
-  qc.setQueryData(queryKeys.settings, { timezone: "UTC" });
+  qc.setQueryData(queryKeys.settings, { personal: { timezone: "UTC" }, shared: {} });
   qc.setQueryData(queryKeys.boards(), [{ id: "b1", key: "WEB", name: "Website" }]);
   qc.setQueryData(queryKeys.task("t1"), main);
   qc.setQueryData(queryKeys.task("n1"), neighbor1);

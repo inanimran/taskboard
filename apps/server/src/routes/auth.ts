@@ -1,4 +1,4 @@
-import type { Db } from "@taskboard/core";
+import { type Db, timezoneSchema } from "@taskboard/core";
 import {
   acceptUserLink,
   bootstrapUserWithSession,
@@ -12,6 +12,7 @@ import {
   type LoginThrottleStatus,
   loginThrottleKey,
   loginWithSession,
+  resolveUserLink,
   sessionIdOf,
   setUserCredentials,
   setupCodesMatch,
@@ -55,6 +56,7 @@ const setupSchema = z
     username: z.string(),
     email: z.string(),
     password: z.string(),
+    timezone: timezoneSchema.optional(),
   })
   .strict();
 
@@ -73,6 +75,7 @@ const linkAcceptSchema = z
     username: z.string().optional(),
     email: z.string().optional(),
     password: z.string().default(""),
+    timezone: timezoneSchema.optional(),
   })
   .strict();
 
@@ -159,13 +162,13 @@ export function authRoutes({
     const ip = clientIp(c, trustProxy);
     const ipKey = throttleIp(ip);
     const accountKey = `user:${auth.user.id}:session:${sessionIdOf(auth.sessionToken)}`;
-    const ipNow = throttle.check(ipKey, at);
+    const ipNow = throttle.reserve(ipKey, at);
     if (!ipNow.allowed) return { ok: false, response: throttleReply(c, ipNow) };
-    const accountNow = accountThrottle.check(accountKey, at);
-    if (!accountNow.allowed) return { ok: false, response: throttleReply(c, accountNow) };
-
-    throttle.reserve(ipKey, at);
-    accountThrottle.reserve(accountKey, at);
+    const accountNow = accountThrottle.reserve(accountKey, at);
+    if (!accountNow.allowed) {
+      throttle.release(ipKey, at);
+      return { ok: false, response: throttleReply(c, accountNow) };
+    }
 
     let verified: Awaited<ReturnType<typeof verifyPasswordById>>;
     try {
@@ -216,14 +219,14 @@ export function authRoutes({
     const codeStatus = setupCodeThrottle.check("setup-code", at);
     if (!codeStatus.allowed) return throttleReply(c, codeStatus);
 
-    const { code, username, email, password } = await parseBody(c, setupSchema);
-    const ipNow = setupThrottle.check(ipKey, at);
+    const { code, username, email, password, timezone } = await parseBody(c, setupSchema);
+    const ipNow = setupThrottle.reserve(ipKey, at);
     if (!ipNow.allowed) return throttleReply(c, ipNow);
-    const codeNow = setupCodeThrottle.check("setup-code", at);
-    if (!codeNow.allowed) return throttleReply(c, codeNow);
-
-    setupThrottle.reserve(ipKey, at);
-    setupCodeThrottle.reserve("setup-code", at);
+    const codeNow = setupCodeThrottle.reserve("setup-code", at);
+    if (!codeNow.allowed) {
+      setupThrottle.release(ipKey, at);
+      return throttleReply(c, codeNow);
+    }
     if (!activeSetupCode || !setupCodesMatch(activeSetupCode, code)) {
       log.warn({ component: "auth", ip, reason: "setup_code" }, "sign-in failed");
       return c.json(
@@ -238,7 +241,11 @@ export function authRoutes({
     setupThrottle.succeed(ipKey);
     setupCodeThrottle.succeed("setup-code");
 
-    const created = await bootstrapUserWithSession(db, { username, email, password }, at);
+    const created = await bootstrapUserWithSession(
+      db,
+      { username, email, password, ...(timezone ? { timezone } : {}) },
+      at,
+    );
     if (!created) return setupDone(c);
     activeSetupCode = null;
 
@@ -273,15 +280,15 @@ export function authRoutes({
 
     const { username, password } = await parseBody(c, loginSchema);
     const userKey = await loginThrottleKey(db, username);
-    const ipNow = throttle.check(ipKey, at);
-    if (!ipNow.allowed) return throttleReply(c, ipNow);
-    const userNow = usernameThrottle.check(userKey, at);
-    if (!userNow.allowed) return throttleReply(c, userNow);
-
     // Reserve both attempts before the async password check so parallel guesses cannot exceed the
     // limits: the attempt is counted now and cleared on success.
-    throttle.reserve(ipKey, at);
-    usernameThrottle.reserve(userKey, at);
+    const ipNow = throttle.reserve(ipKey, at);
+    if (!ipNow.allowed) return throttleReply(c, ipNow);
+    const userNow = usernameThrottle.reserve(userKey, at);
+    if (!userNow.allowed) {
+      throttle.release(ipKey, at);
+      return throttleReply(c, userNow);
+    }
 
     let signedIn: Awaited<ReturnType<typeof loginWithSession>>;
     try {
@@ -368,7 +375,6 @@ export function authRoutes({
       auth.user.id,
       { username },
       {
-        requireEnabled: true,
         expectedPasswordHash: check.passwordHash,
       },
     );
@@ -399,7 +405,6 @@ export function authRoutes({
       auth.user.id,
       { email },
       {
-        requireEnabled: true,
         expectedPasswordHash: check.passwordHash,
       },
     );
@@ -427,8 +432,6 @@ export function authRoutes({
     if (!ipStatus.allowed) return throttleReply(c, ipStatus);
 
     const { token } = await parseBody(c, linkInspectSchema);
-    const ipNow = linkThrottle.check(ipKey, at);
-    if (!ipNow.allowed) return throttleReply(c, ipNow);
     const reserved = linkThrottle.reserve(ipKey, at);
     if (!reserved.allowed) return throttleReply(c, reserved);
     let inspected: Awaited<ReturnType<typeof inspectUserLink>>;
@@ -459,15 +462,14 @@ export function authRoutes({
     const ipStatus = linkThrottle.check(ipKey, at);
     if (!ipStatus.allowed) return throttleReply(c, ipStatus);
 
-    const { token, username, email, password } = await parseBody(c, linkAcceptSchema);
-    const ipNow = linkThrottle.check(ipKey, at);
-    if (!ipNow.allowed) return throttleReply(c, ipNow);
+    const { token, username, email, password, timezone } = await parseBody(c, linkAcceptSchema);
     const reserved = linkThrottle.reserve(ipKey, at);
     if (!reserved.allowed) return throttleReply(c, reserved);
 
-    // Check the token before form throttling and hashing; only bad tokens keep the IP failure.
+    // Resolve the token once before form throttling and hashing; only bad tokens keep the IP failure.
+    let resolved: Awaited<ReturnType<typeof resolveUserLink>>;
     try {
-      await inspectUserLink(db, token, at);
+      resolved = await resolveUserLink(db, token, at);
     } catch (err) {
       if (err instanceof InvalidLinkError) {
         log.warn({ component: "auth", ip, reason: "link" }, "link failed");
@@ -479,8 +481,6 @@ export function authRoutes({
     linkThrottle.release(ipKey, at);
 
     const formKey = `link-form:${hashToken(token)}`;
-    const formStatus = linkFormThrottle.check(formKey, at);
-    if (!formStatus.allowed) return throttleReply(c, formStatus);
     const formReserved = linkFormThrottle.reserve(formKey, at);
     if (!formReserved.allowed) return throttleReply(c, formReserved);
 
@@ -488,10 +488,11 @@ export function authRoutes({
     try {
       accepted = await acceptUserLink(
         db,
-        token,
+        resolved,
         {
           ...(username !== undefined ? { username } : {}),
           ...(email !== undefined ? { email } : {}),
+          ...(timezone !== undefined ? { timezone } : {}),
           password,
         },
         at,

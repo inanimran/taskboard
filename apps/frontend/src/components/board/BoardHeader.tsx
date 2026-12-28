@@ -239,7 +239,7 @@ export function BoardHeader({
                 )}
                 {board.isDefault ? "Default board" : "Set as default board"}
               </DropdownMenuItem>
-              <DropdownMenuItem onSelect={toggleArchive} disabled={board.isDefault && !archived}>
+              <DropdownMenuItem onSelect={toggleArchive}>
                 {archived ? (
                   <ArchiveRestore className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
                 ) : (
@@ -248,11 +248,7 @@ export function BoardHeader({
                 {archived ? "Unarchive" : "Archive"}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem
-                danger
-                onSelect={() => setDeleting(true)}
-                disabled={board.isDefault && !archived}
-              >
+              <DropdownMenuItem danger onSelect={() => setDeleting(true)}>
                 <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
                 Delete board…
               </DropdownMenuItem>

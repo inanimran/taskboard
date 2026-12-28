@@ -62,8 +62,10 @@ export function BoardPage() {
   const { toast } = useToast();
   const notifiedRefreshRef = useRef<string | null>(null);
 
-  const timeZone = safeTimezone(settings?.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone);
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const timeZone = safeTimezone(
+    settings?.personal.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone,
+  );
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const now = useNow();
   const dueOpts = useMemo<DueOptions>(() => ({ tz: timeZone, timeFormat, now }), [timeZone, timeFormat, now]);
   const today = dayKey(now, timeZone);

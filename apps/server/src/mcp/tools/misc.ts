@@ -171,7 +171,7 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Home overview",
       description:
-        "Read the cross-board home view: overdue, due_today, upcoming (next 7 days), undated top-level tasks (newest 20) and tasks completed today (newest 20), with true totals per group in counts, plus today (YYYY-MM-DD) and the owner's timezone. Use when planning the day or finding what needs attention.",
+        "Read the cross-board home view: overdue, due_today, upcoming (next 7 days), undated top-level tasks (newest 20) and tasks completed today (newest 20), with true totals per group in counts, plus today (YYYY-MM-DD) and your owner's time zone. Use when planning the day or finding what needs attention.",
       inputSchema: z
         .object({
           as_of: homeQuerySchema.shape.asOf.describe(

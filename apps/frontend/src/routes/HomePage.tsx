@@ -76,8 +76,8 @@ export function HomePage() {
   useTopBar("Home");
   const now = useNow();
   const { data: settings } = useSettings();
-  const tz = safeTimezone(settings?.timezone);
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const tz = safeTimezone(settings?.personal.timezone);
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const today = dayKey(now, tz);
   const { data: home, error, refetch, isFetching } = useHome();
   const agentChanges = useAgentChanges();

@@ -13,7 +13,7 @@ import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-
 import { CSS } from "@dnd-kit/utilities";
 import { useQueryClient } from "@tanstack/react-query";
 import type { DefaultStage } from "@taskboard/client";
-import { DEFAULT_STAGES_MAX, STAGE_NAME_MAX } from "@taskboard/core/browser";
+import { canManageMember, DEFAULT_STAGES_MAX, STAGE_NAME_MAX } from "@taskboard/core/browser";
 import { GripVertical, Plus, RotateCcw, Trash2 } from "lucide-react";
 import {
   type KeyboardEvent,
@@ -28,7 +28,7 @@ import {
 } from "react";
 import { errorMessage } from "../../api/client";
 import { cachedDefaultStages, saveDefaultStages } from "../../api/defaultStages";
-import { useSettings } from "../../api/hooks";
+import { useMe, useSettings } from "../../api/hooks";
 import { randomId } from "../../api/ownEvents";
 import { cn } from "../../lib/cn";
 import { useCoarsePointer } from "../../lib/useMediaQuery";
@@ -78,7 +78,9 @@ import {
 
 export function NewBoardsSection() {
   const { data: settings, isFetching } = useSettings();
-  const stages = settings?.defaultStages;
+  const { data: me } = useMe();
+  const stages = settings?.shared.defaultStages;
+  const canEdit = canManageMember(me?.user?.role ?? null, "member");
 
   return (
     <section className="rounded-[var(--radius-lg)] border border-border bg-surface p-4">
@@ -88,8 +90,13 @@ export function NewBoardsSection() {
       <p className="mt-0.5 text-xs text-ink-secondary pointer-coarse:mt-1.5 pointer-coarse:text-[length:var(--tb-text-secondary)] pointer-coarse:leading-5">
         They start with these stages. Boards you already have don’t change.
       </p>
+      {settings && !canEdit && (
+        <p className="mt-2 text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+          Only owners and admins can change these stages.
+        </p>
+      )}
       {stages ? (
-        <OpenStageList stages={stages} />
+        <OpenStageList stages={stages} disabled={!canEdit} />
       ) : isFetching ? (
         <div className="mt-4 flex items-center gap-2 text-sm text-ink-secondary">
           <Spinner size="sm" />
@@ -106,17 +113,17 @@ export function NewBoardsSection() {
  * Opens the list before `StageList` reads it: that one stores what it shows, which would delete names not
  * read yet. Opening writes, so it can't happen while rendering. Nothing is painted in between.
  */
-function OpenStageList({ stages }: { stages: DefaultStage[] }) {
+function OpenStageList({ stages, disabled }: { stages: DefaultStage[]; disabled: boolean }) {
   const [opened, setOpened] = useState(false);
   useLayoutEffect(() => {
     if (opened) return;
     openStageList(stages);
     setOpened(true);
   }, [opened, stages]);
-  return opened && <StageList stages={stages} />;
+  return opened && <StageList stages={stages} disabled={disabled} />;
 }
 
-function StageList({ stages: loaded }: { stages: DefaultStage[] }) {
+function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disabled: boolean }) {
   const qc = useQueryClient();
   const { toast } = useToast();
   const undoToast = useUndoToast();
@@ -217,6 +224,7 @@ function StageList({ stages: loaded }: { stages: DefaultStage[] }) {
   };
 
   const move = (id: string, place: (from: number) => number) => {
+    if (disabled) return false;
     const before = current();
     const to = place(before.rows.findIndex((row) => row.id === id));
     const next = moveRow(before, id, to);
@@ -281,7 +289,7 @@ function StageList({ stages: loaded }: { stages: DefaultStage[] }) {
     onDragCancel: ({ active }) => `Moving ${nameOf(active.id)} was cancelled. It returned to where it was.`,
   };
   const onDragEnd = ({ active, over }: DragEndEvent) => {
-    if (over) move(String(active.id), () => indexOf(over.id));
+    if (!disabled && over) move(String(active.id), () => indexOf(over.id));
   };
 
   const only = rows.length === 1;
@@ -317,6 +325,7 @@ function StageList({ stages: loaded }: { stages: DefaultStage[] }) {
                 row={row}
                 index={index}
                 count={rows.length}
+                disabled={disabled}
                 onDraft={(text) => setStageList(setText(current(), row.id, text))}
                 onSaveName={() => saveNames(row.id)}
                 onColor={(color) => void save(recolorRow(current(), row.id, color))}
@@ -363,7 +372,7 @@ function StageList({ stages: loaded }: { stages: DefaultStage[] }) {
         <Button
           variant="ghost"
           data-focus="add"
-          disabled={full}
+          disabled={disabled || full}
           onMouseDown={keepFocus}
           onClick={() => openNewName(current())}
         >
@@ -373,7 +382,7 @@ function StageList({ stages: loaded }: { stages: DefaultStage[] }) {
         <Button
           variant="ghost"
           data-focus="reset"
-          disabled={isBuiltIn(stages)}
+          disabled={disabled || isBuiltIn(stages)}
           onMouseDown={keepFocus}
           onClick={() => void reset()}
         >
@@ -397,6 +406,7 @@ function SortableStageRow({
   row: { id, stage, draft },
   index,
   count,
+  disabled,
   onDraft,
   onSaveName,
   onColor,
@@ -406,6 +416,7 @@ function SortableStageRow({
   row: StageRow;
   index: number;
   count: number;
+  disabled: boolean;
   onDraft: (text: string | null) => void;
   onSaveName: () => void;
   onColor: (color: string | null) => void;
@@ -416,7 +427,7 @@ function SortableStageRow({
   const only = count === 1;
   const { listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({
     id,
-    disabled: only,
+    disabled: disabled || only,
   });
 
   const onHandleKey = (event: KeyboardEvent) => {
@@ -452,7 +463,7 @@ function SortableStageRow({
           data-focus={`move:${id}`}
           aria-label={`Move ${stage.name}`}
           aria-keyshortcuts="Shift+ArrowUp Shift+ArrowDown"
-          disabled={only}
+          disabled={disabled || only}
           {...listeners}
           onKeyDown={onHandleKey}
           className={cn(
@@ -468,6 +479,7 @@ function SortableStageRow({
           <button
             type="button"
             aria-label={`Color of ${stage.name}`}
+            disabled={disabled}
             className={cn(ICON_BUTTON, "cursor-pointer", picking && "bg-surface-hover")}
           >
             <StageIcon index={index} count={count} color={stage.color} />
@@ -489,6 +501,7 @@ function SortableStageRow({
         value={draft ?? stage.name}
         maxLength={STAGE_NAME_MAX}
         aria-label={`Stage name: ${stage.name}`}
+        disabled={disabled}
         onChange={(event) => onDraft(event.target.value)}
         onBlur={onSaveName}
         onKeyDown={onNameKey}
@@ -497,7 +510,7 @@ function SortableStageRow({
       <RemoveButton
         label={`Remove ${stage.name}`}
         focusKey={`remove:${id}`}
-        disabled={only}
+        disabled={disabled || only}
         onClick={onRemove}
       />
     </li>

@@ -1,9 +1,10 @@
 import { randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
 import { sessions, type UserRole, userLinks, users } from "@taskboard/database/schema";
-import { and, asc, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
+import { initializeAccount, normalizeTimezone, setFirstSetupSharedTimezone } from "./accountState";
 import { ServiceError } from "./errors";
-import { canManageAccount, canManageMember } from "./roles";
+import { canManageAccount, canManageMember, isDemotion } from "./roles";
 import { createSession } from "./sessions";
 import { platformTransaction } from "./transaction";
 
@@ -28,7 +29,7 @@ type UserRow = typeof users.$inferSelect;
 /** A user as the rest of the app sees it; the password hash never leaves this module. */
 export type User = Omit<UserRow, "passwordHash" | "lastActiveAt">;
 
-export type BootstrapUserInput = { username: string; email: string; password: string };
+export type BootstrapUserInput = { username: string; email: string; password: string; timezone?: string };
 export type CreateUserInput = { username: string; email: string; password: string; role: string };
 export type CredentialUpdate = { username?: string; email?: string; password?: string };
 export type AdminUserPatch = {
@@ -41,20 +42,12 @@ export type AdminUserPatch = {
 export type ScryptOptions = { cost?: number };
 export type UserWriteOptions = ScryptOptions & { now?: Date };
 export type CredentialWriteOptions = UserWriteOptions & {
-  /** HTTP account changes only run while the account is still enabled. */
-  requireEnabled?: boolean;
-  /** For HTTP account changes: the password hash that was verified for this request. */
+  /** For HTTP account changes: checks the account is still enabled and the verified password hash. */
   expectedPasswordHash?: string;
 };
 export type AdminWriteOptions = UserWriteOptions & { actorId: string };
 /** `local` is only for the local recovery CLI, which already has database access. */
 export type AdminUpdateOptions = AdminWriteOptions & { local?: boolean };
-
-const ROLE_RANK: Record<UserRole, number> = { owner: 3, admin: 2, member: 1 };
-
-function isDemotion(from: UserRole, to: UserRole): boolean {
-  return ROLE_RANK[to] < ROLE_RANK[from];
-}
 
 function manageRefusal(actorRole: UserRole, targetRole: UserRole | null): string {
   if (targetRole === "owner") return "You can't change this account";
@@ -140,14 +133,30 @@ export function userFromRow(row: UserRow): User {
 
 const LAST_ACTIVE_THROTTLE_MS = 60_000;
 
-/** Records account activity at most once a minute, so it stays after sessions are deleted. */
-export async function touchUserActivity(db: Db, userId: string, now: Date): Promise<void> {
+/**
+ * Records account activity at most once a minute, so it stays after sessions are deleted. Callers
+ * that already read the account pass its `lastActiveAt` so no UPDATE is sent before a minute has
+ * passed. A row locked by another write is skipped rather than waited for.
+ */
+export async function touchUserActivity(
+  db: Db,
+  userId: string,
+  now: Date,
+  lastActiveAt?: string | null,
+): Promise<void> {
+  if (lastActiveAt !== undefined && lastActiveAt !== null) {
+    const elapsed = now.getTime() - Date.parse(lastActiveAt);
+    if (Number.isFinite(elapsed) && elapsed < LAST_ACTIVE_THROTTLE_MS) return;
+  }
   const nowIso = now.toISOString();
   const cutoff = new Date(now.getTime() - LAST_ACTIVE_THROTTLE_MS).toISOString();
-  await db
-    .update(users)
-    .set({ lastActiveAt: nowIso })
-    .where(and(eq(users.id, userId), or(isNull(users.lastActiveAt), lte(users.lastActiveAt, cutoff))));
+  await db.execute(sql`
+    update users
+    set last_active_at = ${nowIso}
+    where id = ${userId}
+      and (last_active_at is null or last_active_at <= ${cutoff})
+      and id in (select id from users where id = ${userId} for no key update skip locked)
+  `);
 }
 
 export function validateUsername(username: string): string {
@@ -286,23 +295,29 @@ async function preparedBootstrap(
   db: Db,
   input: BootstrapUserInput,
   opts: ScryptOptions,
-): Promise<{ username: string; email: string; passwordHash: string } | null> {
+): Promise<{ username: string; email: string; passwordHash: string; timezone: string | null } | null> {
   if (await hasUser(db)) return null;
   const username = validateUsername(input.username);
   const email = validateEmail(input.email);
+  let timezone: string | null = null;
+  if (input.timezone !== undefined) {
+    timezone = normalizeTimezone(input.timezone);
+    if (!timezone) throw new ServiceError("invalid", "Unknown timezone");
+  }
   const passwordHash = await hashPassword(input.password, opts.cost);
-  return { username, email, passwordHash };
+  return { username, email, passwordHash, timezone };
 }
 
 /** Creates the first owner only when no user exists yet. Returns it, or null when one exists. */
 export async function bootstrapUser(
   db: Db,
   input: BootstrapUserInput,
-  opts: ScryptOptions = {},
+  opts: ScryptOptions & { now?: Date } = {},
 ): Promise<User | null> {
   const prepared = await preparedBootstrap(db, input, opts);
   if (!prepared) return null;
-  const { username, email, passwordHash } = prepared;
+  const { username, email, passwordHash, timezone } = prepared;
+  const now = opts.now ?? new Date();
 
   return platformTransaction(db, async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${BOOTSTRAP_LOCK_A}::int4, ${BOOTSTRAP_LOCK_B}::int4)`);
@@ -312,7 +327,11 @@ export async function bootstrapUser(
       .insert(users)
       .values({ id: randomUUID(), username, email, passwordHash, role: "owner" })
       .returning();
-    return userFromRow(row as UserRow);
+    if (!row) throw new ServiceError("not_found", "user not found");
+    const txDb = tx as unknown as Db;
+    await initializeAccount(txDb, row.id, now, timezone !== null ? { timezone } : {});
+    if (timezone !== null) await setFirstSetupSharedTimezone(txDb, timezone, now);
+    return userFromRow(row);
   });
 }
 
@@ -325,7 +344,7 @@ export async function bootstrapUserWithSession(
 ): Promise<{ user: User; sessionToken: string } | null> {
   const prepared = await preparedBootstrap(db, input, opts);
   if (!prepared) return null;
-  const { username, email, passwordHash } = prepared;
+  const { username, email, passwordHash, timezone } = prepared;
 
   return platformTransaction(db, async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(${BOOTSTRAP_LOCK_A}::int4, ${BOOTSTRAP_LOCK_B}::int4)`);
@@ -336,7 +355,10 @@ export async function bootstrapUserWithSession(
       .values({ id: randomUUID(), username, email, passwordHash, role: "owner" })
       .returning();
     if (!row) throw new ServiceError("not_found", "user not found");
-    const sessionToken = await createSession(tx as unknown as Db, row.id, { now });
+    const txDb = tx as unknown as Db;
+    await initializeAccount(txDb, row.id, now, timezone !== null ? { timezone } : {});
+    if (timezone !== null) await setFirstSetupSharedTimezone(txDb, timezone, now);
+    const sessionToken = await createSession(txDb, row.id, { now });
     return { user: userFromRow(row), sessionToken };
   });
 }
@@ -358,6 +380,7 @@ export async function createUser(db: Db, input: CreateUserInput, opts: AdminWrit
         .values({ id: randomUUID(), username, email, passwordHash, role })
         .returning();
       if (!row) throw new ServiceError("not_found", "user not found");
+      await initializeAccount(txDb, row.id, opts.now ?? new Date());
       return userFromRow(row);
     });
   } catch (err) {
@@ -373,62 +396,16 @@ export async function listUsers(db: Db): Promise<User[]> {
 
 export type UserWithActivity = User & { lastActivityAt: string | null };
 
-function latestOf(values: Array<string | null | undefined>): string | null {
-  let latest: string | null = null;
-  for (const value of values) {
-    if (value && (latest === null || value > latest)) latest = value;
-  }
-  return latest;
-}
-
-/** One account with the latest of its stored activity, session use and key use. */
+/** One account with its stored last activity. */
 export async function getUserWithActivity(db: Db, id: string): Promise<UserWithActivity | null> {
   const [row] = await db.select().from(users).where(eq(users.id, id)).limit(1);
-  if (!row) return null;
-  const stamp = sql<
-    string | null
-  >`to_char(max(coalesce(${sessions.lastSeenAt}, ${sessions.createdAt})) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
-  const [sessionRow] = await db.select({ at: stamp }).from(sessions).where(eq(sessions.userId, id));
-  const tokenRows = await db.execute<{ at: string | null }>(sql`
-    select to_char(max(last_used_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at
-    from api_tokens
-    where user_id = ${id} and last_used_at is not null
-  `);
-  return {
-    ...userFromRow(row),
-    lastActivityAt: latestOf([row.lastActiveAt, sessionRow?.at ?? null, tokenRows.rows[0]?.at ?? null]),
-  };
+  return row ? { ...userFromRow(row), lastActivityAt: row.lastActiveAt } : null;
 }
 
-/** Every account with the latest of its stored, session and key activity, oldest first. */
+/** Every account with its stored last activity, oldest first. */
 export async function listUsersWithActivity(db: Db): Promise<UserWithActivity[]> {
   const rows = await db.select().from(users).orderBy(asc(users.createdAt), asc(users.id));
-  const latest = new Map<string, string | null>();
-  for (const row of rows) latest.set(row.id, row.lastActiveAt);
-  const remember = (userId: string, at: string | null) => {
-    if (!at) return;
-    latest.set(userId, latestOf([latest.get(userId) ?? null, at]));
-  };
-  const stamp = sql<
-    string | null
-  >`to_char(max(coalesce(${sessions.lastSeenAt}, ${sessions.createdAt})) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
-  const sessionRows = await db
-    .select({ userId: sessions.userId, at: stamp })
-    .from(sessions)
-    .groupBy(sessions.userId);
-  for (const row of sessionRows) remember(row.userId, row.at);
-  const tokenRows = await db.execute<{ user_id: string; at: string | null }>(sql`
-    select user_id,
-      to_char(max(last_used_at) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as at
-    from api_tokens
-    where last_used_at is not null
-    group by user_id
-  `);
-  for (const row of tokenRows.rows) remember(row.user_id, row.at);
-  return rows.map((row) => ({
-    ...userFromRow(row),
-    lastActivityAt: latest.get(row.id) ?? null,
-  }));
+  return rows.map((row) => ({ ...userFromRow(row), lastActivityAt: row.lastActiveAt }));
 }
 
 /** Updates one account's own username, email and/or password; a new password ends sessions and reset links. */
@@ -448,11 +425,13 @@ export async function setUserCredentials(
     return await platformTransaction(db, async (tx) => {
       const [row] = await tx.select().from(users).where(eq(users.id, userId)).limit(1).for("no key update");
       if (!row) throw new ServiceError("not_found", "user not found");
-      if (opts.requireEnabled && row.disabledAt !== null) {
-        throw new ServiceError("invalid_credentials", "Sign in again to continue");
-      }
-      if (opts.expectedPasswordHash !== undefined && row.passwordHash !== opts.expectedPasswordHash) {
-        throw new ServiceError("invalid_credentials", "Current password is incorrect");
+      if (opts.expectedPasswordHash !== undefined) {
+        if (row.disabledAt !== null) {
+          throw new ServiceError("invalid_credentials", "Sign in again to continue");
+        }
+        if (row.passwordHash !== opts.expectedPasswordHash) {
+          throw new ServiceError("invalid_credentials", "Current password is incorrect");
+        }
       }
       if (update.username === undefined && update.email === undefined && update.passwordHash === undefined) {
         return userFromRow(row);
@@ -624,6 +603,21 @@ export async function loginThrottleKey(db: Db, identifier: string): Promise<stri
 
 export type VerifiedLogin = { user: User; passwordHash: string };
 
+/** The one password check: unknown or unreadable accounts still run scrypt for constant timing. */
+async function checkPassword(
+  row: UserRow | undefined,
+  password: string,
+  cost?: number,
+): Promise<VerifiedLogin | null> {
+  if (!row || !parseHash(row.passwordHash)) {
+    await dummyVerify(password, cost);
+    return null;
+  }
+  const ok = await verifyPassword(password, row.passwordHash);
+  if (!ok || row.disabledAt !== null) return null;
+  return { user: userFromRow(row), passwordHash: row.passwordHash };
+}
+
 /** Checks credentials (username or email) and returns the password hash that was verified. */
 export async function verifyLoginWithHash(
   db: Db,
@@ -634,28 +628,7 @@ export async function verifyLoginWithHash(
   assertPasswordBytes(password);
   const normalized = username.trim().toLowerCase();
   const [row] = await db.select().from(users).where(loginWhere(normalized)).limit(1);
-  if (!row) {
-    await dummyVerify(password, opts.cost);
-    return null;
-  }
-  const parsed = parseHash(row.passwordHash);
-  if (!parsed) {
-    await dummyVerify(password, opts.cost);
-    return null;
-  }
-  const ok = await verifyPassword(password, row.passwordHash);
-  if (!ok || row.disabledAt !== null) return null;
-  return { user: userFromRow(row), passwordHash: row.passwordHash };
-}
-
-/** Checks credentials. Unknown usernames still run scrypt so response time does not reveal accounts. */
-export async function verifyLogin(
-  db: Db,
-  username: string,
-  password: string,
-  opts: ScryptOptions = {},
-): Promise<User | null> {
-  return (await verifyLoginWithHash(db, username, password, opts))?.user ?? null;
+  return await checkPassword(row, password, opts.cost);
 }
 
 /** Checks a signed-in account's current password by id, returning the hash that was verified. */
@@ -667,18 +640,7 @@ export async function verifyPasswordById(
 ): Promise<VerifiedLogin | null> {
   assertPasswordBytes(password);
   const [row] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
-  if (!row) {
-    await dummyVerify(password, opts.cost);
-    return null;
-  }
-  const parsed = parseHash(row.passwordHash);
-  if (!parsed) {
-    await dummyVerify(password, opts.cost);
-    return null;
-  }
-  const ok = await verifyPassword(password, row.passwordHash);
-  if (!ok || row.disabledAt !== null) return null;
-  return { user: userFromRow(row), passwordHash: row.passwordHash };
+  return await checkPassword(row, password, opts.cost);
 }
 
 export async function getUser(db: Db, id: string): Promise<User | null> {

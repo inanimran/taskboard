@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { useTestDb } from "@taskboard/database/testing";
-import { listUsers, verifyLogin } from "@taskboard/platform";
+import { listUsers, verifyLoginWithHash } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
 import { addAccount } from "./test-util";
 
@@ -46,7 +46,7 @@ describe("user:set", () => {
     );
     expect(created.status).toBe(0);
     expect(created.stdout).toContain('Created user "alex".');
-    expect(await verifyLogin(testDb.db, "alex", "correct horse")).toMatchObject({
+    expect((await verifyLoginWithHash(testDb.db, "alex", "correct horse"))?.user).toMatchObject({
       username: "alex",
       email: "alex@example.com",
       role: "owner",
@@ -55,8 +55,8 @@ describe("user:set", () => {
     const updated = runUserSet(testDb.url, [], "new correct horse\n");
     expect(updated.status).toBe(0);
     expect(updated.stdout).toContain('Updated user "alex".');
-    expect(await verifyLogin(testDb.db, "alex", "correct horse")).toBeNull();
-    expect(await verifyLogin(testDb.db, "alex", "new correct horse")).not.toBeNull();
+    expect(await verifyLoginWithHash(testDb.db, "alex", "correct horse")).toBeNull();
+    expect(await verifyLoginWithHash(testDb.db, "alex", "new correct horse")).not.toBeNull();
   }, 30_000);
 
   it("defaults to the owner, selects accounts by name or email, and enables only with --enable", async () => {
@@ -68,10 +68,12 @@ describe("user:set", () => {
 
     const ownerRename = runUserSet(testDb.url, ["--username", "alex2", "--email", "owner2@example.com"], "");
     expect(ownerRename.status).toBe(0);
-    expect(await verifyLogin(testDb.db, "owner2@example.com", "correct horse")).toMatchObject({
-      username: "alex2",
-      role: "owner",
-    });
+    expect((await verifyLoginWithHash(testDb.db, "owner2@example.com", "correct horse"))?.user).toMatchObject(
+      {
+        username: "alex2",
+        role: "owner",
+      },
+    );
 
     const renamed = runUserSet(
       testDb.url,
@@ -88,7 +90,7 @@ describe("user:set", () => {
     expect(enabled.status).toBe(0);
     const casey = (await listUsers(testDb.db)).find((user) => user.username === "casey");
     expect(casey).toMatchObject({ role: "member", disabledAt: null });
-    expect(await verifyLogin(testDb.db, "casey", "blair password")).not.toBeNull();
+    expect(await verifyLoginWithHash(testDb.db, "casey", "blair password")).not.toBeNull();
 
     await addAccount(testDb.db, "dana", "dana password", { disabled: true });
     const changedWhileDisabled = runUserSet(
@@ -99,7 +101,7 @@ describe("user:set", () => {
     expect(changedWhileDisabled.status).toBe(0);
     const danaDisabled = (await listUsers(testDb.db)).find((user) => user.username === "dana");
     expect(danaDisabled?.disabledAt).not.toBeNull();
-    expect(await verifyLogin(testDb.db, "dana", "dana new password")).toBeNull();
+    expect(await verifyLoginWithHash(testDb.db, "dana", "dana new password")).toBeNull();
 
     const enabledWithPassword = runUserSet(
       testDb.url,
@@ -109,7 +111,7 @@ describe("user:set", () => {
     expect(enabledWithPassword.status).toBe(0);
     const dana = (await listUsers(testDb.db)).find((user) => user.username === "dana");
     expect(dana?.disabledAt).toBeNull();
-    expect(await verifyLogin(testDb.db, "dana", "dana enabled password")).not.toBeNull();
+    expect(await verifyLoginWithHash(testDb.db, "dana", "dana enabled password")).not.toBeNull();
 
     const oldAdminFlag = runUserSet(testDb.url, ["--admin"], "");
     expect(oldAdminFlag.status).toBe(1);
@@ -125,7 +127,7 @@ describe("user:set", () => {
       const output = `${rejected.stdout}${rejected.stderr}`;
       expect(output).not.toContain("secret-");
     }
-    expect(await verifyLogin(testDb.db, "alex2", "correct horse")).not.toBeNull();
+    expect(await verifyLoginWithHash(testDb.db, "alex2", "correct horse")).not.toBeNull();
   }, 30_000);
 
   it("does not print query params or connection strings on errors", async () => {

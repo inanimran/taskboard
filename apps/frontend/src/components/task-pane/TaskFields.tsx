@@ -35,8 +35,9 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
   const stagesLoading = Boolean(task.stageId) && stagesQuery.data === undefined;
   const { data: properties = [] } = useBoardProperties(task.boardId);
   const { data: settings } = useSettings();
-  const tz = settings?.timezone ?? "UTC";
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const tz = settings?.personal.timezone ?? "UTC";
+  const sharedTz = settings?.shared.timezone ?? tz;
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const drafts = useTaskDrafts(task.id);
   const gone = useTaskGone();
 
@@ -177,6 +178,7 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
                 <RepeatChip
                   task={task}
                   tz={tz}
+                  sharedTz={sharedTz}
                   timeFormat={timeFormat}
                   {...menu("repeat")}
                   onSelect={(recurrence) => actions.setRepeat(task, recurrence)}

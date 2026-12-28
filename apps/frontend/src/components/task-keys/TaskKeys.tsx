@@ -63,7 +63,7 @@ export function TaskKeys({ paneTask }: { paneTask: string | undefined }) {
   const copyForAgent = useCopyForAgent();
   const { openTask, closeTask } = useOpenTask();
   const { data: settings } = useSettings();
-  const tz = safeTimezone(settings?.timezone);
+  const tz = safeTimezone(settings?.personal.timezone);
   const place = useSyncExternalStore(onSurfaceChange, currentPlace);
   const [menu, setMenu] = useState<OpenTaskMenu | null>(null);
   const [said, setSaid] = useState("");

@@ -271,7 +271,7 @@ type Placing = { tz: string | undefined; boards: BoardListResult | undefined };
 function placingOf(qc: QueryClient): Placing {
   const settings = qc.getQueryData<Settings>(queryKeys.settings);
   return {
-    tz: settings && safeTimezone(settings.timezone),
+    tz: settings && safeTimezone(settings.personal.timezone),
     boards: qc.getQueryData<BoardListResult>(queryKeys.boards()),
   };
 }
@@ -573,7 +573,7 @@ export function adjustBoardCounts(
   before: CachedTask | null,
   after: CachedTask | null,
 ): void {
-  const tz = safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.timezone);
+  const tz = safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.personal.timezone);
   const share = (task: CachedTask | null, boardId: string, now: Date) => {
     if (!task || task.boardId !== boardId || task.parentTaskId || task.status !== "open")
       return [0, 0] as const;
@@ -1109,7 +1109,7 @@ export type RestoreTaskOptions = {
 export function snapshotTask(qc: QueryClient, id: string): TaskSnapshot {
   const saved: TaskSnapshot["saved"] = [];
   const attention: TaskSnapshot["attention"] = [];
-  const tz = safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.timezone);
+  const tz = safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.personal.timezone);
   const isSorted = <T>(list: readonly T[], compare: (a: T, b: T) => number) =>
     list.every((item, index) => index === 0 || compare(list[index - 1] as T, item) <= 0);
   for (const query of taskQueries(qc)) {
@@ -1272,7 +1272,9 @@ export function restoreTask(
         if (list !== place.list) return others;
         let at: number;
         if (place.sorted) {
-          const tz = qc ? safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.timezone) : "UTC";
+          const tz = qc
+            ? safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.personal.timezone)
+            : "UTC";
           const compare = compareTasks(view, list, tz);
           const found = others.findIndex((task) => compare(restored, task) < 0);
           at = found < 0 ? others.length : found;
@@ -1303,7 +1305,7 @@ export function restoreTask(
       order,
       entry: { ...entry, task: { ...entry.task, ...resolveDeps(current, depsOf(entry.task)) } },
     }));
-    const tz = qc ? safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.timezone) : "UTC";
+    const tz = qc ? safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.personal.timezone) : "UTC";
     const reminders = restoreSavedEntries(
       home.reminders,
       remindersSaved,

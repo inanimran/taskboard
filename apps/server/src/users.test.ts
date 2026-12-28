@@ -1,3 +1,4 @@
+import * as schema from "@taskboard/database/schema";
 import { LoginThrottle } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
 import { addAccount, json, readToEnd, sessionInit, setupApp, streamsClosed, TEST_USER } from "./test-util";
@@ -183,7 +184,7 @@ describe("users", () => {
 });
 
 it("returns disabledAt and activity to managers and keeps activity through disable and password reset", async () => {
-  const { app, login } = await setupApp();
+  const { app, db, login } = await setupApp();
   const { cookie: ownerCookie } = await login();
   const createdRes = await app.request(
     "/api/v1/users",
@@ -199,13 +200,14 @@ it("returns disabledAt and activity to managers and keeps activity through disab
   const { cookie: blairCookie } = await signIn(app, "blair", "blair password");
   expect((await app.request("/api/v1/auth/me", { headers: { Cookie: blairCookie } })).status).toBe(200);
 
+  // Last activity comes from users.last_active_at, not from the latest session or key timestamp.
+  const activity = "2001-01-01T00:00:00.000Z";
+  await db.update(schema.users).set({ lastActiveAt: activity });
   const before = await json<Array<Record<string, unknown>>>(
     await app.request("/api/v1/users", { headers: { Cookie: ownerCookie } }),
   );
   const beforeBlair = before.find((user) => user.id === blair.id);
-  expect(beforeBlair).toMatchObject({ disabled: false, disabledAt: null });
-  expect(typeof beforeBlair?.lastActivityAt).toBe("string");
-  const activity = beforeBlair?.lastActivityAt;
+  expect(beforeBlair).toMatchObject({ disabled: false, disabledAt: null, lastActivityAt: activity });
 
   const disabledRes = await app.request(
     `/api/v1/users/${blair.id}`,
@@ -406,6 +408,45 @@ describe("user links API", () => {
     expect((await signIn(app, "blair@example.com", "new blair password")).res.status).toBe(200);
     expect((await publicLink(app, first.token)).status).toBe(400);
     expect((await publicLink(app, second.token)).status).toBe(400);
+  });
+
+  it("keeps the current session when sign-in or link accept fails", async () => {
+    const { app, db } = await setupApp();
+    const { cookie: oldCookie } = await signIn(app, TEST_USER.username, TEST_USER.password);
+    const stillSignedIn = async () =>
+      expect((await app.request("/api/v1/auth/me", { headers: { Cookie: oldCookie } })).status).toBe(200);
+
+    const badLogin = await app.request("/api/v1/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Taskboard": "1", Cookie: oldCookie },
+      body: JSON.stringify({ username: TEST_USER.username, password: "wrong password" }),
+    });
+    expect(badLogin.status).toBe(401);
+    await stillSignedIn();
+
+    const invite = await createLink(app, oldCookie, { kind: "invite", role: "member" });
+    const failedInvite = await app.request("/api/v1/auth/link/accept", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Taskboard": "1", Cookie: oldCookie },
+      body: JSON.stringify({
+        token: invite.token,
+        username: TEST_USER.username,
+        email: "taken@example.com",
+        password: "correct horse",
+      }),
+    });
+    expect(failedInvite.status).toBe(409);
+    await stillSignedIn();
+
+    const blair = await addAccount(db, "blair", "blair password");
+    const reset = await createLink(app, oldCookie, { kind: "reset", userId: blair.id });
+    const failedReset = await app.request("/api/v1/auth/link/accept", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Taskboard": "1", Cookie: oldCookie },
+      body: JSON.stringify({ token: reset.token, password: "short" }),
+    });
+    expect(failedReset.status).toBe(400);
+    await stillSignedIn();
   });
 
   it("revokes open links made by a demoted admin", async () => {

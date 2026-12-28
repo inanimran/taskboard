@@ -355,7 +355,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
   const [row] = await ctx.db.select().from(A).where(eq(A.id, taskId)).limit(1);
   if (!row?.recurrence) return null;
   if (await hasLiveOccurrence(ctx, row)) return null;
-  const tz = ctx.tz;
+  const tz = ctx.sharedTz;
   const rowDue = dueFieldsOf(row);
   const newDue = nextDue(
     row.recurrence,

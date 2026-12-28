@@ -3,25 +3,15 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { desc, eq, inArray, lte } from "drizzle-orm";
 import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
-import {
-  AGENT_SEEN_AT_KEY,
-  type AgentSeenCursor,
-  ensureAgentSeenAt,
-  getAgentSeenCursor,
-  getSettings,
-  type Settings,
-  storeAgentSeenCursor,
-} from "../settings";
+import { getAgentSeenCursor, getSettings, type Settings, storeAgentSeenCursor } from "../settings";
 import { enrichActivityDetails } from "./activity";
 import {
   type AgentActivityRow,
   agentDisplayName,
   listUnseenAgentActivity,
   openQuestionOnlyRoots,
-  resolveAgentSeenMarker,
   taskLineage,
 } from "./agentActivity";
-import { lockSetting } from "./locks";
 import { chunks, isDict } from "./util";
 
 const CAP = 50;
@@ -148,16 +138,15 @@ function commentBodyFromEvent(details: Record<string, unknown>, bodies: Map<stri
 
 /** Feed of unseen agent changes across boards, one net entry per top-level task, newest first. */
 export async function getAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
-  if (!(await getAgentSeenCursor(ctx.db))) await ensureAgentSeenAt(ctx.db, ctx.now().toISOString());
   return await snapshot(ctx, readAgentChanges);
 }
 
 async function readAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
   const rows = await listUnseenAgentActivity(ctx);
   const questionOnlyRoots = await openQuestionOnlyRoots(ctx, rows);
-  const settings = await getSettings(ctx.db);
+  const marker = await getAgentSeenCursor(ctx);
   if (!rows.length) {
-    return { entries: [], total: 0, latestEventId: null, seenAt: settings.agentSeenAt };
+    return { entries: [], total: 0, latestEventId: null, seenAt: marker?.at ?? null };
   }
 
   const lineage = await taskLineage(
@@ -557,7 +546,7 @@ async function readAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
     entries: entries.slice(0, CAP),
     total: entries.length,
     latestEventId: rows.at(-1)?.id ?? null,
-    seenAt: settings.agentSeenAt,
+    seenAt: marker?.at ?? null,
   };
 }
 
@@ -568,64 +557,65 @@ async function readAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
  */
 export async function markAgentChangesSeen(ctx: Ctx, input: AgentSeenInput): Promise<Settings> {
   return await tx(ctx, async (ctx) => {
+    if (!ctx.userId) {
+      throw new ServiceError("forbidden", "An account is needed to mark changes seen");
+    }
+    const userId = ctx.userId;
     const timeInput = input.at ?? input.seenAt;
     const A = schema.taskActivity;
-    let candidate: { at: string; eventId: string | null; rowId: number | null };
+    let candidate: { at: string; seq: number };
     if (input.eventId) {
       const [row] = await ctx.db
-        .select({ at: A.at, rowId: A.seq, id: A.id })
+        .select({ at: A.at, seq: A.seq, id: A.id })
         .from(A)
         .where(eq(A.id, input.eventId))
         .limit(1);
       if (!row) throw new ServiceError("invalid", "eventId: unknown activity event");
-      candidate = { at: row.at, eventId: row.id, rowId: Number(row.rowId) };
+      candidate = { at: row.at, seq: Number(row.seq) };
     } else if (timeInput) {
       const parsed = Date.parse(timeInput);
       if (Number.isNaN(parsed) || new Date(parsed).getUTCFullYear() < 1) {
         throw new ServiceError("invalid", "at: enter a valid ISO date-time");
       }
       // Never trust a client clock ahead of the server: a future marker would hide later changes.
-      // Keep milliseconds and the row id tiebreaker so changes in the same millisecond stay unseen.
       const at = new Date(Math.min(parsed, ctx.now().getTime())).toISOString();
       const [latest] = await ctx.db
-        .select({ rowId: A.seq })
+        .select({ seq: A.seq })
         .from(A)
         .where(lte(A.at, at))
         .orderBy(desc(A.at), desc(A.seq))
         .limit(1);
-      const rowId = Number(latest?.rowId ?? 0);
-      candidate = { at, eventId: null, rowId };
+      candidate = { at, seq: Number(latest?.seq ?? 0) };
     } else {
       throw new ServiceError("invalid", "Pass at (ISO time) or eventId");
     }
 
-    // Make sure the setting row exists before locking it; keep any marker already stored.
+    // Make sure the state row exists before locking it; keep its other fields.
+    const nowIso = ctx.now().toISOString();
     await ctx.db
-      .insert(schema.settings)
-      .values({ key: AGENT_SEEN_AT_KEY, value: "null", updatedAt: candidate.at })
+      .insert(schema.userWorkspaceState)
+      .values({ userId, updatedAt: nowIso })
       .onConflictDoNothing();
-    await lockSetting(ctx, AGENT_SEEN_AT_KEY);
-    const current = await resolveAgentSeenMarker(ctx);
+    await ctx.db
+      .select({ userId: schema.userWorkspaceState.userId })
+      .from(schema.userWorkspaceState)
+      .where(eq(schema.userWorkspaceState.userId, userId))
+      .for("no key update");
+    const current = await getAgentSeenCursor(ctx);
     if (current) {
-      let regress = false;
-      if (candidate.at < current.at) regress = true;
-      else if (candidate.at === current.at) {
-        if (candidate.rowId !== null && current.rowId !== null) {
-          if (candidate.rowId <= current.rowId) regress = true;
-        } else if (candidate.rowId === null) {
-          regress = true;
-        }
-      }
-      if (regress) return await getSettings(ctx.db);
+      const regress =
+        candidate.at < current.at || (candidate.at === current.at && candidate.seq <= current.seq);
+      if (regress) return await getSettings(ctx);
     }
 
-    const cursor: AgentSeenCursor = {
-      at: candidate.at,
-      eventId: candidate.eventId,
-      rowId: candidate.rowId,
-    };
-    await storeAgentSeenCursor(ctx.db, cursor, ctx.now().toISOString());
-    emitChange(ctx, { entity: "setting", id: "agentSeenAt", boardId: null, action: "updated" });
-    return await getSettings(ctx.db);
+    await storeAgentSeenCursor(ctx, candidate, nowIso);
+    emitChange(ctx, {
+      entity: "setting",
+      id: "agentSeenAt",
+      boardId: null,
+      action: "updated",
+      audience: { userIds: [userId], sessionsOnly: true },
+    });
+    return await getSettings(ctx);
   });
 }

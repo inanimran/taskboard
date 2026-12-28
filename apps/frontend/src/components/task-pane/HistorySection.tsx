@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
+import { canManageMember } from "@taskboard/core/browser";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   useActivity,
@@ -72,7 +73,7 @@ export function HistorySection({
   const { data: board } = useBoard(task.boardId);
   const boardArchived = Boolean(board?.archivedAt);
   const { data: me } = useMe();
-  const canSeeRoles = me?.user?.role === "owner" || me?.user?.role === "admin";
+  const canSeeRoles = canManageMember(me?.user?.role ?? null, "member");
   const { data: directory = [] } = useUsers(canSeeRoles);
   const rolesByUser = useMemo(
     () =>
@@ -80,8 +81,8 @@ export function HistorySection({
     [directory],
   );
   const { data: settings } = useSettings();
-  const tz = safeTimezone(settings?.timezone);
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const tz = safeTimezone(settings?.personal.timezone);
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const now = useNow();
 
   const entries = activity.data;

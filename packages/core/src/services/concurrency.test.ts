@@ -740,7 +740,7 @@ it("announces the board that stops being the default when two are chosen at once
     (ctx) => setDefaultBoard(ctx, first.id),
     (ctx) => setDefaultBoard(ctx, second.id),
   );
-  expect(changed.slice(2)).toEqual([first.id, second.id]);
+  expect(changed).toEqual([first.id, second.id]);
   expect((await listBoards(ctx)).filter((item) => item.isDefault).map((item) => item.id)).toEqual([
     second.id,
   ]);

@@ -19,7 +19,7 @@ import {
   setUserCredentials,
   type User,
   updateUserAdmin,
-  verifyLogin,
+  verifyLoginWithHash,
 } from "./users";
 
 const TEST_COST = 2 ** 10;
@@ -108,8 +108,8 @@ describe("user links", () => {
     expect(await listOpenUserLinks(db, admin.id, new Date(T0.getTime() + 8 * DAY_MS))).toEqual([]);
 
     const revokedAt = new Date(T0.getTime() + 60_000);
-    expect(await revokeUserLink(db, record.id, revokedAt, actor)).toBe(true);
-    expect(await revokeUserLink(db, record.id, revokedAt, actor)).toBe(false);
+    expect(await revokeUserLink(db, record.id, revokedAt, actor)).toMatchObject({ id: record.id });
+    expect(await revokeUserLink(db, record.id, revokedAt, actor)).toBeNull();
     expect(await listOpenUserLinks(db, admin.id, T0)).toEqual([]);
     expect((await db.select().from(schema.userLinks))[0]?.revokedAt).toBe(revokedAt.toISOString());
   });
@@ -183,7 +183,9 @@ describe("user links", () => {
     const created = accounts.find((account) => account.id !== admin.id);
     expect(names).toContain(created?.username);
     expect(created?.role).toBe("member");
-    expect(await verifyLogin(db, created?.email ?? "", "correct horse", { cost: TEST_COST })).not.toBeNull();
+    expect(
+      await verifyLoginWithHash(db, created?.email ?? "", "correct horse", { cost: TEST_COST }),
+    ).not.toBeNull();
   });
 
   it("leaves the link usable when a name or email is taken", async () => {
@@ -258,8 +260,10 @@ describe("user links", () => {
     expect(await validateSession(db, accepted.sessionToken, new Date(T0.getTime() + 1_000))).toMatchObject({
       id: blair.id,
     });
-    expect(await verifyLogin(db, "blair", "old password", { cost: TEST_COST })).toBeNull();
-    expect(await verifyLogin(db, "blair@example.com", "new password", { cost: TEST_COST })).not.toBeNull();
+    expect(await verifyLoginWithHash(db, "blair", "old password", { cost: TEST_COST })).toBeNull();
+    expect(
+      await verifyLoginWithHash(db, "blair@example.com", "new password", { cost: TEST_COST }),
+    ).not.toBeNull();
     await expect(inspectUserLink(db, first.token, T0)).rejects.toMatchObject({ code: "invalid" });
     await expect(inspectUserLink(db, second.token, T0)).rejects.toMatchObject({ code: "invalid" });
 
@@ -388,10 +392,12 @@ describe("user links", () => {
       code: "forbidden",
       message: "Only the owner can do that",
     });
-    await expect(revokeUserLink(db, memberInviteByAdmin.record.id, T0, { actorId: admin.id })).resolves.toBe(
-      true,
-    );
-    await expect(revokeUserLink(db, adminReset.record.id, T0, { actorId: owner.id })).resolves.toBe(true);
+    await expect(
+      revokeUserLink(db, memberInviteByAdmin.record.id, T0, { actorId: admin.id }),
+    ).resolves.toMatchObject({ id: memberInviteByAdmin.record.id });
+    await expect(revokeUserLink(db, adminReset.record.id, T0, { actorId: owner.id })).resolves.toMatchObject({
+      id: adminReset.record.id,
+    });
   });
 
   it("invalidates a reset link when its target is later promoted above the creator", async () => {

@@ -188,9 +188,9 @@ export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
     }
     const recurrence = validateRecurrence(input.recurrence, due.dueAt);
     const recurrenceDay = due.dueAt
-      ? recurrenceDayFor(recurrence ?? "", "", due.dueAt, "", null, ctx.tz)
+      ? recurrenceDayFor(recurrence ?? "", "", due.dueAt, "", null, ctx.sharedTz)
       : null;
-    const recurrenceClock = recurrence && due.dueHasTime ? clockOf(due.dueAt, ctx.tz) : null;
+    const recurrenceClock = recurrence && due.dueHasTime ? clockOf(due.dueAt, ctx.sharedTz) : null;
     const status = input.status === "done" ? "done" : "open";
     const now = ctx.now();
     const nowIso = now.toISOString();
@@ -411,7 +411,7 @@ export async function updateTaskInTx(
             due.dueAt,
             beforeDue.dueAt ?? "",
             before.recurrenceDay,
-            ctx.tz,
+            ctx.sharedTz,
           )
         : null;
     } else if (before.recurrence) {
@@ -422,14 +422,14 @@ export async function updateTaskInTx(
             due.dueAt,
             beforeDue.dueAt ?? "",
             before.recurrenceDay,
-            ctx.tz,
+            ctx.sharedTz,
           )
         : null;
     }
     const rule = values.recurrence !== undefined ? values.recurrence : before.recurrence;
     const sameInstant = due.dueAt === beforeDue.dueAt;
     const clock =
-      sameInstant && before.recurrence !== null ? before.recurrenceClock : clockOf(due.dueAt, ctx.tz);
+      sameInstant && before.recurrence !== null ? before.recurrenceClock : clockOf(due.dueAt, ctx.sharedTz);
     values.recurrenceClock = rule && due.dueHasTime ? clock : null;
     if (!due.dueAt) {
       values.remindOffset = null;
@@ -456,10 +456,10 @@ export async function updateTaskInTx(
           beforeDue.dueAt,
           beforeDue.dueAt,
           before.recurrenceDay,
-          ctx.tz,
+          ctx.sharedTz,
         )
       : null;
-    const kept = before.recurrence !== null ? before.recurrenceClock : clockOf(beforeDue.dueAt, ctx.tz);
+    const kept = before.recurrence !== null ? before.recurrenceClock : clockOf(beforeDue.dueAt, ctx.sharedTz);
     values.recurrenceClock = values.recurrence && beforeDue.dueHasTime ? kept : null;
   }
 

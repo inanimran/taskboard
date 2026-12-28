@@ -35,9 +35,9 @@ const BOOT_LIMIT_MS = 1500;
  * that one answer and then has everything at once, instead of flashing through loading states.
  */
 async function boot() {
+  const session = queryClient.prefetchQuery(meQuery);
   const ready = Promise.all([
-    queryClient.prefetchQuery(meQuery),
-    restoreCache(queryClient, build),
+    session.then(() => restoreCache(queryClient, build)),
     router.load(),
     document.fonts.load('13px "Inter Variable"').catch(() => []),
   ]);

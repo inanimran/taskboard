@@ -168,7 +168,7 @@ export function useMoveTask() {
 
 export function useMoveTaskToDay() {
   const { data: settings } = useSettings();
-  const tz = safeTimezone(settings?.timezone);
+  const tz = safeTimezone(settings?.personal.timezone);
   return useTaskWrite(
     ({ idOrKey, day }: { idOrKey: string; day: string; motion?: MotionKind }) =>
       api.tasks.moveToDay(idOrKey, day),

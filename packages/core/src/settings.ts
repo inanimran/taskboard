@@ -1,13 +1,13 @@
 import type { Db } from "@taskboard/database";
-import { settings, taskActivity } from "@taskboard/database/schema";
-import type { UserRole } from "@taskboard/platform";
+import { boards, settings, userSettings, userWorkspaceState } from "@taskboard/database/schema";
 import { canManageMember, lockUsers } from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
-import { desc, eq, inArray, lte } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { BUILT_IN_DEFAULT_STAGES, DEFAULT_STAGES_MAX, type DefaultStage, STAGE_NAME_MAX } from "./constants";
+import { type Ctx, tx } from "./ctx";
 import { colorSchema } from "./inputs";
-import { memberRole } from "./services/memberRole";
+import { defaultBoardIdSql } from "./services/boardDefaults";
 import { canonicalTimezone, isValidTimezone, TIME_FORMATS, type TimeFormat } from "./time";
 
 function defaultTimezone(): string {
@@ -15,7 +15,7 @@ function defaultTimezone(): string {
   return envTz && isValidTimezone(envTz) ? canonicalTimezone(envTz) : "UTC";
 }
 
-const timezoneField = z
+export const timezoneSchema = z
   .string()
   .trim()
   .min(1, "Unknown timezone")
@@ -51,194 +51,298 @@ const defaultStagesField = z
   .min(1, "A board needs at least one stage")
   .max(DEFAULT_STAGES_MAX, `A board can start with at most ${DEFAULT_STAGES_MAX} stages`);
 
-export const settingsSchema = z.object({
-  timezone: timezoneField.default(() => defaultTimezone()),
-  timeFormat: timeFormatField.default("auto"),
-  /** When the owner last marked agent changes seen; null only before the first initialisation. */
-  agentSeenAt: timestampField.nullable().default(null),
-  /** The stages a board gets when it is created without its own. */
-  defaultStages: defaultStagesField.default(builtInDefaultStages),
-});
-
-const settingsPatchSchema = z
+const personalPatchSchema = z
   .object({
-    timezone: timezoneField.optional(),
+    timezone: timezoneSchema.optional(),
     timeFormat: timeFormatField.optional(),
+    defaultBoardId: z.string().min(1).max(64).nullable().optional(),
+  })
+  .strict();
+
+const sharedPatchSchema = z
+  .object({
+    timezone: timezoneSchema.optional(),
     defaultStages: defaultStagesField.optional(),
   })
   .strict();
 
-export type Settings = z.infer<typeof settingsSchema>;
+export const settingsPatchSchema = z
+  .object({
+    personal: personalPatchSchema.optional(),
+    shared: sharedPatchSchema.optional(),
+  })
+  .strict();
+
+export type PersonalSettings = {
+  timezone: string;
+  timeFormat: TimeFormat;
+  defaultBoardId: string | null;
+  agentSeenAt: string | null;
+};
+
+export type SharedSettings = {
+  timezone: string;
+  defaultStages: DefaultStage[];
+};
+
+export type Settings = {
+  personal: PersonalSettings;
+  shared: SharedSettings;
+};
+
+export type PersonalSettingsPatch = z.infer<typeof personalPatchSchema>;
+export type SharedSettingsPatch = z.infer<typeof sharedPatchSchema>;
 export type SettingsPatch = z.input<typeof settingsPatchSchema>;
 
-async function readStored(db: Db, keys?: string[]): Promise<Map<string, unknown>> {
+function decodeStored(raw: unknown): unknown {
+  if (typeof raw !== "string") return undefined;
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function parseSharedTimezone(raw: unknown): string {
+  const stored = timezoneSchema.safeParse(decodeStored(raw));
+  return stored.success ? stored.data : defaultTimezone();
+}
+
+async function readStored(db: Db, keys: string[]): Promise<Map<string, unknown>> {
   const stored = new Map<string, unknown>();
-  const query = db.select().from(settings);
-  const rows = keys ? await query.where(inArray(settings.key, keys)) : await query;
+  const rows = await db.select().from(settings).where(inArray(settings.key, keys));
   for (const row of rows) {
-    try {
-      stored.set(row.key, JSON.parse(row.value) as unknown);
-    } catch {
-      // A corrupted row falls back to its default rather than breaking settings reads.
-    }
+    const value = decodeStored(row.value);
+    if (value !== undefined) stored.set(row.key, value);
   }
   return stored;
 }
 
-/** All settings with defaults for keys that are missing or no longer valid. */
-export async function getSettings(db: Db): Promise<Settings> {
-  const stored = await readStored(db);
-  const timezone = timezoneField.safeParse(stored.get("timezone"));
-  const timeFormat = timeFormatField.safeParse(stored.get("timeFormat"));
-  const agentSeenAt = timestampField.safeParse(stored.get("agentSeenAt"));
+/** The settings shared by everybody: the shared time zone and the stages new boards start with. */
+export async function getSharedSettings(db: Db): Promise<SharedSettings> {
+  const stored = await readStored(db, ["timezone", "defaultStages"]);
+  const timezone = timezoneSchema.safeParse(stored.get("timezone"));
   const defaultStages = defaultStagesField.safeParse(stored.get("defaultStages"));
   return {
     timezone: timezone.success ? timezone.data : defaultTimezone(),
-    timeFormat: timeFormat.success ? (timeFormat.data as TimeFormat) : "auto",
-    agentSeenAt: agentSeenAt.success ? agentSeenAt.data : null,
     defaultStages: defaultStages.success ? defaultStages.data : builtInDefaultStages(),
   };
 }
 
-export const AGENT_SEEN_AT_KEY = "agentSeenAt";
-const AGENT_SEEN_EVENT_KEY = "agentSeenEventId";
-const AGENT_SEEN_ROW_KEY = "agentSeenRowId";
-
-export type AgentSeenCursor = { at: string; eventId: string | null; rowId: number | null };
-
-/** The stored agent seen cursor, or null when it has not been initialised yet. */
-export async function getAgentSeenCursor(db: Db): Promise<AgentSeenCursor | null> {
-  const stored = await readStored(db, [AGENT_SEEN_AT_KEY, AGENT_SEEN_EVENT_KEY, AGENT_SEEN_ROW_KEY]);
-  const at = timestampField.safeParse(stored.get(AGENT_SEEN_AT_KEY));
-  if (!at.success) return null;
-  const rawEvent = stored.get(AGENT_SEEN_EVENT_KEY);
-  const eventId =
-    typeof rawEvent === "string" && rawEvent.length >= 1 && rawEvent.length <= 64 ? rawEvent : null;
-  const rawRow = stored.get(AGENT_SEEN_ROW_KEY);
-  const rowId = typeof rawRow === "number" && Number.isInteger(rawRow) && rawRow >= 0 ? rawRow : null;
-  return { at: at.data, eventId, rowId };
+/** One person's settings, with the effective default board and seen time. */
+export async function getPersonalSettings(ctx: Ctx): Promise<PersonalSettings> {
+  const result = await ctx.db.execute<{
+    timezone: string | null;
+    time_format: string | null;
+    agent_seen_at: string | null;
+    shared_raw: string | null;
+    default_board_id: string | null;
+  }>(sql`
+    select
+      us.timezone as timezone,
+      us.time_format as time_format,
+      to_char(ws.agent_seen_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as agent_seen_at,
+      (select value from settings where key = 'timezone') as shared_raw,
+      ${defaultBoardIdSql(ctx.userId)} as default_board_id
+    from (select 1) x
+    left join user_settings us on us.user_id = ${ctx.userId ?? ""}
+    left join user_workspace_state ws on ws.user_id = ${ctx.userId ?? ""}
+  `);
+  const row = result.rows[0];
+  const shared = parseSharedTimezone(row?.shared_raw ?? null);
+  const timezone = timezoneSchema.safeParse(row?.timezone);
+  const format = timeFormatField.safeParse(row?.time_format);
+  const seen = timestampField.safeParse(row?.agent_seen_at ?? undefined);
+  return {
+    timezone: timezone.success ? timezone.data : shared,
+    timeFormat: format.success ? format.data : "auto",
+    defaultBoardId: row?.default_board_id ?? null,
+    agentSeenAt: seen.success ? seen.data : null,
+  };
 }
 
-async function writeSettingRaw(db: Db, key: string, encoded: string, updatedAt: string): Promise<void> {
-  await db
-    .insert(settings)
-    .values({ key, value: encoded, updatedAt })
-    .onConflictDoUpdate({ target: settings.key, set: { value: encoded, updatedAt } });
+/** All settings: the caller's personal ones and the shared ones, in one query. */
+export async function getSettings(ctx: Ctx): Promise<Settings> {
+  const result = await ctx.db.execute<{
+    shared_timezone: string | null;
+    shared_stages: string | null;
+    timezone: string | null;
+    time_format: string | null;
+    agent_seen_at: string | null;
+    default_board_id: string | null;
+  }>(sql`
+    select
+      (select value from settings where key = 'timezone') as shared_timezone,
+      (select value from settings where key = 'defaultStages') as shared_stages,
+      us.timezone as timezone,
+      us.time_format as time_format,
+      to_char(ws.agent_seen_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as agent_seen_at,
+      ${defaultBoardIdSql(ctx.userId)} as default_board_id
+    from (select 1) x
+    left join user_settings us on us.user_id = ${ctx.userId ?? ""}
+    left join user_workspace_state ws on ws.user_id = ${ctx.userId ?? ""}
+  `);
+  const row = result.rows[0];
+  const sharedTz = parseSharedTimezone(row?.shared_timezone ?? null);
+  const sharedStages = defaultStagesField.safeParse(decodeStored(row?.shared_stages));
+  const timezone = timezoneSchema.safeParse(row?.timezone ?? undefined);
+  const format = timeFormatField.safeParse(row?.time_format);
+  const seen = timestampField.safeParse(row?.agent_seen_at ?? undefined);
+  return {
+    personal: {
+      timezone: timezone.success ? timezone.data : sharedTz,
+      timeFormat: format.success ? format.data : "auto",
+      defaultBoardId: row?.default_board_id ?? null,
+      agentSeenAt: seen.success ? seen.data : null,
+    },
+    shared: {
+      timezone: sharedTz,
+      defaultStages: sharedStages.success ? sharedStages.data : builtInDefaultStages(),
+    },
+  };
+}
+
+/** The caller's time zone and the shared one, in one query, for building a request context. */
+export async function loadCtxTimezones(
+  db: Db,
+  userId: string | null,
+): Promise<{ tz: string; sharedTz: string }> {
+  const result = await db.execute<{ personal: string | null; shared_raw: string | null }>(sql`
+    select
+      (select timezone from user_settings where user_id = ${userId ?? ""}) as personal,
+      (select value from settings where key = 'timezone') as shared_raw
+  `);
+  const row = result.rows[0];
+  const sharedTz = parseSharedTimezone(row?.shared_raw ?? null);
+  const personal = timezoneSchema.safeParse(row?.personal ?? undefined);
+  return { tz: personal.success ? personal.data : sharedTz, sharedTz };
 }
 
 /**
- * Initialises the agent seen marker on a first start or after upgrading an existing database, so
- * activity already in the log counts as seen. Does nothing when a valid marker is stored.
+ * Applies a settings patch. Personal settings belong to the signed-in person and never to an API
+ * key; shared settings belong to owners and admins, re-checked under lock inside the transaction.
  */
-export async function ensureAgentSeenAt(db: Db, nowIso: string): Promise<string> {
-  const at = timestampField.parse(nowIso);
-  return await db.transaction(async (txDb) => {
-    const target = txDb as unknown as Db;
-    const existing = await getAgentSeenCursor(target);
-    if (existing) return existing.at;
-    const [latest] = await target
-      .select({ seq: taskActivity.seq })
-      .from(taskActivity)
-      .where(lte(taskActivity.at, at))
-      .orderBy(desc(taskActivity.at), desc(taskActivity.seq))
-      .limit(1);
-    const rowId = Number(latest?.seq ?? 0);
-    const inserted = await txDb
-      .insert(settings)
-      .values({ key: AGENT_SEEN_AT_KEY, value: JSON.stringify(at), updatedAt: at })
-      .onConflictDoNothing()
-      .returning({ key: settings.key });
-    if (!inserted.length) {
-      const raced = await getAgentSeenCursor(target);
-      if (raced) return raced.at;
-      // The stored value was corrupt; replace it so the marker is valid again.
-      await txDb
-        .update(settings)
-        .set({ value: JSON.stringify(at), updatedAt: at })
-        .where(eq(settings.key, AGENT_SEEN_AT_KEY));
-    }
-    await writeSettingRaw(target, AGENT_SEEN_ROW_KEY, JSON.stringify(rowId), at);
-    await txDb.delete(settings).where(eq(settings.key, AGENT_SEEN_EVENT_KEY));
-    return at;
-  });
-}
-
-/** Stores the agent seen marker; eventId is the optional tie-breaker for same-millisecond events. */
-export async function storeAgentSeenCursor(
-  db: Db,
-  cursor: AgentSeenCursor,
-  updatedAtIso: string,
-): Promise<void> {
-  const at = timestampField.parse(cursor.at);
-  await db.transaction(async (txDb) => {
-    const target = txDb as unknown as Db;
-    await writeSettingRaw(target, AGENT_SEEN_AT_KEY, JSON.stringify(at), updatedAtIso);
-    if (cursor.eventId) {
-      await writeSettingRaw(target, AGENT_SEEN_EVENT_KEY, JSON.stringify(cursor.eventId), updatedAtIso);
-    } else {
-      await txDb.delete(settings).where(eq(settings.key, AGENT_SEEN_EVENT_KEY));
-    }
-    if (cursor.rowId !== null) {
-      await writeSettingRaw(target, AGENT_SEEN_ROW_KEY, JSON.stringify(cursor.rowId), updatedAtIso);
-    } else {
-      await txDb.delete(settings).where(eq(settings.key, AGENT_SEEN_ROW_KEY));
-    }
-  });
-}
-
-export type SettingsActor = UserRole | null | { userId?: string | null; role?: UserRole | null };
-
-/** Validates a patch and stores each provided value as JSON. Returns the resulting settings. */
-export async function updateSettings(
-  db: Db,
-  patch: SettingsPatch,
-  now: Date | (() => Date) = new Date(),
-  actor: SettingsActor = null,
-): Promise<Settings> {
+export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Settings> {
   const parsed = settingsPatchSchema.safeParse(patch);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const field = issue?.path.join(".") || undefined;
     throw new ServiceError("invalid", issue?.message ?? "invalid settings", field ? { field } : undefined);
   }
-  const actorRole = actor && typeof actor === "object" ? (actor.role ?? null) : actor;
-  const actorId = actor && typeof actor === "object" ? (actor.userId ?? null) : null;
-  if (parsed.data.defaultStages !== undefined && !canManageMember(actorRole, "member")) {
-    throw new ServiceError("forbidden", "Only owners and admins can change default stages");
+  const personal: PersonalSettingsPatch = {};
+  for (const [key, value] of Object.entries(parsed.data.personal ?? {})) {
+    if (value !== undefined) Object.assign(personal, { [key]: value });
   }
-
-  const entries: [string, unknown][] = [];
-  for (const [key, value] of Object.entries(parsed.data)) {
-    if (value !== undefined) entries.push([key, value]);
+  const shared: SharedSettingsPatch = {};
+  for (const [key, value] of Object.entries(parsed.data.shared ?? {})) {
+    if (value !== undefined) Object.assign(shared, { [key]: value });
   }
-  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const nowIso = (typeof now === "function" ? now() : now).toISOString();
-  if (entries.length > 0) {
-    await db.transaction(async (tx) => {
-      const txDb = tx as unknown as Db;
-      if (actorId !== null) {
-        // Lock the account row so a concurrent disable or demotion has committed before the check.
-        await lockUsers(txDb, [actorId]);
-        const role = await memberRole({ db: txDb }, actorId);
-        if (role === null) {
-          throw new ServiceError("forbidden", "Only an enabled account can change settings");
+  const personalEntries = Object.entries(personal).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const sharedEntries = Object.entries(shared).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  if (!personalEntries.length && !sharedEntries.length) return await getSettings(ctx);
+  if (personalEntries.length) {
+    if (!ctx.userId || !ctx.role) {
+      throw new ServiceError("forbidden", "Personal settings can only be changed by you");
+    }
+  }
+  if (sharedEntries.length) {
+    if (!ctx.userId || !ctx.role) {
+      throw new ServiceError("forbidden", "Only owners and admins can change shared settings");
+    }
+  }
+  const nowIso = ctx.now().toISOString();
+  await tx(ctx, async (ctx) => {
+    const userId = ctx.userId;
+    if (!userId) throw new ServiceError("forbidden", "Only an account can change settings");
+    // Lock the account row so a concurrent disable or demotion has committed before the check.
+    const locked = await lockUsers(ctx.db, [userId]);
+    const actor = locked.get(userId);
+    if (!actor || actor.disabledAt !== null) {
+      throw new ServiceError("forbidden", "Only an enabled account can change settings");
+    }
+    if (sharedEntries.length && !canManageMember(actor.role, "member")) {
+      throw new ServiceError("forbidden", "Only owners and admins can change shared settings");
+    }
+    for (const [key, value] of personalEntries) {
+      if (key === "defaultBoardId") {
+        const boardId = value as string | null;
+        if (boardId !== null) {
+          const [board] = await ctx.db
+            .select({ id: boards.id, archivedAt: boards.archivedAt })
+            .from(boards)
+            .where(and(eq(boards.id, boardId), isNull(boards.deletedAt)))
+            .limit(1);
+          if (!board) throw new ServiceError("not_found", "Board not found");
+          if (board.archivedAt) {
+            throw new ServiceError("invalid", "This board is archived; unarchive it first");
+          }
         }
-        if (parsed.data.defaultStages !== undefined && !canManageMember(role, "member")) {
-          throw new ServiceError("forbidden", "Only owners and admins can change default stages");
-        }
-      }
-      for (const [key, value] of entries) {
-        const encoded = JSON.stringify(value);
-        await tx
-          .insert(settings)
-          .values({ key, value: encoded, updatedAt: nowIso })
+        await ctx.db
+          .insert(userWorkspaceState)
+          .values({ userId, defaultBoardId: boardId, updatedAt: nowIso })
           .onConflictDoUpdate({
-            target: settings.key,
-            set: { value: encoded, updatedAt: nowIso },
+            target: userWorkspaceState.userId,
+            set: { defaultBoardId: boardId, updatedAt: nowIso },
           });
+        continue;
       }
-    });
-  }
+      const values: { timezone?: string; timeFormat?: TimeFormat; updatedAt: string } = { updatedAt: nowIso };
+      if (key === "timezone") values.timezone = value as string;
+      if (key === "timeFormat") values.timeFormat = value as TimeFormat;
+      await ctx.db
+        .insert(userSettings)
+        .values({
+          userId,
+          timezone: values.timezone ?? defaultTimezone(),
+          timeFormat: values.timeFormat ?? "auto",
+          updatedAt: nowIso,
+        })
+        .onConflictDoUpdate({ target: userSettings.userId, set: values });
+    }
+    for (const [key, value] of sharedEntries) {
+      const encoded = JSON.stringify(value);
+      await ctx.db
+        .insert(settings)
+        .values({ key, value: encoded, updatedAt: nowIso })
+        .onConflictDoUpdate({
+          target: settings.key,
+          set: { value: encoded, updatedAt: nowIso },
+        });
+    }
+  });
+  return await getSettings(ctx);
+}
 
-  return getSettings(db);
+export type AgentSeenCursor = { at: string; seq: number };
+
+/** The caller's stored agent seen marker, or null when none has been stored. */
+export async function getAgentSeenCursor(ctx: Ctx): Promise<AgentSeenCursor | null> {
+  if (!ctx.userId) return null;
+  const [row] = await ctx.db
+    .select({ at: userWorkspaceState.agentSeenAt, seq: userWorkspaceState.agentSeenSeq })
+    .from(userWorkspaceState)
+    .where(eq(userWorkspaceState.userId, ctx.userId))
+    .limit(1);
+  if (!row?.at || row.seq === null) return null;
+  const at = timestampField.safeParse(row.at);
+  if (!at.success) return null;
+  return { at: at.data, seq: Number(row.seq) };
+}
+
+/** Stores the caller's agent seen marker without touching their default board. */
+export async function storeAgentSeenCursor(
+  ctx: Ctx,
+  cursor: AgentSeenCursor,
+  updatedAtIso: string,
+): Promise<void> {
+  if (!ctx.userId) throw new ServiceError("forbidden", "An account is needed to mark changes seen");
+  const at = timestampField.parse(cursor.at);
+  const seq = Math.max(0, Math.floor(cursor.seq));
+  await ctx.db
+    .insert(userWorkspaceState)
+    .values({ userId: ctx.userId, agentSeenAt: at, agentSeenSeq: seq, updatedAt: updatedAtIso })
+    .onConflictDoUpdate({
+      target: userWorkspaceState.userId,
+      set: { agentSeenAt: at, agentSeenSeq: seq, updatedAt: updatedAtIso },
+    });
 }

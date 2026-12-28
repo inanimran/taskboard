@@ -47,14 +47,14 @@ export function ActivityPage() {
     loadMore,
     moreFailed,
   } = useActivityFeed(filter);
-  const tz = safeTimezone(settings?.timezone);
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const tz = safeTimezone(settings?.personal.timezone);
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const isFiltered = Boolean(actor || board);
 
   const setFilter = (patch: ActivitySearch) =>
     void navigate({ to: ".", search: (prev) => ({ ...prev, ...patch }), replace: true });
 
-  const marker = settings?.agentSeenAt ?? null;
+  const marker = settings?.personal.agentSeenAt ?? null;
   const since = useVisitStart(marker, settingsFailed || (settings !== undefined && !settingsFetching));
   const seen = useSeenMarker({ marker, enabled: !board && actor !== "me" && !isPlaceholderData, hasMore });
 

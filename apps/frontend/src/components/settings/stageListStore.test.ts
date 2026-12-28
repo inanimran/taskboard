@@ -46,16 +46,21 @@ async function openTab(...stages: string[]) {
   const store = await import("./stageListStore");
 
   const answers: { answer: () => void; fail: () => void }[] = [];
+  const settingsOf = (defaultStages: DefaultStage[]): Settings => ({
+    personal: { timezone: "UTC", timeFormat: "auto", defaultBoardId: null, agentSeenAt: null },
+    shared: { timezone: "UTC", defaultStages },
+  });
   vi.spyOn(api.settings, "update").mockImplementation(
-    ({ defaultStages = [] }) =>
+    (patch) =>
       new Promise((resolve, reject) => {
+        const defaultStages = patch.shared?.defaultStages ?? [];
         answers.push({
-          answer: () => resolve({ defaultStages } as Settings),
+          answer: () => resolve(settingsOf(defaultStages)),
           fail: () => reject(new Error("offline")),
         });
       }),
   );
-  qc.setQueryData(queryKeys.settings, { defaultStages: list(...stages) } as Settings);
+  qc.setQueryData(queryKeys.settings, settingsOf(list(...stages)));
   const saved = () => cachedDefaultStages(qc) ?? [];
   store.openStageList(saved());
 

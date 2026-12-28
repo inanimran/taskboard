@@ -132,8 +132,8 @@ export function ProfileSection() {
 
   useEffect(() => {
     if (!settings) return;
-    setTimezone(settings.timezone);
-    setTimeFormat(timeFormatOf(settings.timeFormat));
+    setTimezone(settings.personal.timezone);
+    setTimeFormat(timeFormatOf(settings.personal.timeFormat));
   }, [settings]);
 
   useEffect(() => {
@@ -150,7 +150,7 @@ export function ProfileSection() {
     setTimeFormat(next);
     setProfileError(null);
     try {
-      await updateSettings.mutateAsync({ timeFormat: next });
+      await updateSettings.mutateAsync({ personal: { timeFormat: next } });
     } catch (err) {
       setTimeFormat(previous);
       setProfileError(errorMessage(err, "Failed to save settings."));
@@ -162,7 +162,7 @@ export function ProfileSection() {
     setProfileError(null);
     try {
       await updateSettings.mutateAsync({
-        timezone: timezone.trim(),
+        personal: { timezone: timezone.trim() },
       });
       toast({ title: "Settings saved", variant: "success" });
     } catch (err) {
@@ -170,7 +170,7 @@ export function ProfileSection() {
     }
   };
 
-  const isDirty = settings !== undefined && timezone.trim() !== settings.timezone;
+  const isDirty = settings !== undefined && timezone.trim() !== settings.personal.timezone;
 
   return (
     <section className="rounded-[var(--radius-lg)] border border-border bg-surface p-4">

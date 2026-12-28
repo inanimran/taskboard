@@ -4,6 +4,7 @@ import {
   type ChangeEvent,
   createBoard,
   deleteBoard,
+  getDefaultBoardId,
   listActivity,
   listBoards,
   reorderBoards,
@@ -27,7 +28,60 @@ async function expectError(fn: () => Promise<unknown>, code: string): Promise<Se
 }
 
 describe("board ordering", () => {
-  it("reorders active boards and lets a starred board move anywhere", async () => {
+  it("shows starred boards first and each group in the shared order", async () => {
+    const ctx = await createTestCtx();
+    const alpha = await createBoard(ctx, { name: "Alpha" });
+    const beta = await createBoard(ctx, { name: "Beta" });
+    const gamma = await createBoard(ctx, { name: "Gamma" });
+
+    await updateBoard(ctx, gamma.id, { starred: true });
+    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([gamma.id, alpha.id, beta.id]);
+
+    await updateBoard(ctx, beta.id, { starred: true });
+    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([beta.id, gamma.id, alpha.id]);
+
+    // Shared positions did not change when starring.
+    const positions = new Map((await listBoards(ctx)).map((board) => [board.id, board.position]));
+    expect(positions.get(alpha.id)).toBeLessThan(positions.get(beta.id) as number);
+    expect(positions.get(beta.id)).toBeLessThan(positions.get(gamma.id) as number);
+  });
+
+  it("reorders the shared order for everybody, with each person's starred group first", async () => {
+    const alex = await createTestCtx({ actor: "alex" });
+    const blair = await createTestCtx({ db: alex.db, actor: "blair" });
+    const alpha = await createBoard(alex, { name: "Alpha" });
+    const beta = await createBoard(alex, { name: "Beta" });
+    const gamma = await createBoard(alex, { name: "Gamma" });
+    await updateBoard(alex, gamma.id, { starred: true });
+    await updateBoard(blair, beta.id, { starred: true });
+
+    expect((await listBoards(alex)).map((board) => board.id)).toEqual([gamma.id, alpha.id, beta.id]);
+    expect((await listBoards(blair)).map((board) => board.id)).toEqual([beta.id, alpha.id, gamma.id]);
+
+    await reorderBoards(alex, [gamma.id, beta.id, alpha.id]);
+    expect((await listBoards(alex)).map((board) => board.id)).toEqual([gamma.id, beta.id, alpha.id]);
+    expect((await listBoards(blair)).map((board) => board.id)).toEqual([beta.id, gamma.id, alpha.id]);
+  });
+
+  it("keeps a board's shared place when unstarred and does not move other people's boards", async () => {
+    const alex = await createTestCtx({ actor: "alex" });
+    const blair = await createTestCtx({ db: alex.db, actor: "blair" });
+    const alpha = await createBoard(alex, { name: "Alpha" });
+    const beta = await createBoard(alex, { name: "Beta" });
+    const gamma = await createBoard(alex, { name: "Gamma" });
+    await updateBoard(alex, gamma.id, { starred: true });
+    await updateBoard(alex, beta.id, { starred: true });
+
+    expect((await listBoards(alex)).map((board) => board.id)).toEqual([beta.id, gamma.id, alpha.id]);
+    expect((await listBoards(blair)).map((board) => board.id)).toEqual([alpha.id, beta.id, gamma.id]);
+
+    const unstarred = await updateBoard(alex, gamma.id, { starred: false });
+    expect(unstarred.starred).toBe(false);
+    expect((await listBoards(alex)).map((board) => board.id)).toEqual([beta.id, alpha.id, gamma.id]);
+    expect((await listBoards(blair)).map((board) => board.id)).toEqual([alpha.id, beta.id, gamma.id]);
+  });
+
+  it("lets a starred board move anywhere in the shared order", async () => {
     const ctx = await createTestCtx();
     const alpha = await createBoard(ctx, { name: "Alpha" });
     const beta = await createBoard(ctx, { name: "Beta" });
@@ -38,62 +92,9 @@ describe("board ordering", () => {
     await reorderBoards(ctx, [gamma.id, beta.id, alpha.id]);
     expect((await listBoards(ctx)).map((board) => board.id)).toEqual([gamma.id, beta.id, alpha.id]);
 
-    // A starred board moves below an unstarred one and stays there.
+    // A starred board moves below an unstarred one in the shared order too.
     await reorderBoards(ctx, [beta.id, alpha.id, gamma.id]);
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([beta.id, alpha.id, gamma.id]);
-  });
-
-  it("moves a newly starred board to the top when none is starred", async () => {
-    const ctx = await createTestCtx();
-    const alpha = await createBoard(ctx, { name: "Alpha" });
-    const beta = await createBoard(ctx, { name: "Beta" });
-    const gamma = await createBoard(ctx, { name: "Gamma" });
-
-    await updateBoard(ctx, gamma.id, { starred: true });
-
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([gamma.id, alpha.id, beta.id]);
-  });
-
-  it("moves a newly starred board after the last starred board", async () => {
-    const ctx = await createTestCtx();
-    const alpha = await createBoard(ctx, { name: "Alpha" });
-    const beta = await createBoard(ctx, { name: "Beta" });
-    const gamma = await createBoard(ctx, { name: "Gamma" });
-    const delta = await createBoard(ctx, { name: "Delta" });
-    await updateBoard(ctx, gamma.id, { starred: true });
-
-    await updateBoard(ctx, delta.id, { starred: true });
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([gamma.id, delta.id, alpha.id, beta.id]);
-
-    await updateBoard(ctx, beta.id, { starred: true });
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([gamma.id, delta.id, beta.id, alpha.id]);
-  });
-
-  it("keeps a board's place when unstarred", async () => {
-    const ctx = await createTestCtx();
-    const alpha = await createBoard(ctx, { name: "Alpha" });
-    const beta = await createBoard(ctx, { name: "Beta" });
-    const gamma = await createBoard(ctx, { name: "Gamma" });
-    await updateBoard(ctx, gamma.id, { starred: true });
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([gamma.id, alpha.id, beta.id]);
-
-    const unstarred = await updateBoard(ctx, gamma.id, { starred: false });
-
-    expect(unstarred.starred).toBe(false);
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([gamma.id, alpha.id, beta.id]);
-  });
-
-  it("keeps the place of a board that is already starred", async () => {
-    const ctx = await createTestCtx();
-    const alpha = await createBoard(ctx, { name: "Alpha" });
-    const beta = await createBoard(ctx, { name: "Beta" });
-    const gamma = await createBoard(ctx, { name: "Gamma" });
-    await updateBoard(ctx, beta.id, { starred: true });
-    await reorderBoards(ctx, [alpha.id, beta.id, gamma.id]);
-
-    await updateBoard(ctx, beta.id, { starred: true });
-
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([alpha.id, beta.id, gamma.id]);
+    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([gamma.id, beta.id, alpha.id]);
   });
 
   it("only sets the star on an archived board without changing active boards", async () => {
@@ -108,21 +109,6 @@ describe("board ordering", () => {
 
     expect(updated.starred).toBe(true);
     expect((await listBoards(ctx)).map(({ id, position }) => ({ id, position }))).toEqual(before);
-  });
-
-  it("lets a moved board be reordered anywhere afterwards", async () => {
-    const ctx = await createTestCtx();
-    const alpha = await createBoard(ctx, { name: "Alpha" });
-    const beta = await createBoard(ctx, { name: "Beta" });
-    const gamma = await createBoard(ctx, { name: "Gamma" });
-    await updateBoard(ctx, gamma.id, { starred: true });
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([gamma.id, alpha.id, beta.id]);
-
-    await reorderBoards(ctx, [alpha.id, gamma.id, beta.id]);
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([alpha.id, gamma.id, beta.id]);
-
-    await reorderBoards(ctx, [alpha.id, beta.id, gamma.id]);
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([alpha.id, beta.id, gamma.id]);
   });
 
   it("does not require archived boards and leaves their position untouched", async () => {
@@ -176,85 +162,23 @@ describe("board ordering", () => {
     await expectError(async () => await reorderBoards(ctx, [alpha.id, beta.id, beta.id]), "invalid");
   });
 
-  it("refuses to make an archived board the default while keeping creation and archive rules", async () => {
-    const ctx = await createTestCtx();
-    const alpha = await createBoard(ctx, { name: "Alpha" });
-    expect(alpha.isDefault).toBe(true);
-    const beta = await createBoard(ctx, { name: "Beta" });
-    const archived = await archiveBoard(ctx, beta.id, true);
-
-    const refused = await expectError(async () => await setDefaultBoard(ctx, archived.id), "invalid");
-    expect(refused.message).toContain("archived");
-    expect((await listBoards(ctx)).filter((board) => board.isDefault).map((board) => board.id)).toEqual([
-      alpha.id,
-    ]);
-
-    const defaultArchive = await expectError(async () => await archiveBoard(ctx, alpha.id, true), "invalid");
-    expect(defaultArchive.message).toContain("default board");
-
-    const gamma = await createBoard(ctx, { name: "Gamma" });
-    expect((await setDefaultBoard(ctx, gamma.id)).isDefault).toBe(true);
-  });
-
-  it("emits a board updated event and logs only the star when starring", async () => {
-    const events: ChangeEvent[] = [];
-    const ctx = await createTestCtx({ onChange: (event) => events.push(event) });
-    await createBoard(ctx, { name: "Alpha" });
-    const beta = await createBoard(ctx, { name: "Beta" });
-    events.length = 0;
-
-    await updateBoard(ctx, beta.id, { starred: true });
-
-    expect(events).toContainEqual({
-      entity: "board",
-      id: beta.id,
-      boardId: beta.id,
-      action: "updated",
-    });
-    const activity = (await listActivity(ctx, { boardId: beta.id, limit: 5 }))[0];
-    expect(activity?.action).toBe("board.updated");
-    expect(activity?.details).toEqual({ changes: { starred: { from: false, to: true } } });
-  });
-
-  it("puts an unarchived board at the end of the list", async () => {
+  it("puts an unarchived or restored board at the end of the shared order", async () => {
     const ctx = await createTestCtx();
     const alpha = await createBoard(ctx, { name: "Alpha" });
     const beta = await createBoard(ctx, { name: "Beta" });
     const gamma = await createBoard(ctx, { name: "Gamma" });
     await archiveBoard(ctx, beta.id, true);
     await reorderBoards(ctx, [alpha.id, gamma.id]);
-
     await archiveBoard(ctx, beta.id, false);
-
     expect((await listBoards(ctx)).map((board) => board.id)).toEqual([alpha.id, gamma.id, beta.id]);
-  });
 
-  it("puts a restored board at the end of the list", async () => {
-    const ctx = await createTestCtx();
-    const alpha = await createBoard(ctx, { name: "Alpha" });
-    const beta = await createBoard(ctx, { name: "Beta" });
-    const gamma = await createBoard(ctx, { name: "Gamma" });
-    await deleteBoard(ctx, beta.id);
-
-    await restoreBoard(ctx, beta.id);
-
-    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([alpha.id, gamma.id, beta.id]);
-  });
-
-  it("puts a board restored from trash at the end of the list", async () => {
-    const ctx = await createTestCtx();
-    const alpha = await createBoard(ctx, { name: "Alpha" });
-    const beta = await createBoard(ctx, { name: "Beta" });
-    const gamma = await createBoard(ctx, { name: "Gamma" });
     await deleteBoard(ctx, beta.id);
     await reorderBoards(ctx, [gamma.id, alpha.id]);
-
     await restoreBatch(ctx, `board:${beta.id}`);
-
     expect((await listBoards(ctx)).map((board) => board.id)).toEqual([gamma.id, alpha.id, beta.id]);
   });
 
-  it("does not bump updatedAt for boards whose position stayed the same", async () => {
+  it("does not touch any board's updatedAt when starring", async () => {
     let now = new Date("2026-12-24T10:00:00.000Z");
     const ctx = await createTestCtx({ now: () => now });
     const alpha = await createBoard(ctx, { name: "Alpha" });
@@ -265,8 +189,109 @@ describe("board ordering", () => {
     await updateBoard(ctx, beta.id, { starred: true });
 
     const byId = new Map((await listBoards(ctx)).map((board) => [board.id, board]));
+    expect(byId.get(alpha.id)?.updatedAt).toBe(alpha.updatedAt);
+    expect(byId.get(beta.id)?.updatedAt).toBe(beta.updatedAt);
     expect(byId.get(gamma.id)?.updatedAt).toBe(gamma.updatedAt);
-    expect(byId.get(alpha.id)?.updatedAt).toBe(now.toISOString());
-    expect(byId.get(beta.id)?.updatedAt).toBe(now.toISOString());
+  });
+});
+
+describe("default boards", () => {
+  it("falls back to the first active board, and a default board can be archived and deleted", async () => {
+    const alex = await createTestCtx({ actor: "alex" });
+    const blair = await createTestCtx({ db: alex.db, actor: "blair" });
+    const alpha = await createBoard(alex, { name: "Alpha" });
+    const beta = await createBoard(alex, { name: "Beta" });
+    expect(alpha.isDefault).toBe(true);
+    expect(await getDefaultBoardId(alex)).toBe(alpha.id);
+    expect((await setDefaultBoard(alex, beta.id)).isDefault).toBe(true);
+    expect(await getDefaultBoardId(alex)).toBe(beta.id);
+    expect(await getDefaultBoardId(blair)).toBe(alpha.id);
+    expect((await listBoards(blair)).find((board) => board.id === alpha.id)?.isDefault).toBe(true);
+
+    const archived = await archiveBoard(alex, beta.id, true);
+    expect(archived.isDefault).toBe(false);
+    expect(await getDefaultBoardId(alex)).toBe(alpha.id);
+    expect((await listBoards(alex)).find((board) => board.id === alpha.id)?.isDefault).toBe(true);
+
+    await archiveBoard(alex, beta.id, false);
+    expect(await getDefaultBoardId(alex)).toBe(beta.id);
+    expect(await deleteBoard(alex, beta.id)).toBe(true);
+    expect(await getDefaultBoardId(alex)).toBe(alpha.id);
+    await restoreBoard(alex, beta.id);
+    expect(await getDefaultBoardId(alex)).toBe(beta.id);
+
+    const refused = await archiveBoard(alex, beta.id, true);
+    // Explicitly refusing a default board is gone; unarchive restores it as the stored default.
+    expect(refused.isDefault).toBe(false);
+  });
+
+  it("refuses making an archived board the default", async () => {
+    const ctx = await createTestCtx();
+    const alpha = await createBoard(ctx, { name: "Alpha" });
+    const beta = await createBoard(ctx, { name: "Beta" });
+    await archiveBoard(ctx, beta.id, true);
+    const refused = await expectError(async () => await setDefaultBoard(ctx, beta.id), "invalid");
+    expect(refused.message).toContain("archived");
+    expect((await listBoards(ctx)).filter((board) => board.isDefault).map((board) => board.id)).toEqual([
+      alpha.id,
+    ]);
+  });
+
+  it("can delete a board that is the default", async () => {
+    const ctx = await createTestCtx();
+    const keep = await createBoard(ctx, { name: "Keep" });
+    expect(keep.isDefault).toBe(true);
+    expect(await deleteBoard(ctx, keep.id)).toBe(true);
+    expect((await listBoards(ctx)).map((board) => board.id)).toEqual([]);
+  });
+});
+
+describe("board events and activity", () => {
+  it("sends starring and default changes only to that person and logs no activity for them", async () => {
+    const events: ChangeEvent[] = [];
+    const ctx = await createTestCtx({ onChange: (event) => events.push(event) });
+    const alpha = await createBoard(ctx, { name: "Alpha" });
+    const beta = await createBoard(ctx, { name: "Beta" });
+    events.length = 0;
+
+    const activityBefore = await listActivity(ctx, { boardId: beta.id, limit: 50 });
+    await updateBoard(ctx, beta.id, { starred: true });
+    expect(events).toContainEqual({
+      entity: "board",
+      id: beta.id,
+      boardId: beta.id,
+      action: "updated",
+      audience: { userIds: [ctx.userId as string], sessionsOnly: true },
+    });
+    expect((await listActivity(ctx, { boardId: beta.id, limit: 50 })).map((entry) => entry.id)).toEqual(
+      activityBefore.map((entry) => entry.id),
+    );
+
+    events.length = 0;
+    await setDefaultBoard(ctx, beta.id);
+    expect(events).toContainEqual({
+      entity: "board",
+      id: beta.id,
+      boardId: beta.id,
+      action: "updated",
+      audience: { userIds: [ctx.userId as string], sessionsOnly: true },
+    });
+    expect((await listActivity(ctx, { boardId: beta.id, limit: 50 })).map((entry) => entry.id)).toEqual(
+      activityBefore.map((entry) => entry.id),
+    );
+
+    events.length = 0;
+    await updateBoard(ctx, beta.id, { name: "Renamed" });
+    expect(events).toContainEqual({
+      entity: "board",
+      id: beta.id,
+      boardId: beta.id,
+      action: "updated",
+    });
+    expect(events.find((event) => event.entity === "board")?.audience).toBeUndefined();
+    const activity = (await listActivity(ctx, { boardId: beta.id, limit: 5 }))[0];
+    expect(activity?.action).toBe("board.updated");
+    expect(activity?.details).toEqual({ changes: { name: { from: "Beta", to: "Renamed" } } });
+    expect(alpha.isDefault).toBe(true);
   });
 });

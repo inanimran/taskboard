@@ -4,7 +4,7 @@ import * as schema from "@taskboard/database/schema";
 import { createTestDb, type TestDb } from "@taskboard/database/testing";
 import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
-import { createApiToken, isApiTokenActive, listApiTokens, revokeApiToken, verifyApiToken } from "./tokens";
+import { createApiToken, isApiTokenActive, listApiTokens, revokeAnyApiToken, verifyApiToken } from "./tokens";
 
 const T0 = new Date("2026-01-01T00:00:00.000Z");
 
@@ -72,13 +72,13 @@ describe("API tokens", () => {
     await addUser(db, "u1", "alex");
     const { token, record } = await createApiToken(db, "u1", "agent", T0);
 
-    expect(await revokeApiToken(db, "u1", record.id, T0)).toBe(true);
+    expect(await revokeAnyApiToken(db, "u1", record.id, T0)).toMatchObject({ revoked: true });
     expect(await verifyApiToken(db, token, T0)).toBeNull();
     expect(await isApiTokenActive(db, record.id)).toBe(false);
     expect(await listApiTokens(db, "u1")).toEqual([]);
 
     const later = new Date(T0.getTime() + 60_000);
-    expect(await revokeApiToken(db, "u1", record.id, later)).toBe(false);
+    expect(await revokeAnyApiToken(db, "u1", record.id, later)).toMatchObject({ revoked: false });
     expect((await storedToken(db)).revokedAt).toBe(T0.toISOString());
     expect((await listApiTokens(db, "u1", { includeRevoked: true }))[0]?.revokedAt).toBe(T0.toISOString());
   });
@@ -103,7 +103,7 @@ describe("API tokens", () => {
     await createApiToken(db, "u1", "AGENT", T0);
     const active = (await db.select().from(schema.apiTokens)).find((row) => row.name === "agent");
     if (!active) throw new Error("active token missing");
-    expect(await revokeApiToken(db, "u1", active.id, T0)).toBe(true);
+    expect(await revokeAnyApiToken(db, "u1", active.id, T0)).toMatchObject({ revoked: true });
     const recreated = await createApiToken(db, "u1", "agent", T0);
     expect(recreated.record.name).toBe("agent");
   });
@@ -118,12 +118,14 @@ describe("API tokens", () => {
     expect((await listApiTokens(db, "u1")).map((item) => item.id)).toEqual([first.record.id]);
     expect((await listApiTokens(db, "u2")).map((item) => item.id)).toEqual([second.record.id]);
 
-    expect(await revokeApiToken(db, "u1", second.record.id, T0)).toBe(false);
+    await expect(revokeAnyApiToken(db, "u1", second.record.id, T0)).rejects.toMatchObject({
+      code: "forbidden",
+    });
     expect(await verifyApiToken(db, second.token, T0)).toMatchObject({
       id: second.record.id,
       userId: "u2",
     });
-    expect(await revokeApiToken(db, "u1", first.record.id, T0)).toBe(true);
+    expect(await revokeAnyApiToken(db, "u1", first.record.id, T0)).toMatchObject({ revoked: true });
     expect((await listApiTokens(db, "u2")).map((item) => item.id)).toEqual([second.record.id]);
     expect((await listApiTokens(db, "u1", { includeRevoked: true })).map((item) => item.id)).toEqual([
       first.record.id,

@@ -12,7 +12,7 @@ import {
   validateSession,
   validateSessionState,
 } from "./sessions";
-import { bootstrapUser, getUser, setUserCredentials, verifyLogin, verifyLoginWithHash } from "./users";
+import { bootstrapUser, getUser, setUserCredentials, verifyLoginWithHash } from "./users";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const T0 = new Date("2026-01-01T00:00:00.000Z");
@@ -142,8 +142,8 @@ describe("sessions", () => {
       ),
     ).rejects.toThrow();
 
-    expect(await verifyLogin(db, "alex", "correct horse", { cost: 2 ** 10 })).not.toBeNull();
-    expect(await verifyLogin(db, "alex", "new correct horse", { cost: 2 ** 10 })).toBeNull();
+    expect(await verifyLoginWithHash(db, "alex", "correct horse", { cost: 2 ** 10 })).not.toBeNull();
+    expect(await verifyLoginWithHash(db, "alex", "new correct horse", { cost: 2 ** 10 })).toBeNull();
     expect(await validateSession(db, oldToken, T0)).toMatchObject({ id: user.id });
     expect(await db.select().from(schema.sessions)).toHaveLength(1);
 

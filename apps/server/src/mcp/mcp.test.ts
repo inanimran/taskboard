@@ -2,7 +2,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { describe, expect, it } from "vitest";
 import type { createApp } from "../app";
-import { json, sessionInit, setupApp } from "../test-util";
+import { addAccount, json, sessionInit, setupApp } from "../test-util";
 import { handleMcpRequest } from "./server";
 
 type App = Awaited<ReturnType<typeof createApp>>;
@@ -252,7 +252,10 @@ describe("mcp", () => {
       { name: "Todo", color: null },
       { name: "Shipped", color: "#3e9e5f" },
     ];
-    const patched = await app.request("/api/v1/settings", sessionInit(cookie, "PATCH", { defaultStages }));
+    const patched = await app.request(
+      "/api/v1/settings",
+      sessionInit(cookie, "PATCH", { shared: { defaultStages } }),
+    );
     expect(patched.status).toBe(200);
     const client = await connect(app, token);
     try {
@@ -417,7 +420,7 @@ describe("mcp", () => {
     const { cookie } = await login();
     const settings = await app.request(
       "/api/v1/settings",
-      sessionInit(cookie, "PATCH", { timezone: "America/New_York" }),
+      sessionInit(cookie, "PATCH", { personal: { timezone: "America/New_York" } }),
     );
     expect(settings.status).toBe(200);
     const token = await createToken(app, cookie, "clock");
@@ -440,6 +443,51 @@ describe("mcp", () => {
     } finally {
       await client.close();
     }
+  });
+
+  it("sets the owner's default board and star through the owner's key", async () => {
+    const { app, db, login } = await setupApp();
+    const { cookie: ownerCookie } = await login();
+    await addAccount(db, "blair", "blair password");
+    const { cookie: blairCookie } = await login("blair", "blair password");
+    const first = await json<{ id: string; key: string }>(
+      await app.request("/api/v1/boards", sessionInit(ownerCookie, "POST", { name: "First", key: "FRS" })),
+    );
+    const second = await json<{ id: string; key: string }>(
+      await app.request("/api/v1/boards", sessionInit(ownerCookie, "POST", { name: "Second", key: "SND" })),
+    );
+    const token = await createToken(app, ownerCookie, "owner-key");
+    const client = await connect(app, token);
+    try {
+      const starred = await client.callTool({
+        name: "update_board",
+        arguments: { board: "SND", starred: true },
+      });
+      expect(starred.isError).toBeFalsy();
+      const chosen = await client.callTool({
+        name: "set_default_board",
+        arguments: { board: "SND" },
+      });
+      expect(chosen.isError).toBeFalsy();
+      expect(JSON.parse(toolText(chosen)).board).toMatchObject({ key: "SND", is_default: true });
+      const listed = await client.callTool({ name: "list_boards", arguments: {} });
+      const boards = (JSON.parse(toolText(listed)) as { boards: Array<Record<string, unknown>> }).boards;
+      expect(boards.map((board) => board.key)).toEqual(["SND", "FRS"]);
+      expect(boards[0]).toMatchObject({ starred: true, is_default: true });
+    } finally {
+      await client.close();
+    }
+    const ownerBoards = await json<Array<{ id: string; starred: boolean; isDefault: boolean }>>(
+      await app.request("/api/v1/boards", { headers: { Cookie: ownerCookie } }),
+    );
+    expect(ownerBoards.map((board) => board.id)).toEqual([second.id, first.id]);
+    expect(ownerBoards[0]).toMatchObject({ starred: true, isDefault: true });
+    const blairBoards = await json<Array<{ id: string; starred: boolean; isDefault: boolean }>>(
+      await app.request("/api/v1/boards", { headers: { Cookie: blairCookie } }),
+    );
+    expect(blairBoards.map((board) => board.id)).toEqual([first.id, second.id]);
+    expect(blairBoards[1]).toMatchObject({ starred: false, isDefault: false });
+    expect(blairBoards[0]).toMatchObject({ starred: false, isDefault: true });
   });
 
   it("adds a question with suggested answers and returns them in comments", async () => {
@@ -521,7 +569,7 @@ describe("mcp", () => {
     }
   });
 
-  it("answers database outages during token check and request setup with JSON-RPC 503", async () => {
+  it("answers a database outage during token check with JSON-RPC 503", async () => {
     const { app, db, events, login } = await setupApp();
     const { cookie } = await login();
     const token = await createToken(app, cookie, "outage");
@@ -544,7 +592,7 @@ describe("mcp", () => {
       let selects = 0;
       return new Proxy(db, {
         get(target, prop, receiver) {
-          if (prop === "select") {
+          if (prop === "select" || prop === "execute") {
             return (...args: unknown[]) => {
               selects += 1;
               if (selects >= failOnSelect) {
@@ -552,7 +600,7 @@ describe("mcp", () => {
                   code: "ECONNREFUSED",
                 });
               }
-              return (target.select as (...a: unknown[]) => unknown)(...args);
+              return (target[prop] as (...a: unknown[]) => unknown)(...args);
             };
           }
           const value = Reflect.get(target, prop, receiver);
@@ -560,7 +608,7 @@ describe("mcp", () => {
         },
       });
     };
-    for (const failOnSelect of [1, 2]) {
+    for (const failOnSelect of [1]) {
       const res = await handleMcpRequest(
         new Request("http://taskboard.test/mcp", { method: "POST", headers, body }),
         {

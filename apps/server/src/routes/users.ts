@@ -4,13 +4,14 @@ import {
   createUser,
   createUserLink,
   getUser,
-  getUserLink,
   getUserWithActivity,
   listOpenUserLinks,
   listUsers,
   listUsersWithActivity,
   revokeUserLink,
+  rolesManaging,
   type User,
+  type UserRole,
   type UserWithActivity,
   updateUserAdmin,
 } from "@taskboard/platform";
@@ -64,6 +65,10 @@ async function adminDtoFor(db: Parameters<typeof getUserWithActivity>[0], id: st
   const found = await getUserWithActivity(db, id);
   if (!found) throw new ApiError(404, "not_found", "User not found");
   return adminUser(found);
+}
+
+function linkAudience(role: UserRole | null) {
+  return { roles: rolesManaging(role), sessionsOnly: true };
 }
 
 export function userRoutes({ events }: { events: EventHub }) {
@@ -172,6 +177,12 @@ export function userRoutes({ events }: { events: EventHub }) {
     const { token, record } = await createUserLink(ctx.db, input, ctx.now(), {
       actorId: auth.user.id,
     });
+    const targetRole =
+      record.kind === "invite"
+        ? record.role
+        : record.userId
+          ? ((await getUser(ctx.db, record.userId))?.role ?? null)
+          : null;
     events.publish(
       {
         entity: "user_link",
@@ -180,7 +191,7 @@ export function userRoutes({ events }: { events: EventHub }) {
         action: "created",
         ...(ctx.origin ? { origin: ctx.origin } : {}),
       },
-      { roles: ["owner", "admin"] },
+      linkAudience(targetRole),
     );
     log.info({ component: "auth", userId: record.userId }, "link created");
     return c.json({ link: record, path: `/link#${token}` }, 201);
@@ -196,11 +207,16 @@ export function userRoutes({ events }: { events: EventHub }) {
     const auth = requireSession(c);
     const ctx = c.get("ctx");
     const id = c.req.param("id");
-    const link = await getUserLink(ctx.db, id);
-    const revoked = await revokeUserLink(ctx.db, id, ctx.now(), {
+    const link = await revokeUserLink(ctx.db, id, ctx.now(), {
       actorId: auth.user.id,
     });
-    if (!revoked) throw new ApiError(404, "not_found", "Link not found");
+    if (!link) throw new ApiError(404, "not_found", "Link not found");
+    const targetRole =
+      link.kind === "invite"
+        ? link.role
+        : link.userId
+          ? ((await getUser(ctx.db, link.userId))?.role ?? null)
+          : null;
     events.publish(
       {
         entity: "user_link",
@@ -209,9 +225,9 @@ export function userRoutes({ events }: { events: EventHub }) {
         action: "revoked",
         ...(ctx.origin ? { origin: ctx.origin } : {}),
       },
-      { roles: ["owner", "admin"] },
+      linkAudience(targetRole),
     );
-    log.info({ component: "auth", userId: link?.userId ?? null }, "link revoked");
+    log.info({ component: "auth", userId: link.userId }, "link revoked");
     return c.body(null, 204);
   });
 

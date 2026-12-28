@@ -1,4 +1,4 @@
-import { type Ctx, type Db, getSettings } from "@taskboard/core";
+import { type Ctx, type Db, loadCtxTimezones } from "@taskboard/core";
 import {
   DEFAULT_SESSION_TTL_DAYS,
   type UserRole,
@@ -108,19 +108,24 @@ export async function createRequestCtx(
   origin?: string,
   baseUrl?: string,
   idempotencyScope?: string,
+  timezones?: { tz: string; sharedTz: string },
 ): Promise<Ctx> {
-  const settings = await getSettings(deps.db);
+  const { tz, sharedTz } = timezones ?? (await loadCtxTimezones(deps.db, userId));
   return {
     db: deps.db,
     actor,
     userId,
     role,
     now: deps.now,
-    tz: settings.timezone,
+    tz,
+    sharedTz,
     ...(origin ? { origin } : {}),
     ...(baseUrl ? { baseUrl } : {}),
     ...(idempotencyScope ? { idempotencyScope } : {}),
-    onChange: (event) => deps.events.publish(event),
+    onChange: (event) => {
+      const { audience, ...rest } = event;
+      deps.events.publish(rest, audience);
+    },
     onError: (message, err) => log.error({ component: "events", err }, message),
   };
 }
@@ -151,6 +156,7 @@ export function createAuthMiddleware({
     let userId: string | null;
     let role: UserRole | null;
     let idempotencyScope: string;
+    let timezones: { tz: string; sharedTz: string };
 
     if (authorization?.toLowerCase().startsWith("bearer")) {
       const raw = bearerToken(authorization);
@@ -161,6 +167,7 @@ export function createAuthMiddleware({
       userId = token.userId;
       role = null;
       idempotencyScope = `token:${token.id}`;
+      timezones = { tz: token.tz, sharedTz: token.sharedTz };
     } else {
       const sessionToken = getCookie(c, SESSION_COOKIE);
       const state = sessionToken ? await validateSessionState(db, sessionToken, now()) : null;
@@ -179,6 +186,7 @@ export function createAuthMiddleware({
       userId = state.user.id;
       role = state.user.role;
       idempotencyScope = `user:${state.user.id}`;
+      timezones = { tz: state.tz, sharedTz: state.sharedTz };
     }
     setActor(actor);
 
@@ -193,6 +201,7 @@ export function createAuthMiddleware({
         parseClientId(c.req.header("x-taskboard-client")),
         requestOrigin(c.req.url, c.req.raw.headers, trustProxy),
         idempotencyScope,
+        timezones,
       ),
     );
     await next();

@@ -225,6 +225,7 @@ describe("shutdown", () => {
         role: null,
         now: () => new Date(),
         tz: "UTC",
+        sharedTz: "UTC",
       };
       locking = tx(lockCtx, async (ctx) => {
         await updateTask(ctx, task.id, { title: "Held" });
@@ -400,7 +401,10 @@ describe("startup settings", () => {
         headers: { Cookie: cookie },
       });
       expect(settings.status).toBe(200);
-      expect((await settings.json()) as { timezone: string }).toMatchObject({ timezone: "UTC" });
+      expect(await settings.json()).toMatchObject({
+        personal: { timezone: "UTC" },
+        shared: { timezone: "UTC" },
+      });
       const output = server.output();
       expect(output.match(/unknown TZ/g)).toHaveLength(1);
       expect(output).toContain('unknown TZ "Mars/Olympus_Mons"');

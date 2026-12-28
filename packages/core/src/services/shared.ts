@@ -157,7 +157,6 @@ export function diff(before: object, after: object): Record<string, { from: unkn
 }
 
 export type TaskReadContext = {
-  tz: string;
   boardKeys: Map<string, string>;
   labels: Map<string, TaskLabelRef[]>;
   dependsOn: Map<string, TaskDependencyRef[]>;
@@ -351,7 +350,6 @@ export async function loadReadContext(
   const agentChanged = rows.length ? await loadAgentChangedTaskIds(ctx) : new Set<string>();
   const needsYou = rows.length ? await openQuestionTaskIds(ctx, ids) : new Set<string>();
   return {
-    tz: ctx.tz,
     boardKeys,
     labels,
     dependsOn: dependencies.dependsOn,
@@ -383,7 +381,7 @@ export function toTask(ctx: Ctx, row: TaskRow, rc: TaskReadContext): Task {
     dueAt: due.dueAt,
     dueHasTime: due.dueHasTime,
     remindOffset: row.remindOffset,
-    remindAt: reminderInstant(due.dueAt, row.remindOffset, ctx.tz)?.toISOString() ?? null,
+    remindAt: reminderInstant(due.dueAt, row.remindOffset, ctx.sharedTz)?.toISOString() ?? null,
     remindedAt: row.remindedAt,
     reminderSeenAt: row.reminderSeenAt,
     recurrence: row.recurrence,

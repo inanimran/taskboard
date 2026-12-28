@@ -1,4 +1,4 @@
-import { type Ctx, fireDueReminders, getSettings } from "@taskboard/core";
+import { type Ctx, fireDueReminders, getSharedSettings } from "@taskboard/core";
 import { describe, expect, it } from "vitest";
 import { json, sessionInit, setupApp } from "./test-util";
 
@@ -22,13 +22,15 @@ describe("attention api", () => {
     );
 
     const now = new Date("2099-01-05T10:05:00.000Z");
+    const sharedTz = (await getSharedSettings(db)).timezone;
     const systemCtx: Ctx = {
       db,
       actor: "system",
       userId: null,
       role: null,
       now: () => now,
-      tz: (await getSettings(db)).timezone,
+      tz: sharedTz,
+      sharedTz,
     };
     expect((await fireDueReminders(systemCtx, now)).map((item) => item.id)).toEqual([task.id]);
     const homeWithReminder = await json<{ reminders: { id: string }[] }>(

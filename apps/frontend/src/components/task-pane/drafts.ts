@@ -1,6 +1,6 @@
 import type { MeResponse } from "@taskboard/client";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
-import { onSignOut, queryClient } from "../../api/client";
+import { onAccountChange, onSignOut, queryClient } from "../../api/client";
 import { queryKeys } from "../../api/keys";
 import { randomId } from "../../api/ownEvents";
 
@@ -501,4 +501,8 @@ onSignOut((deliberate) => {
   draftBlock = draftBlockAfterSignOut(draftBlock, true);
   clearDrafts();
   draftChannel?.postMessage("signed-out");
+});
+
+onAccountChange(() => {
+  clearDrafts();
 });

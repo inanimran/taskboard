@@ -32,13 +32,12 @@ const SERVER_INFO = { name: "taskboard", version: serverVersion() };
 const INSTRUCTIONS =
   "Task manager for a single user. Boards (projects) hold stages (kanban columns) and tasks with " +
   "identifiers like WEB-12; board keys look like WEB. Start with list_boards and list_tasks; " +
-  "list_boards and home return today (YYYY-MM-DD) and the owner's timezone. Use get_task for notes, " +
+  "list_boards and home return today (YYYY-MM-DD) and your owner's time zone. Use get_task for notes, " +
   "subtasks, dependencies, comments and activity, and get_agent_prompt to hand a task to another agent. " +
   'When choosing work, list open tasks that are not waiting (status="open", waiting=false) and finish ' +
   "open dependencies first. Write @WEB-12 in notes or a comment to link another task. Labels are per " +
   "board and must already exist; create them with create_label first. Pass board when a stage, label or " +
-  "property name exists on several boards. The default board cannot be archived or deleted; make another " +
-  "board the default first. A property's type cannot change after creation. Comment on a task as you " +
+  "property name exists on several boards. A property's type cannot change after creation. Comment on a task as you " +
   "make progress; to ask the owner, add a comment with needs_answer=true: ask one clear question, then " +
   "continue with other work and pick up replies with list_tasks answered=true (or get_task answers: " +
   "owner replies to your question that are not open questions, absent after your next comment or when " +
@@ -116,6 +115,7 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
       undefined,
       requestOrigin(req.url, req.headers, deps.trustProxy),
       `token:${token.id}`,
+      { tz: token.tz, sharedTz: token.sharedTz },
     );
   } catch (err) {
     return setupFailure(err);

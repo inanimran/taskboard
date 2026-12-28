@@ -16,5 +16,8 @@ export * from "./taskMentions";
 export * from "./taskOldIdentifiers";
 export * from "./taskPropertyValues";
 export * from "./tasks";
+export * from "./userBoardStars";
 export * from "./userLinks";
+export * from "./userSettings";
 export * from "./users";
+export * from "./userWorkspaceState";

@@ -6,7 +6,8 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import type { MeResponse } from "@taskboard/client";
-import { onSignOut } from "./client";
+import { accountKeyOf } from "./accountKey";
+import { onAccountChange, onSignOut } from "./client";
 import { queryKeys } from "./keys";
 
 /**
@@ -21,7 +22,7 @@ const RECORD = "queries";
 const MAX_AGE_MS = 7 * 24 * 60 * 60_000;
 const SAVE_DELAY_MS = 1000;
 
-type SavedCache = { build: string; savedAt: number; state: DehydratedState };
+type SavedCache = { build: string; savedAt: number; owner: string; state: DehydratedState };
 
 /** Lists worth painting on a reload. Leaves out auth, API tokens, the trash and search results. */
 const SAVED_ROOTS = new Set(["boards", "board", "task", "home", "agent-changes", "calendar", "settings"]);
@@ -76,9 +77,11 @@ function clearSaved(): void {
 /** Loads the saved cache. Everything restored is marked stale, so pages refetch it when they mount. */
 export async function restoreCache(qc: QueryClient, build: string): Promise<void> {
   const startedAt = signOuts;
+  const owner = accountKeyOf(qc.getQueryData<MeResponse>(queryKeys.auth));
+  if (!owner) return;
   const saved = await run<SavedCache | undefined>("readonly", (store) => store.get(RECORD));
   if (!saved || signOuts !== startedAt) return;
-  if (saved.build !== build || Date.now() - saved.savedAt > MAX_AGE_MS) {
+  if (saved.build !== build || saved.owner !== owner || Date.now() - saved.savedAt > MAX_AGE_MS) {
     void run("readwrite", (store) => store.clear());
     return;
   }
@@ -96,6 +99,7 @@ export function persistCache(qc: QueryClient, build: string): void {
     clearSaved();
     channel?.postMessage("signed-out");
   });
+  onAccountChange(() => clearSaved());
   if (channel) {
     // The other tab's session is this tab's too: ask the server, which answers 401.
     channel.onmessage = () => {
@@ -107,9 +111,10 @@ export function persistCache(qc: QueryClient, build: string): void {
   const save = () => {
     saveTimer = undefined;
     const me = qc.getQueryData<MeResponse | null>(queryKeys.auth);
-    if (!me?.user && !me?.token) return;
+    const owner = accountKeyOf(me);
+    if (!owner) return;
     const state = dehydrate(qc, { shouldDehydrateQuery: isSaved, shouldDehydrateMutation: () => false });
-    const record: SavedCache = { build, savedAt: Date.now(), state };
+    const record: SavedCache = { build, savedAt: Date.now(), owner, state };
     void run("readwrite", (store) => store.put(record, RECORD));
   };
 

@@ -23,6 +23,7 @@ describe("reminders", () => {
   it("fires due reminders atomically and never fires twice", async () => {
     const ctx = await createTestCtx({
       tz: "Asia/Karachi",
+      sharedTz: "Asia/Karachi",
       now: () => new Date("2026-10-17T03:59:00.000Z"),
     });
     const board = await createBoard(ctx, { name: "Reminders" });

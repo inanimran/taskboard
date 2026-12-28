@@ -49,7 +49,7 @@ describe("parseAddArgs", () => {
 });
 
 describe("due dates for agents", () => {
-  it("resolves relative days and times in the owner timezone", () => {
+  it("resolves relative days and times in the owner's time zone", () => {
     const now = new Date("2026-12-23T04:30:00.000Z");
     const cases: Array<[string, string, string]> = [
       ["today", "America/New_York", "2026-12-22"],

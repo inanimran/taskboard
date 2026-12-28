@@ -1,4 +1,4 @@
-import { type Ctx, type Db, fireDueReminders, getSettings, purgeTrash } from "@taskboard/core";
+import { type Ctx, type Db, fireDueReminders, getSharedSettings, purgeTrash } from "@taskboard/core";
 import { purgeExpiredSessions, purgeOldUserLinks } from "@taskboard/platform";
 import type { EventHub } from "./events";
 import { log } from "./log";
@@ -16,15 +16,19 @@ export type ReminderLoopDeps = {
 };
 
 async function systemCtx(db: Db, now: () => Date, events: EventHub): Promise<Ctx> {
-  const settings = await getSettings(db);
+  const { timezone } = await getSharedSettings(db);
   return {
     db,
     actor: "system",
     userId: null,
     role: null,
     now,
-    tz: settings.timezone,
-    onChange: (event) => events.publish(event),
+    tz: timezone,
+    sharedTz: timezone,
+    onChange: (event) => {
+      const { audience, ...rest } = event;
+      events.publish(rest, audience);
+    },
     onError: (message, err) => log.error({ component: "events", err }, message),
   };
 }

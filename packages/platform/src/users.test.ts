@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { createUserLink, revokeUserLink } from "./links";
 import { canManageAccount, canManageMember } from "./roles";
 import { createSession, validateSession } from "./sessions";
-import { createApiToken, revokeAnyApiToken } from "./tokens";
+import { createApiToken, revokeAnyApiToken, verifyApiToken } from "./tokens";
 import {
   adminSetUserPassword,
   bootstrapUser,
@@ -20,7 +20,7 @@ import {
   type User,
   updateUserAdmin,
   validateUsername,
-  verifyLogin,
+  verifyLoginWithHash,
   verifyPasswordById,
 } from "./users";
 
@@ -91,10 +91,10 @@ describe("users", () => {
       { cost: TEST_COST },
     );
 
-    expect(await verifyLogin(db, "alex", "wrong password", { cost: TEST_COST })).toBeNull();
-    expect(await verifyLogin(db, "nobody", "correct horse", { cost: TEST_COST })).toBeNull();
+    expect(await verifyLoginWithHash(db, "alex", "wrong password", { cost: TEST_COST })).toBeNull();
+    expect(await verifyLoginWithHash(db, "nobody", "correct horse", { cost: TEST_COST })).toBeNull();
 
-    const user = await verifyLogin(db, "alex", "correct horse", { cost: TEST_COST });
+    const user = (await verifyLoginWithHash(db, "alex", "correct horse", { cost: TEST_COST }))?.user;
     expect(user).toMatchObject({ username: "alex", role: "owner" });
     expect(user).not.toHaveProperty("displayName");
     expect(user).not.toHaveProperty("passwordHash");
@@ -182,7 +182,7 @@ describe("users", () => {
       { username: "Alex", email: "alex@example.com", password: "correct horse" },
       { cost: TEST_COST },
     );
-    const user = await verifyLogin(db, "alex", "correct horse", { cost: TEST_COST });
+    const user = (await verifyLoginWithHash(db, "alex", "correct horse", { cost: TEST_COST }))?.user;
     if (!user) throw new Error("login should verify");
     expect(
       await setUserCredentials(db, user.id, { username: "  New_Name-1.2  " }, { cost: TEST_COST }),
@@ -262,9 +262,9 @@ describe("users", () => {
   it("validates and normalizes emails, signs in by email, and names the taken field", async () => {
     const { db, owner } = await setup();
     expect(owner.email).toBe("owner@example.com");
-    expect(await verifyLogin(db, "OWNER@example.com", "owner password", { cost: TEST_COST })).toMatchObject({
-      id: owner.id,
-    });
+    expect(
+      (await verifyLoginWithHash(db, "OWNER@example.com", "owner password", { cost: TEST_COST }))?.user,
+    ).toMatchObject({ id: owner.id });
 
     for (const bad of [
       "",
@@ -364,15 +364,15 @@ describe("users", () => {
     });
     await updateUserAdmin(db, admin.id, { role: "member" }, { actorId: owner.id });
     const openAfterDemote = await revokeUserLink(db, adminLink.record.id, new Date(), { actorId: owner.id });
-    expect(openAfterDemote).toBe(false);
-    expect(await revokeUserLink(db, memberReset.record.id, new Date(), { actorId: owner.id })).toBe(false);
+    expect(openAfterDemote).toBeNull();
+    expect(await revokeUserLink(db, memberReset.record.id, new Date(), { actorId: owner.id })).toBeNull();
 
     await updateUserAdmin(db, admin.id, { role: "admin" }, { actorId: owner.id });
     const second = await createUserLink(db, { kind: "invite", role: "member" }, new Date(), {
       actorId: admin.id,
     });
     await updateUserAdmin(db, admin.id, { disabled: true }, { actorId: owner.id });
-    expect(await revokeUserLink(db, second.record.id, new Date(), { actorId: owner.id })).toBe(false);
+    expect(await revokeUserLink(db, second.record.id, new Date(), { actorId: owner.id })).toBeNull();
     await expect(
       updateUserAdmin(db, owner.id, { disabled: true }, { actorId: owner.id }),
     ).rejects.toMatchObject({ code: "forbidden" });
@@ -392,14 +392,16 @@ describe("users", () => {
     );
     expect(disabled.disabledAt).not.toBeNull();
     expect(await validateSession(db, session, new Date())).toBeNull();
-    expect(await verifyLogin(db, "blair", "blair password", { cost: TEST_COST })).toBeNull();
-    expect(await verifyLogin(db, "blair@example.com", "blair password", { cost: TEST_COST })).toBeNull();
+    expect(await verifyLoginWithHash(db, "blair", "blair password", { cost: TEST_COST })).toBeNull();
+    expect(
+      await verifyLoginWithHash(db, "blair@example.com", "blair password", { cost: TEST_COST }),
+    ).toBeNull();
 
     const enabled = await updateUserAdmin(db, blair.id, { disabled: false }, { actorId: owner.id });
     expect(enabled.disabledAt).toBeNull();
-    expect(await verifyLogin(db, "blair@example.com", "blair password", { cost: TEST_COST })).toMatchObject({
-      id: blair.id,
-    });
+    expect(
+      (await verifyLoginWithHash(db, "blair@example.com", "blair password", { cost: TEST_COST }))?.user,
+    ).toMatchObject({ id: blair.id });
 
     const promoted = await updateUserAdmin(db, blair.id, { role: "admin" }, { actorId: owner.id });
     expect(promoted.role).toBe("admin");
@@ -530,16 +532,11 @@ describe("users", () => {
         db,
         owner.id,
         { username: "renamed" },
-        { requireEnabled: true, expectedPasswordHash: verified?.passwordHash ?? "" },
+        { expectedPasswordHash: verified?.passwordHash ?? "" },
       ),
     ).resolves.toMatchObject({ username: "renamed" });
     await expect(
-      setUserCredentials(
-        db,
-        owner.id,
-        { username: "wrong-hash" },
-        { requireEnabled: true, expectedPasswordHash: "not-the-hash" },
-      ),
+      setUserCredentials(db, owner.id, { username: "wrong-hash" }, { expectedPasswordHash: "not-the-hash" }),
     ).rejects.toMatchObject({ code: "invalid_credentials" });
     expect((await getUser(db, owner.id))?.username).toBe("renamed");
 
@@ -553,7 +550,7 @@ describe("users", () => {
         db,
         member.id,
         { username: "cannot-write" },
-        { requireEnabled: true, expectedPasswordHash: memberVerified?.passwordHash ?? "" },
+        { expectedPasswordHash: memberVerified?.passwordHash ?? "" },
       ),
     ).rejects.toMatchObject({ code: "invalid_credentials" });
     expect((await getUser(db, member.id))?.username).toBe("member");
@@ -577,6 +574,10 @@ describe("users", () => {
     await validateSession(db, token, later);
     expect(await activityOf()).toBe(later.toISOString());
 
+    // An idle stream check (slide false) must not touch activity even after a minute.
+    await validateSession(db, token, new Date(later.getTime() + 120_000), { slide: false });
+    expect(await activityOf()).toBe(later.toISOString());
+
     await updateUserAdmin(db, owner.id, { disabled: true }, { actorId: owner.id }).catch(() => {});
     // Owners cannot be disabled, so use another account and prove the timestamp survives disable.
     const member = await addUser(db, owner, "member", "member");
@@ -593,6 +594,74 @@ describe("users", () => {
       .from(schema.users)
       .where(eq(schema.users.id, member.id));
     expect(after?.at).toBe(t0.toISOString());
+  });
+
+  it("sends activity UPDATEs only when the minute passed and skips a locked user row", async () => {
+    const { db, owner } = await setup();
+    const t0 = new Date("2026-01-01T00:00:00.000Z");
+    const session = await createSession(db, owner.id, { now: t0 });
+    const { token } = await createApiToken(db, owner.id, "agent", t0);
+    await db.execute(sql.raw("create table activity_writes (n int)"));
+    await db.execute(
+      sql.raw(
+        "create function log_activity_write() returns trigger language plpgsql as $$ begin insert into activity_writes values (1); return null; end $$",
+      ),
+    );
+    await db.execute(
+      sql.raw(
+        "create trigger log_activity_write after update on users for each statement execute function log_activity_write()",
+      ),
+    );
+    const writes = async () => {
+      const result = await db.execute<{ n: number }>(sql`select count(*)::int as n from activity_writes`);
+      return Number(result.rows[0]?.n ?? 0);
+    };
+
+    expect(await writes()).toBe(0);
+    await validateSession(db, session, new Date(t0.getTime() + 30_000));
+    expect(await writes()).toBe(0);
+    const sessionLater = new Date(t0.getTime() + 61_000);
+    await validateSession(db, session, sessionLater);
+    expect(await writes()).toBe(1);
+
+    await verifyApiToken(db, token, new Date(sessionLater.getTime() + 30_000));
+    expect(await writes()).toBe(1);
+    await verifyApiToken(db, token, new Date(sessionLater.getTime() + 61_000));
+    expect(await writes()).toBe(2);
+
+    await validateSession(db, session, new Date(sessionLater.getTime() + 300_000), { slide: false });
+    expect(await writes()).toBe(2);
+
+    // A row locked by another write is skipped instead of making the request wait.
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let acquired!: () => void;
+    const held = new Promise<void>((resolve) => {
+      acquired = resolve;
+    });
+    const holder = db.transaction(async (tx) => {
+      await tx.execute(sql`select id from users where id = ${owner.id} for no key update`);
+      acquired();
+      await gate;
+    });
+    await held;
+    try {
+      const blocked = await Promise.race([
+        validateSession(db, session, new Date(sessionLater.getTime() + 600_000)),
+        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 1000)),
+      ]);
+      expect(blocked).toMatchObject({ id: owner.id });
+      const [row] = await db
+        .select({ at: schema.users.lastActiveAt })
+        .from(schema.users)
+        .where(eq(schema.users.id, owner.id));
+      expect(row?.at).toBe(new Date(sessionLater.getTime() + 61_000).toISOString());
+    } finally {
+      release();
+      await holder;
+    }
   });
 
   it("locks users with FOR NO KEY UPDATE so foreign key checks do not wait", async () => {

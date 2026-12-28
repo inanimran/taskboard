@@ -51,7 +51,14 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
     }
 
     try {
-      await setup.mutateAsync({ code, username, email, password });
+      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      await setup.mutateAsync({
+        code,
+        username,
+        email,
+        password,
+        ...(timezone ? { timezone } : {}),
+      });
       void navigate({ to: "/", replace: true });
     } catch (err) {
       if (isApiError(err)) {

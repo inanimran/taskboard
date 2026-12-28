@@ -345,8 +345,8 @@ export function CommandPalette({
   const { data: boards = [] } = boardsQuery;
   const archivedBoards = useArchivedBoards({ enabled: open });
   const { data: settings } = useSettings();
-  const tz = safeTimezone(settings?.timezone);
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const tz = safeTimezone(settings?.personal.timezone);
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const navigate = useNavigate();
   const { openTask, closeTask } = useOpenTask();
   const { cycleMode, mode } = useTheme();

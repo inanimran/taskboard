@@ -140,7 +140,7 @@ function TaskStages({ task, onSelect }: { task: MenuTask; onSelect: TaskActions[
 
 function TaskDay({ task, onPick }: { task: MenuTask; onPick: (day: string | null) => void }) {
   const { data: settings } = useSettings();
-  const tz = safeTimezone(settings?.timezone);
+  const tz = safeTimezone(settings?.personal.timezone);
   return (
     <>
       <DayPicker

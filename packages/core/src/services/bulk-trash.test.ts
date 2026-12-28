@@ -1206,12 +1206,10 @@ describe("bulk updates and undo", () => {
 });
 
 describe("trash and stage deletion", () => {
-  it("cascades a board delete to stages, tasks and comments, refuses the default board, and restores", async () => {
+  it("cascades a board delete to stages, tasks and comments, and restores", async () => {
     const ctx = await createTestCtx();
     const keep = await createBoard(ctx, { name: "Keep" });
     expect(keep.isDefault).toBe(true);
-    await expectError(async () => await deleteBoard(ctx, keep.id), "conflict");
-
     const board = await createBoard(ctx, { name: "Cascade" });
     const task = await createTask(ctx, { boardId: board.id, title: "Task" });
     await createComment(ctx, task.id, "Note");

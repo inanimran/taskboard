@@ -4,7 +4,6 @@ import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
 import { sql } from "drizzle-orm";
 import type { Ctx } from "./ctx";
-import { ensureAgentSeenAt } from "./settings";
 
 /** An in-memory context for tests; callers may override any field, e.g. `tz` or a fixed clock. */
 export async function createTestCtx(overrides: Partial<Ctx> = {}): Promise<Ctx> {
@@ -24,8 +23,38 @@ export async function createTestCtx(overrides: Partial<Ctx> = {}): Promise<Ctx> 
   if (overrides.role && overrides.role !== null && userId !== null) {
     await db.update(schema.users).set({ role: overrides.role }).where(sql`${schema.users.id} = ${userId}`);
   }
-  const ctx: Ctx = { actor, userId, role, now: () => new Date(), tz: "UTC", ...overrides, db };
-  await ensureAgentSeenAt(db, ctx.now().toISOString());
+  const ctx: Ctx = {
+    actor,
+    userId,
+    role,
+    now: () => new Date(),
+    tz: "UTC",
+    sharedTz: "UTC",
+    ...overrides,
+    db,
+  };
+  if (userId !== null) {
+    const nowIso = ctx.now().toISOString();
+    await db
+      .insert(schema.userSettings)
+      .values({ userId, timezone: ctx.tz, timeFormat: "auto", updatedAt: nowIso })
+      .onConflictDoUpdate({
+        target: schema.userSettings.userId,
+        set: { timezone: ctx.tz, updatedAt: nowIso },
+      });
+    const [latest] = await db
+      .select({ seq: sql<string | null>`max(${schema.taskActivity.seq})` })
+      .from(schema.taskActivity);
+    await db
+      .insert(schema.userWorkspaceState)
+      .values({
+        userId,
+        agentSeenAt: nowIso,
+        agentSeenSeq: Number(latest?.seq ?? 0),
+        updatedAt: nowIso,
+      })
+      .onConflictDoNothing();
+  }
   return ctx;
 }
 

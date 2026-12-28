@@ -61,8 +61,8 @@ export function CalendarPage() {
   });
   const { openTask } = useOpenTask();
   const { data: settings } = useSettings();
-  const tz = safeTimezone(settings?.timezone);
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const tz = safeTimezone(settings?.personal.timezone);
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const isNarrow = useIsMobile();
   const { toast } = useToast();
   const qc = useQueryClient();

@@ -4,7 +4,7 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { TRASH_TYPES, type TrashType } from "../constants";
 import { type Ctx, emitChange, StartOver, snapshot, tx } from "../ctx";
-import { canManageComment } from "./commentAccess";
+import { canRestoreComment } from "./commentAccess";
 import { emitDependencyNeighborUpdates, pruneRestoredDependencyCycles } from "./dependencies";
 import { purgeIdempotencyKeys } from "./idempotency";
 import { lockBoardList, lockBoards, lockFound, lockTasks } from "./locks";
@@ -178,12 +178,6 @@ export async function softDelete(ctx: Ctx, type: TrashType, id: string): Promise
     };
 
     if (type === "board") {
-      if (row.isDefault) {
-        throw new ServiceError(
-          "conflict",
-          "The default board cannot be deleted. Make another board the default first.",
-        );
-      }
       await ctx.db.update(schema.boards).set(mark).where(eq(schema.boards.id, id));
       emitChange(ctx, { entity: "board", id, boardId: id, action: "deleted" });
 
@@ -515,10 +509,14 @@ export async function restoreBatch(
     if (root.type === "comment") {
       await assertParentLive(ctx, "task", rootRow.taskId as string, batchId);
       if (
-        !(await canManageComment(ctx, {
-          authorUserId: (rootRow.authorUserId as string | null) ?? null,
-          authorLabel: (rootRow.authorLabel as string | null) ?? null,
-        }))
+        !(await canRestoreComment(
+          ctx,
+          {
+            authorUserId: (rootRow.authorUserId as string | null) ?? null,
+            authorLabel: (rootRow.authorLabel as string | null) ?? null,
+          },
+          (rootRow.deletedByUserId as string | null) ?? null,
+        ))
       ) {
         throw new ServiceError("forbidden", "You can only restore your own comments.");
       }

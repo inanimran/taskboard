@@ -398,23 +398,25 @@ describe("tasks", () => {
     expect((await getTask(ctx, child.id))?.status).toBe("open");
   });
 
-  it("refuses archiving the default board and refuses moving tasks into archived boards", async () => {
+  it("archives the default board, falls back to another default, and refuses moving tasks into archived boards", async () => {
     const ctx = await createTestCtx();
     const main = await createBoard(ctx, { name: "Main" });
     const archived = await createBoard(ctx, { name: "Archive" });
     expect(main.isDefault).toBe(true);
 
-    await expectError(async () => await archiveBoard(ctx, main.id), "invalid");
-    await archiveBoard(ctx, archived.id, true);
-    expect((await listBoards(ctx)).map((b) => b.id)).toEqual([main.id]);
+    await archiveBoard(ctx, main.id, true);
+    expect((await listBoards(ctx)).map((b) => b.id)).toEqual([archived.id]);
+    expect((await listBoards(ctx)).find((b) => b.id === archived.id)?.isDefault).toBe(true);
     expect((await listBoards(ctx, { includeArchived: true })).map((b) => b.id).sort()).toEqual(
       [archived.id, main.id].sort(),
     );
-    await expectError(async () => await createTask(ctx, { boardId: archived.id, title: "Nope" }), "invalid");
+    await expectError(async () => await createTask(ctx, { boardId: main.id, title: "Nope" }), "invalid");
 
-    const task = await createTask(ctx, { boardId: main.id, title: "Move me" });
-    await expectError(async () => await moveTask(ctx, task.id, { boardId: archived.id }), "invalid");
-    await expectError(async () => await updateTask(ctx, task.id, { boardId: archived.id }), "invalid");
+    const task = await createTask(ctx, { boardId: archived.id, title: "Move me" });
+    await expectError(async () => await moveTask(ctx, task.id, { boardId: main.id }), "invalid");
+    await expectError(async () => await updateTask(ctx, task.id, { boardId: main.id }), "invalid");
+    await archiveBoard(ctx, main.id, false);
+    expect(main.isDefault).toBe(true);
   });
 
   it("groups board cards by stage order with full per-stage counts", async () => {
@@ -569,7 +571,7 @@ describe("tasks", () => {
     expectIso((await listActivity(ctx, { taskId: task.id, limit: 1 }))[0]?.at);
     await deleteTask(ctx, task.id);
     expectIso((await listTrash(ctx)).items[0]?.deletedAt);
-    expectIso((await getSettings(ctx.db)).agentSeenAt);
+    expectIso((await getSettings(ctx)).personal.agentSeenAt);
   });
 });
 describe("custom properties", () => {

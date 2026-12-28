@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { type Db, ensureAgentSeenAt } from "@taskboard/core";
+import type { Db } from "@taskboard/core";
 import { LoginThrottle } from "@taskboard/platform";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -68,7 +68,6 @@ export type CreateAppDeps = {
 export async function createApp(deps: CreateAppDeps) {
   const { db, events } = deps;
   const now = deps.now ?? (() => new Date());
-  await ensureAgentSeenAt(db, now().toISOString());
   const throttle = deps.throttle ?? new LoginThrottle();
   const usernameThrottle =
     deps.usernameThrottle ?? new LoginThrottle({ maxAttempts: 20, windowMs: 15 * 60_000 });

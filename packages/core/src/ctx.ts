@@ -4,6 +4,13 @@ import type { UserRole } from "@taskboard/platform";
 import { sql } from "drizzle-orm";
 import { WRITE_WAIT_MS, withWriteSlot } from "./writeSlots";
 
+export type ChangeAudience = {
+  roles?: readonly UserRole[];
+  userIds?: readonly string[];
+  /** True when only browser sessions, never API keys, may receive the event. */
+  sessionsOnly?: boolean;
+};
+
 export type ChangeEvent = {
   entity:
     | "board"
@@ -21,6 +28,8 @@ export type ChangeEvent = {
   /** The task's previous board when a change moved it to another board. */
   fromBoardId?: string | null;
   action: string;
+  /** Who may receive this event; absent means every signed-in stream. */
+  audience?: ChangeAudience;
   /** Client id (X-Taskboard-Client) of the request that caused the change, when present. */
   origin?: string;
 };
@@ -35,7 +44,10 @@ export type Ctx = {
   /** The scope that Idempotency-Keys belong to; defaults to actor. */
   idempotencyScope?: string;
   now(): Date;
+  /** The caller's own time zone: days, due filters, sorting and typed times. */
   tz: string;
+  /** The shared time zone: all-day reminders and repeating task rules. */
+  sharedTz: string;
   /** Client id (X-Taskboard-Client) of the current request; attached to every emitted event. */
   origin?: string;
   /** Public origin of the server for links in prompt text (e.g. https://tasks.example). */
@@ -108,6 +120,7 @@ export function txLocks(ctx: Ctx, operation: string): TxLocks {
 
 function notify(ctx: Ctx, event: ChangeEvent): void {
   const tagged = ctx.origin && event.origin === undefined ? { ...event, origin: ctx.origin } : event;
+  // The caller's listener turns `audience` into the hub's own filter; it never reaches the wire.
   try {
     ctx.onChange?.(tagged);
   } catch (err) {

@@ -19,6 +19,8 @@ export type HubEvent = ServerEvent | InvalidationEvent;
 export type PublishAudience = {
   roles?: readonly UserRole[];
   userIds?: readonly string[];
+  /** True when only browser sessions, never API keys, may receive the event. */
+  sessionsOnly?: boolean;
 };
 
 export function isInvalidation(event: HubEvent): event is InvalidationEvent {

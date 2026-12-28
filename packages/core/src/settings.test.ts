@@ -1,62 +1,92 @@
 import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
 import { ServiceError } from "@taskboard/platform/errors";
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { BUILT_IN_DEFAULT_STAGES } from "./constants";
 import { createBoard, ensureDefaultBoard, listStages } from "./services";
-import { ensureAgentSeenAt, getAgentSeenCursor, getSettings, updateSettings } from "./settings";
+import { getPersonalSettings, getSettings, getSharedSettings, updateSettings } from "./settings";
 import { createTestCtx } from "./testing";
 
 describe("settings", () => {
-  it("reads defaults from the environment and stores validated updates as JSON", async () => {
-    const { db } = await useTestDb();
+  it("reads shared defaults from the environment and stores personal and shared updates", async () => {
+    const admin = await createTestCtx({ role: "admin" });
     const originalTz = process.env.TZ;
     try {
       delete process.env.TZ;
-      expect(await getSettings(db)).toEqual({
+      expect(await getSharedSettings(admin.db)).toEqual({
         timezone: "UTC",
-        timeFormat: "auto",
-        agentSeenAt: null,
         defaultStages: BUILT_IN_DEFAULT_STAGES,
       });
 
       process.env.TZ = "Europe/London";
-      expect((await getSettings(db)).timezone).toBe("Europe/London");
+      expect((await getSharedSettings(admin.db)).timezone).toBe("Europe/London");
 
       process.env.TZ = "+05:30";
-      expect((await getSettings(db)).timezone).toBe("UTC");
+      expect((await getSharedSettings(admin.db)).timezone).toBe("UTC");
     } finally {
       if (originalTz === undefined) delete process.env.TZ;
       else process.env.TZ = originalTz;
     }
 
-    expect(await updateSettings(db, { timezone: "asia/tehran", timeFormat: "24h" })).toEqual({
-      timezone: "Asia/Tehran",
-      timeFormat: "24h",
-      agentSeenAt: null,
-      defaultStages: BUILT_IN_DEFAULT_STAGES,
+    const before = await getSettings(admin);
+    expect(before.personal).toMatchObject({
+      timezone: "UTC",
+      timeFormat: "auto",
+      agentSeenAt: before.personal.agentSeenAt,
     });
-    expect(await getSettings(db)).toEqual({
+    expect(before.personal.agentSeenAt).toBeTruthy();
+    expect(before.shared).toEqual({ timezone: "UTC", defaultStages: BUILT_IN_DEFAULT_STAGES });
+
+    const updated = await updateSettings(admin, {
+      personal: { timezone: "asia/tehran", timeFormat: "24h" },
+      shared: { timezone: "Asia/Karachi" },
+    });
+    expect(updated.personal).toMatchObject({
       timezone: "Asia/Tehran",
       timeFormat: "24h",
-      agentSeenAt: null,
-      defaultStages: BUILT_IN_DEFAULT_STAGES,
+      agentSeenAt: before.personal.agentSeenAt,
+    });
+    expect(updated.shared).toEqual({ timezone: "Asia/Karachi", defaultStages: BUILT_IN_DEFAULT_STAGES });
+    expect(await getSettings(admin)).toEqual(updated);
+    expect(await getPersonalSettings(admin)).toEqual(updated.personal);
+
+    const sharedRows = await admin.db.select().from(schema.settings);
+    expect(Object.fromEntries(sharedRows.map((r) => [r.key, JSON.parse(r.value)]))).toEqual({
+      timezone: "Asia/Karachi",
+    });
+    const personalRows = await admin.db.select().from(schema.userSettings);
+    expect(personalRows.find((row) => row.userId === admin.userId)).toMatchObject({
+      timezone: "Asia/Tehran",
+      timeFormat: "24h",
     });
 
-    const rows = await db.select().from(schema.settings);
-    expect(Object.fromEntries(rows.map((r) => [r.key, JSON.parse(r.value)]))).toEqual({
-      timezone: "Asia/Tehran",
-      timeFormat: "24h",
-    });
+    await expect(updateSettings(admin, { personal: { timezone: "Mars/Olympus_Mons" } })).rejects.toThrow(
+      /timezone/i,
+    );
+    await expect(updateSettings(admin, { personal: { timezone: "+05:30" } })).rejects.toThrow(/timezone/i);
+    await expect(updateSettings(admin, { personal: { timeFormat: "25h" as never } })).rejects.toThrow();
+    expect(await getSettings(admin)).toEqual(updated);
+  });
 
-    await expect(updateSettings(db, { timezone: "Mars/Olympus_Mons" })).rejects.toThrow(/timezone/i);
-    await expect(updateSettings(db, { timezone: "+05:30" })).rejects.toThrow(/timezone/i);
-    await expect(updateSettings(db, { timeFormat: "25h" as never })).rejects.toThrow();
-    expect(await getSettings(db)).toEqual({
-      timezone: "Asia/Tehran",
-      timeFormat: "24h",
-      agentSeenAt: null,
-      defaultStages: BUILT_IN_DEFAULT_STAGES,
+  it("keeps personal settings separate for each person", async () => {
+    const alex = await createTestCtx({ actor: "alex", role: "member" });
+    const blair = await createTestCtx({ db: alex.db, actor: "blair", role: "member" });
+    await updateSettings(alex, { personal: { timezone: "America/New_York", timeFormat: "24h" } });
+    await updateSettings(blair, { personal: { timezone: "Asia/Tokyo", timeFormat: "12h" } });
+    expect((await getPersonalSettings(alex)).timezone).toBe("America/New_York");
+    expect((await getPersonalSettings(alex)).timeFormat).toBe("24h");
+    expect((await getPersonalSettings(blair)).timezone).toBe("Asia/Tokyo");
+    expect((await getPersonalSettings(blair)).timeFormat).toBe("12h");
+  });
+
+  it("never lets an API key change personal settings", async () => {
+    const ctx = await createTestCtx({ actor: "token:agent", role: null });
+    await expect(updateSettings(ctx, { personal: { timezone: "Asia/Tokyo" } })).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    await expect(updateSettings(ctx, { shared: { timezone: "Asia/Tokyo" } })).rejects.toMatchObject({
+      code: "forbidden",
     });
   });
 });
@@ -71,7 +101,7 @@ describe("stored timezone", () => {
         .insert(schema.settings)
         .values({ key: "timezone", value: JSON.stringify("+05:30"), updatedAt: "2026-01-01T00:00:00.000Z" })
         .onConflictDoUpdate({ target: schema.settings.key, set: { value: JSON.stringify("+05:30") } });
-      expect((await getSettings(db)).timezone).toBe("UTC");
+      expect((await getSharedSettings(db)).timezone).toBe("UTC");
     } finally {
       if (originalTz === undefined) delete process.env.TZ;
       else process.env.TZ = originalTz;
@@ -96,24 +126,21 @@ describe("default stages", () => {
         .insert(schema.settings)
         .values({ key: "defaultStages", value, updatedAt: at })
         .onConflictDoUpdate({ target: schema.settings.key, set: { value } });
-      expect((await getSettings(db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
+      expect((await getSharedSettings(db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
     }
   });
 
   it("stores trimmed names and colors, and allows a name twice", async () => {
-    const { db } = await useTestDb();
-    await updateSettings(
-      db,
-      {
+    const admin = await createTestCtx({ role: "admin" });
+    await updateSettings(admin, {
+      shared: {
         defaultStages: [
           { name: "  Todo ", color: "" },
           { name: "Todo", color: " #9159d0 " },
         ],
       },
-      new Date(),
-      "admin",
-    );
-    expect((await getSettings(db)).defaultStages).toEqual([
+    });
+    expect((await getSharedSettings(admin.db)).defaultStages).toEqual([
       { name: "Todo", color: null },
       { name: "Todo", color: "#9159d0" },
     ]);
@@ -129,108 +156,83 @@ describe("default stages", () => {
     ["a color that is not text", [{ name: "Todo", color: 7 as never }]],
     ["too many stages", Array.from({ length: 51 }, () => ({ name: "Todo", color: null }))],
   ])("rejects %s", async (_label, defaultStages) => {
-    const { db } = await useTestDb();
+    const admin = await createTestCtx({ role: "admin" });
     let error: unknown;
     try {
-      await updateSettings(db, { defaultStages });
+      await updateSettings(admin, { shared: { defaultStages } });
     } catch (caught) {
       error = caught;
     }
     expect(error).toBeInstanceOf(ServiceError);
     expect((error as ServiceError).code).toBe("invalid");
-    expect((await getSettings(db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
+    expect((await getSharedSettings(admin.db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
   });
 
-  it("refuses default stages from a non-admin while allowing their other settings", async () => {
-    const { db } = await useTestDb();
-    await expect(updateSettings(db, { defaultStages: custom }, new Date(), "member")).rejects.toMatchObject({
+  it("refuses shared settings from a member while allowing their personal settings", async () => {
+    const member = await createTestCtx({ role: "member" });
+    await expect(updateSettings(member, { shared: { defaultStages: custom } })).rejects.toMatchObject({
       code: "forbidden",
     });
-    expect((await getSettings(db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
-    expect(await updateSettings(db, { timezone: "UTC" }, new Date(), "member")).toMatchObject({
-      timezone: "UTC",
+    expect((await getSharedSettings(member.db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
+    expect(await updateSettings(member, { personal: { timezone: "Europe/Berlin" } })).toMatchObject({
+      personal: { timezone: "Europe/Berlin" },
     });
   });
 
   it("gives them to new boards only, unless the board names its own stages", async () => {
-    const ctx = await createTestCtx();
-    const before = await createBoard(ctx, { name: "Before" });
+    const admin = await createTestCtx({ role: "admin" });
+    const before = await createBoard(admin, { name: "Before" });
     expect(look(before.stages)).toEqual(BUILT_IN_DEFAULT_STAGES);
 
-    await updateSettings(ctx.db, { defaultStages: custom }, new Date(), "admin");
-    expect(look((await createBoard(ctx, { name: "After" })).stages)).toEqual(custom);
-    expect(look((await createBoard(ctx, { name: "Empty", stages: [] })).stages)).toEqual(custom);
-    expect(look((await createBoard(ctx, { name: "Own", stages: ["One", "Two"] })).stages)).toEqual([
+    await updateSettings(admin, { shared: { defaultStages: custom } });
+    expect(look((await createBoard(admin, { name: "After" })).stages)).toEqual(custom);
+    expect(look((await createBoard(admin, { name: "Empty", stages: [] })).stages)).toEqual(custom);
+    expect(look((await createBoard(admin, { name: "Own", stages: ["One", "Two"] })).stages)).toEqual([
       { name: "One", color: null },
       { name: "Two", color: null },
     ]);
-    expect(look(await listStages(ctx, before.id))).toEqual(BUILT_IN_DEFAULT_STAGES);
+    expect(look(await listStages(admin, before.id))).toEqual(BUILT_IN_DEFAULT_STAGES);
   });
 
   it("gives them to the first board when it is made on demand", async () => {
-    const ctx = await createTestCtx();
-    await updateSettings(ctx.db, { defaultStages: custom }, new Date(), "admin");
-    expect(look((await ensureDefaultBoard(ctx)).stages)).toEqual(custom);
+    const admin = await createTestCtx({ role: "admin" });
+    await updateSettings(admin, { shared: { defaultStages: custom } });
+    expect(look((await ensureDefaultBoard(admin)).stages)).toEqual(custom);
   });
 });
 
 it("checks the acting account is still enabled and still allowed inside the settings transaction", async () => {
-  const { db } = await useTestDb();
-  const at = "2026-01-01T00:00:00.000Z";
-  await db.insert(schema.users).values([
-    {
-      id: "owner-enabled",
-      username: "owner",
-      email: "owner@example.com",
-      passwordHash: "unused",
-      role: "owner",
-    },
-    {
-      id: "owner-disabled",
-      username: "disabled",
-      email: "disabled@example.com",
-      passwordHash: "unused",
-      role: "admin",
-      disabledAt: at,
-    },
-    {
-      id: "member",
-      username: "member",
-      email: "member@example.com",
-      passwordHash: "unused",
-      role: "member",
-    },
-  ]);
+  const owner = await createTestCtx({ actor: "owner", role: "owner" });
   const stages = [{ name: "Only", color: null }];
-  await updateSettings(db, { defaultStages: stages }, new Date(), {
-    userId: "owner-enabled",
-    role: "owner",
-  });
-  expect((await getSettings(db)).defaultStages).toEqual(stages);
+  await updateSettings(owner, { shared: { defaultStages: stages } });
+  expect((await getSharedSettings(owner.db)).defaultStages).toEqual(stages);
 
   // A stale role in the request must not let a demoted account change shared settings.
+  const demotedBase = await createTestCtx({ db: owner.db, actor: "demoted", role: "member" });
+  const demoted = { ...demotedBase, role: "owner" as const };
   await expect(
-    updateSettings(db, { defaultStages: [{ name: "Nope", color: null }] }, new Date(), {
-      userId: "member",
-      role: "owner",
-    }),
+    updateSettings(demoted, { shared: { defaultStages: [{ name: "Nope", color: null }] } }),
   ).rejects.toMatchObject({ code: "forbidden" });
+  expect((await getSharedSettings(owner.db)).defaultStages).toEqual(stages);
+
   // An account disabled after its request started cannot write any setting.
+  const disabled = await createTestCtx({ db: owner.db, actor: "disabled", role: "admin" });
+  const staleDisabled = { ...disabled, role: "owner" as const };
+  await owner.db
+    .update(schema.users)
+    .set({ disabledAt: "2026-01-01T00:00:00.000Z" })
+    .where(eq(schema.users.id, disabled.userId as string));
   await expect(
-    updateSettings(db, { timezone: "Europe/Berlin" }, new Date(), {
-      userId: "owner-disabled",
-      role: "owner",
-    }),
+    updateSettings(staleDisabled, { personal: { timezone: "Europe/Berlin" } }),
   ).rejects.toMatchObject({ code: "forbidden" });
-  expect((await getSettings(db)).defaultStages).toEqual(stages);
-  expect((await getSettings(db)).timezone).toBe("UTC");
+  expect((await getSharedSettings(owner.db)).timezone).toBe("UTC");
 });
 
 describe("settings writes", () => {
-  it("writes updated keys in sorted order", async () => {
-    const { db } = await useTestDb();
+  it("writes shared keys in sorted order", async () => {
+    const admin = await createTestCtx({ role: "admin" });
     const keys: string[] = [];
-    const wrapped = new Proxy(db, {
+    const wrapped = new Proxy(admin.db, {
       get(target, prop, receiver) {
         if (prop === "transaction") {
           return async (fn: (tx: unknown) => unknown) =>
@@ -264,45 +266,14 @@ describe("settings writes", () => {
       },
     });
     await updateSettings(
-      wrapped,
+      { ...admin, db: wrapped },
       {
-        timezone: "UTC",
-        timeFormat: "24h",
-        defaultStages: [{ name: "Todo", color: null }],
+        shared: {
+          timezone: "UTC",
+          defaultStages: [{ name: "Todo", color: null }],
+        },
       },
-      new Date(),
-      "admin",
     );
-    expect(keys).toEqual(["defaultStages", "timeFormat", "timezone"]);
-  });
-
-  it("creates one agent seen marker when called concurrently and keeps an existing one", async () => {
-    const { db } = await useTestDb();
-    const times = Array.from({ length: 8 }, (_, index) => `2026-01-0${index + 1}T00:00:00.000Z`);
-    const results = await Promise.all(times.map((time) => ensureAgentSeenAt(db, time)));
-    expect(new Set(results).size).toBe(1);
-    const cursor = await getAgentSeenCursor(db);
-    expect(cursor?.at).toBe(results[0]);
-    expect(await ensureAgentSeenAt(db, "2026-02-01T00:00:00.000Z")).toBe(results[0]);
-    expect((await getAgentSeenCursor(db))?.at).toBe(results[0]);
-  });
-
-  it("replaces an invalid stored agent seen marker", async () => {
-    const { db } = await useTestDb();
-    await db.insert(schema.settings).values([
-      {
-        key: "agentSeenAt",
-        value: JSON.stringify("not a date"),
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
-      {
-        key: "agentSeenRowId",
-        value: JSON.stringify(999999),
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      },
-    ]);
-    const at = "2026-01-02T00:00:00.000Z";
-    expect(await ensureAgentSeenAt(db, at)).toBe(at);
-    expect(await getAgentSeenCursor(db)).toEqual({ at, eventId: null, rowId: 0 });
+    expect(keys).toEqual(["defaultStages", "timezone"]);
   });
 });

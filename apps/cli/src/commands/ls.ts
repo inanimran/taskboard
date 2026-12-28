@@ -22,7 +22,7 @@ Options:
   --stage NAME            Filter by stage name
   --label NAME            Filter by label name
   --status open|done|all  Task status (default: open; all with --answered)
-  --due overdue|today|week  Due date filter (server timezone)
+  --due overdue|today|week  Due date filter (your owner's time zone)
   --q TEXT                Search title and notes
   --needs-you             Only tasks with an open question waiting on the owner
   --answered              Only tasks where you asked a question, the owner replied since, and you have not commented after that reply

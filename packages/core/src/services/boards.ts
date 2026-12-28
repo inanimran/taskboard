@@ -1,19 +1,21 @@
 import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
 import type { DefaultStage } from "../constants";
 import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { normalizeBoardKey, suggestBoardKey } from "../identifiers";
-import { getSettings } from "../settings";
+import { getSharedSettings } from "../settings";
 import { dayKey } from "../time";
 import { logActivity } from "./activity";
+import { defaultBoardIdSql, readDefaultBoardId } from "./boardDefaults";
 import { lockBoard, lockBoardList, lockBoards } from "./locks";
 import { diff, nextBoardPosition } from "./shared";
 import { assertBoardKeyFree, resolveBoardIdForKey, retireBoardKey, uniqueBoardKey } from "./taskIdentifiers";
 import { batchIdOf, restoreBatch, softDelete } from "./trash";
 
-export type Board = typeof schema.boards.$inferSelect;
+type BoardRow = typeof schema.boards.$inferSelect;
+export type Board = BoardRow & { starred: boolean; isDefault: boolean };
 export type BoardStage = typeof schema.boardStages.$inferSelect;
 
 export const DEFAULT_BOARD_NAME = "Personal";
@@ -28,7 +30,22 @@ export type BoardWithCounts = Board & {
 const B = schema.boards;
 const S = schema.boardStages;
 const A = schema.tasks;
+const STARS = schema.userBoardStars;
 const liveBoards = isNull(B.deletedAt);
+
+function starredSql(ctx: Ctx) {
+  return ctx.userId
+    ? sql<boolean>`exists (select 1 from user_board_stars s where s.user_id = ${ctx.userId} and s.board_id = ${B.id})`
+    : sql<boolean>`false`;
+}
+
+function boardSelection(ctx: Ctx) {
+  return {
+    ...getTableColumns(B),
+    starred: starredSql(ctx),
+    isDefault: sql<boolean>`coalesce(${B.id} = ${defaultBoardIdSql(ctx.userId)}, false)`,
+  };
+}
 
 /** The first live stage of a board (where new tasks and recurrence occurrences land). */
 export async function firstStage(ctx: Ctx, boardId: string): Promise<BoardStage | null> {
@@ -49,7 +66,7 @@ async function liveStages(ctx: Ctx, boardId: string): Promise<BoardStage[]> {
     .orderBy(asc(S.position), asc(S.createdAt));
 }
 
-/** Live boards in manual order, archived hidden unless asked. */
+/** Live boards in the caller's order: starred first, each group in the shared order. */
 export async function listBoards(
   ctx: Ctx,
   opts: { includeArchived?: boolean } = {},
@@ -88,7 +105,14 @@ async function readBoards(ctx: Ctx, opts: { includeArchived?: boolean }): Promis
   const stageOf = new Map(stages.map((r) => [r.boardId, Number(r.n)]));
 
   const where = opts.includeArchived ? liveBoards : and(liveBoards, isNull(B.archivedAt));
-  const boards = await ctx.db.select().from(B).where(where).orderBy(asc(B.position), asc(B.createdAt));
+  const starredOrder = ctx.userId
+    ? sql`case when exists (select 1 from user_board_stars s where s.user_id = ${ctx.userId} and s.board_id = ${B.id}) then 0 else 1 end`
+    : sql`0`;
+  const boards = await ctx.db
+    .select(boardSelection(ctx))
+    .from(B)
+    .where(where)
+    .orderBy(starredOrder, asc(B.position), asc(B.createdAt), sql`${B.id} collate "C" asc`);
   return boards.map((board) => ({
     ...board,
     stageCount: stageOf.get(board.id) ?? 0,
@@ -122,7 +146,7 @@ export async function resolveBoardId(ctx: Ctx, idOrKey: string): Promise<string 
 export async function getBoard(ctx: Ctx, idOrKey: string): Promise<Board | null> {
   const id = (await resolveBoardId(ctx, idOrKey)) ?? idOrKey;
   const [row] = await ctx.db
-    .select()
+    .select(boardSelection(ctx))
     .from(B)
     .where(and(eq(B.id, id), liveBoards))
     .limit(1);
@@ -144,21 +168,9 @@ export async function requireActiveBoard(ctx: Ctx, idOrKey: string): Promise<Boa
   return board;
 }
 
-/** The default board's id, falling back to the first active live board, or null on a fresh database. */
+/** The caller's default board: their own if live and active, else the first active board in shared order. */
 export async function getDefaultBoardId(ctx: Ctx): Promise<string | null> {
-  const [defaultBoard] = await ctx.db
-    .select({ id: B.id })
-    .from(B)
-    .where(and(liveBoards, isNull(B.archivedAt), eq(B.isDefault, true)))
-    .limit(1);
-  if (defaultBoard) return defaultBoard.id;
-  const [first] = await ctx.db
-    .select({ id: B.id })
-    .from(B)
-    .where(and(liveBoards, isNull(B.archivedAt)))
-    .orderBy(asc(B.position), asc(B.createdAt))
-    .limit(1);
-  return first?.id ?? null;
+  return await readDefaultBoardId(ctx);
 }
 
 export type NewBoardInput = {
@@ -170,7 +182,7 @@ export type NewBoardInput = {
   stages?: string[];
 };
 
-/** Creates a board and its stages. The first live board becomes the default. */
+/** Creates a board and its stages. */
 export async function createBoard(
   ctx: Ctx,
   input: NewBoardInput = {},
@@ -184,27 +196,19 @@ export async function createBoard(
       ? normalizeBoardKey(input.key)
       : await uniqueBoardKey(ctx, suggestBoardKey(name));
     await assertBoardKeyFree(ctx, key);
-    const [existing] = await ctx.db
-      .select({ id: B.id })
-      .from(B)
-      .where(and(liveBoards, isNull(B.archivedAt)))
-      .limit(1);
-    const isEmpty = !existing;
     const newStages: DefaultStage[] = input.stages?.length
       ? input.stages.map((stage) => ({ name: stage.trim() || "Backlog", color: null }))
-      : (await getSettings(ctx.db)).defaultStages;
+      : (await getSharedSettings(ctx.db)).defaultStages;
     await ctx.db.insert(B).values({
       id,
       name,
       key,
       description: input.description?.trim() || null,
-      isDefault: isEmpty,
       position: await nextBoardPosition(ctx),
       createdAt: nowIso,
       updatedAt: nowIso,
     });
-    const [board] = await ctx.db.select().from(B).where(eq(B.id, id)).limit(1);
-    if (!board) throw new ServiceError("not_found", "Board not found");
+    const board = await requireBoard(ctx, id);
     emitChange(ctx, { entity: "board", id, boardId: id, action: "created" });
     await logActivity(ctx, { boardId: id, action: "board.created", details: { name } });
 
@@ -232,7 +236,7 @@ export async function createBoard(
   });
 }
 
-/** Returns the default board (creating "Personal" when none exists). Idempotent. */
+/** Returns the caller's default board (creating "Personal" when none exists). Idempotent. */
 export async function ensureDefaultBoard(ctx: Ctx): Promise<Board & { stages: BoardStage[] }> {
   return await tx(ctx, async (ctx) => {
     await lockBoardList(ctx);
@@ -254,15 +258,9 @@ export type BoardPatch = {
 
 export async function updateBoard(ctx: Ctx, idOrKey: string, patch: BoardPatch): Promise<Board> {
   return await tx(ctx, async (ctx) => {
-    if (patch.key !== undefined || patch.starred !== undefined) await lockBoardList(ctx);
+    if (patch.key !== undefined) await lockBoardList(ctx);
     const { id } = await requireBoard(ctx, idOrKey);
-    // A newly starred board can shift the positions of all others.
-    const others = patch.starred ? await activeBoardRows(ctx) : [];
-    await lockBoards(
-      ctx,
-      [id, ...others.map((board) => board.id)],
-      patch.key === undefined ? "change" : "exclusive",
-    );
+    await lockBoards(ctx, [id], patch.key !== undefined ? "exclusive" : "change");
     const before = await requireBoard(ctx, id);
     const nowIso = ctx.now().toISOString();
     const values: Partial<typeof B.$inferInsert> = {};
@@ -276,20 +274,44 @@ export async function updateBoard(ctx: Ctx, idOrKey: string, patch: BoardPatch):
         values.key = key;
       }
     }
-    if (patch.starred !== undefined) values.starred = patch.starred;
+    let sharedChanged = false;
     if (Object.keys(values).length) {
       values.updatedAt = nowIso;
       await ctx.db.update(B).set(values).where(eq(B.id, id));
+      sharedChanged = true;
     }
-    if (patch.starred === true && !before.starred && !before.archivedAt) {
-      await placeNewlyStarredBoard(ctx, id, nowIso);
+    let starChanged = false;
+    if (patch.starred !== undefined && patch.starred !== before.starred) {
+      if (!ctx.userId) throw new ServiceError("forbidden", "Starring needs an account");
+      if (patch.starred) {
+        await ctx.db
+          .insert(STARS)
+          .values({ userId: ctx.userId, boardId: id, starredAt: nowIso })
+          .onConflictDoNothing();
+      } else {
+        await ctx.db.delete(STARS).where(and(eq(STARS.userId, ctx.userId), eq(STARS.boardId, id)));
+      }
+      starChanged = true;
     }
     const after = await requireBoard(ctx, id);
-    const changes = diff(before, after);
-    if (patch.starred !== undefined) delete changes.position;
-    if (Object.keys(changes).length) {
-      emitChange(ctx, { entity: "board", id, boardId: id, action: "updated" });
-      await logActivity(ctx, { boardId: id, action: "board.updated", details: { changes } });
+    if (sharedChanged) {
+      const changes = diff(
+        { name: before.name, description: before.description, key: before.key },
+        { name: after.name, description: after.description, key: after.key },
+      );
+      if (Object.keys(changes).length) {
+        emitChange(ctx, { entity: "board", id, boardId: id, action: "updated" });
+        await logActivity(ctx, { boardId: id, action: "board.updated", details: { changes } });
+      }
+    }
+    if (starChanged && ctx.userId) {
+      emitChange(ctx, {
+        entity: "board",
+        id,
+        boardId: id,
+        action: "updated",
+        audience: { userIds: [ctx.userId], sessionsOnly: true },
+      });
     }
     return after;
   });
@@ -299,37 +321,48 @@ export async function starBoard(ctx: Ctx, id: string, starred: boolean): Promise
   return await updateBoard(ctx, id, { starred });
 }
 
-/** Makes a board the default (the target of quick-add and tasks created without a board). */
+/** Makes a board the caller's default (the target of quick-add and tasks created without a board). */
 export async function setDefaultBoard(ctx: Ctx, idOrKey: string): Promise<Board> {
   return await tx(ctx, async (ctx) => {
-    await lockBoardList(ctx);
+    if (!ctx.userId) throw new ServiceError("forbidden", "A default board belongs to an account");
     const { id } = await requireBoard(ctx, idOrKey);
-    const previous = await ctx.db
-      .select({ id: B.id })
-      .from(B)
-      .where(and(liveBoards, eq(B.isDefault, true)));
-    await lockBoards(ctx, [id, ...previous.map((old) => old.id)], "change");
+    await lockBoards(ctx, [id], "share");
     const board = await requireBoard(ctx, id);
     if (board.archivedAt) {
       throw new ServiceError("invalid", "This board is archived; unarchive it first");
     }
-    if (board.isDefault) return board;
-    const nowIso = ctx.now().toISOString();
-    await ctx.db.update(B).set({ isDefault: false, updatedAt: nowIso }).where(eq(B.isDefault, true));
-    await ctx.db.update(B).set({ isDefault: true, updatedAt: nowIso }).where(eq(B.id, id));
-    for (const old of previous) {
-      emitChange(ctx, { entity: "board", id: old.id, boardId: old.id, action: "updated" });
+    const lockedState = await ctx.db
+      .select({ defaultBoardId: schema.userWorkspaceState.defaultBoardId })
+      .from(schema.userWorkspaceState)
+      .where(eq(schema.userWorkspaceState.userId, ctx.userId))
+      .limit(1)
+      .for("no key update");
+    const current = lockedState[0];
+    if (current?.defaultBoardId !== id) {
+      const nowIso = ctx.now().toISOString();
+      await ctx.db
+        .insert(schema.userWorkspaceState)
+        .values({ userId: ctx.userId, defaultBoardId: id, updatedAt: nowIso })
+        .onConflictDoUpdate({
+          target: schema.userWorkspaceState.userId,
+          set: { defaultBoardId: id, updatedAt: nowIso },
+        });
+      emitChange(ctx, {
+        entity: "board",
+        id,
+        boardId: id,
+        action: "updated",
+        audience: { userIds: [ctx.userId], sessionsOnly: true },
+      });
     }
-    emitChange(ctx, { entity: "board", id, boardId: id, action: "updated" });
-    await logActivity(ctx, { boardId: id, action: "board.set_default" });
     return await requireBoard(ctx, id);
   });
 }
 
-/** Live, active boards in display order. */
-async function activeBoardRows(ctx: Ctx): Promise<Pick<Board, "id" | "starred" | "position">[]> {
+/** Live, active boards in shared order. */
+async function activeBoardRows(ctx: Ctx): Promise<Pick<BoardRow, "id" | "position">[]> {
   return await ctx.db
-    .select({ id: B.id, starred: B.starred, position: B.position })
+    .select({ id: B.id, position: B.position })
     .from(B)
     .where(and(liveBoards, isNull(B.archivedAt)))
     .orderBy(asc(B.position), asc(B.createdAt));
@@ -345,18 +378,9 @@ async function writeBoardPositions(ctx: Ctx, ids: string[], nowIso: string): Pro
   }
 }
 
-/** Moves a newly starred board just after the last starred board, or to the top if none. */
-async function placeNewlyStarredBoard(ctx: Ctx, id: string, nowIso: string): Promise<void> {
-  const others = (await activeBoardRows(ctx)).filter((board) => board.id !== id);
-  const lastStarred = others.findLastIndex((board) => board.starred);
-  const ids = others.map((board) => board.id);
-  ids.splice(lastStarred + 1, 0, id);
-  await writeBoardPositions(ctx, ids, nowIso);
-}
-
 /**
  * Reorders the active boards to an explicit id sequence. Every live, non-archived board must be
- * present exactly once; archived boards keep their position. A starred board moves like any other.
+ * present exactly once; archived boards keep their position.
  */
 export async function reorderBoards(ctx: Ctx, ids: string[]): Promise<void> {
   await tx(ctx, async (ctx) => {
@@ -384,12 +408,6 @@ export async function archiveBoard(ctx: Ctx, idOrKey: string, archived = true): 
     if (!archived) await lockBoardList(ctx);
     const before = await lockBoard(ctx, idOrKey, "exclusive");
     const id = before.id;
-    if (archived && before.isDefault) {
-      throw new ServiceError(
-        "invalid",
-        "The default board cannot be archived. Make another board the default first.",
-      );
-    }
     const archivedAt = archived ? ctx.now().toISOString() : null;
     if (before.archivedAt === archivedAt) return before;
     await ctx.db
@@ -402,6 +420,8 @@ export async function archiveBoard(ctx: Ctx, idOrKey: string, archived = true): 
       .where(eq(B.id, id));
     const after = await requireBoard(ctx, id);
     const changes = diff(before, after);
+    delete changes.starred;
+    delete changes.isDefault;
     emitChange(ctx, {
       entity: "board",
       id,

@@ -17,13 +17,17 @@ const RECURRENCE_PRESETS: Array<{ value: string; label: string }> = [
 export function RepeatChip({
   task,
   tz,
+  sharedTz,
   timeFormat,
   open,
   onOpenChange: setOpen,
   onSelect,
 }: ChipMenuProps & {
   task: Task;
+  /** The caller's zone for showing the next date. */
   tz: string;
+  /** The shared zone the repeat rule runs in. */
+  sharedTz?: string;
   timeFormat?: TimeFormat;
   onSelect: (recurrence: string | null) => void;
 }) {
@@ -45,7 +49,7 @@ export function RepeatChip({
           task.dueAt,
           task.recurrenceDay ?? 0,
           new Date(),
-          safeTimezone(tz),
+          safeTimezone(sharedTz ?? tz),
           task.recurrenceClock,
         )
       : null;

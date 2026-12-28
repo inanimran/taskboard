@@ -73,8 +73,8 @@ export function useQuickAdd({
   const lockedBoard = useBoard(lockedBoardId ?? "");
   const archivedBoards = useArchivedBoards({ enabled: labelsEnabled && !lockedBoardId });
   const { data: settings } = useSettings();
-  const tz = safeTimezone(settings?.timezone);
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const tz = safeTimezone(settings?.personal.timezone);
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const boardIds = useMemo(
     () => (lockedBoardId ? [lockedBoardId] : boards.map((b) => b.id)),
     [lockedBoardId, boards],

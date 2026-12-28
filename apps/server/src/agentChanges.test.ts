@@ -106,8 +106,8 @@ describe("agent changes api", () => {
       sessionInit(cookie, "POST", { eventId: feed.latestEventId }),
     );
     expect(seenRes.status).toBe(200);
-    const settings = await json<{ agentSeenAt: string | null }>(seenRes);
-    expect(settings.agentSeenAt).toBe(first.lastChangeAt);
+    const settings = await json<{ personal: { agentSeenAt: string | null } }>(seenRes);
+    expect(settings.personal.agentSeenAt).toBe(first.lastChangeAt);
     expect(settingEvents).toHaveLength(1);
     const next = await json<{
       total: number;
@@ -226,7 +226,7 @@ describe("agent changes api", () => {
     now = new Date("2026-12-22T10:00:00.500Z");
     await updateTask(agent, task.id, { priority: "high" });
     const marked = await markAgentChangesSeen(ctx, { at: "2027-01-01T00:00:00.000Z" });
-    expect(marked.agentSeenAt).toBe("2026-12-22T10:00:00.500Z");
+    expect(marked.personal.agentSeenAt).toBe("2026-12-22T10:00:00.500Z");
     expect((await getAgentChanges(ctx)).total).toBe(0);
     await updateTask(agent, task.id, { title: "Edited" });
     const feed = await getAgentChanges(ctx);

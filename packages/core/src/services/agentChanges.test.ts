@@ -13,6 +13,7 @@ import {
   dismissQuestion,
   getAgentChanges,
   getSettings,
+  getTask,
   listActivity,
   markAgentChangesSeen,
   moveTask,
@@ -108,8 +109,8 @@ describe("agent changes feed", () => {
 
     const marked = await markAgentChangesSeen(ctx, { eventId: feed.latestEventId ?? "" });
     expect(events).toContain("setting.updated");
-    expect(marked.agentSeenAt).toBe(entry.lastChangeAt);
-    expect((await getSettings(ctx.db)).agentSeenAt).toBe(entry.lastChangeAt);
+    expect(marked.personal.agentSeenAt).toBe(entry.lastChangeAt);
+    expect((await getSettings(ctx)).personal.agentSeenAt).toBe(entry.lastChangeAt);
     expect((await getAgentChanges(ctx)).total).toBe(0);
   });
 
@@ -185,7 +186,7 @@ describe("agent changes feed", () => {
     tick();
     await updateTask(agent, b.id, { priority: "high" });
     const afterEventId = await markAgentChangesSeen(ctx, { eventId: first.latestEventId ?? "" });
-    expect(afterEventId.agentSeenAt).toBe(first.entries[0]?.lastChangeAt);
+    expect(afterEventId.personal.agentSeenAt).toBe(first.entries[0]?.lastChangeAt);
     const second = await getAgentChanges(ctx);
     expect(second.entries.map((entry) => entry.task.id)).toEqual([b.id]);
 
@@ -346,16 +347,51 @@ describe("agent changes feed", () => {
     expect(sqlRows).toEqual(expected);
   });
 
-  it("creates the seen marker row before locking when none exists", async () => {
+  it("writes the seen marker to the person's workspace state and sends the event only to them", async () => {
     const now = new Date("2026-12-22T10:00:00.000Z");
     const ctx = await createTestCtx({ now: () => now });
-    await ctx.db.delete(schema.settings);
-    const marked = await markAgentChangesSeen(ctx, { at: now.toISOString() });
-    expect(marked.agentSeenAt).toBe(now.toISOString());
-    const settingsRows = await ctx.db.select().from(schema.settings);
-    expect(settingsRows.find((row) => row.key === "agentSeenAt")?.value).toBe(
-      JSON.stringify(now.toISOString()),
-    );
+    const audience: unknown[] = [];
+    const tracked = { ...ctx, onChange: (event: { audience?: unknown }) => audience.push(event.audience) };
+    await ctx.db.delete(schema.userWorkspaceState);
+    const marked = await markAgentChangesSeen(tracked, { at: now.toISOString() });
+    expect(marked.personal.agentSeenAt).toBe(now.toISOString());
+    const rows = await tracked.db.select().from(schema.userWorkspaceState);
+    expect(rows.find((row) => row.userId === tracked.userId)).toMatchObject({
+      agentSeenAt: now.toISOString(),
+      agentSeenSeq: 0,
+    });
+    expect(audience).toContainEqual({ userIds: [tracked.userId], sessionsOnly: true });
+    expect(await tracked.db.select().from(schema.settings)).toEqual([]);
+  });
+
+  it("keeps seen markers and agent flags apart for two people", async () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const alex = await createTestCtx({ actor: "alex", now: () => now });
+    const blair = await createTestCtx({
+      db: alex.db,
+      actor: "blair",
+      now: () => now,
+      onChange: () => undefined,
+    });
+    const board = await createBoard(alex, { name: "Shared" });
+    const task = await createTask(alex, { boardId: board.id, title: "Task" });
+    const agent = { ...alex, actor: "token:Claude", now: () => now };
+    now = new Date("2026-12-22T10:01:00.000Z");
+    await updateTask(agent, task.id, { priority: "high" });
+    expect((await getAgentChanges(alex)).total).toBe(1);
+    expect((await getAgentChanges(blair)).total).toBe(1);
+    expect((await getTask(alex, task.id))?.agentChanged).toBe(true);
+    expect((await getTask(blair, task.id))?.agentChanged).toBe(true);
+    const marked = await markAgentChangesSeen(alex, {
+      eventId: (await getAgentChanges(alex)).latestEventId ?? "",
+    });
+    expect(marked.personal.agentSeenAt).toBe(now.toISOString());
+    expect((await getAgentChanges(alex)).total).toBe(0);
+    expect((await getAgentChanges(blair)).total).toBe(1);
+    expect((await getTask(alex, task.id))?.agentChanged).toBe(false);
+    expect((await getTask(blair, task.id))?.agentChanged).toBe(true);
+    expect((await activityUnseenCounts(alex)).agentChanges).toBe(0);
+    expect((await activityUnseenCounts(blair)).agentChanges).toBe(1);
   });
 
   it("rejects a seen marker in year zero", async () => {

@@ -25,7 +25,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     {
       title: "List boards",
       description:
-        "List boards (projects/areas) with key, task counts, default/starred state, today (YYYY-MM-DD) and the owner's timezone. Pass include_archived to see archived boards too.",
+        "List boards (projects/areas) with key, task counts, default/starred state, today (YYYY-MM-DD) and your owner's time zone. Pass include_archived to see archived boards too.",
       inputSchema: z
         .object({
           include_archived: z.boolean().optional().describe("Include archived boards (default false)."),
@@ -97,7 +97,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     "update_board",
     {
       title: "Update board",
-      description: "Rename or re-key a board, change its description, or star/unstar it.",
+      description: "Rename or re-key a board, change its description, or star/unstar it for your owner.",
       inputSchema: z
         .object({
           board: boardRef,
@@ -170,8 +170,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     "set_default_board",
     {
       title: "Set default board",
-      description:
-        "Make a board the default for quick-add and tasks created without a board; exactly one board is the default.",
+      description: "Make a board your owner's default for quick-add and tasks created without a board.",
       inputSchema: z.object({ board: boardRef }).strict(),
     },
     (args) =>

@@ -299,7 +299,7 @@ async function actionRequest(
       };
     }
     case "default stages":
-      return requestInit(actor, "PATCH", { defaultStages: [{ name: "Todo", color: null }] });
+      return requestInit(actor, "PATCH", { shared: { defaultStages: [{ name: "Todo", color: null }] } });
   }
 }
 

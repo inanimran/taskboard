@@ -40,7 +40,17 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         closeStream();
       });
 
-      const canReceive = async (audience: NonNullable<ReturnType<typeof hub.audienceOf>>) => {
+      const canReceive = async (
+        event: ServerEvent,
+        audience: NonNullable<ReturnType<typeof hub.audienceOf>>,
+      ) => {
+        const entity = "entity" in event ? event.entity : null;
+        if (
+          streamAuth.kind === "token" &&
+          (audience.sessionsOnly || entity === "user_link" || entity === "token")
+        ) {
+          return false;
+        }
         const user = await getUser(db, streamAuth.userId);
         if (!user || user.disabledAt !== null) return false;
         if (audience.userIds?.includes(user.id)) return true;
@@ -53,7 +63,7 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         chain = chain
           .then(async () => {
             if (closed) return;
-            if (audience && !(await canReceive(audience))) return;
+            if (audience && !(await canReceive(event, audience))) return;
             await stream.writeSSE({ data: JSON.stringify(event) });
           })
           .catch(() => {

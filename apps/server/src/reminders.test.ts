@@ -1,7 +1,8 @@
 import { createBoard, createTask } from "@taskboard/core";
 import { createTestCtx } from "@taskboard/core/testing";
+import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
-import { bootstrapUser, createUserLink, getUserLink } from "@taskboard/platform";
+import { bootstrapUser, createUserLink } from "@taskboard/platform";
 import { afterEach, describe, expect, it } from "vitest";
 import { EventHub, type HubEvent } from "./events";
 import { configureLogging } from "./log";
@@ -97,7 +98,7 @@ describe("reminder loop", () => {
       const deadline = Date.now() + 1_000;
       let found = true;
       while (Date.now() < deadline) {
-        found = (await getUserLink(db, record.id)) !== null;
+        found = (await db.select().from(schema.userLinks)).some((row) => row.id === record.id);
         if (!found) break;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }

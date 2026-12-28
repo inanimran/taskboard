@@ -33,8 +33,8 @@ export function useTaskActions() {
   const { data: settings } = useSettings();
   const { toast, dismiss } = useToast();
   const toggleDone = useTaskCompletion();
-  const tz = safeTimezone(settings?.timezone);
-  const timeFormat = timeFormatOf(settings?.timeFormat);
+  const tz = safeTimezone(settings?.personal.timezone);
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const toDay = useMoveToDay(tz);
   const update = useUpdateTask();
   const move = useMoveTask();
