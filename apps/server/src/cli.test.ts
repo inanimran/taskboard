@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { useTestDb } from "@taskboard/database/testing";
-import { verifyLogin } from "@taskboard/platform";
+import { listUsers, verifyLogin } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
 import { addAccount } from "./test-util";
 
@@ -36,33 +36,96 @@ function runUserSet(
 }
 
 describe("user:set", () => {
-  it("creates the account and then updates its password", async () => {
+  it("creates the first owner with an email and then updates its password", async () => {
     const testDb = await useTestDb();
 
-    const created = runUserSet(testDb.url, ["--username", "alex"], "correct horse\n");
+    const created = runUserSet(
+      testDb.url,
+      ["--username", "alex", "--email", "alex@example.com"],
+      "correct horse\n",
+    );
     expect(created.status).toBe(0);
     expect(created.stdout).toContain('Created user "alex".');
-    expect(await verifyLogin(testDb.db, "alex", "correct horse")).not.toBeNull();
+    expect(await verifyLogin(testDb.db, "alex", "correct horse")).toMatchObject({
+      username: "alex",
+      email: "alex@example.com",
+      role: "owner",
+    });
 
     const updated = runUserSet(testDb.url, [], "new correct horse\n");
     expect(updated.status).toBe(0);
-    expect(updated.stdout).toContain('Updated credentials for user "alex".');
+    expect(updated.stdout).toContain('Updated user "alex".');
     expect(await verifyLogin(testDb.db, "alex", "correct horse")).toBeNull();
     expect(await verifyLogin(testDb.db, "alex", "new correct horse")).not.toBeNull();
   }, 30_000);
 
-  it("refuses to guess when more than one account exists", async () => {
+  it("defaults to the owner, selects accounts by name or email, and enables only with --enable", async () => {
     const testDb = await useTestDb();
-    expect(runUserSet(testDb.url, ["--username", "alex"], "correct horse\n").status).toBe(0);
-    await addAccount(testDb.db, "blair", "blair password");
+    expect(
+      runUserSet(testDb.url, ["--username", "alex", "--email", "alex@example.com"], "correct horse\n").status,
+    ).toBe(0);
+    await addAccount(testDb.db, "blair", "blair password", { disabled: true });
 
-    const result = runUserSet(testDb.url, [], "new password\n");
-    expect(result.status).toBe(1);
-    const output = `${result.stdout}${result.stderr}`;
-    expect(output).toContain("2 accounts");
-    expect(output).toContain("single account");
-    expect(await verifyLogin(testDb.db, "alex", "correct horse")).not.toBeNull();
-    expect(await verifyLogin(testDb.db, "blair", "blair password")).not.toBeNull();
+    const ownerRename = runUserSet(testDb.url, ["--username", "alex2", "--email", "owner2@example.com"], "");
+    expect(ownerRename.status).toBe(0);
+    expect(await verifyLogin(testDb.db, "owner2@example.com", "correct horse")).toMatchObject({
+      username: "alex2",
+      role: "owner",
+    });
+
+    const renamed = runUserSet(
+      testDb.url,
+      ["--user", "blair@example.com", "--username", "casey", "--email", "b.updated@example.com"],
+      "",
+    );
+    expect(renamed.status).toBe(0);
+    expect(renamed.stdout).toContain('Updated user "casey".');
+    const renamedBlair = (await listUsers(testDb.db)).find((user) => user.username === "casey");
+    expect(renamedBlair).toMatchObject({ email: "b.updated@example.com", role: "member" });
+    expect(renamedBlair?.disabledAt).not.toBeNull();
+
+    const enabled = runUserSet(testDb.url, ["--user", "casey", "--enable"], "");
+    expect(enabled.status).toBe(0);
+    const casey = (await listUsers(testDb.db)).find((user) => user.username === "casey");
+    expect(casey).toMatchObject({ role: "member", disabledAt: null });
+    expect(await verifyLogin(testDb.db, "casey", "blair password")).not.toBeNull();
+
+    await addAccount(testDb.db, "dana", "dana password", { disabled: true });
+    const changedWhileDisabled = runUserSet(
+      testDb.url,
+      ["--user", "dana", "--password"],
+      "dana new password\n",
+    );
+    expect(changedWhileDisabled.status).toBe(0);
+    const danaDisabled = (await listUsers(testDb.db)).find((user) => user.username === "dana");
+    expect(danaDisabled?.disabledAt).not.toBeNull();
+    expect(await verifyLogin(testDb.db, "dana", "dana new password")).toBeNull();
+
+    const enabledWithPassword = runUserSet(
+      testDb.url,
+      ["--user", "dana", "--password", "--enable"],
+      "dana enabled password\n",
+    );
+    expect(enabledWithPassword.status).toBe(0);
+    const dana = (await listUsers(testDb.db)).find((user) => user.username === "dana");
+    expect(dana?.disabledAt).toBeNull();
+    expect(await verifyLogin(testDb.db, "dana", "dana enabled password")).not.toBeNull();
+
+    const oldAdminFlag = runUserSet(testDb.url, ["--admin"], "");
+    expect(oldAdminFlag.status).toBe(1);
+    expect(`${oldAdminFlag.stdout}${oldAdminFlag.stderr}`).toContain("Unknown argument");
+
+    for (const args of [
+      ["--user", "casey", "--password=secret-inline"],
+      ["--user", "casey", "--password", "secret-separate"],
+      ["--user", "casey", "secret-stray"],
+    ]) {
+      const rejected = runUserSet(testDb.url, args, "");
+      expect(rejected.status, args.join(" ")).toBe(1);
+      const output = `${rejected.stdout}${rejected.stderr}`;
+      expect(output).not.toContain("secret-");
+    }
+    expect(await verifyLogin(testDb.db, "alex2", "correct horse")).not.toBeNull();
   }, 30_000);
 
   it("does not print query params or connection strings on errors", async () => {

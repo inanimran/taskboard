@@ -1,16 +1,16 @@
 import { createHash } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { createTestDb, type TestDb } from "@taskboard/database/testing";
-import { sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   changePasswordAndCreateSession,
   createSession,
-  createSessionForVerifiedPassword,
   deleteSession,
   loginWithSession,
   purgeExpiredSessions,
   validateSession,
+  validateSessionState,
 } from "./sessions";
 import { bootstrapUser, getUser, setUserCredentials, verifyLogin, verifyLoginWithHash } from "./users";
 
@@ -37,7 +37,11 @@ function first<T>(rows: T[]): T {
 
 async function setup() {
   const db = await newDb();
-  await bootstrapUser(db, { username: "alex", password: "correct horse" }, { cost: 2 ** 10 });
+  await bootstrapUser(
+    db,
+    { username: "alex", email: "alex@example.com", password: "correct horse" },
+    { cost: 2 ** 10 },
+  );
   const row = first(await db.select().from(schema.users));
   const user = await getUser(db, row.id);
   if (!user) throw new Error("user missing");
@@ -88,19 +92,25 @@ describe("sessions", () => {
 
   it("does not keep a session created from an old password after the password changes", async () => {
     const { db, user } = await setup();
-    const verified = await verifyLoginWithHash(db, "alex", "correct horse", { cost: 2 ** 10 });
-    if (!verified) throw new Error("login should verify");
+    expect(await verifyLoginWithHash(db, "alex", "correct horse", { cost: 2 ** 10 })).not.toBeNull();
 
     await setUserCredentials(db, user.id, { password: "new correct horse" }, { cost: 2 ** 10 });
-    expect(
-      await createSessionForVerifiedPassword(db, verified.user.id, verified.passwordHash, { now: T0 }),
-    ).toBeNull();
     expect(await db.select().from(schema.sessions)).toHaveLength(0);
     expect(await loginWithSession(db, "alex", "correct horse", T0, { cost: 2 ** 10 })).toBeNull();
 
     const signedIn = await loginWithSession(db, "alex", "new correct horse", T0, { cost: 2 ** 10 });
     expect(signedIn?.user.id).toBe(user.id);
     expect(await validateSession(db, signedIn?.sessionToken ?? "", T0)).toMatchObject({ id: user.id });
+  });
+
+  it("rejects existing and newly created sessions while the account is disabled", async () => {
+    const { db, user } = await setup();
+    const token = await createSession(db, user.id, { now: T0 });
+    await db.update(schema.users).set({ disabledAt: T0.toISOString() }).where(eq(schema.users.id, user.id));
+
+    expect(await validateSessionState(db, token, T0)).toBeNull();
+    expect(await loginWithSession(db, "alex", "correct horse", T0, { cost: 2 ** 10 })).toBeNull();
+    expect(await db.select().from(schema.sessions)).toHaveLength(1);
   });
 
   it("changes the password and creates the new session in one transaction", async () => {
@@ -152,5 +162,30 @@ describe("sessions", () => {
     expect(changed?.user.id).toBe(user.id);
     expect(await validateSession(db, oldToken, T0)).toBeNull();
     expect(await validateSession(db, changed?.sessionToken ?? "", T0)).toMatchObject({ id: user.id });
+  });
+  it("checks disabled before prolonging a session and returns no state when the slide hits no row", async () => {
+    const { db, user } = await setup();
+    const token = await createSession(db, user.id, { now: T0 });
+    const originalExpiry = new Date(T0.getTime() + 30 * DAY_MS).toISOString();
+    await db.update(schema.users).set({ disabledAt: T0.toISOString() }).where(eq(schema.users.id, user.id));
+    expect(await validateSessionState(db, token, new Date(T0.getTime() + 2 * DAY_MS))).toBeNull();
+    const disabledRow = first(await db.select().from(schema.sessions));
+    expect(disabledRow.expiresAt).toBe(originalExpiry);
+    expect(disabledRow.lastSeenAt).toBe(T0.toISOString());
+
+    await db.update(schema.users).set({ disabledAt: null }).where(eq(schema.users.id, user.id));
+    await db.execute(
+      sql.raw(
+        "create function skip_session_update() returns trigger language plpgsql as $$ begin return null; end $$;",
+      ),
+    );
+    await db.execute(
+      sql.raw(
+        "create trigger skip_session_update before update on sessions for each row execute function skip_session_update();",
+      ),
+    );
+    expect(await validateSessionState(db, token, new Date(T0.getTime() + 2 * DAY_MS))).toBeNull();
+    const skippedRow = first(await db.select().from(schema.sessions));
+    expect(skippedRow.expiresAt).toBe(originalExpiry);
   });
 });

@@ -13,6 +13,7 @@ import {
   deleteTask,
   duplicateTask,
   fireDueReminders,
+  reopenTask,
   restoreBoard,
   restoreComment,
   restoreStage,
@@ -59,13 +60,13 @@ describe("user id invariant", () => {
     });
 
     tick();
-    await updateTask(blair, target.id, { title: "Target edited", notes: "See @INV-2" });
+    await updateTask(blair, target.id, { title: "Target edited", notes: `See @${target.identifier}` });
 
     const source = await createTask(alex, {
       boardId: board.id,
       stageId: todo.id,
       title: "Source",
-      notes: "See @INV-1",
+      notes: `See @${target.identifier}`,
     });
     tick();
     const copy = await duplicateTask(agentBlair, source.id);
@@ -78,6 +79,52 @@ describe("user id invariant", () => {
 
     tick();
     await completeTask(agentAlex, recurring.id);
+
+    // Reopening a completed task records an activity with the current account.
+    const reopenable = await createTask(blair, {
+      boardId: board.id,
+      stageId: todo.id,
+      title: "Reopen me",
+    });
+    tick();
+    await completeTask(agentAlex, reopenable.id);
+    tick();
+    await reopenTask(agentBlair, reopenable.id);
+
+    // A repeating task with subtasks and mentions copies them on spawn, then its spawn is undone.
+    const repeating = await createTask(agentAlex, {
+      boardId: board.id,
+      stageId: todo.id,
+      title: "Repeat with kids",
+      notes: `See @${target.identifier}`,
+      recurrence: "daily",
+      dueAt: "2026-12-23",
+    });
+    await createTask(blair, {
+      boardId: board.id,
+      parentTaskId: repeating.id,
+      title: "Repeat child",
+      notes: `Also @${target.identifier}`,
+    });
+    tick();
+    const spawned = await completeTask(agentAlex, repeating.id);
+    expect(spawned.spawned?.mentions?.length).toBeGreaterThan(0);
+    tick();
+    await reopenTask(agentAlex, repeating.id, undefined, { undoCompletion: true });
+    expect(spawned.spawned).not.toBeNull();
+
+    // Restoring a task that would close a dependency circle prunes the edge and logs it.
+    const depA = await createTask(alex, { boardId: board.id, title: "Dep A" });
+    const depB = await createTask(blair, { boardId: board.id, title: "Dep B" });
+    const depC = await createTask(agentAlex, { boardId: board.id, title: "Dep C" });
+    await updateTask(alex, depA.id, { dependsOn: [depB.id] });
+    await updateTask(blair, depB.id, { dependsOn: [depC.id] });
+    tick();
+    await deleteTask(blair, depB.id);
+    tick();
+    await updateTask(agentAlex, depC.id, { addDependsOn: [depA.id] });
+    tick();
+    await restoreTask(alex, depB.id);
 
     tick();
     const bulk = await bulkUpdateTasks(blair, [target.id], { priority: "high" });
@@ -106,7 +153,7 @@ describe("user id invariant", () => {
     await restoreTask(alex, tempTask.id);
 
     tick();
-    await deleteComment(alex, comment.id);
+    await deleteComment(blair, comment.id);
     tick();
     await restoreComment(blair, comment.id);
 
@@ -133,41 +180,61 @@ describe("user id invariant", () => {
     await fireDueReminders(system, now);
     expect(reminder.id).toBeTruthy();
 
-    const expectedOwner: Record<string, string | null> = {
-      alex: alex.userId,
-      blair: blair.userId,
-      "token:alex-agent": alex.userId,
-      "token:blair-agent": blair.userId,
-      system: null,
-    };
+    const expectedOwner = new Map<string, string | null>([
+      ["alex", alex.userId],
+      ["blair", blair.userId],
+      ["token:alex-agent", alex.userId],
+      ["token:blair-agent", blair.userId],
+      ["system", null],
+    ]);
 
-    const pairs: Array<[string, string, string]> = [
-      ["task_activity", "actor", "user_id"],
-      ["task_batches", "actor", "user_id"],
-      ["task_mentions", "actor", "user_id"],
-      ["task_comments", "author_label", "author_user_id"],
-      ["task_comments", "deleted_by", "deleted_by_user_id"],
-      ["tasks", "created_by", "created_by_user_id"],
-      ["tasks", "deleted_by", "deleted_by_user_id"],
-      ["boards", "deleted_by", "deleted_by_user_id"],
-      ["board_stages", "deleted_by", "deleted_by_user_id"],
-    ];
+    const catalog = await alex.db.execute<{ table_name: string; column_name: string }>(sql`
+      select table_name, column_name
+      from information_schema.columns
+      where table_schema = 'public'
+      order by table_name, column_name
+    `);
+    const columnsByTable = new Map<string, Set<string>>();
+    for (const row of catalog.rows) {
+      const columns = columnsByTable.get(row.table_name) ?? new Set<string>();
+      columns.add(row.column_name);
+      columnsByTable.set(row.table_name, columns);
+    }
+    const pairs: Array<[string, string, string]> = [];
+    for (const [table, columns] of columnsByTable) {
+      for (const column of columns) {
+        if (column !== "user_id" && !column.endsWith("_user_id")) continue;
+        let labelColumn: string | undefined;
+        if (column === "user_id") {
+          if (columns.has("actor")) labelColumn = "actor";
+        } else {
+          const base = column.slice(0, -"_user_id".length);
+          if (columns.has(`${base}_label`)) labelColumn = `${base}_label`;
+          else if (columns.has(base)) labelColumn = base;
+        }
+        if (labelColumn) pairs.push([table, labelColumn, column]);
+      }
+    }
+    expect(pairs.length).toBeGreaterThanOrEqual(9);
     for (const [table, labelColumn, idColumn] of pairs) {
       const result = await alex.db.execute<{ id: string; label: string | null; userId: string | null }>(
         sql.raw(`select id, "${labelColumn}" as label, "${idColumn}" as "userId" from "${table}"`),
       );
       expect(result.rows.length, `${table} has rows`).toBeGreaterThan(0);
+      let labeled = 0;
       for (const row of result.rows) {
         if (row.label === null) continue;
+        labeled += 1;
         const where = `${table}.${labelColumn} on ${row.id} (${row.label})`;
         if (row.label === "system") {
           expect(row.userId, `${where} must not have an owner`).toBeNull();
           continue;
         }
-        expect(Object.hasOwn(expectedOwner, row.label), `${where} is a known label`).toBe(true);
+        expect(expectedOwner.has(row.label), `${where} is a known label`).toBe(true);
         expect(row.userId, `${where} must have an owner`).not.toBeNull();
-        expect(row.userId, `${where} must have the right owner`).toBe(expectedOwner[row.label]);
+        expect(row.userId, `${where} must have the right owner`).toBe(expectedOwner.get(row.label));
       }
+      expect(labeled, `${table}.${labelColumn} is used`).toBeGreaterThan(0);
     }
   });
 });

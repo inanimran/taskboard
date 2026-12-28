@@ -91,7 +91,7 @@ export function LoginPage() {
     setNotice(null);
 
     if (!username.trim() || !password) {
-      setError("Enter both your username and password.");
+      setError("Enter your username or email and password.");
       return;
     }
 
@@ -125,7 +125,7 @@ export function LoginPage() {
             htmlFor="login-username"
             className="mb-1 block text-sm font-medium text-ink pointer-coarse:text-[length:var(--tb-text-body)]"
           >
-            Username
+            Username or email
           </label>
           <Input
             id="login-username"

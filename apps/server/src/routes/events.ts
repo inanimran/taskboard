@@ -1,5 +1,5 @@
 import type { Db } from "@taskboard/core";
-import { isApiTokenActive, sessionIdOf, validateSession } from "@taskboard/platform";
+import { getUser, isApiTokenActive, sessionIdOf, validateSession } from "@taskboard/platform";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { type EventHub, isInvalidation, type ServerEvent } from "../events";
@@ -21,7 +21,7 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
             userId: auth.user.id,
             sessionToken: auth.sessionToken,
           }
-        : { kind: "token" as const, tokenId: auth.token.id };
+        : { kind: "token" as const, tokenId: auth.token.id, userId: auth.token.userId };
     const stillValid = async () =>
       streamAuth.kind === "session"
         ? (await validateSession(db, streamAuth.sessionToken, now(), { slide: false })) !== null
@@ -40,10 +40,22 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         closeStream();
       });
 
+      const canReceive = async (audience: NonNullable<ReturnType<typeof hub.audienceOf>>) => {
+        const user = await getUser(db, streamAuth.userId);
+        if (!user || user.disabledAt !== null) return false;
+        if (audience.userIds?.includes(user.id)) return true;
+        return Boolean(audience.roles?.includes(user.role));
+      };
+
       const send = (event: ServerEvent) => {
         if (closed) return;
+        const audience = hub.audienceOf(event);
         chain = chain
-          .then(() => stream.writeSSE({ data: JSON.stringify(event) }))
+          .then(async () => {
+            if (closed) return;
+            if (audience && !(await canReceive(audience))) return;
+            await stream.writeSSE({ data: JSON.stringify(event) });
+          })
           .catch(() => {
             closeStream();
           });
@@ -54,12 +66,14 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         if (isInvalidation(event)) {
           const matches =
             event.auth === "all" ||
-            (event.auth.kind === "sessions"
-              ? streamAuth.kind === "session" && streamAuth.userId === event.auth.userId
-              : event.auth.kind === streamAuth.kind &&
-                (event.auth.kind === "session"
-                  ? event.auth.sessionId === streamAuth.sessionId
-                  : event.auth.tokenId === streamAuth.tokenId));
+            (event.auth.kind === "user"
+              ? streamAuth.userId === event.auth.userId
+              : event.auth.kind === "sessions"
+                ? streamAuth.kind === "session" && streamAuth.userId === event.auth.userId
+                : event.auth.kind === streamAuth.kind &&
+                  (event.auth.kind === "session"
+                    ? event.auth.sessionId === streamAuth.sessionId
+                    : event.auth.tokenId === streamAuth.tokenId));
           if (matches) closeStream();
           return;
         }

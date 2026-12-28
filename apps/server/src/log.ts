@@ -2,9 +2,9 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { LogFormat, LogLevel } from "@taskboard/config";
 import pino, { type Logger } from "pino";
 
-// Fixed field names: requestId, actor, method, path, status, ms, tool, ok, ip, reason, err, component.
-// requestId and actor come from the request context; never log passwords, tokens, cookies,
-// search text, task titles or notes.
+// Fixed field names: requestId, actor, userId, method, path, status, ms, tool, ok, ip, reason, err,
+// component. requestId and actor come from the request context; userId names the target account
+// for user and link logs. Never log passwords, tokens, cookies, search text, task titles or notes.
 
 type RequestLog = { requestId: string; actor?: string };
 type ErrorValue = {

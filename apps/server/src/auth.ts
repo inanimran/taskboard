@@ -1,5 +1,10 @@
 import { type Ctx, type Db, getSettings } from "@taskboard/core";
-import { DEFAULT_SESSION_TTL_DAYS, validateSessionState, verifyApiToken } from "@taskboard/platform";
+import {
+  DEFAULT_SESSION_TTL_DAYS,
+  type UserRole,
+  validateSessionState,
+  verifyApiToken,
+} from "@taskboard/platform";
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { EventHub } from "./events";
@@ -99,6 +104,7 @@ export async function createRequestCtx(
   deps: RequestCtxDeps,
   actor: string,
   userId: string | null,
+  role: UserRole | null,
   origin?: string,
   baseUrl?: string,
   idempotencyScope?: string,
@@ -108,6 +114,7 @@ export async function createRequestCtx(
     db: deps.db,
     actor,
     userId,
+    role,
     now: deps.now,
     tz: settings.timezone,
     ...(origin ? { origin } : {}),
@@ -128,7 +135,10 @@ export function createAuthMiddleware({
   return async (c, next) => {
     const method = c.req.method;
     const publicRoute =
-      (method === "POST" && c.req.path === "/api/v1/auth/login") ||
+      (method === "POST" &&
+        (c.req.path === "/api/v1/auth/login" ||
+          c.req.path === "/api/v1/auth/link" ||
+          c.req.path === "/api/v1/auth/link/accept")) ||
       (c.req.path === "/api/v1/auth/setup" && (method === "GET" || method === "POST"));
     if (method === "OPTIONS" || publicRoute) {
       await next();
@@ -139,6 +149,7 @@ export function createAuthMiddleware({
     let auth: AuthInfo;
     let actor: string;
     let userId: string | null;
+    let role: UserRole | null;
     let idempotencyScope: string;
 
     if (authorization?.toLowerCase().startsWith("bearer")) {
@@ -148,6 +159,7 @@ export function createAuthMiddleware({
       auth = { kind: "token", token };
       actor = `token:${token.name}`;
       userId = token.userId;
+      role = null;
       idempotencyScope = `token:${token.id}`;
     } else {
       const sessionToken = getCookie(c, SESSION_COOKIE);
@@ -165,6 +177,7 @@ export function createAuthMiddleware({
       auth = { kind: "session", user: state.user, sessionToken };
       actor = state.user.username;
       userId = state.user.id;
+      role = state.user.role;
       idempotencyScope = `user:${state.user.id}`;
     }
     setActor(actor);
@@ -176,6 +189,7 @@ export function createAuthMiddleware({
         { db, now, events },
         actor,
         userId,
+        role,
         parseClientId(c.req.header("x-taskboard-client")),
         requestOrigin(c.req.url, c.req.raw.headers, trustProxy),
         idempotencyScope,

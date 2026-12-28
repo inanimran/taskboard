@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { createApp } from "./app";
 import { configureLogging, runWithRequest } from "./log";
 import { runTool } from "./mcp/tools/shared";
-import { json, sessionInit, setupApp, setupSetupApp, TEST_USER } from "./test-util";
+import { addAccount, json, sessionInit, setupApp, setupSetupApp, TEST_USER } from "./test-util";
 
 type App = Awaited<ReturnType<typeof createApp>>;
 
@@ -332,6 +332,7 @@ describe("sign-in logging", () => {
 
     const raw = lines.join("");
     expect(raw).not.toContain("typed-secret-username");
+    expect(raw).not.toContain("typed-secret@example.com");
     expect(raw).not.toContain("typed-secret-password");
     const line = records().find((item) => item.msg === "sign-in failed");
     expect(line).toMatchObject({
@@ -373,12 +374,14 @@ describe("sign-in logging", () => {
       body: JSON.stringify({
         code: "WXYZ-2345",
         username: "typed-secret-username",
+        email: "typed-secret@example.com",
         password: "typed-secret-password",
       }),
     });
     expect(res.status).toBe(401);
     const raw = lines.join("");
     expect(raw).not.toContain("typed-secret-username");
+    expect(raw).not.toContain("typed-secret@example.com");
     expect(raw).not.toContain("typed-secret-password");
     const line = records().find((item) => item.msg === "sign-in failed");
     expect(line).toMatchObject({ level: "warn", component: "auth", reason: "setup_code" });
@@ -418,5 +421,119 @@ describe("sign-in logging", () => {
       level: "warn",
       reason: "throttled",
     });
+  });
+
+  it("names the target user id on user, link and password logs", async () => {
+    const { lines, records } = capture();
+    const { app, login } = await setupApp({ linkThrottle: new LoginThrottle({ maxAttempts: 50 }) });
+    const { cookie } = await login();
+    const created = await json<{ id: string }>(
+      await app.request(
+        "/api/v1/users",
+        sessionInit(cookie, "POST", {
+          username: "blair",
+          email: "blair@example.com",
+          password: "blair password",
+          role: "member",
+        }),
+      ),
+    );
+    expect(records().find((item) => item.msg === "user created")).toMatchObject({
+      component: "auth",
+      actor: TEST_USER.username,
+      userId: created.id,
+    });
+    await app.request(`/api/v1/users/${created.id}`, sessionInit(cookie, "PATCH", { disabled: true }));
+    expect(records().find((item) => item.msg === "user disabled")).toMatchObject({
+      component: "auth",
+      userId: created.id,
+    });
+    await app.request(`/api/v1/users/${created.id}`, sessionInit(cookie, "PATCH", { disabled: false }));
+    expect(records().find((item) => item.msg === "user enabled")).toMatchObject({
+      component: "auth",
+      userId: created.id,
+    });
+    await app.request(`/api/v1/users/${created.id}`, sessionInit(cookie, "PATCH", { role: "admin" }));
+    expect(records().find((item) => item.msg === "role changed")).toMatchObject({
+      component: "auth",
+      userId: created.id,
+    });
+
+    const link1 = await json<{ link: { id: string }; path: string }>(
+      await app.request(
+        "/api/v1/users/links",
+        sessionInit(cookie, "POST", { kind: "reset", userId: created.id }),
+      ),
+    );
+    expect(records().find((item) => item.msg === "link created")).toMatchObject({
+      component: "auth",
+      actor: TEST_USER.username,
+      userId: created.id,
+    });
+    const token = link1.path.slice(link1.path.indexOf("#") + 1);
+    const revoked = await app.request(`/api/v1/users/links/${link1.link.id}`, sessionInit(cookie, "DELETE"));
+    expect(revoked.status).toBe(204);
+    expect(records().find((item) => item.msg === "link revoked")).toMatchObject({
+      component: "auth",
+      userId: created.id,
+    });
+
+    const link2 = await json<{ path: string }>(
+      await app.request(
+        "/api/v1/users/links",
+        sessionInit(cookie, "POST", { kind: "reset", userId: created.id }),
+      ),
+    );
+    const resetToken = link2.path.slice(link2.path.indexOf("#") + 1);
+    const accepted = await app.request("/api/v1/auth/link/accept", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
+      body: JSON.stringify({ token: resetToken, password: "new blair password" }),
+    });
+    expect(accepted.status).toBe(200);
+    expect(records().find((item) => item.msg === "link used")).toMatchObject({
+      component: "auth",
+      userId: created.id,
+    });
+    expect(
+      records().find((item) => item.msg === "password reset" && item.userId === created.id),
+    ).toMatchObject({ component: "auth", userId: created.id });
+
+    const adminReset = await app.request(
+      `/api/v1/users/${created.id}/password`,
+      sessionInit(cookie, "POST", { password: "another blair password" }),
+    );
+    expect(adminReset.status).toBe(200);
+    expect(
+      records().filter((item) => item.msg === "password reset" && item.userId === created.id).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(lines.join("")).not.toContain(token);
+    expect(lines.join("")).not.toContain(resetToken);
+    expect(lines.join("")).not.toContain("blair@example.com");
+    expect(lines.join("")).not.toContain("another blair password");
+  });
+  it("logs token creation and revocation with the key owner's id", async () => {
+    const { records } = capture();
+    const { app, db, login } = await setupApp();
+    const { cookie: ownerCookie } = await login();
+    const member = await addAccount(db, "member", "member password");
+    const { cookie: memberCookie } = await login("member", "member password");
+    const created = await app.request(
+      "/api/v1/tokens",
+      sessionInit(memberCookie, "POST", { name: "member key" }),
+    );
+    expect(created.status).toBe(201);
+    const token = await json<{ record: { id: string } }>(created);
+    expect(records()).toContainEqual(
+      expect.objectContaining({ msg: "token created", userId: member.id, component: "auth" }),
+    );
+    const revoked = await app.request(
+      `/api/v1/tokens/${token.record.id}`,
+      sessionInit(ownerCookie, "DELETE"),
+    );
+    expect(revoked.status).toBe(204);
+    expect(records()).toContainEqual(
+      expect.objectContaining({ msg: "token revoked", userId: member.id, component: "auth" }),
+    );
   });
 });

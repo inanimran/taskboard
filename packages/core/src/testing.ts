@@ -15,7 +15,16 @@ export async function createTestCtx(overrides: Partial<Ctx> = {}): Promise<Ctx> 
   const actor = overrides.actor ?? "test";
   const userId =
     overrides.userId !== undefined ? overrides.userId : await ensureTestUser(db, testUsernameOf(actor));
-  const ctx: Ctx = { actor, userId, now: () => new Date(), tz: "UTC", ...overrides, db };
+  const role: Ctx["role"] =
+    overrides.role !== undefined
+      ? overrides.role
+      : actor.startsWith("token:") || userId === null
+        ? null
+        : "member";
+  if (overrides.role && overrides.role !== null && userId !== null) {
+    await db.update(schema.users).set({ role: overrides.role }).where(sql`${schema.users.id} = ${userId}`);
+  }
+  const ctx: Ctx = { actor, userId, role, now: () => new Date(), tz: "UTC", ...overrides, db };
   await ensureAgentSeenAt(db, ctx.now().toISOString());
   return ctx;
 }
@@ -37,7 +46,7 @@ export async function ensureTestUser(db: Db, username: string): Promise<string> 
   const id = randomUUID();
   await db
     .insert(schema.users)
-    .values({ id, username: normalized, passwordHash: "test" })
+    .values({ id, username: normalized, email: `${normalized}@example.test`, passwordHash: "test" })
     .onConflictDoNothing();
   const [row] = await db
     .select({ id: schema.users.id })

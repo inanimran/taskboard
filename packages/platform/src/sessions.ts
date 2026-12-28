@@ -1,18 +1,23 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { Db } from "@taskboard/database";
-import { sessions, users } from "@taskboard/database/schema";
-import { eq, lte } from "drizzle-orm";
+import { sessions, userLinks, users } from "@taskboard/database/schema";
+import { and, eq, isNull, lte } from "drizzle-orm";
 import { ServiceError } from "./errors";
-import { getUser, hashPassword, type ScryptOptions, type User, verifyLoginWithHash } from "./users";
+import { hashToken } from "./hash";
+import { platformTransaction } from "./transaction";
+import {
+  hashPassword,
+  type ScryptOptions,
+  touchUserActivity,
+  type User,
+  userFromRow,
+  verifyLoginWithHash,
+} from "./users";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_SESSION_TTL_DAYS = 30;
 /** A session's expiry is pushed forward at most once a day, when it is used. */
 const SLIDING_UPDATE_MS = DAY_MS;
-
-function hashToken(raw: string): string {
-  return createHash("sha256").update(raw).digest("hex");
-}
 
 /** The stored session id for a raw session token (only its SHA-256 hash is kept). */
 export function sessionIdOf(raw: string): string {
@@ -35,13 +40,8 @@ export async function createSession(db: Db, userId: string, opts: CreateSessionO
     createdAt: now.toISOString(),
     lastSeenAt: now.toISOString(),
   });
+  await touchUserActivity(db, userId, now);
   return token;
-}
-
-type UserRow = { id: string; username: string; createdAt: string };
-
-function userFromRow(row: UserRow): User {
-  return { id: row.id, username: row.username, createdAt: row.createdAt };
 }
 
 async function createSessionForVerified(
@@ -50,25 +50,12 @@ async function createSessionForVerified(
   passwordHash: string,
   opts: CreateSessionOptions,
 ): Promise<{ user: User; sessionToken: string } | null> {
-  return await db.transaction(async (tx) => {
-    const [row] = await tx.select().from(users).where(eq(users.id, userId)).limit(1).for("update");
-    if (!row || row.passwordHash !== passwordHash) return null;
+  return await platformTransaction(db, async (tx) => {
+    const [row] = await tx.select().from(users).where(eq(users.id, userId)).limit(1).for("no key update");
+    if (!row || row.passwordHash !== passwordHash || row.disabledAt !== null) return null;
     const sessionToken = await createSession(tx as unknown as Db, userId, opts);
     return { user: userFromRow(row), sessionToken };
   });
-}
-
-/**
- * Creates a session only while the user row still has the verified password hash, with the row
- * locked, so a password change that commits between verification and insert leaves no session.
- */
-export async function createSessionForVerifiedPassword(
-  db: Db,
-  userId: string,
-  passwordHash: string,
-  opts: CreateSessionOptions,
-): Promise<string | null> {
-  return (await createSessionForVerified(db, userId, passwordHash, opts))?.sessionToken ?? null;
 }
 
 /** Verifies credentials and creates the session only if the password is still current at insert. */
@@ -94,12 +81,29 @@ export async function changePasswordAndCreateSession(
   opts: ScryptOptions = {},
 ): Promise<{ user: User; sessionToken: string } | null> {
   const nextPasswordHash = await hashPassword(input.nextPassword, opts.cost);
-  return await db.transaction(async (tx) => {
-    const [row] = await tx.select().from(users).where(eq(users.id, input.userId)).limit(1).for("update");
+  return await platformTransaction(db, async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(users)
+      .where(eq(users.id, input.userId))
+      .limit(1)
+      .for("no key update");
     if (!row) throw new ServiceError("not_found", "user not found");
-    if (row.passwordHash !== input.currentPasswordHash) return null;
+    if (row.passwordHash !== input.currentPasswordHash || row.disabledAt !== null) return null;
     await tx.update(users).set({ passwordHash: nextPasswordHash }).where(eq(users.id, row.id));
     await tx.delete(sessions).where(eq(sessions.userId, row.id));
+    const nowIso = input.now.toISOString();
+    await tx
+      .update(userLinks)
+      .set({ revokedAt: nowIso })
+      .where(
+        and(
+          eq(userLinks.kind, "reset"),
+          eq(userLinks.userId, row.id),
+          isNull(userLinks.usedAt),
+          isNull(userLinks.revokedAt),
+        ),
+      );
     const sessionToken = await createSession(tx as unknown as Db, row.id, { now: input.now });
     return { user: userFromRow(row), sessionToken };
   });
@@ -121,13 +125,23 @@ export async function validateSessionState(
   if (!token) return null;
 
   const id = hashToken(token);
-  const [session] = await db.select().from(sessions).where(eq(sessions.id, id)).limit(1);
-  if (!session) return null;
+  const [row] = await db
+    .select({ session: sessions, user: users })
+    .from(sessions)
+    .innerJoin(users, eq(users.id, sessions.userId))
+    .where(eq(sessions.id, id))
+    .limit(1);
+  if (!row) return null;
+  const { session } = row;
+  const user = userFromRow(row.user);
 
   const nowMs = now.getTime();
   const currentExpires = new Date(session.expiresAt);
   if (currentExpires.getTime() <= nowMs) return null;
+  if (user.disabledAt !== null) return null;
 
+  // Touch the account before the session row so history-changing writes keep the same lock order.
+  await touchUserActivity(db, user.id, now);
   let expiresAt = currentExpires;
   let slid = false;
   const lastSeenMs = Date.parse(session.lastSeenAt ?? session.createdAt);
@@ -140,15 +154,14 @@ export async function validateSessionState(
         ? expiresForTtl - createdForTtl
         : DEFAULT_SESSION_TTL_DAYS * DAY_MS;
     expiresAt = new Date(nowMs + ttlMs);
-    await db
+    const updated = await db
       .update(sessions)
       .set({ expiresAt: expiresAt.toISOString(), lastSeenAt: now.toISOString() })
       .where(eq(sessions.id, id));
+    if ((updated.rowCount ?? 0) === 0) return null;
     slid = true;
   }
 
-  const user = await getUser(db, session.userId);
-  if (!user) return null;
   return { user, slid, expiresAt };
 }
 
@@ -162,9 +175,13 @@ export async function validateSession(
   return (await validateSessionState(db, token, now, opts))?.user ?? null;
 }
 
-export async function deleteSession(db: Db, token: string): Promise<void> {
-  if (!token) return;
-  await db.delete(sessions).where(eq(sessions.id, hashToken(token)));
+export async function deleteSession(db: Db, token: string): Promise<string | null> {
+  if (!token) return null;
+  const [row] = await db
+    .delete(sessions)
+    .where(eq(sessions.id, hashToken(token)))
+    .returning({ userId: sessions.userId });
+  return row?.userId ?? null;
 }
 
 /** Deletes sessions whose expiry is at or before `now`; returns how many were removed. */

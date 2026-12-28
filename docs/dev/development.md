@@ -14,9 +14,9 @@ The server listens on 4820. Run the web app on 4830 in another terminal:
 pnpm --filter @taskboard/frontend dev
 ```
 
-The server prints a setup code for your first account. To skip that, set `TASKBOARD_USERNAME` and
-`TASKBOARD_PASSWORD` before the command. The server reads `DATABASE_URL`; the command above uses the Postgres from
-`compose.dev.yaml`.
+The server prints a setup code for your first account. To skip that, set `TASKBOARD_USERNAME`,
+`TASKBOARD_EMAIL` and `TASKBOARD_PASSWORD` before the command. The server reads `DATABASE_URL`; the command above
+uses the Postgres from `compose.dev.yaml`.
 
 ## Folders
 
@@ -45,7 +45,7 @@ own `tb_test_` database and removes it afterwards.
 ## Logging
 
 The server logs with `log` from `apps/server/src/log.ts`; that is the only file that imports pino. Use the
-fixed fields (`requestId`, `actor`, `method`, `path`, `status`, `ms`, `tool`, `ok`, `ip`, `reason`, `err`,
+fixed fields (`requestId`, `actor`, `userId`, `method`, `path`, `status`, `ms`, `tool`, `ok`, `ip`, `reason`, `err`,
 `component`). Messages are fixed words and values go in fields; settings paths at startup are the exception.
 Never log passwords, tokens, cookies, search text, task titles or notes. Set `LOG_FORMAT=json` to see JSON
 lines.

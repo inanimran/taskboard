@@ -1,4 +1,5 @@
 import type { ChangeEvent, ReminderEvent } from "@taskboard/core";
+import type { UserRole } from "@taskboard/platform";
 import { log } from "./log";
 
 export type { ReminderEvent };
@@ -6,13 +7,19 @@ export type ServerEvent = ChangeEvent | ReminderEvent;
 
 /** Who an SSE stream authenticated as; used to close streams when that credential is revoked. */
 export type StreamAuth =
-  { kind: "session"; sessionId: string; userId: string } | { kind: "token"; tokenId: string };
+  { kind: "session"; sessionId: string; userId: string } | { kind: "token"; tokenId: string; userId: string };
 
 export type InvalidationEvent = {
   type: "invalidate";
-  auth: StreamAuth | { kind: "sessions"; userId: string } | "all";
+  auth: StreamAuth | { kind: "sessions"; userId: string } | { kind: "user"; userId: string } | "all";
 };
 export type HubEvent = ServerEvent | InvalidationEvent;
+
+/** Who may receive an event on an SSE stream; absent means everyone signed in. */
+export type PublishAudience = {
+  roles?: readonly UserRole[];
+  userIds?: readonly string[];
+};
 
 export function isInvalidation(event: HubEvent): event is InvalidationEvent {
   return "type" in event && event.type === "invalidate";
@@ -23,6 +30,7 @@ type Listener = (event: HubEvent) => void;
 /** In-process fan-out of core change events, reminder events and stream invalidations. */
 export class EventHub {
   private readonly listeners = new Set<Listener>();
+  private readonly audiences = new WeakMap<object, PublishAudience>();
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -31,8 +39,14 @@ export class EventHub {
     };
   }
 
-  publish(event: ServerEvent): void {
+  publish(event: ServerEvent, audience?: PublishAudience): void {
+    if (audience) this.audiences.set(event, audience);
     this.notify(event);
+  }
+
+  /** Who may receive this event; undefined when it goes to every signed-in stream. */
+  audienceOf(event: ServerEvent): PublishAudience | undefined {
+    return this.audiences.get(event);
   }
 
   /** Closes streams authenticated as the given session or token. */
@@ -43,6 +57,11 @@ export class EventHub {
   /** Closes every open browser session stream belonging to one account. */
   invalidateSessions(userId: string): void {
     this.notify({ type: "invalidate", auth: { kind: "sessions", userId } });
+  }
+
+  /** Closes every open stream of one account, both sessions and API keys. */
+  invalidateUser(userId: string): void {
+    this.notify({ type: "invalidate", auth: { kind: "user", userId } });
   }
 
   /** Closes every open stream (used on shutdown). */

@@ -14,7 +14,7 @@ in order. If something is not as described, stop and tell the user instead of wo
 ## Rules
 
 - Never delete or overwrite an existing `postgres` folder, `.env` or database.
-- The user chooses the username and password in the browser. Don't ask for the password or create the account yourself.
+- The user chooses the username, email and password in the browser. Don't ask for the password or create the account yourself.
 - Don't open taskboard to the internet: no router, firewall, tunnel or public proxy changes.
 - Don't repeat the API token in your messages, and don't write it to a file that is committed to git.
 - Ask before you install software or use `sudo`.
@@ -65,7 +65,7 @@ fine. If it never does, read `docker compose logs taskboard`.
 Get the setup code from `docker compose logs taskboard`. It looks like `ABCD-EFGH`. Give the user the address and the
 code, and ask them to:
 
-1. open the address, enter the code and choose a username and password
+1. open the address, enter the code and choose a username, email and password
 2. create a first board
 3. open Settings, create an API token named after you, for example "Claude", and give it to you
 

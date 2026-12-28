@@ -1,5 +1,5 @@
 import { type Ctx, type Db, fireDueReminders, getSettings, purgeTrash } from "@taskboard/core";
-import { purgeExpiredSessions } from "@taskboard/platform";
+import { purgeExpiredSessions, purgeOldUserLinks } from "@taskboard/platform";
 import type { EventHub } from "./events";
 import { log } from "./log";
 
@@ -21,6 +21,7 @@ async function systemCtx(db: Db, now: () => Date, events: EventHub): Promise<Ctx
     db,
     actor: "system",
     userId: null,
+    role: null,
     now,
     tz: settings.timezone,
     onChange: (event) => events.publish(event),
@@ -64,8 +65,12 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
 
   const sessionTick = () =>
     runTick("sessions", async () => {
-      const purged = await purgeExpiredSessions(db, now());
-      if (purged > 0) log.info({ component: "sessions" }, `purged ${purged} expired`);
+      const at = now();
+      const purged = await purgeExpiredSessions(db, at);
+      const links = await purgeOldUserLinks(db, at);
+      if (purged > 0 || links > 0) {
+        log.info({ component: "sessions" }, `purged ${purged} expired, ${links} old links`);
+      }
     });
 
   const trashTick = () =>

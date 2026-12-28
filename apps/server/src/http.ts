@@ -103,14 +103,16 @@ export function mapError(err: unknown): ErrorMapping {
     const status: ContentfulStatusCode =
       err.code === "not_found"
         ? 404
-        : err.code === "conflict" ||
-            err.code === "stale_write" ||
-            err.code === "idempotency_conflict" ||
-            err.code === "idempotency_gone"
-          ? 409
-          : err.code === "forbidden"
-            ? 403
-            : 400;
+        : err.code === "invalid_credentials"
+          ? 401
+          : err.code === "conflict" ||
+              err.code === "stale_write" ||
+              err.code === "idempotency_conflict" ||
+              err.code === "idempotency_gone"
+            ? 409
+            : err.code === "forbidden"
+              ? 403
+              : 400;
     return { status, code: err.code, message: err.message, details: err.details };
   }
   if (err instanceof ApiError) {

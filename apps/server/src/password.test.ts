@@ -243,4 +243,47 @@ describe("username change", () => {
     );
     expect(locked.status).toBe(429);
   });
+
+  describe("email change", () => {
+    it("refuses a wrong current password and a taken or invalid email, then signs in with the new one", async () => {
+      const { app, db, login } = await setupApp();
+      await addAccount(db, "blair", "blair password");
+      const { cookie } = await login();
+
+      const wrong = await app.request(
+        "/api/v1/auth/email",
+        sessionInit(cookie, "POST", { current: "wrong password", email: "new@example.com" }),
+      );
+      expect(wrong.status).toBe(401);
+      expect(wrong.headers.get("set-cookie")).toBeNull();
+
+      const invalid = await app.request(
+        "/api/v1/auth/email",
+        sessionInit(cookie, "POST", { current: TEST_USER.password, email: "not-an-email" }),
+      );
+      expect(invalid.status).toBe(400);
+
+      const taken = await app.request(
+        "/api/v1/auth/email",
+        sessionInit(cookie, "POST", { current: TEST_USER.password, email: "BLAIR@example.com" }),
+      );
+      expect(taken.status).toBe(409);
+      expect(await json(taken)).toMatchObject({
+        error: { code: "conflict", message: "That email is already taken" },
+      });
+
+      const res = await app.request(
+        "/api/v1/auth/email",
+        sessionInit(cookie, "POST", { current: TEST_USER.password, email: " New@Example.com " }),
+      );
+      expect(res.status).toBe(200);
+      expect((await json<{ user: { email: string; role: string } }>(res)).user).toMatchObject({
+        email: "new@example.com",
+        role: "owner",
+      });
+      expect((await login(TEST_USER.username, TEST_USER.password)).res.status).toBe(200);
+      expect((await login("new@example.com", TEST_USER.password)).res.status).toBe(200);
+      expect((await login(TEST_USER.email, TEST_USER.password)).res.status).toBe(401);
+    });
+  });
 });

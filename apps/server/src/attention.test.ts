@@ -26,6 +26,7 @@ describe("attention api", () => {
       db,
       actor: "system",
       userId: null,
+      role: null,
       now: () => now,
       tz: (await getSettings(db)).timezone,
     };

@@ -1,11 +1,20 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { MeResponse, SetupAccountInput, SetupStatus } from "@taskboard/client";
+import type { MeResponse, SetupAccountInput, SetupStatus, UserListItem } from "@taskboard/client";
 import { api, isApiError, signOutLocally } from "../client";
 import { queryKeys } from "../keys";
 import { meQuery } from "../queries";
 
 export function useMe() {
   return useQuery(meQuery);
+}
+
+export function useUsers(enabled = true) {
+  return useQuery<UserListItem[]>({
+    queryKey: queryKeys.users,
+    queryFn: () => api.users.list(),
+    enabled,
+    staleTime: 60_000,
+  });
 }
 
 export function useSetupStatus(enabled: boolean) {

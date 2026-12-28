@@ -43,7 +43,7 @@ export function UsernameSection() {
         setError({ message: "Current password is incorrect.", field: "current" });
       } else if (isApiError(err) && err.code === "invalid") {
         setError({
-          message: "Choose another username, with no spaces and at most 50 characters.",
+          message: err.message,
           field: "username",
         });
       } else {

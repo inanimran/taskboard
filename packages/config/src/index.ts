@@ -127,6 +127,7 @@ const envSchema = z.object({
   DATABASE_URL: databaseUrlSchema,
   APP_NAME: appNameEnv,
   TASKBOARD_USERNAME: optionalString,
+  TASKBOARD_EMAIL: optionalString,
   TASKBOARD_PASSWORD: optionalString,
   TRUST_PROXY: hopCountEnv,
   SECURE_COOKIES: booleanEnv(false),
@@ -148,6 +149,7 @@ export type Config = {
   databaseUrl: string;
   appName: string;
   username?: string;
+  email?: string;
   password?: string;
   trustProxy: number;
   secureCookies: boolean;
@@ -174,6 +176,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     databaseUrl: data.DATABASE_URL,
     appName: data.APP_NAME,
     username: data.TASKBOARD_USERNAME,
+    email: data.TASKBOARD_EMAIL,
     password: data.TASKBOARD_PASSWORD,
     trustProxy: data.TRUST_PROXY,
     secureCookies: data.SECURE_COOKIES,

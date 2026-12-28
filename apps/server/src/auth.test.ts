@@ -14,13 +14,21 @@ describe("auth", () => {
     expect(setCookie).toContain("SameSite=Lax");
     expect(setCookie).toContain("Path=/");
     expect(setCookie).toContain("Max-Age=2592000");
-    const body = await json<{ user: { username: string } }>(res);
-    expect(body.user.username).toBe(TEST_USER.username);
+    const body = await json<{ user: { username: string; email: string; role: string } }>(res);
+    expect(body.user).toMatchObject({
+      username: TEST_USER.username,
+      email: TEST_USER.email,
+      role: "owner",
+    });
 
     const me = await app.request("/api/v1/auth/me", { headers: { Cookie: cookie } });
     expect(me.status).toBe(200);
-    const meBody = await json<{ user: { username: string }; token: null }>(me);
-    expect(meBody.user.username).toBe(TEST_USER.username);
+    const meBody = await json<{ user: { username: string; email: string; role: string }; token: null }>(me);
+    expect(meBody.user).toMatchObject({
+      username: TEST_USER.username,
+      email: TEST_USER.email,
+      role: "owner",
+    });
     expect(meBody.token).toBeNull();
   });
 
@@ -122,10 +130,10 @@ describe("auth", () => {
     expect(blairList.map((item) => item.id)).toEqual([blairToken.record.id]);
 
     const crossRevoke = await app.request(
-      `/api/v1/tokens/${blairToken.record.id}`,
-      sessionInit(alexCookie, "DELETE"),
+      `/api/v1/tokens/${alexToken.record.id}`,
+      sessionInit(blairCookie, "DELETE"),
     );
-    expect(crossRevoke.status).toBe(404);
+    expect(crossRevoke.status).toBe(403);
     expect(
       (
         await json<{ id: string }[]>(
@@ -177,6 +185,93 @@ describe("auth", () => {
     expect((await json<{ tasks: unknown[] }>(otherOwner)).tasks).toEqual([]);
   });
 
+  it("signs in by email and counts a username and email together in one account throttle", async () => {
+    const { login } = await setupApp({
+      trustProxy: 1,
+      throttle: new LoginThrottle({ maxAttempts: 50, windowMs: 60_000 }),
+      usernameThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+    });
+    expect(
+      (await login("alex@example.com", "wrong password", { "X-Forwarded-For": "198.51.100.1" })).res.status,
+    ).toBe(401);
+    expect(
+      (await login(TEST_USER.username, "wrong password", { "X-Forwarded-For": "198.51.100.2" })).res.status,
+    ).toBe(401);
+    const locked = await login("alex@example.com", TEST_USER.password, {
+      "X-Forwarded-For": "198.51.100.3",
+    });
+    expect(locked.res.status).toBe(429);
+
+    const ok = await setupApp();
+    const byEmail = await ok.login("ALEX@example.com", TEST_USER.password);
+    expect(byEmail.res.status).toBe(200);
+    expect((await json<{ user: { username: string; email: string } }>(byEmail.res)).user).toMatchObject({
+      username: TEST_USER.username,
+      email: TEST_USER.email,
+    });
+  });
+
+  it("keys login throttles by canonical IP forms", async () => {
+    const mapped = await setupApp({
+      trustProxy: 1,
+      throttle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+    });
+    expect(
+      (
+        await mapped.login(TEST_USER.username, "wrong password", {
+          "X-Forwarded-For": "::ffff:198.51.100.10",
+        })
+      ).res.status,
+    ).toBe(401);
+    expect(
+      (
+        await mapped.login(TEST_USER.username, "wrong password", {
+          "X-Forwarded-For": "::ffff:198.51.100.10",
+        })
+      ).res.status,
+    ).toBe(401);
+    expect(
+      (
+        await mapped.login(TEST_USER.username, TEST_USER.password, {
+          "X-Forwarded-For": "198.51.100.10",
+        })
+      ).res.status,
+    ).toBe(429);
+
+    const ipv6 = await setupApp({
+      trustProxy: 1,
+      throttle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+    });
+    expect(
+      (
+        await ipv6.login(TEST_USER.username, "wrong password", {
+          "X-Forwarded-For": "2001:DB8:1:2::1",
+        })
+      ).res.status,
+    ).toBe(401);
+    expect(
+      (
+        await ipv6.login(TEST_USER.username, "wrong password", {
+          "X-Forwarded-For": "2001:db8:1:2::2",
+        })
+      ).res.status,
+    ).toBe(401);
+    expect(
+      (
+        await ipv6.login(TEST_USER.username, TEST_USER.password, {
+          "X-Forwarded-For": "2001:0db8:0001:0002:ffff:ffff:ffff:ffff",
+        })
+      ).res.status,
+    ).toBe(429);
+    expect(
+      (
+        await ipv6.login(TEST_USER.username, TEST_USER.password, {
+          "X-Forwarded-For": "2001:db8:1:3::1",
+        })
+      ).res.status,
+    ).toBe(200);
+  });
+
   it("requires X-Taskboard on cookie-authenticated writes and login, and JSON content type on JSON bodies", async () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
@@ -184,7 +279,7 @@ describe("auth", () => {
     const blockedLogin = await app.request("/api/v1/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(TEST_USER),
+      body: JSON.stringify({ username: TEST_USER.username, password: TEST_USER.password }),
     });
     expect(blockedLogin.status).toBe(403);
     expect((await json<{ error: { code: string } }>(blockedLogin)).error.code).toBe("csrf_failed");
@@ -192,7 +287,7 @@ describe("auth", () => {
     const wrongType = await app.request("/api/v1/auth/login", {
       method: "POST",
       headers: { "Content-Type": "text/plain", "X-Taskboard": "1" },
-      body: JSON.stringify(TEST_USER),
+      body: JSON.stringify({ username: TEST_USER.username, password: TEST_USER.password }),
     });
     expect(wrongType.status).toBe(415);
 
@@ -390,7 +485,7 @@ describe("auth", () => {
     const failed = await app.request("/api/v1/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
-      body: JSON.stringify(TEST_USER),
+      body: JSON.stringify({ username: TEST_USER.username, password: TEST_USER.password }),
     });
     expect(failed.status).toBe(500);
     expect((await login()).res.status).toBe(200);
@@ -440,6 +535,7 @@ describe("setup mode", () => {
     const wrong = await postSetup(app, {
       code: "WXYZ-2345",
       username: "alex",
+      email: "alex@example.com",
       password: "correct horse",
     });
     expect(wrong.status).toBe(401);
@@ -448,12 +544,15 @@ describe("setup mode", () => {
     const res = await postSetup(app, {
       code: " abcd efgh ",
       username: "Alex",
+      email: "Alex@Example.com",
       password: "correct horse",
     });
     expect(res.status).toBe(200);
     expect(res.headers.get("set-cookie")).toContain("tb_session=");
-    const body = await json<{ user: { username: string } }>(res);
+    const body = await json<{ user: { username: string; email: string; role: string } }>(res);
     expect(body.user.username).toBe("alex");
+    expect(body.user.email).toBe("alex@example.com");
+    expect(body.user.role).toBe("owner");
     expect(body.user).not.toHaveProperty("passwordHash");
     const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
 
@@ -465,6 +564,7 @@ describe("setup mode", () => {
     const again = await postSetup(app, {
       code: "wrong",
       username: "other",
+      email: "other@example.com",
       password: "another password",
     });
     expect(again.status).toBe(409);
@@ -477,12 +577,14 @@ describe("setup mode", () => {
     const badName = await postSetup(app, {
       code: "ABCD-EFGH",
       username: "alex smith",
+      email: "alex@example.com",
       password: "correct horse",
     });
     expect(badName.status).toBe(400);
     const shortPassword = await postSetup(app, {
       code: "ABCD-EFGH",
       username: "alex",
+      email: "alex@example.com",
       password: "short",
     });
     expect(shortPassword.status).toBe(400);
@@ -490,6 +592,7 @@ describe("setup mode", () => {
     const ok = await postSetup(app, {
       code: "ABCD-EFGH",
       username: "alex",
+      email: "alex@example.com",
       password: "correct horse",
     });
     expect(ok.status).toBe(200);
@@ -503,7 +606,12 @@ describe("setup mode", () => {
       setupThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
       setupCodeThrottle: new LoginThrottle({ maxAttempts: 3, windowMs: 60_000 }),
     });
-    const body = { code: "WXYZ-2345", username: "alex", password: "correct horse" };
+    const body = {
+      code: "WXYZ-2345",
+      username: "alex",
+      email: "alex@example.com",
+      password: "correct horse",
+    };
     const ip = (value: string) => ({ "X-Forwarded-For": value });
 
     expect((await postSetup(app, body, ip("198.51.100.1"))).status).toBe(401);

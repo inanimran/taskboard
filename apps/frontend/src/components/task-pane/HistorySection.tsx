@@ -10,6 +10,7 @@ import {
   useMe,
   useSettings,
   useStages,
+  useUsers,
 } from "../../api/hooks";
 import { findTaskInCaches } from "../../api/hooks/taskCaches";
 import { formatDateTime, safeTimezone, timeFormatOf } from "../../lib/date";
@@ -71,6 +72,13 @@ export function HistorySection({
   const { data: board } = useBoard(task.boardId);
   const boardArchived = Boolean(board?.archivedAt);
   const { data: me } = useMe();
+  const canSeeRoles = me?.user?.role === "owner" || me?.user?.role === "admin";
+  const { data: directory = [] } = useUsers(canSeeRoles);
+  const rolesByUser = useMemo(
+    () =>
+      new Map(directory.map((user) => [user.id, "role" in user && user.role ? user.role : null] as const)),
+    [directory],
+  );
   const { data: settings } = useSettings();
   const tz = safeTimezone(settings?.timezone);
   const timeFormat = timeFormatOf(settings?.timeFormat);
@@ -289,6 +297,12 @@ export function HistorySection({
               boardArchived={boardArchived}
               ownUsername={me?.user?.username}
               ownUserId={me?.user?.id}
+              ownRole={me?.user?.role ?? null}
+              authorRole={
+                item.comment.authorUserId
+                  ? (rolesByUser.get(item.comment.authorUserId) ?? undefined)
+                  : undefined
+              }
               time={historyTime(item.at, tz, now, timeFormat)}
               timeTitle={formatDateTime(item.at, tz, timeFormat)}
               settled={settledCommentId === item.id}

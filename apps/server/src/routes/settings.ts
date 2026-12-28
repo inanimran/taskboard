@@ -11,11 +11,14 @@ export function settingsRoutes({ events }: { events: EventHub }) {
   });
 
   app.patch("/settings", async (c) => {
-    requireSession(c);
+    const auth = requireSession(c);
     const patch = (await parseJson(c)) as SettingsPatch;
     const ctx = c.get("ctx");
     const before = await getSettings(ctx.db);
-    const after = await updateSettings(ctx.db, patch, ctx.now());
+    const after = await updateSettings(ctx.db, patch, ctx.now(), {
+      userId: auth.user.id,
+      role: ctx.role,
+    });
     if (JSON.stringify(before) !== JSON.stringify(after)) {
       events.publish({
         entity: "setting",

@@ -5,6 +5,7 @@ import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { normalizeSuggestedAnswers } from "../inputs";
 import { logActivity } from "./activity";
+import { canManageComment } from "./commentAccess";
 import { lockTask, lockTasks } from "./locks";
 import { loadCommentMentions, syncMentions, type TaskMentionRef } from "./mentions";
 import { answerOpenQuestions, isOwnerActor, reopenQuestionsAnsweredBy } from "./questions";
@@ -243,6 +244,9 @@ export async function updateComment(
 export async function deleteComment(ctx: Ctx, id: string): Promise<boolean> {
   return tx(ctx, async (ctx) => {
     const comment = await lockComment(ctx, id);
+    if (!(await canManageComment(ctx, comment))) {
+      throw new ServiceError("forbidden", "You can only delete your own comments.");
+    }
     const deleted = await softDelete(ctx, "comment", id);
     if (deleted) await reopenQuestionsAnsweredBy(ctx, comment);
     const [task] = await ctx.db

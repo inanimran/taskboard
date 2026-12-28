@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
+import { index, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
 import { createdAt, timestamp } from "./columns";
 import { users } from "./users";
 
@@ -20,6 +20,7 @@ export const apiTokens = t(
     revokedAt: timestamp("revoked_at"),
   },
   (tbl) => [
+    index("api_tokens_user_idx").on(tbl.userId),
     uniqueIndex("api_tokens_active_name_unique")
       .on(tbl.userId, tbl.name)
       .where(sql`${tbl.revokedAt} is null`),

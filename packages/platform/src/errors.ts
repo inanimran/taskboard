@@ -2,6 +2,7 @@ export type ServiceErrorCode =
   | "not_found"
   | "conflict"
   | "invalid"
+  | "invalid_credentials"
   | "forbidden"
   | "stale_write"
   | "idempotency_conflict"

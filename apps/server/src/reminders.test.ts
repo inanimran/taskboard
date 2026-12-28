@@ -1,6 +1,7 @@
 import { createBoard, createTask } from "@taskboard/core";
 import { createTestCtx } from "@taskboard/core/testing";
 import { useTestDb } from "@taskboard/database/testing";
+import { bootstrapUser, createUserLink, getUserLink } from "@taskboard/platform";
 import { afterEach, describe, expect, it } from "vitest";
 import { EventHub, type HubEvent } from "./events";
 import { configureLogging } from "./log";
@@ -72,4 +73,37 @@ describe("reminder loop", () => {
       target.select = realSelect;
     }
   });
+
+  it("purges old links on the session tick", async () => {
+    const { db } = await useTestDb();
+    const owner = await bootstrapUser(
+      db,
+      { username: "owner", email: "owner@example.com", password: "owner password" },
+      { cost: 2 ** 10 },
+    );
+    if (!owner) throw new Error("owner missing");
+    const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+    const { record } = await createUserLink(db, { kind: "invite", role: "member" }, old, {
+      actorId: owner.id,
+    });
+    const events = new EventHub();
+    const stop = startReminderLoop({
+      db,
+      now: () => new Date(),
+      events,
+      intervals: { reminders: 3_600_000, sessions: 20, trash: 3_600_000 },
+    });
+    try {
+      const deadline = Date.now() + 1_000;
+      let found = true;
+      while (Date.now() < deadline) {
+        found = (await getUserLink(db, record.id)) !== null;
+        if (!found) break;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(found).toBe(false);
+    } finally {
+      await stop();
+    }
+  }, 10_000);
 });

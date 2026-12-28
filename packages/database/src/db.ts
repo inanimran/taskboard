@@ -211,6 +211,8 @@ export type AcquireServerLockOptions = {
   checkMs?: number;
   /** Tests shorten the grace while an unknown holder keeps the lock. */
   reconnectGraceMs?: number;
+  /** Tests can supply a controlled clock so grace checks do not depend on machine speed. */
+  now?: () => number;
 };
 
 export type ServerLock = {
@@ -352,12 +354,13 @@ export async function acquireServerLock(
     throw new Error("acquireServerLock: database URL must be a non-empty string");
   }
   const name = `taskboard-lock-${randomBytes(6).toString("hex")}`;
-  const deadline = Date.now() + (opts.timeoutMs ?? 15_000);
+  const nowMs = opts.now ?? Date.now;
+  const deadline = nowMs() + (opts.timeoutMs ?? 15_000);
 
   const first = await openLockSession(url, name);
   try {
     while (!(await tryLock(first))) {
-      const remaining = deadline - Date.now();
+      const remaining = deadline - nowMs();
       if (remaining <= 0) {
         throw new Error("another taskboard server is already using this database");
       }
@@ -436,7 +439,7 @@ export async function acquireServerLock(
         await pause(LOCK_RETRY_MS);
         continue;
       }
-      blockedSince ??= Date.now();
+      blockedSince ??= nowMs();
       let taken: boolean | undefined;
       try {
         taken = await heldByAnother(session, name);
@@ -458,7 +461,7 @@ export async function acquireServerLock(
         }
       }
       const grace = taken === true ? LOCK_TAKEN_GRACE_MS : reconnectGrace;
-      if (Date.now() - blockedSince >= grace) {
+      if (nowMs() - blockedSince >= grace) {
         await closeLockSession(session);
         return null;
       }

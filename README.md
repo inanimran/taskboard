@@ -61,7 +61,7 @@ docker compose up -d
 docker compose logs taskboard     # shows your setup code
 ```
 
-Open `http://<your-server>:4820`, enter the setup code and choose your username and password.
+Open `http://<your-server>:4820`, enter the setup code and choose your username, email and password.
 
 All data is in Postgres; back it up before updating (see [Install and settings](docs/user/install.md#update)). Versions
 up to 0.0.7 used SQLite and cannot be upgraded in place.

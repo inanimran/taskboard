@@ -7,6 +7,7 @@ import { noteMotion } from "../lib/motion";
 import { useToast } from "../ui";
 import { api, errorMessage, isApiError, setLiveUpdates, signOutLocally } from "./client";
 import { eventFlushDelay } from "./eventBatching";
+import { accountEventQueryKeys } from "./eventEffects";
 import { confirmReminders } from "./hooks/home";
 import { dropDeletedTask, findTaskInCaches, mentionsTask, resolveBoardKeys } from "./hooks/taskCaches";
 import { noteForeignChange } from "./hooks/taskWrites";
@@ -176,6 +177,12 @@ export function useEventStream(enabled = true): EventStreamStatus {
       }
 
       if (isOwnEcho(event)) return;
+
+      const accountKeys = accountEventQueryKeys(event.entity);
+      if (accountKeys) {
+        enqueue(...accountKeys);
+        return;
+      }
 
       const { entity, id, action, boardId, fromBoardId } = event;
       if (entity === "comment") {

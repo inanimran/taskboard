@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
+import { request } from "node:http";
 import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +20,39 @@ function freePort(): Promise<number> {
       const port = typeof address === "object" && address ? address.port : 0;
       server.close(() => resolvePort(port));
     });
+  });
+}
+
+function httpRequest(options: {
+  port: number;
+  path: string;
+  method?: string;
+  localAddress?: string;
+  headers?: Record<string, string>;
+  body?: string;
+}): Promise<{ status: number; body: string }> {
+  return new Promise((resolveResponse, rejectResponse) => {
+    const req = request(
+      {
+        host: "127.0.0.1",
+        port: options.port,
+        path: options.path,
+        method: options.method ?? "GET",
+        localAddress: options.localAddress,
+        headers: options.headers,
+      },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk: string) => {
+          body += chunk;
+        });
+        res.on("end", () => resolveResponse({ status: res.statusCode ?? 0, body }));
+      },
+    );
+    req.on("error", rejectResponse);
+    if (options.body !== undefined) req.write(options.body);
+    req.end();
   });
 }
 
@@ -138,6 +172,7 @@ describe("shutdown", () => {
     const server = launch({
       ...baseEnv(testDb.url, port),
       TASKBOARD_USERNAME: "alex",
+      TASKBOARD_EMAIL: "alex@example.com",
       TASKBOARD_PASSWORD: "correct horse",
     });
     let releaseLock: (() => void) | undefined;
@@ -183,7 +218,14 @@ describe("shutdown", () => {
       const hold = new Promise<void>((resolve) => {
         releaseLock = resolve;
       });
-      const lockCtx: Ctx = { db: testDb.db, actor: "test", userId: null, now: () => new Date(), tz: "UTC" };
+      const lockCtx: Ctx = {
+        db: testDb.db,
+        actor: "test",
+        userId: null,
+        role: null,
+        now: () => new Date(),
+        tz: "UTC",
+      };
       locking = tx(lockCtx, async (ctx) => {
         await updateTask(ctx, task.id, { title: "Held" });
         markLocked();
@@ -341,6 +383,7 @@ describe("startup settings", () => {
     const server = launch({
       ...baseEnv(testDb.url, port),
       TASKBOARD_USERNAME: "alex",
+      TASKBOARD_EMAIL: "alex@example.com",
       TASKBOARD_PASSWORD: "correct horse",
       TZ: "Mars/Olympus_Mons",
     });
@@ -373,6 +416,7 @@ describe("startup settings", () => {
     const first = launch({
       ...baseEnv(testDb.url, port),
       TASKBOARD_USERNAME: "alex",
+      TASKBOARD_EMAIL: "alex@example.com",
       TASKBOARD_PASSWORD: "correct horse",
     });
     let second: RunningServer | undefined;
@@ -386,6 +430,41 @@ describe("startup settings", () => {
     } finally {
       await second?.stop();
       await first.stop();
+    }
+  }, 30_000);
+
+  it("throttles and logs by the real socket address with TRUST_PROXY unset", async () => {
+    const testDb = await useTestDb();
+    const port = await freePort();
+    const server = launch({
+      ...baseEnv(testDb.url, port),
+      TRUST_PROXY: "0",
+      TASKBOARD_USERNAME: "alex",
+      TASKBOARD_EMAIL: "alex@example.com",
+      TASKBOARD_PASSWORD: "correct horse",
+    });
+    try {
+      await server.waitFor(/taskboard listening/);
+      const login = (localAddress: string, password: string) =>
+        httpRequest({
+          port,
+          path: "/api/v1/auth/login",
+          method: "POST",
+          localAddress,
+          headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
+          body: JSON.stringify({ username: "alex", password }),
+        });
+      for (let i = 0; i < 5; i++) {
+        expect((await login("127.0.0.1", "wrong password")).status).toBe(401);
+      }
+      expect((await login("127.0.0.1", "correct horse")).status).toBe(429);
+      const allowed = await login("127.0.0.2", "correct horse");
+      expect(allowed.status).toBe(200);
+      const output = server.output();
+      expect(output).toContain("ip=127.0.0.1");
+      expect(output).toContain("ip=127.0.0.2");
+    } finally {
+      await server.stop();
     }
   }, 30_000);
 });

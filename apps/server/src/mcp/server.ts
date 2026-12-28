@@ -112,6 +112,7 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
       deps,
       `token:${token.name}`,
       token.userId,
+      null,
       undefined,
       requestOrigin(req.url, req.headers, deps.trustProxy),
       `token:${token.id}`,

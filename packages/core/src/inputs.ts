@@ -264,7 +264,9 @@ export const boardCardsQuerySchema = z
   })
   .strict();
 
-export const tokenListQuerySchema = z.object({ includeRevoked: z.stringbool().optional() }).strict();
+export const tokenListQuerySchema = z
+  .object({ includeRevoked: z.stringbool().optional(), all: z.stringbool().optional() })
+  .strict();
 
 // ---------------------------------------------------------------------------
 // bulk

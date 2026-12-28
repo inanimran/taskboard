@@ -356,4 +356,63 @@ describe("comments", () => {
     ).toEqual([task.id]);
     expect((await listTasks(agentBlair, { boardId: board.id, answered: true })).tasks).toEqual([]);
   });
+
+  it("deletes comments by writer, own agent, or a session above the author's role", async () => {
+    const member = await createTestCtx({ actor: "alex" });
+    const otherMember = await createTestCtx({ db: member.db, actor: "blair" });
+    const admin = await createTestCtx({ db: member.db, actor: "admin", role: "admin" });
+    const otherAdmin = await createTestCtx({ db: member.db, actor: "other-admin", role: "admin" });
+    const owner = await createTestCtx({ db: member.db, actor: "owner", role: "owner" });
+    const agentAlex = { ...member, actor: "token:helper", role: null };
+    const agentAlexOtherLabel = { ...member, actor: "token:other", role: null };
+    const agentOtherMemberSameLabel = { ...otherMember, actor: "token:helper", role: null };
+    const board = await createBoard(member, { name: "Delete rules" });
+    const task = await createTask(member, { boardId: board.id, title: "Comments" });
+
+    const memberComment = await createComment(member, task.id, "Member wrote");
+    await expectError(async () => await deleteComment(otherMember, memberComment.id), "forbidden");
+    await expectError(async () => await deleteComment(agentAlex, memberComment.id), "forbidden");
+    await expect(deleteComment(otherMember, memberComment.id)).rejects.toMatchObject({
+      code: "forbidden",
+      message: "You can only delete your own comments.",
+    });
+    expect(await deleteComment(admin, memberComment.id)).toBe(true);
+
+    const ownComment = await createComment(member, task.id, "Own comment");
+    expect(await deleteComment(member, ownComment.id)).toBe(true);
+
+    const adminComment = await createComment(admin, task.id, "Admin wrote");
+    await expectError(async () => await deleteComment(otherAdmin, adminComment.id), "forbidden");
+    expect(await deleteComment(admin, adminComment.id)).toBe(true);
+    const otherAdminComment = await createComment(otherAdmin, task.id, "Other admin wrote");
+    await expectError(async () => await deleteComment(admin, otherAdminComment.id), "forbidden");
+    expect(await deleteComment(owner, otherAdminComment.id)).toBe(true);
+
+    const ownerComment = await createComment(owner, task.id, "Owner wrote");
+    await expectError(async () => await deleteComment(admin, ownerComment.id), "forbidden");
+    expect(await deleteComment(owner, ownerComment.id)).toBe(true);
+
+    const memberAgentComment = await createComment(agentAlex, task.id, "Member agent wrote");
+    await expectError(async () => await deleteComment(otherMember, memberAgentComment.id), "forbidden");
+    expect(await deleteComment(member, memberAgentComment.id)).toBe(true);
+    const adminCanDeleteMemberAgent = await createComment(agentAlex, task.id, "Member agent again");
+    expect(await deleteComment(admin, adminCanDeleteMemberAgent.id)).toBe(true);
+    const ownerCanDeleteAgent = await createComment(agentOtherMemberSameLabel, task.id, "Other agent");
+    expect(await deleteComment(owner, ownerCanDeleteAgent.id)).toBe(true);
+
+    const agentComment = await createComment(agentAlex, task.id, "Agent wrote");
+    expect(await deleteComment(agentAlex, agentComment.id)).toBe(true);
+    const otherLabelComment = await createComment(agentAlex, task.id, "Other label");
+    await expectError(
+      async () => await deleteComment(agentAlexOtherLabel, otherLabelComment.id),
+      "forbidden",
+    );
+    expect(await deleteComment(agentAlex, otherLabelComment.id)).toBe(true);
+    const sharedLabelComment = await createComment(agentAlex, task.id, "Shared label");
+    await expectError(
+      async () => await deleteComment(agentOtherMemberSameLabel, sharedLabelComment.id),
+      "forbidden",
+    );
+    expect(await deleteComment(agentAlex, sharedLabelComment.id)).toBe(true);
+  });
 });

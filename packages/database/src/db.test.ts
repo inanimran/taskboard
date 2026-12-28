@@ -71,11 +71,11 @@ describe("openDb", () => {
         const tables = await db.execute<{ n: number }>(
           sql`select count(*)::int as n from information_schema.tables where table_schema = 'public'`,
         );
-        expect(tables.rows[0]?.n).toBe(19);
+        expect(tables.rows[0]?.n).toBe(20);
         const migrations = await db.execute<{ n: number }>(
           sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
         );
-        expect(migrations.rows[0]?.n).toBe(2);
+        expect(migrations.rows[0]?.n).toBe(3);
         expect(await db.select().from(schema.boards)).toEqual([]);
       } finally {
         await closeDb(db);
@@ -134,7 +134,7 @@ describe("openDb", () => {
       const migrations = await first.execute<{ n: number }>(
         sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
       );
-      expect(migrations.rows[0]?.n).toBe(2);
+      expect(migrations.rows[0]?.n).toBe(3);
       expect(await first.select().from(schema.boards)).toEqual([]);
     } finally {
       await Promise.all(dbs.map((db) => closeDb(db)));
@@ -260,6 +260,88 @@ describe("openDb", () => {
       expect(byId.get("t-date")?.dueAt).toBeNull();
       expect(byId.get("t-time")?.dueDate).toBeNull();
       expect(byId.get("t-time")?.dueAt).toBe("2026-12-27T16:00:00.000Z");
+    });
+  });
+
+  it("enforces the account, link and token schema constraints and indexes", async () => {
+    await withTestDb(async (_url, db) => {
+      await db.insert(schema.users).values({
+        id: "u1",
+        username: "owner",
+        email: "owner@example.com",
+        passwordHash: "unused",
+        role: "owner",
+      });
+      const duplicateOwner = await caught(
+        db.insert(schema.users).values({
+          id: "u2",
+          username: "second",
+          email: "second@example.com",
+          passwordHash: "unused",
+          role: "owner",
+        }),
+      );
+      expect(dbErrorCode(duplicateOwner)).toBe("23505");
+      expect(dbErrorConstraint(duplicateOwner)).toBe("users_owner_unique");
+
+      const badRole = await caught(
+        db.insert(schema.users).values({
+          id: "u3",
+          username: "bad",
+          email: "bad@example.com",
+          passwordHash: "unused",
+          role: "superadmin" as never,
+        }),
+      );
+      expect(dbErrorCode(badRole)).toBe("23514");
+      expect(dbErrorConstraint(badRole)).toBe("users_role_check");
+
+      const baseLink = {
+        id: "link-ok",
+        kind: "invite" as const,
+        tokenHash: "hash-ok",
+        role: "member" as const,
+        userId: null,
+        createdByUserId: "u1",
+        createdAt: "2026-01-01T00:00:00.000Z",
+        expiresAt: "2026-01-08T00:00:00.000Z",
+      };
+      await db.insert(schema.userLinks).values(baseLink);
+      for (const [id, patch, constraint] of [
+        ["l-kind", { kind: "other" as never }, "user_links_kind_check"],
+        ["l-role", { role: "owner" as never }, "user_links_role_check"],
+        ["l-shape-invite", { role: null }, "user_links_shape_check"],
+        ["l-shape-reset", { kind: "reset" as const, role: null, userId: null }, "user_links_shape_check"],
+        [
+          "l-used-revoked",
+          { usedAt: "2026-01-02T00:00:00.000Z", revokedAt: "2026-01-03T00:00:00.000Z" },
+          "user_links_used_or_revoked_check",
+        ],
+      ] as const) {
+        const err = await caught(
+          db.insert(schema.userLinks).values({
+            ...baseLink,
+            id,
+            tokenHash: `hash-${id}`,
+            ...patch,
+          }),
+        );
+        expect(dbErrorConstraint(err), id).toBe(constraint);
+        expect(dbErrorCode(err), id).toBe("23514");
+      }
+      const indexes = await db.execute<{ indexname: string; indexdef: string }>(
+        sql`select indexname, indexdef from pg_indexes where schemaname = 'public'`,
+      );
+      const defOf = (name: string) => indexes.rows.find((row) => row.indexname === name)?.indexdef ?? "";
+      const createdByIndex = defOf("user_links_created_by_open_idx");
+      expect(createdByIndex).toContain("(created_by_user_id)");
+      expect(createdByIndex).toMatch(/WHERE.*used_at IS NULL/i);
+      expect(createdByIndex).toMatch(/revoked_at IS NULL/i);
+      const linksUserIndex = defOf("user_links_user_id_open_idx");
+      expect(linksUserIndex).toContain("(user_id)");
+      expect(linksUserIndex).toMatch(/WHERE.*used_at IS NULL/i);
+      expect(linksUserIndex).toMatch(/revoked_at IS NULL/i);
+      expect(defOf("api_tokens_user_idx")).toContain("(user_id)");
     });
   });
 
@@ -411,6 +493,29 @@ async function applyInitMigrationOnly(url: string): Promise<void> {
   }
 }
 
+function copyMigrationsThrough(tag: string): { dir: string; cleanup: () => void } {
+  const realDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
+  const journal = JSON.parse(readFileSync(join(realDir, "meta", "_journal.json"), "utf8")) as {
+    version: string;
+    dialect: string;
+    entries: Array<Record<string, unknown>>;
+  };
+  const end = journal.entries.findIndex((entry) => entry.tag === tag);
+  if (end === -1) throw new Error(`missing migration ${tag}`);
+  const entries = journal.entries.slice(0, end + 1);
+  const tempDir = mkdtempSync(join(tmpdir(), "taskboard-migrations-"));
+  mkdirSync(join(tempDir, "meta"), { recursive: true });
+  for (const entry of entries) {
+    const name = `${String(entry.tag)}.sql`;
+    writeFileSync(join(tempDir, name), readFileSync(join(realDir, name), "utf8"));
+  }
+  writeFileSync(join(tempDir, "meta", "_journal.json"), JSON.stringify({ ...journal, entries }));
+  return {
+    dir: tempDir,
+    cleanup: () => rmSync(tempDir, { recursive: true, force: true }),
+  };
+}
+
 describe("0001 user ids migration", () => {
   it("backfills existing 0.1.0 rows from the account and leaves system rows without an id", async () => {
     const fresh = await createFreshDatabase();
@@ -445,7 +550,8 @@ describe("0001 user ids migration", () => {
         await client.end();
       }
 
-      const db = await openDb(fresh.url);
+      const through0001 = copyMigrationsThrough("0001_user_ids");
+      const db = await openDb(fresh.url, { migrationsFolder: through0001.dir });
       try {
         const tokens = await db.execute<{ id: string; user_id: string | null }>(
           sql`select id, user_id from api_tokens order by id`,
@@ -518,6 +624,7 @@ describe("0001 user ids migration", () => {
         expect(index.rows[0]?.indexdef).toContain("(user_id, name)");
       } finally {
         await closeDb(db);
+        through0001.cleanup();
       }
     } finally {
       await fresh.drop();
@@ -751,13 +858,20 @@ describe("acquireServerLock", () => {
     await withTestDb(async (url) => {
       const watch = await watchLock(url);
       const onLost = vi.fn();
-      const lock = await acquireServerLock(url, { onLost, reconnectGraceMs: 300 });
+      let clock = Date.now();
+      const lock = await acquireServerLock(url, {
+        onLost,
+        reconnectGraceMs: 300,
+        now: () => clock,
+      });
       const originalQuery = pg.Client.prototype.query;
+      let unknownChecks = 0;
       const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
         this: pg.Client,
         ...args: unknown[]
       ) {
         if (typeof args[0] === "string" && args[0].includes("from pg_locks l left join pg_stat_activity")) {
+          unknownChecks += 1;
           return Promise.reject(new Error("permission denied")) as never;
         }
         return (originalQuery as (...queryArgs: unknown[]) => unknown).apply(this, args) as never;
@@ -773,12 +887,17 @@ describe("acquireServerLock", () => {
             new Promise<false>((resolve) => setTimeout(() => resolve(false), 300)),
           ]);
         }
-        const started = Date.now();
-        await new Promise((resolve) => setTimeout(resolve, 100));
+        // Wait until the old lock has noticed the unknown holder on its healthy connection.
+        await vi.waitFor(() => expect(unknownChecks).toBeGreaterThan(0), 5_000);
+        const firstChecks = unknownChecks;
         expect(onLost).not.toHaveBeenCalled();
-        await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1), 800);
-        const elapsed = Date.now() - started;
-        expect(elapsed).toBeGreaterThanOrEqual(200);
+        // Time passes, but less than the grace: it must still wait, even with the clock stopped.
+        clock += 100;
+        await vi.waitFor(() => expect(unknownChecks).toBeGreaterThan(firstChecks), 5_000);
+        expect(onLost).not.toHaveBeenCalled();
+        // Once the grace has passed, it gives up without depending on how fast the machine is.
+        clock += 300;
+        await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1), 5_000);
         other = await otherPromise;
         await lock.release();
         await other.release();

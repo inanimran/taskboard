@@ -103,7 +103,8 @@ export function registerCommentTools(server: McpServer, ctx: Ctx): void {
     "delete_comment",
     {
       title: "Delete comment",
-      description: "Move a comment to the trash.",
+      description:
+        "Move a comment to the trash. An agent can delete only its own comments (same owner and label). A person can delete their own comments, and owners and admins can delete comments written by accounts below them.",
       inputSchema: z.object({ comment: commentRef }).strict(),
       annotations: { destructiveHint: true },
     },

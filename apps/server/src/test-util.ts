@@ -1,23 +1,26 @@
 import { randomUUID } from "node:crypto";
 import { type Db, type User, users } from "@taskboard/core";
 import { useTestDb } from "@taskboard/database/testing";
-import { bootstrapUser, hashPassword, type LoginThrottle } from "@taskboard/platform";
+import { bootstrapUser, hashPassword, type LoginThrottle, type UserRole } from "@taskboard/platform";
 import { createApp } from "./app";
 import { EventHub } from "./events";
 
 process.env.TASKBOARD_SCRYPT_COST ??= "1024";
 
-export const TEST_USER = { username: "alex", password: "correct horse" };
+export const TEST_USER = { username: "alex", email: "alex@example.com", password: "correct horse" };
 
 export async function setupApp(
   opts: {
     throttle?: LoginThrottle;
     usernameThrottle?: LoginThrottle;
     accountThrottle?: LoginThrottle;
+    linkThrottle?: LoginThrottle;
+    linkFormThrottle?: LoginThrottle;
     trustProxy?: number;
     secureCookies?: boolean;
     corsOrigin?: string;
     webDist?: string;
+    now?: () => Date;
   } = {},
 ) {
   const { db } = await useTestDb();
@@ -30,10 +33,13 @@ export async function setupApp(
     throttle: opts.throttle,
     usernameThrottle: opts.usernameThrottle,
     accountThrottle: opts.accountThrottle,
+    linkThrottle: opts.linkThrottle,
+    linkFormThrottle: opts.linkFormThrottle,
     trustProxy: opts.trustProxy,
     secureCookies: opts.secureCookies,
     corsOrigin: opts.corsOrigin,
     webDist: opts.webDist,
+    now: opts.now,
   });
 
   async function login(
@@ -54,14 +60,34 @@ export async function setupApp(
 }
 
 /** Adds a second account with a real password hash so both accounts can sign in. */
-export async function addAccount(db: Db, username: string, password: string): Promise<User> {
+export async function addAccount(
+  db: Db,
+  username: string,
+  password: string,
+  opts: { email?: string; role?: UserRole; disabled?: boolean } = {},
+): Promise<User> {
   const passwordHash = await hashPassword(password);
+  const normalized = username.toLowerCase();
   const [row] = await db
     .insert(users)
-    .values({ id: randomUUID(), username: username.toLowerCase(), passwordHash })
+    .values({
+      id: randomUUID(),
+      username: normalized,
+      email: opts.email ?? `${normalized}@example.com`,
+      passwordHash,
+      role: opts.role ?? "member",
+      disabledAt: opts.disabled ? new Date().toISOString() : null,
+    })
     .returning();
   if (!row) throw new Error("test account was not created");
-  return { id: row.id, username: row.username, createdAt: row.createdAt };
+  return {
+    id: row.id,
+    username: row.username,
+    email: row.email,
+    role: row.role,
+    disabledAt: row.disabledAt,
+    createdAt: row.createdAt,
+  };
 }
 
 export async function setupSetupApp(

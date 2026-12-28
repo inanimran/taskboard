@@ -240,6 +240,7 @@ const existingUser = await (async () => {
 const accountPlan = planStartupAccount({
   hasUser: Boolean(existingUser),
   username: config.username,
+  email: config.email,
   password: config.password,
 });
 if (accountPlan.kind === "invalid") {
@@ -251,7 +252,11 @@ if (accountPlan.kind === "invalid") {
 let setupCode: string | undefined;
 if (accountPlan.kind === "bootstrap") {
   try {
-    await bootstrapUser(db, { username: accountPlan.username, password: accountPlan.password });
+    await bootstrapUser(db, {
+      username: accountPlan.username,
+      email: accountPlan.email,
+      password: accountPlan.password,
+    });
     log.info({ component: "auth" }, `bootstrapped user ${JSON.stringify(accountPlan.username)}`);
   } catch (err) {
     log.error({ component: "auth" }, `could not bootstrap user: ${errorMessage(err)}`);
@@ -300,7 +305,7 @@ let shuttingDown = false;
 
 const server = serve(
   {
-    fetch: (request) => {
+    fetch: (request, env) => {
       if (shuttingDown) {
         return new Response(
           JSON.stringify({ error: { code: "unavailable", message: "Server is shutting down" } }),
@@ -310,7 +315,7 @@ const server = serve(
           },
         );
       }
-      return app.fetch(request);
+      return app.fetch(request, env);
     },
     port: config.port,
     hostname: config.host,

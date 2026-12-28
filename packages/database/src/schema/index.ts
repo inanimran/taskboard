@@ -16,4 +16,5 @@ export * from "./taskMentions";
 export * from "./taskOldIdentifiers";
 export * from "./taskPropertyValues";
 export * from "./tasks";
+export * from "./userLinks";
 export * from "./users";

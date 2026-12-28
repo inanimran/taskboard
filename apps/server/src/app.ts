@@ -24,6 +24,7 @@ import { stageRoutes } from "./routes/stages";
 import { taskRoutes } from "./routes/tasks";
 import { tokenRoutes } from "./routes/tokens";
 import { trashRoutes } from "./routes/trash";
+import { userRoutes } from "./routes/users";
 import { webUiMiddlewares } from "./static";
 
 const AUTH_BODY_LIMIT_BYTES = 1_048_576;
@@ -31,7 +32,9 @@ const isNoStorePath = (path: string): boolean =>
   path === "/api/v1/auth" ||
   path.startsWith("/api/v1/auth/") ||
   path === "/api/v1/tokens" ||
-  path.startsWith("/api/v1/tokens/");
+  path.startsWith("/api/v1/tokens/") ||
+  path === "/api/v1/users/links" ||
+  path.startsWith("/api/v1/users/links/");
 // A save sends the old and new text together. Each text may be 200,000 characters and each
 // character may take up to 6 bytes in JSON, so two texts need 2.4 MB plus room for the rest.
 const BODY_LIMIT_BYTES = 3 * 1024 * 1024;
@@ -57,6 +60,9 @@ export type CreateAppDeps = {
   setupCode?: string;
   setupThrottle?: LoginThrottle;
   setupCodeThrottle?: LoginThrottle;
+  linkThrottle?: LoginThrottle;
+  /** Per-link form mistakes on a valid link (taken names, short passwords); much higher than IP. */
+  linkFormThrottle?: LoginThrottle;
 };
 
 export async function createApp(deps: CreateAppDeps) {
@@ -71,6 +77,9 @@ export async function createApp(deps: CreateAppDeps) {
   // All addresses together: generous, so a stranger's wrong guesses can't keep the owner out.
   const setupCodeThrottle =
     deps.setupCodeThrottle ?? new LoginThrottle({ maxAttempts: 100, windowMs: 15 * 60_000 });
+  const linkThrottle = deps.linkThrottle ?? new LoginThrottle();
+  const linkFormThrottle =
+    deps.linkFormThrottle ?? new LoginThrottle({ maxAttempts: 50, windowMs: 60 * 60_000 });
   const secureCookies = deps.secureCookies ?? false;
   const trustProxy = deps.trustProxy ?? 0;
 
@@ -180,6 +189,8 @@ export async function createApp(deps: CreateAppDeps) {
       accountThrottle,
       setupThrottle,
       setupCodeThrottle,
+      linkThrottle,
+      linkFormThrottle,
       setupCode: deps.setupCode,
       secureCookies,
       trustProxy,
@@ -197,6 +208,7 @@ export async function createApp(deps: CreateAppDeps) {
   app.route("/api/v1", trashRoutes);
   app.route("/api/v1", settingsRoutes({ events }));
   app.route("/api/v1", tokenRoutes({ events }));
+  app.route("/api/v1", userRoutes({ events }));
   app.route("/api/v1", eventRoutes({ hub: events, db, now }));
 
   if (deps.webDist) {

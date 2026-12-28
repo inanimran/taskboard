@@ -1,10 +1,21 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type Db, dbErrorCode } from "@taskboard/database";
+import type { UserRole } from "@taskboard/platform";
 import { sql } from "drizzle-orm";
 import { WRITE_WAIT_MS, withWriteSlot } from "./writeSlots";
 
 export type ChangeEvent = {
-  entity: "board" | "stage" | "label" | "property" | "task" | "comment" | "setting";
+  entity:
+    | "board"
+    | "stage"
+    | "label"
+    | "property"
+    | "task"
+    | "comment"
+    | "setting"
+    | "user"
+    | "user_link"
+    | "token";
   id: string;
   boardId: string | null;
   /** The task's previous board when a change moved it to another board. */
@@ -19,6 +30,8 @@ export type Ctx = {
   actor: string;
   /** The account behind `actor`; null for system work such as reminders. */
   userId: string | null;
+  /** The signed-in session's role; null for API keys and system work. */
+  role: UserRole | null;
   /** The scope that Idempotency-Keys belong to; defaults to actor. */
   idempotencyScope?: string;
   now(): Date;

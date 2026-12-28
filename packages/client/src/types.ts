@@ -76,7 +76,7 @@ export type CalendarQuery = { from: string; to: string };
 export type HomeQuery = { asOf?: string };
 export type TrashQuery = { type?: TrashType; limit?: number; offset?: number };
 export type CommentPageQuery = { limit?: number; offset?: number };
-export type TokenListQuery = { includeRevoked?: boolean };
+export type TokenListQuery = { includeRevoked?: boolean; all?: boolean };
 
 export type TaskReorderInput = {
   ids: string[];
@@ -92,10 +92,44 @@ export type StageDeleteInput = DeleteStageOptions;
 
 export type TokenCreateInput = { name: string };
 export type CreateTokenResponse = { token: string; record: ApiTokenRecord };
+export type ListedApiToken = ApiTokenRecord & { username: string };
 export type LoginResponse = { user: User };
 export type SetupStatus = { needed: boolean };
-export type SetupAccountInput = { code: string; username: string; password: string };
+export type SetupAccountInput = { code: string; username: string; email: string; password: string };
 export type UsernameChangeInput = { current: string; username: string };
+export type EmailChangeInput = { current: string; email: string };
+export type UserRole = User["role"];
+export type PublicUser = { id: string; username: string; disabled: boolean };
+export type AdminUser = PublicUser & {
+  email: string;
+  role: UserRole;
+  disabledAt: string | null;
+  createdAt: string;
+  lastActivityAt: string | null;
+};
+export type UserListItem = PublicUser | AdminUser;
+export type CreateUserInput = { username: string; email: string; password: string; role: UserRole };
+export type UpdateUserInput = {
+  role?: UserRole;
+  disabled?: boolean;
+  username?: string;
+  email?: string;
+};
+export type UserLink = {
+  id: string;
+  kind: "invite" | "reset";
+  role: UserRole | null;
+  userId: string | null;
+  createdByUserId: string;
+  createdAt: string;
+  expiresAt: string;
+  usedAt: string | null;
+  revokedAt: string | null;
+};
+export type CreateUserLinkInput = { kind: "invite"; role: UserRole } | { kind: "reset"; userId: string };
+export type CreatedUserLink = { link: UserLink; path: string };
+export type InspectedLink = { kind: "invite" } | { kind: "reset"; username: string };
+export type AcceptLinkInput = { token: string; password: string; username?: string; email?: string };
 export type MeResponse = {
   user: User | null;
   token: Pick<ApiTokenRecord, "id" | "name" | "prefix"> | null;

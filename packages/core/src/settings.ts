@@ -1,10 +1,13 @@
 import type { Db } from "@taskboard/database";
 import { settings, taskActivity } from "@taskboard/database/schema";
+import type { UserRole } from "@taskboard/platform";
+import { canManageMember, lockUsers } from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
 import { desc, eq, inArray, lte } from "drizzle-orm";
 import { z } from "zod";
 import { BUILT_IN_DEFAULT_STAGES, DEFAULT_STAGES_MAX, type DefaultStage, STAGE_NAME_MAX } from "./constants";
 import { colorSchema } from "./inputs";
+import { memberRole } from "./services/memberRole";
 import { canonicalTimezone, isValidTimezone, TIME_FORMATS, type TimeFormat } from "./time";
 
 function defaultTimezone(): string {
@@ -183,17 +186,25 @@ export async function storeAgentSeenCursor(
   });
 }
 
+export type SettingsActor = UserRole | null | { userId?: string | null; role?: UserRole | null };
+
 /** Validates a patch and stores each provided value as JSON. Returns the resulting settings. */
 export async function updateSettings(
   db: Db,
   patch: SettingsPatch,
   now: Date | (() => Date) = new Date(),
+  actor: SettingsActor = null,
 ): Promise<Settings> {
   const parsed = settingsPatchSchema.safeParse(patch);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     const field = issue?.path.join(".") || undefined;
     throw new ServiceError("invalid", issue?.message ?? "invalid settings", field ? { field } : undefined);
+  }
+  const actorRole = actor && typeof actor === "object" ? (actor.role ?? null) : actor;
+  const actorId = actor && typeof actor === "object" ? (actor.userId ?? null) : null;
+  if (parsed.data.defaultStages !== undefined && !canManageMember(actorRole, "member")) {
+    throw new ServiceError("forbidden", "Only owners and admins can change default stages");
   }
 
   const entries: [string, unknown][] = [];
@@ -204,6 +215,18 @@ export async function updateSettings(
   const nowIso = (typeof now === "function" ? now() : now).toISOString();
   if (entries.length > 0) {
     await db.transaction(async (tx) => {
+      const txDb = tx as unknown as Db;
+      if (actorId !== null) {
+        // Lock the account row so a concurrent disable or demotion has committed before the check.
+        await lockUsers(txDb, [actorId]);
+        const role = await memberRole({ db: txDb }, actorId);
+        if (role === null) {
+          throw new ServiceError("forbidden", "Only an enabled account can change settings");
+        }
+        if (parsed.data.defaultStages !== undefined && !canManageMember(role, "member")) {
+          throw new ServiceError("forbidden", "Only owners and admins can change default stages");
+        }
+      }
       for (const [key, value] of entries) {
         const encoded = JSON.stringify(value);
         await tx

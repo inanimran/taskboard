@@ -102,12 +102,17 @@ describe("default stages", () => {
 
   it("stores trimmed names and colors, and allows a name twice", async () => {
     const { db } = await useTestDb();
-    await updateSettings(db, {
-      defaultStages: [
-        { name: "  Todo ", color: "" },
-        { name: "Todo", color: " #9159d0 " },
-      ],
-    });
+    await updateSettings(
+      db,
+      {
+        defaultStages: [
+          { name: "  Todo ", color: "" },
+          { name: "Todo", color: " #9159d0 " },
+        ],
+      },
+      new Date(),
+      "admin",
+    );
     expect((await getSettings(db)).defaultStages).toEqual([
       { name: "Todo", color: null },
       { name: "Todo", color: "#9159d0" },
@@ -136,12 +141,23 @@ describe("default stages", () => {
     expect((await getSettings(db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
   });
 
+  it("refuses default stages from a non-admin while allowing their other settings", async () => {
+    const { db } = await useTestDb();
+    await expect(updateSettings(db, { defaultStages: custom }, new Date(), "member")).rejects.toMatchObject({
+      code: "forbidden",
+    });
+    expect((await getSettings(db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
+    expect(await updateSettings(db, { timezone: "UTC" }, new Date(), "member")).toMatchObject({
+      timezone: "UTC",
+    });
+  });
+
   it("gives them to new boards only, unless the board names its own stages", async () => {
     const ctx = await createTestCtx();
     const before = await createBoard(ctx, { name: "Before" });
     expect(look(before.stages)).toEqual(BUILT_IN_DEFAULT_STAGES);
 
-    await updateSettings(ctx.db, { defaultStages: custom });
+    await updateSettings(ctx.db, { defaultStages: custom }, new Date(), "admin");
     expect(look((await createBoard(ctx, { name: "After" })).stages)).toEqual(custom);
     expect(look((await createBoard(ctx, { name: "Empty", stages: [] })).stages)).toEqual(custom);
     expect(look((await createBoard(ctx, { name: "Own", stages: ["One", "Two"] })).stages)).toEqual([
@@ -153,9 +169,61 @@ describe("default stages", () => {
 
   it("gives them to the first board when it is made on demand", async () => {
     const ctx = await createTestCtx();
-    await updateSettings(ctx.db, { defaultStages: custom });
+    await updateSettings(ctx.db, { defaultStages: custom }, new Date(), "admin");
     expect(look((await ensureDefaultBoard(ctx)).stages)).toEqual(custom);
   });
+});
+
+it("checks the acting account is still enabled and still allowed inside the settings transaction", async () => {
+  const { db } = await useTestDb();
+  const at = "2026-01-01T00:00:00.000Z";
+  await db.insert(schema.users).values([
+    {
+      id: "owner-enabled",
+      username: "owner",
+      email: "owner@example.com",
+      passwordHash: "unused",
+      role: "owner",
+    },
+    {
+      id: "owner-disabled",
+      username: "disabled",
+      email: "disabled@example.com",
+      passwordHash: "unused",
+      role: "admin",
+      disabledAt: at,
+    },
+    {
+      id: "member",
+      username: "member",
+      email: "member@example.com",
+      passwordHash: "unused",
+      role: "member",
+    },
+  ]);
+  const stages = [{ name: "Only", color: null }];
+  await updateSettings(db, { defaultStages: stages }, new Date(), {
+    userId: "owner-enabled",
+    role: "owner",
+  });
+  expect((await getSettings(db)).defaultStages).toEqual(stages);
+
+  // A stale role in the request must not let a demoted account change shared settings.
+  await expect(
+    updateSettings(db, { defaultStages: [{ name: "Nope", color: null }] }, new Date(), {
+      userId: "member",
+      role: "owner",
+    }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  // An account disabled after its request started cannot write any setting.
+  await expect(
+    updateSettings(db, { timezone: "Europe/Berlin" }, new Date(), {
+      userId: "owner-disabled",
+      role: "owner",
+    }),
+  ).rejects.toMatchObject({ code: "forbidden" });
+  expect((await getSettings(db)).defaultStages).toEqual(stages);
+  expect((await getSettings(db)).timezone).toBe("UTC");
 });
 
 describe("settings writes", () => {
@@ -195,11 +263,16 @@ describe("settings writes", () => {
         return typeof value === "function" ? value.bind(target) : value;
       },
     });
-    await updateSettings(wrapped, {
-      timezone: "UTC",
-      timeFormat: "24h",
-      defaultStages: [{ name: "Todo", color: null }],
-    });
+    await updateSettings(
+      wrapped,
+      {
+        timezone: "UTC",
+        timeFormat: "24h",
+        defaultStages: [{ name: "Todo", color: null }],
+      },
+      new Date(),
+      "admin",
+    );
     expect(keys).toEqual(["defaultStages", "timeFormat", "timezone"]);
   });
 

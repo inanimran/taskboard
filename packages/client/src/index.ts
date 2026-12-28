@@ -1,8 +1,10 @@
 import type {
+  AcceptLinkInput,
   ActivityFeedQuery,
   ActivityFeedResult,
   ActivityListQuery,
   ActivityUnseenCounts,
+  AdminUser,
   AgentChangesResult,
   AgentPromptResult,
   AgentSeenInput,
@@ -27,13 +29,19 @@ import type {
   CommentUpdateInput,
   CompleteOptions,
   CompleteResult,
+  CreatedUserLink,
   CreateTokenResponse,
+  CreateUserInput,
+  CreateUserLinkInput,
   DeleteStageResult,
   DuplicateTaskResult,
+  EmailChangeInput,
   HomeQuery,
   HomeTaskGroups,
+  InspectedLink,
   Label,
   LabelPatch,
+  ListedApiToken,
   LoginResponse,
   MeResponse,
   NewBoardInput,
@@ -69,6 +77,9 @@ import type {
   TokenListQuery,
   TrashListResult,
   TrashQuery,
+  UpdateUserInput,
+  UserLink,
+  UserListItem,
   UsernameChangeInput,
 } from "./types";
 
@@ -499,8 +510,30 @@ export function createClient(options: ClientOptions) {
         request<LoginResponse>("/auth/password", { method: "POST", body: { current, next } }),
       changeUsername: (input: UsernameChangeInput) =>
         request<LoginResponse>("/auth/username", { method: "POST", body: input }),
+      changeEmail: (input: EmailChangeInput) =>
+        request<LoginResponse>("/auth/email", { method: "POST", body: input }),
+      inspectLink: (token: string) =>
+        request<InspectedLink>("/auth/link", { method: "POST", body: { token } }),
+      acceptLink: (input: AcceptLinkInput) =>
+        request<LoginResponse>("/auth/link/accept", { method: "POST", body: input }),
       logout: () => request<void>("/auth/logout", { method: "POST" }),
       me: () => request<MeResponse>("/auth/me"),
+    },
+
+    users: {
+      list: () => request<UserListItem[]>("/users"),
+      create: (input: CreateUserInput) => request<AdminUser>("/users", { method: "POST", body: input }),
+      update: (id: string, patch: UpdateUserInput) =>
+        request<AdminUser>(`/users/${enc(id)}`, { method: "PATCH", body: patch }),
+      setPassword: (id: string, password: string) =>
+        request<AdminUser>(`/users/${enc(id)}/password`, {
+          method: "POST",
+          body: { password },
+        }),
+      links: () => request<UserLink[]>("/users/links"),
+      createLink: (input: CreateUserLinkInput) =>
+        request<CreatedUserLink>("/users/links", { method: "POST", body: input }),
+      revokeLink: (id: string) => request<void>(`/users/links/${enc(id)}`, { method: "DELETE" }),
     },
 
     boards: {
@@ -688,7 +721,10 @@ export function createClient(options: ClientOptions) {
     },
 
     tokens: {
-      list: (query?: TokenListQuery) => request<ApiTokenRecord[]>("/tokens", { query }),
+      list: ((query?: TokenListQuery) => request<ApiTokenRecord[]>("/tokens", { query })) as {
+        (query: TokenListQuery & { all: true }): Promise<ListedApiToken[]>;
+        (query?: TokenListQuery): Promise<ApiTokenRecord[]>;
+      },
       create: (input: TokenCreateInput) =>
         request<CreateTokenResponse>("/tokens", { method: "POST", body: input }),
       delete: (id: string) => request<void>(`/tokens/${enc(id)}`, { method: "DELETE" }),

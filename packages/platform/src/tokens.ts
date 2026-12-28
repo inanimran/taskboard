@@ -1,8 +1,12 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
-import { apiTokens } from "@taskboard/database/schema";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { apiTokens, users } from "@taskboard/database/schema";
+import { and, desc, eq, isNull, or } from "drizzle-orm";
 import { ServiceError } from "./errors";
+import { hashToken } from "./hash";
+import { canManageMember } from "./roles";
+import { platformTransaction } from "./transaction";
+import { actorOf, assertCanManageMember, lockUsers, touchUserActivity } from "./users";
 
 const TOKEN_PREFIX = "tb_";
 const PREFIX_LENGTH = 8;
@@ -10,11 +14,7 @@ const PREFIX_LENGTH = 8;
 const LAST_USED_THROTTLE_MS = 60_000;
 
 export type ApiTokenRecord = Omit<typeof apiTokens.$inferSelect, "tokenHash">;
-
-/** SHA-256 hex of a raw secret; tokens are stored and looked up by this hash only. */
-function hashToken(raw: string): string {
-  return createHash("sha256").update(raw).digest("hex");
-}
+export type ListedApiToken = ApiTokenRecord & { username: string };
 
 /** Mints an API token. The raw token is returned once; only its SHA-256 hash is stored. */
 export async function createApiToken(
@@ -25,40 +25,44 @@ export async function createApiToken(
 ): Promise<{ token: string; record: ApiTokenRecord }> {
   const trimmed = name.trim();
   if (!trimmed) throw new ServiceError("invalid", "token name is required");
-  const [duplicate] = await db
-    .select({ id: apiTokens.id })
-    .from(apiTokens)
-    .where(and(eq(apiTokens.userId, userId), eq(apiTokens.name, trimmed), isNull(apiTokens.revokedAt)))
-    .limit(1);
-  if (duplicate) {
-    throw new ServiceError("conflict", `A token named "${trimmed}" already exists`);
-  }
-
   const token = `${TOKEN_PREFIX}${randomBytes(32).toString("base64url")}`;
   const id = randomUUID();
   const prefix = token.slice(TOKEN_PREFIX.length, TOKEN_PREFIX.length + PREFIX_LENGTH);
   const createdAt = now.toISOString();
 
   try {
-    await db.insert(apiTokens).values({
-      id,
-      userId,
-      name: trimmed,
-      tokenHash: hashToken(token),
-      prefix,
-      createdAt,
+    const record = await platformTransaction(db, async (tx) => {
+      const locked = await lockUsers(tx, [userId]);
+      const owner = locked.get(userId);
+      if (!owner) throw new ServiceError("not_found", "user not found");
+      if (owner.disabledAt !== null) {
+        throw new ServiceError("forbidden", "That account is disabled");
+      }
+      const [duplicate] = await tx
+        .select({ id: apiTokens.id })
+        .from(apiTokens)
+        .where(and(eq(apiTokens.userId, userId), eq(apiTokens.name, trimmed), isNull(apiTokens.revokedAt)))
+        .limit(1);
+      if (duplicate) {
+        throw new ServiceError("conflict", `A token named "${trimmed}" already exists`);
+      }
+      await tx.insert(apiTokens).values({
+        id,
+        userId,
+        name: trimmed,
+        tokenHash: hashToken(token),
+        prefix,
+        createdAt,
+      });
+      return { id, userId, name: trimmed, prefix, lastUsedAt: null, createdAt, revokedAt: null };
     });
+    return { token, record };
   } catch (err) {
     if (dbErrorCode(err) === "23505" && dbErrorConstraint(err) === "api_tokens_active_name_unique") {
       throw new ServiceError("conflict", `A token named "${trimmed}" already exists`);
     }
     throw err;
   }
-
-  return {
-    token,
-    record: { id, userId, name: trimmed, prefix, lastUsedAt: null, createdAt, revokedAt: null },
-  };
 }
 
 /** Lists tokens newest first, without their hashes; revoked tokens only when asked. */
@@ -84,14 +88,51 @@ export async function listApiTokens(
   ).orderBy(desc(apiTokens.createdAt));
 }
 
-/** Whether a token row is still active (exists and is not revoked). */
+/** Lists the keys an owner (all) or admin (own and members') may manage, with owner usernames. */
+export async function listAllApiTokens(
+  db: Db,
+  actorId: string,
+  opts: { includeRevoked?: boolean } = {},
+): Promise<ListedApiToken[]> {
+  return await platformTransaction(db, async (tx) => {
+    const txDb = tx as unknown as Db;
+    const locked = await lockUsers(txDb, [actorId]);
+    const actor = actorOf(locked, actorId);
+    if (!canManageMember(actor.role, "member")) {
+      throw new ServiceError("forbidden", "Only an admin can do that");
+    }
+    const visible =
+      actor.role === "owner" ? undefined : or(eq(apiTokens.userId, actor.id), eq(users.role, "member"));
+    const filters = [
+      ...(visible ? [visible] : []),
+      ...(opts.includeRevoked ? [] : [isNull(apiTokens.revokedAt)]),
+    ];
+    const query = tx
+      .select({
+        id: apiTokens.id,
+        userId: apiTokens.userId,
+        username: users.username,
+        name: apiTokens.name,
+        prefix: apiTokens.prefix,
+        lastUsedAt: apiTokens.lastUsedAt,
+        createdAt: apiTokens.createdAt,
+        revokedAt: apiTokens.revokedAt,
+      })
+      .from(apiTokens)
+      .innerJoin(users, eq(users.id, apiTokens.userId));
+    return await (filters.length ? query.where(and(...filters)) : query).orderBy(desc(apiTokens.createdAt));
+  });
+}
+
+/** Whether a token row is still active (exists, not revoked and its owner is enabled). */
 export async function isApiTokenActive(db: Db, id: string): Promise<boolean> {
   const [row] = await db
-    .select({ revokedAt: apiTokens.revokedAt })
+    .select({ revokedAt: apiTokens.revokedAt, disabledAt: users.disabledAt })
     .from(apiTokens)
+    .innerJoin(users, eq(users.id, apiTokens.userId))
     .where(eq(apiTokens.id, id))
     .limit(1);
-  return Boolean(row) && row?.revokedAt === null;
+  return Boolean(row) && row?.revokedAt === null && row?.disabledAt === null;
 }
 
 /** Revokes an active token. Revoking twice is a no-op and keeps the first revocation timestamp. */
@@ -103,33 +144,66 @@ export async function revokeApiToken(db: Db, userId: string, id: string, now: Da
   return (result.rowCount ?? 0) > 0;
 }
 
+/** Revokes an actor's own key or one belonging to an account below them. */
+export async function revokeAnyApiToken(
+  db: Db,
+  actorId: string,
+  id: string,
+  now: Date,
+): Promise<{ revoked: boolean; ownerId: string | null }> {
+  return await platformTransaction(db, async (tx) => {
+    const txDb = tx as unknown as Db;
+    const [peek] = await tx
+      .select({ userId: apiTokens.userId })
+      .from(apiTokens)
+      .where(eq(apiTokens.id, id))
+      .limit(1);
+    if (!peek) return { revoked: false, ownerId: null };
+    const locked = await lockUsers(txDb, [actorId, peek.userId]);
+    const actor = actorOf(locked, actorId);
+    if (actor.id !== peek.userId) {
+      const owner = locked.get(peek.userId);
+      if (!owner) throw new ServiceError("forbidden", "Only an admin can do that");
+      assertCanManageMember(actor, owner.role);
+    }
+    const result = await tx
+      .update(apiTokens)
+      .set({ revokedAt: now.toISOString() })
+      .where(and(eq(apiTokens.id, id), isNull(apiTokens.revokedAt)));
+    return { revoked: (result.rowCount ?? 0) > 0, ownerId: peek.userId };
+  });
+}
+
 /**
- * Looks a raw token up by hash through the unique index and rejects revoked tokens. Touches
- * lastUsedAt at most once a minute.
+ * Looks a raw token up by hash through the unique index and rejects revoked tokens and tokens of
+ * disabled accounts. Touches lastUsedAt at most once a minute.
  */
 export async function verifyApiToken(db: Db, raw: string, now: Date): Promise<ApiTokenRecord | null> {
   const [row] = await db
-    .select()
+    .select({ token: apiTokens, disabledAt: users.disabledAt })
     .from(apiTokens)
+    .innerJoin(users, eq(users.id, apiTokens.userId))
     .where(eq(apiTokens.tokenHash, hashToken(raw)))
     .limit(1);
-  if (!row || row.revokedAt !== null) return null;
+  if (!row || row.token.revokedAt !== null || row.disabledAt !== null) return null;
 
+  const token = row.token;
+  await touchUserActivity(db, token.userId, now);
   const nowMs = now.getTime();
-  const lastUsedMs = row.lastUsedAt ? Date.parse(row.lastUsedAt) : Number.NaN;
-  let lastUsedAt = row.lastUsedAt;
+  const lastUsedMs = token.lastUsedAt ? Date.parse(token.lastUsedAt) : Number.NaN;
+  let lastUsedAt = token.lastUsedAt;
   if (Number.isNaN(lastUsedMs) || nowMs - lastUsedMs >= LAST_USED_THROTTLE_MS) {
     lastUsedAt = now.toISOString();
-    await db.update(apiTokens).set({ lastUsedAt }).where(eq(apiTokens.id, row.id));
+    await db.update(apiTokens).set({ lastUsedAt }).where(eq(apiTokens.id, token.id));
   }
 
   return {
-    id: row.id,
-    userId: row.userId,
-    name: row.name,
-    prefix: row.prefix,
+    id: token.id,
+    userId: token.userId,
+    name: token.name,
+    prefix: token.prefix,
     lastUsedAt,
-    createdAt: row.createdAt,
-    revokedAt: row.revokedAt,
+    createdAt: token.createdAt,
+    revokedAt: token.revokedAt,
   };
 }

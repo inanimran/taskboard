@@ -43,16 +43,23 @@ useful behind a reverse proxy.
 
 ## Accounts
 
-There is one account. The setup code for creating it is in the log until the account exists, and changes with every
-restart. For automated installs, set `TASKBOARD_USERNAME` and `TASKBOARD_PASSWORD` in `.env` before the first start.
+The first account is the owner. The setup code for creating it is in the log until the account exists, and changes
+with every restart. For automated installs, set `TASKBOARD_USERNAME`, `TASKBOARD_EMAIL` and `TASKBOARD_PASSWORD` in
+`.env` before the first start. There is exactly one owner; the owner can add admins and members, and admins can add
+members. Sign in with a username or an email address. You can change your own username, email and password in
+Settings.
 
-You can change your username and password in Settings. If you forgot your password, set a new one:
+If you forgot your password, or need to get back in when no owner or admin can sign in:
 
 ```bash
 docker compose exec taskboard node /app/user.mjs
 ```
 
-This signs out every browser. API tokens keep working.
+Pick an account with `--user NAME_OR_EMAIL`; without it the command uses the owner account. Other options are
+`--username NAME`, `--email EMAIL`, `--enable` and `--password` (ask for a new password). Without any option it asks
+for a new password. The password is always read from the hidden prompt or one line of stdin, never passed as an
+argument. Setting a password signs out every browser for that account, and enables a disabled account only with
+`--enable`. API tokens keep working.
 
 ## Logs
 

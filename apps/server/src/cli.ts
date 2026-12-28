@@ -1,32 +1,72 @@
 import { createInterface } from "node:readline/promises";
 import { databaseUrlFromEnv, migrationsDirFromEnv } from "@taskboard/config";
 import { closeDb, openDb } from "@taskboard/core";
-import { bootstrapUser, listUsers, setUserCredentials } from "@taskboard/platform";
+import { bootstrapUser, listUsers, setUserCredentials, updateUserAdmin } from "@taskboard/platform";
 
 function printUserSetHelp(): void {
-  console.log("Usage: pnpm --filter @taskboard/server user:set [--username NAME]");
-  console.log("Creates the account when none exists (needs --username), otherwise updates it.");
-  console.log("Reads the new password from the terminal (hidden) or one line from stdin.");
+  console.log("Usage: pnpm --filter @taskboard/server user:set [options]");
+  console.log("Creates the first account or changes an existing one.");
+  console.log("  --user NAME_OR_EMAIL   Pick the account (default: the owner)");
+  console.log("  --username NAME        Set or change the username");
+  console.log("  --email EMAIL          Set or change the email address");
+  console.log("  --enable               Enable the account");
+  console.log("  --password             Ask for a new password");
+  console.log(
+    "The password is asked for when creating an account, with --password, or when nothing else was asked for.",
+  );
+  console.log("It is read from the terminal (hidden) or one line from stdin, never passed as an argument.");
 }
 
-function parseUserSetArgs(argv: string[]): { username?: string } {
-  let username: string | undefined;
+type UserSetArgs = {
+  user?: string;
+  username?: string;
+  email?: string;
+  enable: boolean;
+  passwordFlag: boolean;
+};
+
+function parseUserSetArgs(argv: string[]): UserSetArgs {
+  const args: UserSetArgs = { enable: false, passwordFlag: false };
+  const valueFor = (flag: string, index: number): [string, number] => {
+    const inline = argv[index]?.startsWith(`${flag}=`)
+      ? (argv[index] as string).slice(flag.length + 1)
+      : undefined;
+    if (inline !== undefined) {
+      if (!inline) throw new Error(`${flag} needs a value`);
+      return [inline, index];
+    }
+    const value = argv[++index];
+    if (!value) throw new Error(`${flag} needs a value`);
+    return [value, index];
+  };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
-    if (arg === "--username") {
-      username = argv[++i];
-      if (!username) throw new Error("--username needs a value");
-    } else if (arg?.startsWith("--username=")) {
-      username = arg.slice("--username=".length);
-      if (!username) throw new Error("--username needs a value");
+    if (arg === "--user" || arg?.startsWith("--user=")) {
+      const [value, next] = valueFor("--user", i);
+      args.user = value;
+      i = next;
+    } else if (arg === "--username" || arg?.startsWith("--username=")) {
+      const [value, next] = valueFor("--username", i);
+      args.username = value;
+      i = next;
+    } else if (arg === "--email" || arg?.startsWith("--email=")) {
+      const [value, next] = valueFor("--email", i);
+      args.email = value;
+      i = next;
+    } else if (arg === "--enable") {
+      args.enable = true;
+    } else if (arg === "--password") {
+      args.passwordFlag = true;
+    } else if (arg?.startsWith("--password=")) {
+      throw new Error("--password does not take a value; enter it at the prompt or on stdin");
     } else if (arg === "--help" || arg === "-h") {
       printUserSetHelp();
       process.exit(0);
     } else {
-      throw new Error(`Unknown argument: ${arg}`);
+      throw new Error("Unknown argument.");
     }
   }
-  return { username };
+  return args;
 }
 
 async function readPassword(): Promise<string> {
@@ -84,37 +124,66 @@ async function readPassword(): Promise<string> {
 }
 
 async function runUserSet(argv: string[]): Promise<void> {
-  const { username } = parseUserSetArgs(argv);
+  const args = parseUserSetArgs(argv);
   const databaseUrl = databaseUrlFromEnv();
   const migrationsDir = migrationsDirFromEnv();
   const db = await openDb(databaseUrl, migrationsDir ? { migrationsFolder: migrationsDir } : {});
   try {
     const accounts = await listUsers(db);
     if (accounts.length === 0) {
-      if (username === undefined) {
-        throw new Error("No account exists yet. Run with --username NAME to create the account.");
+      if (args.user !== undefined)
+        throw new Error("No account exists yet; omit --user to create the first account.");
+      if (args.username === undefined || args.email === undefined) {
+        throw new Error("Creating the first account needs --username NAME and --email EMAIL.");
       }
       const password = await readPassword();
       if (!password) throw new Error("No password given");
-      const user = await bootstrapUser(db, { username, password });
+      const user = await bootstrapUser(db, {
+        username: args.username,
+        email: args.email,
+        password,
+      });
       if (!user) throw new Error("An account was created meanwhile. Run this again to change it.");
       console.log(`Created user "${user.username}".`);
       return;
     }
-    if (accounts.length > 1) {
-      throw new Error(
-        `There are ${accounts.length} accounts. user:set changes credentials only when a single account exists.`,
+
+    let account: (typeof accounts)[number] | undefined;
+    if (args.user !== undefined) {
+      const needle = args.user.trim().toLowerCase();
+      account = accounts.find(
+        (user) => user.username.toLowerCase() === needle || user.email.toLowerCase() === needle,
+      );
+      if (!account) throw new Error("No account matches that name or email.");
+    } else {
+      account = accounts.find((user) => user.role === "owner");
+      if (!account) throw new Error("No owner account exists. Use --user NAME_OR_EMAIL to pick an account.");
+    }
+
+    const askedProfile = args.username !== undefined || args.email !== undefined;
+    const needsPassword = args.passwordFlag || (!askedProfile && !args.enable);
+    let password: string | undefined;
+    if (needsPassword) {
+      password = await readPassword();
+      if (!password) throw new Error("No password given");
+    }
+
+    if (args.username !== undefined || args.email !== undefined || password !== undefined) {
+      account = await setUserCredentials(db, account.id, {
+        ...(args.username !== undefined ? { username: args.username } : {}),
+        ...(args.email !== undefined ? { email: args.email } : {}),
+        ...(password !== undefined ? { password } : {}),
+      });
+    }
+    if (args.enable) {
+      account = await updateUserAdmin(
+        db,
+        account.id,
+        { disabled: false },
+        { actorId: account.id, local: true },
       );
     }
-    const account = accounts[0];
-    if (!account) throw new Error("No account exists yet.");
-    const password = await readPassword();
-    if (!password) throw new Error("No password given");
-    const user = await setUserCredentials(db, account.id, {
-      ...(username !== undefined ? { username } : {}),
-      password,
-    });
-    console.log(`Updated credentials for user "${user.username}".`);
+    console.log(`Updated user "${account.username}".`);
   } finally {
     await closeDb(db);
   }

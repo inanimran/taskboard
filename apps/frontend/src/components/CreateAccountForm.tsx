@@ -5,7 +5,7 @@ import { errorMessage, isApiError } from "../api/client";
 import { useSetupAccount } from "../api/hooks";
 import { Button, Input } from "../ui";
 
-type FieldErrors = Partial<Record<"code" | "username" | "password" | "repeat", string>>;
+type FieldErrors = Partial<Record<"code" | "username" | "email" | "password" | "repeat", string>>;
 
 const LABEL = "mb-1 block text-sm font-medium text-ink pointer-coarse:text-[length:var(--tb-text-body)]";
 const HINT = "mt-1 text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]";
@@ -17,6 +17,7 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
 
   const [code, setCode] = useState("");
   const [username, setUsername] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -39,6 +40,9 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
     const nextErrors: FieldErrors = {};
     if (!code.trim()) nextErrors.code = "Enter the setup code.";
     if (!username.trim()) nextErrors.username = "Enter a username.";
+    if (!email.trim()) nextErrors.email = "Enter an email address.";
+    else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()))
+      nextErrors.email = "Enter a valid email address.";
     if (password.length < 8) nextErrors.password = "Password must be at least 8 characters.";
     if (repeat !== password) nextErrors.repeat = "Passwords do not match.";
     if (Object.keys(nextErrors).length > 0) {
@@ -47,7 +51,7 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
     }
 
     try {
-      await setup.mutateAsync({ code, username, password });
+      await setup.mutateAsync({ code, username, email, password });
       void navigate({ to: "/", replace: true });
     } catch (err) {
       if (isApiError(err)) {
@@ -71,8 +75,12 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
         }
         if (err.code === "invalid") {
           const message = err.message.toLowerCase();
-          if (message.includes("username")) {
-            setErrors({ username: "Choose another username, with no spaces and at most 50 characters." });
+          if (message.includes("username") || message.includes("letters a to z")) {
+            setErrors({ username: err.message });
+            return;
+          }
+          if (message.includes("email")) {
+            setErrors({ email: "Enter a valid email address." });
             return;
           }
           if (message.includes("password")) {
@@ -139,6 +147,27 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
         {errors.username && (
           <p role="alert" className={FIELD_ERROR}>
             {errors.username}
+          </p>
+        )}
+      </div>
+
+      <div>
+        <label htmlFor="setup-email" className={LABEL}>
+          Email
+        </label>
+        <Input
+          id="setup-email"
+          name="email"
+          type="email"
+          autoComplete="email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          invalid={Boolean(errors.email)}
+          disabled={disabled}
+        />
+        {errors.email && (
+          <p role="alert" className={FIELD_ERROR}>
+            {errors.email}
           </p>
         )}
       </div>

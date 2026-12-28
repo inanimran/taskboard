@@ -1,0 +1,219 @@
+import {
+  adminSetUserPassword,
+  canManageAccount,
+  createUser,
+  createUserLink,
+  getUser,
+  getUserLink,
+  getUserWithActivity,
+  listOpenUserLinks,
+  listUsers,
+  listUsersWithActivity,
+  revokeUserLink,
+  type User,
+  type UserWithActivity,
+  updateUserAdmin,
+} from "@taskboard/platform";
+import { Hono } from "hono";
+import { z } from "zod";
+import type { EventHub } from "../events";
+import { ApiError, type AppEnv, parseBody, requireSession } from "../http";
+import { log } from "../log";
+
+const createUserSchema = z
+  .object({
+    username: z.string(),
+    email: z.string(),
+    password: z.string().min(1),
+    role: z.enum(["owner", "admin", "member"]).default("member"),
+  })
+  .strict();
+
+const updateUserSchema = z
+  .object({
+    role: z.enum(["owner", "admin", "member"]).optional(),
+    disabled: z.boolean().optional(),
+    username: z.string().optional(),
+    email: z.string().optional(),
+  })
+  .strict();
+
+const passwordSchema = z.object({ password: z.string().min(1) }).strict();
+
+const linkCreateSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("invite"), role: z.enum(["owner", "admin", "member"]) }).strict(),
+  z.object({ kind: z.literal("reset"), userId: z.string().min(1) }).strict(),
+]);
+
+function publicUser(user: User) {
+  return { id: user.id, username: user.username, disabled: user.disabledAt !== null };
+}
+
+function adminUser(user: UserWithActivity) {
+  return {
+    ...publicUser(user),
+    email: user.email,
+    role: user.role,
+    disabledAt: user.disabledAt,
+    createdAt: user.createdAt,
+    lastActivityAt: user.lastActivityAt,
+  };
+}
+
+async function adminDtoFor(db: Parameters<typeof getUserWithActivity>[0], id: string) {
+  const found = await getUserWithActivity(db, id);
+  if (!found) throw new ApiError(404, "not_found", "User not found");
+  return adminUser(found);
+}
+
+export function userRoutes({ events }: { events: EventHub }) {
+  const app = new Hono<AppEnv>();
+
+  app.get("/users", async (c) => {
+    const auth = c.get("auth");
+    const db = c.get("ctx").db;
+    if (
+      auth.kind === "session" &&
+      auth.user.disabledAt === null &&
+      canManageAccount(auth.user.role, "member")
+    ) {
+      const users = await listUsersWithActivity(db);
+      return c.json(users.map(adminUser));
+    }
+    const users = await listUsers(db);
+    return c.json(users.map(publicUser));
+  });
+
+  app.post("/users", async (c) => {
+    const auth = requireSession(c);
+    const input = await parseBody(c, createUserSchema);
+    const ctx = c.get("ctx");
+    const user = await createUser(ctx.db, input, { actorId: auth.user.id });
+    events.publish({
+      entity: "user",
+      id: user.id,
+      boardId: null,
+      action: "created",
+      ...(ctx.origin ? { origin: ctx.origin } : {}),
+    });
+    log.info({ component: "auth", userId: user.id }, "user created");
+    return c.json(adminUser({ ...user, lastActivityAt: null }), 201);
+  });
+
+  app.patch("/users/:id", async (c) => {
+    const auth = requireSession(c);
+    if (!canManageAccount(auth.user.role, "member")) {
+      throw new ApiError(403, "forbidden", "Only an admin can do that");
+    }
+    const id = c.req.param("id");
+    const ctx = c.get("ctx");
+    const patch = await parseBody(c, updateUserSchema);
+    const before = await getUser(ctx.db, id);
+    if (!before) throw new ApiError(404, "not_found", "User not found");
+    const user = await updateUserAdmin(ctx.db, id, patch, { now: ctx.now(), actorId: auth.user.id });
+    const wasDisabled = before.disabledAt !== null;
+    const isDisabled = user.disabledAt !== null;
+    const changed =
+      before.username !== user.username ||
+      before.email !== user.email ||
+      before.role !== user.role ||
+      wasDisabled !== isDisabled;
+    if (changed) {
+      events.publish({
+        entity: "user",
+        id: user.id,
+        boardId: null,
+        action: "updated",
+        ...(ctx.origin ? { origin: ctx.origin } : {}),
+      });
+    }
+    if (!wasDisabled && isDisabled) {
+      events.invalidateUser(user.id);
+      log.info({ component: "auth", userId: user.id }, "user disabled");
+    } else if (wasDisabled && !isDisabled) {
+      log.info({ component: "auth", userId: user.id }, "user enabled");
+    }
+    if (before.role !== user.role) {
+      log.info({ component: "auth", userId: user.id }, "role changed");
+    }
+    return c.json(await adminDtoFor(ctx.db, user.id));
+  });
+
+  app.post("/users/:id/password", async (c) => {
+    const auth = requireSession(c);
+    if (!canManageAccount(auth.user.role, "member")) {
+      throw new ApiError(403, "forbidden", "Only an admin can do that");
+    }
+    const id = c.req.param("id");
+    const ctx = c.get("ctx");
+    const { password } = await parseBody(c, passwordSchema);
+    const existing = await getUser(ctx.db, id);
+    if (!existing) throw new ApiError(404, "not_found", "User not found");
+    const user = await adminSetUserPassword(ctx.db, id, password, {
+      actorId: auth.user.id,
+      now: ctx.now(),
+    });
+    events.invalidateSessions(user.id);
+    events.publish({
+      entity: "user",
+      id: user.id,
+      boardId: null,
+      action: "updated",
+      ...(ctx.origin ? { origin: ctx.origin } : {}),
+    });
+    log.info({ component: "auth", userId: id }, "password reset");
+    return c.json(await adminDtoFor(ctx.db, user.id));
+  });
+
+  app.post("/users/links", async (c) => {
+    const auth = requireSession(c);
+    const ctx = c.get("ctx");
+    const input = await parseBody(c, linkCreateSchema);
+    const { token, record } = await createUserLink(ctx.db, input, ctx.now(), {
+      actorId: auth.user.id,
+    });
+    events.publish(
+      {
+        entity: "user_link",
+        id: record.id,
+        boardId: null,
+        action: "created",
+        ...(ctx.origin ? { origin: ctx.origin } : {}),
+      },
+      { roles: ["owner", "admin"] },
+    );
+    log.info({ component: "auth", userId: record.userId }, "link created");
+    return c.json({ link: record, path: `/link#${token}` }, 201);
+  });
+
+  app.get("/users/links", async (c) => {
+    const auth = requireSession(c);
+    const ctx = c.get("ctx");
+    return c.json(await listOpenUserLinks(ctx.db, auth.user.id, ctx.now()));
+  });
+
+  app.delete("/users/links/:id", async (c) => {
+    const auth = requireSession(c);
+    const ctx = c.get("ctx");
+    const id = c.req.param("id");
+    const link = await getUserLink(ctx.db, id);
+    const revoked = await revokeUserLink(ctx.db, id, ctx.now(), {
+      actorId: auth.user.id,
+    });
+    if (!revoked) throw new ApiError(404, "not_found", "Link not found");
+    events.publish(
+      {
+        entity: "user_link",
+        id,
+        boardId: null,
+        action: "revoked",
+        ...(ctx.origin ? { origin: ctx.origin } : {}),
+      },
+      { roles: ["owner", "admin"] },
+    );
+    log.info({ component: "auth", userId: link?.userId ?? null }, "link revoked");
+    return c.body(null, 204);
+  });
+
+  return app;
+}

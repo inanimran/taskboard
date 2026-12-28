@@ -1,4 +1,5 @@
-import { StaleWriteError, type TaskComment } from "@taskboard/client";
+import { StaleWriteError, type TaskComment, type UserRole } from "@taskboard/client";
+import { canManageMember } from "@taskboard/core/browser";
 import { CircleQuestionMark, Link2, Pencil, Trash2 } from "lucide-react";
 import { type FormEvent, memo, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../../api/client";
@@ -30,6 +31,8 @@ export const CommentItem = memo(function CommentItem({
   boardArchived = false,
   ownUsername,
   ownUserId,
+  ownRole = null,
+  authorRole,
   time,
   timeTitle,
   settled = false,
@@ -41,6 +44,8 @@ export const CommentItem = memo(function CommentItem({
   boardArchived?: boolean;
   ownUsername: string | undefined;
   ownUserId: string | undefined;
+  ownRole?: UserRole | null;
+  authorRole?: UserRole;
   time: string;
   timeTitle?: string;
   settled?: boolean;
@@ -98,10 +103,10 @@ export const CommentItem = memo(function CommentItem({
     setEditing(true);
   };
 
-  const isOwn =
-    !comment.authorLabel?.startsWith("token:") &&
-    ownUserId !== undefined &&
-    comment.authorUserId === ownUserId;
+  const sameUser = ownUserId !== undefined && comment.authorUserId === ownUserId;
+  const isOwn = !comment.authorLabel?.startsWith("token:") && sameUser;
+  const canDelete =
+    sameUser || (ownRole != null && authorRole != null && canManageMember(ownRole, authorRole));
   const actor = describeActor(comment.authorLabel ?? "System");
   const authorLabel = comment.authorLabel ? actor.name : isOwn ? (ownUsername ?? actor.name) : actor.name;
 
@@ -253,15 +258,17 @@ export const CommentItem = memo(function CommentItem({
                   <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               )}
-              <button
-                type="button"
-                aria-label="Delete comment"
-                disabled={gone}
-                onClick={() => void handleDelete()}
-                className={cn(actionClass, "hover:bg-danger-soft hover:text-danger")}
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  aria-label="Delete comment"
+                  disabled={gone}
+                  onClick={() => void handleDelete()}
+                  className={cn(actionClass, "hover:bg-danger-soft hover:text-danger")}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
             </span>
           )}
         </div>
@@ -346,15 +353,17 @@ export const CommentItem = memo(function CommentItem({
                   <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
               )}
-              <button
-                type="button"
-                aria-label="Delete comment"
-                disabled={gone}
-                onClick={() => void handleDelete()}
-                className={cn(actionClass, "hover:bg-danger-soft hover:text-danger")}
-              >
-                <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  aria-label="Delete comment"
+                  disabled={gone}
+                  onClick={() => void handleDelete()}
+                  className={cn(actionClass, "hover:bg-danger-soft hover:text-danger")}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              )}
             </div>
           </>
         )}

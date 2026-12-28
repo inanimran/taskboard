@@ -3,7 +3,14 @@ import { describe, expect, it } from "vitest";
 import { actionIdempotencyKey, idempotencyDecision } from "./idempotency";
 import { classifySession, isServerUnreachable, isUnauthorizedError } from "./sessionState";
 
-const user = { id: "u1", username: "alex", createdAt: "2026-01-01T00:00:00.000Z" };
+const user = {
+  id: "u1",
+  username: "alex",
+  email: "alex@example.com",
+  role: "admin" as const,
+  disabledAt: null,
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
 const token = { id: "t1", name: "agent", prefix: "tb_" };
 
 describe("session state", () => {

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { createTestDb, type TestDb } from "@taskboard/database/testing";
+import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApiToken, isApiTokenActive, listApiTokens, revokeApiToken, verifyApiToken } from "./tokens";
 
@@ -27,7 +28,9 @@ async function storedToken(db: Db, id?: string) {
 }
 
 async function addUser(db: Db, id: string, username: string) {
-  await db.insert(schema.users).values({ id, username, passwordHash: "unused" });
+  await db
+    .insert(schema.users)
+    .values({ id, username, email: `${username}@example.com`, passwordHash: "unused" });
 }
 
 describe("API tokens", () => {
@@ -125,5 +128,12 @@ describe("API tokens", () => {
     expect((await listApiTokens(db, "u1", { includeRevoked: true })).map((item) => item.id)).toEqual([
       first.record.id,
     ]);
+  });
+  it("refuses to create a token while the account is disabled", async () => {
+    const db = await newDb();
+    await addUser(db, "u1", "alex");
+    await db.update(schema.users).set({ disabledAt: T0.toISOString() }).where(sql`id = 'u1'`);
+    await expect(createApiToken(db, "u1", "agent", T0)).rejects.toMatchObject({ code: "forbidden" });
+    expect(await db.select().from(schema.apiTokens)).toEqual([]);
   });
 });
