@@ -1,3 +1,5 @@
+import { formatClock, type TimeFormat } from "./date";
+
 /**
  * A remind offset in minutes before the due time, in the words the reminder menu uses: "15 min
  * before", "1 hour before", "1 day before", and longer offsets as days and hours.
@@ -19,4 +21,11 @@ export function formatReminderOffset(minutes: number): string {
   const hours = Math.floor((total % 1440) / 60);
   if (hours === 0) return `${count(days, "day")} before`;
   return `${count(days, "day")}, ${count(hours, "hour")} before`;
+}
+
+/** The caption for reminders on all-day tasks, naming the shared zone when it differs from yours. */
+export function reminderAllDayHint(timeFormat: TimeFormat, ownZone?: string, sharedZone?: string): string {
+  const start = formatClock("09:00", timeFormat);
+  const zone = sharedZone && ownZone && sharedZone !== ownZone ? ` in ${sharedZone}` : "";
+  return `Counts from ${start}${zone} for all-day tasks`;
 }

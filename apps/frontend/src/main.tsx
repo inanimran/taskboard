@@ -14,7 +14,7 @@ import "./styles.css";
 import { ToastProvider, TooltipProvider } from "./ui";
 
 setUnauthorizedHandler(() => {
-  if (window.location.pathname !== "/login") {
+  if (window.location.pathname !== "/login" && window.location.pathname !== "/link") {
     void router.navigate({ to: "/login", replace: true });
   }
 });

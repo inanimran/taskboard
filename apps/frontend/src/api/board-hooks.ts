@@ -7,6 +7,7 @@ import type {
   LabelPatch,
   NewLabelInput,
   NewStageInput,
+  Settings,
   StagePatch,
   Task,
   TaskBulkInput,
@@ -70,16 +71,25 @@ export function useBoardLabels(boardId: string) {
 // Board actions
 // ---------------------------------------------------------------------------
 
+export type BoardAction = "archive" | "unarchive" | "setDefault" | "delete" | "restore";
+
+export function boardActionInvalidation(action: BoardAction): {
+  taskViews: boolean;
+  settings: boolean;
+  boards: boolean;
+  boardDetails: boolean;
+  trash: boolean;
+} {
+  if (action === "setDefault") {
+    return { taskViews: false, settings: true, boards: true, boardDetails: true, trash: false };
+  }
+  return { taskViews: true, settings: false, boards: false, boardDetails: false, trash: true };
+}
+
 export function useBoardAction() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: async ({
-      id,
-      action,
-    }: {
-      id: string;
-      action: "archive" | "unarchive" | "setDefault" | "delete" | "restore";
-    }) => {
+    mutationFn: async ({ id, action }: { id: string; action: BoardAction }) => {
       if (action === "archive") await api.boards.archive(id);
       else if (action === "unarchive") await api.boards.unarchive(id);
       else if (action === "setDefault") await api.boards.setDefault(id);
@@ -101,11 +111,22 @@ export function useBoardAction() {
         previousBoards.push([key, board]);
         qc.setQueryData<Board>(key, { ...board, isDefault: board.id === id });
       }
-      return { previous, previousBoards };
+      await qc.cancelQueries({ queryKey: queryKeys.settings });
+      const previousSettings = qc.getQueryData<Settings>(queryKeys.settings);
+      if (previousSettings) {
+        qc.setQueryData<Settings>(queryKeys.settings, {
+          ...previousSettings,
+          personal: { ...previousSettings.personal, defaultBoardId: id },
+        });
+      }
+      return { previous, previousBoards, previousSettings };
     },
     onError: (_err, _vars, ctx) => {
       if (ctx?.previous !== undefined) qc.setQueryData(queryKeys.boards(), ctx.previous);
       for (const [key, board] of ctx?.previousBoards ?? []) qc.setQueryData(key, board);
+      if (ctx?.previousSettings !== undefined) {
+        qc.setQueryData(queryKeys.settings, ctx.previousSettings);
+      }
     },
     onSettled: (_data, err, { id, action }) => {
       if (action === "delete" && !err) {
@@ -117,9 +138,18 @@ export function useBoardAction() {
         void qc.invalidateQueries({ queryKey: ["task"] });
         void qc.invalidateQueries({ queryKey: queryKeys.board(id), refetchType: "none" });
       } else {
-        invalidateBoardViews(qc, id);
+        const effect = boardActionInvalidation(action);
+        if (effect.taskViews) invalidateBoardViews(qc, id);
+        if (effect.boards) void qc.invalidateQueries({ queryKey: queryKeys.boards() });
+        if (effect.boardDetails) {
+          void qc.invalidateQueries({
+            predicate: ({ queryKey }) => queryKey[0] === "board" && queryKey.length === 2,
+          });
+        }
+        if (effect.settings) void qc.invalidateQueries({ queryKey: queryKeys.settings });
       }
-      void qc.invalidateQueries({ queryKey: queryKeys.trash() });
+      const effect = boardActionInvalidation(action);
+      if (effect.trash) void qc.invalidateQueries({ queryKey: queryKeys.trash() });
     },
   });
 }

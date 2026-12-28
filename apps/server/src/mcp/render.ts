@@ -199,5 +199,6 @@ export function renderTrashItem(item: TrashItem) {
     label: item.label,
     deleted_at: item.deletedAt,
     batch_id: item.batchId,
+    can_restore: item.canRestore,
   };
 }

@@ -125,3 +125,39 @@ describe("default stages", () => {
     expect(await json<object>(again)).toMatchObject({ id: board.id, stages: defaultStages });
   });
 });
+
+it("labels personal time format and default board setting events", async () => {
+  const { app, events, login } = await setupApp();
+  const { cookie } = await login();
+  await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "First" }));
+  const second = await json<{ id: string }>(
+    await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Second" })),
+  );
+  const observed: string[] = [];
+  const unsubscribe = events.subscribe((event) => {
+    if (!("type" in event) && event.entity === "setting" && event.id === "personal") {
+      observed.push(event.action);
+    }
+  });
+  try {
+    expect(
+      (
+        await app.request(
+          "/api/v1/settings",
+          sessionInit(cookie, "PATCH", { personal: { timeFormat: "24h" } }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await app.request(
+          "/api/v1/settings",
+          sessionInit(cookie, "PATCH", { personal: { defaultBoardId: second.id } }),
+        )
+      ).status,
+    ).toBe(200);
+    expect(observed).toEqual(["timeFormat", "defaultBoard"]);
+  } finally {
+    unsubscribe();
+  }
+});

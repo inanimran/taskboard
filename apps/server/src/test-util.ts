@@ -1,13 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { type Db, type User, users } from "@taskboard/core";
+import { type Db, initializeAccount, type User, users } from "@taskboard/core";
 import { useTestDb } from "@taskboard/database/testing";
-import {
-  bootstrapUser,
-  hashPassword,
-  initializeAccount,
-  type LoginThrottle,
-  type UserRole,
-} from "@taskboard/platform";
+import { bootstrapUser, hashPassword, type LoginThrottle, type UserRole } from "@taskboard/platform";
 import { createApp } from "./app";
 import { EventHub } from "./events";
 

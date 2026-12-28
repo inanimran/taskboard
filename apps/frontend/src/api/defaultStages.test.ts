@@ -1,7 +1,7 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { DefaultStage, Settings } from "@taskboard/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "./client";
+import { api, queryClient } from "./client";
 import {
   cachedDefaultStages,
   saveDefaultStages,
@@ -121,5 +121,29 @@ describe("saving the default stages", () => {
     sent[0]?.answer();
     await saving;
     expect(invalidate).not.toHaveBeenCalled();
+  });
+});
+
+describe("changing accounts", () => {
+  it("drops a pending stage list and ignores its late answer when another account signs in", async () => {
+    const saving = saveDefaultStages(qc, list("X"));
+    const fresh = settings(list("A", "B"));
+    expect(withPendingDefaultStages(qc, fresh)).toEqual(settings(list("X")));
+    const user = (id: string) => ({
+      id,
+      username: id,
+      email: `${id}@example.com`,
+      role: "member" as const,
+      disabledAt: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    queryClient.setQueryData(queryKeys.auth, { user: user("alex"), token: null });
+    queryClient.setQueryData(queryKeys.auth, { user: user("blair"), token: null });
+    expect(withPendingDefaultStages(qc, fresh)).toEqual(fresh);
+
+    const setData = vi.spyOn(qc, "setQueryData");
+    sent[0]?.answer();
+    await saving;
+    expect(setData).not.toHaveBeenCalled();
   });
 });

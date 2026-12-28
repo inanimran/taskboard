@@ -1,9 +1,34 @@
 import { X } from "lucide-react";
 import { Dialog as RadixDialog } from "radix-ui";
-import type { ComponentPropsWithoutRef, HTMLAttributes } from "react";
+import {
+  type ComponentPropsWithoutRef,
+  createContext,
+  type HTMLAttributes,
+  type RefObject,
+  useContext,
+  useRef,
+} from "react";
 import { cn } from "../lib/cn";
 
-export const Dialog = RadixDialog.Root;
+const DialogReturnFocusContext = createContext<RefObject<HTMLElement | null> | null>(null);
+
+/** Radix Dialog root that remembers the control that opened it, so focus can return there. */
+export function Dialog({ open, children, ...props }: ComponentPropsWithoutRef<typeof RadixDialog.Root>) {
+  const previousFocus = useRef<HTMLElement | null>(null);
+  const wasOpen = useRef(false);
+  if (open && !wasOpen.current && typeof document !== "undefined") {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body) previousFocus.current = active;
+  }
+  wasOpen.current = Boolean(open);
+  return (
+    <DialogReturnFocusContext.Provider value={previousFocus}>
+      <RadixDialog.Root open={open} {...props}>
+        {children}
+      </RadixDialog.Root>
+    </DialogReturnFocusContext.Provider>
+  );
+}
 
 export function DialogContent({
   className,
@@ -12,12 +37,14 @@ export function DialogContent({
   children,
   showClose = true,
   onEscapeKeyDown,
+  onCloseAutoFocus,
   ...props
 }: ComponentPropsWithoutRef<typeof RadixDialog.Content> & {
   showClose?: boolean;
   bodyClassName?: string;
   scrollable?: boolean;
 }) {
+  const returnFocusTo = useContext(DialogReturnFocusContext);
   return (
     <RadixDialog.Portal>
       <RadixDialog.Overlay className="tb-overlay-anim fixed inset-0 z-50 bg-black/40" />
@@ -32,6 +59,15 @@ export function DialogContent({
           // Escape while an input method composes a word only cancels that word.
           if (event.isComposing) event.preventDefault();
           else onEscapeKeyDown?.(event);
+        }}
+        onCloseAutoFocus={(event) => {
+          onCloseAutoFocus?.(event);
+          if (event.defaultPrevented) return;
+          const target = returnFocusTo?.current;
+          if (target?.isConnected && !target.closest("[inert]")) {
+            event.preventDefault();
+            target.focus({ preventScroll: true });
+          }
         }}
         {...props}
       >

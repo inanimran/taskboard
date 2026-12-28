@@ -1,7 +1,7 @@
 import * as schema from "@taskboard/database/schema";
 import { and, asc, inArray, isNotNull, sql } from "drizzle-orm";
+import { getAgentSeenCursor } from "../agentSeen";
 import type { Ctx } from "../ctx";
-import { getAgentSeenCursor } from "../settings";
 import { openQuestionWhere } from "./questions";
 import { chunks, isDict } from "./util";
 
@@ -98,7 +98,7 @@ export async function listUnseenAgentActivity(ctx: Ctx): Promise<AgentActivityRo
     })
     .from(A)
     .where(unseenWhere(marker))
-    .orderBy(asc(A.at), asc(A.seq));
+    .orderBy(asc(A.seq));
   return rows
     .filter((row) => row.taskId !== null && isEffectiveAgentActivity(row.action, row.details))
     .map((row) => ({

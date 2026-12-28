@@ -278,21 +278,21 @@ describe("personal settings API", () => {
       headers: keyHeaders,
       body: JSON.stringify({ starred: true }),
     });
-    expect(star.status).toBe(200);
+    expect(star.status).toBe(403);
     const keyBoards = await json<{ id: string; starred: boolean }[]>(
       await app.request("/api/v1/boards", { headers: { Authorization: `Bearer ${token}` } }),
     );
-    expect(keyBoards.map((board) => board.id)).toEqual([second.id, first.id]);
-    expect(keyBoards[0]?.starred).toBe(true);
+    expect(keyBoards.map((board) => board.id)).toEqual([first.id, second.id]);
+    expect(keyBoards.every((board) => !board.starred)).toBe(true);
     const setDefault = await app.request(`/api/v1/boards/${second.id}/default`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}` },
     });
-    expect(setDefault.status).toBe(200);
+    expect(setDefault.status).toBe(403);
     const ownerSettings = await json<SettingsBody>(
       await app.request("/api/v1/settings", { headers: { Cookie: cookie } }),
     );
-    expect(ownerSettings.personal.defaultBoardId).toBe(second.id);
+    expect(ownerSettings.personal.defaultBoardId).toBe(first.id);
 
     const created = await app.request("/api/v1/tasks", {
       method: "POST",

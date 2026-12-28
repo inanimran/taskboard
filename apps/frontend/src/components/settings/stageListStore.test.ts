@@ -69,6 +69,8 @@ async function openTab(...stages: string[]) {
     ...store,
     ...drafts,
     answers,
+    qc,
+    keys: queryKeys,
     hear: (event: StorageChange) => hear(event),
     /** Opens Settings, also again after leaving it. */
     open: () => store.openStageList(saved()),
@@ -206,6 +208,32 @@ describe("following another tab", () => {
     editing = false;
     second.hear(removed);
     expect(second.drafts()).toEqual([null, null]);
+    expect(draftKeys()).toEqual([]);
+  });
+});
+
+describe("changing accounts", () => {
+  it("drops the previous account's stages and unsaved names when another account signs in", async () => {
+    const tab = await openTab("A", "B");
+    const id = tab.idAt(1);
+    tab.type(id, "Mine");
+    tab.typeNew("N", "Review");
+    expect(tab.names()).toEqual(["A", "B"]);
+    expect(draftKeys().length).toBeGreaterThan(0);
+
+    const user = (userId: string) => ({
+      id: userId,
+      username: userId,
+      email: `${userId}@example.com`,
+      role: "member",
+      disabledAt: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    tab.qc.setQueryData(tab.keys.auth, { user: user("alex"), token: null });
+    tab.qc.setQueryData(tab.keys.auth, { user: user("blair"), token: null });
+
+    expect(tab.names()).toEqual([]);
+    expect(tab.newNames()).toEqual([]);
     expect(draftKeys()).toEqual([]);
   });
 });

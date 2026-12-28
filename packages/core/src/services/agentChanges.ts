@@ -1,9 +1,15 @@
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { desc, eq, inArray, lte } from "drizzle-orm";
+import {
+  getAgentSeenCursor,
+  markerFromAccountCreation,
+  storeAgentSeenCursor,
+  storedAgentSeenCursor,
+} from "../agentSeen";
 import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
-import { getAgentSeenCursor, getSettings, type Settings, storeAgentSeenCursor } from "../settings";
+import { getSettings, type Settings } from "../settings";
 import { enrichActivityDetails } from "./activity";
 import {
   type AgentActivityRow,
@@ -571,6 +577,8 @@ export async function markAgentChangesSeen(ctx: Ctx, input: AgentSeenInput): Pro
         .where(eq(A.id, input.eventId))
         .limit(1);
       if (!row) throw new ServiceError("invalid", "eventId: unknown activity event");
+      // The client names the last event it was shown; never advance past it. A lower seq that
+      // becomes visible only after this mark is an accepted small race.
       candidate = { at: row.at, seq: Number(row.seq) };
     } else if (timeInput) {
       const parsed = Date.parse(timeInput);
@@ -583,7 +591,7 @@ export async function markAgentChangesSeen(ctx: Ctx, input: AgentSeenInput): Pro
         .select({ seq: A.seq })
         .from(A)
         .where(lte(A.at, at))
-        .orderBy(desc(A.at), desc(A.seq))
+        .orderBy(desc(A.seq))
         .limit(1);
       candidate = { at, seq: Number(latest?.seq ?? 0) };
     } else {
@@ -601,11 +609,12 @@ export async function markAgentChangesSeen(ctx: Ctx, input: AgentSeenInput): Pro
       .from(schema.userWorkspaceState)
       .where(eq(schema.userWorkspaceState.userId, userId))
       .for("no key update");
-    const current = await getAgentSeenCursor(ctx);
-    if (current) {
-      const regress =
-        candidate.at < current.at || (candidate.at === current.at && candidate.seq <= current.seq);
-      if (regress) return await getSettings(ctx);
+    const stored = await storedAgentSeenCursor(ctx.db, userId);
+    if (stored) {
+      if (candidate.seq <= stored.seq) return await getSettings(ctx);
+    } else {
+      const creation = await markerFromAccountCreation(ctx.db, userId, nowIso);
+      if (candidate.seq < creation.seq) return await getSettings(ctx);
     }
 
     await storeAgentSeenCursor(ctx, candidate, nowIso);

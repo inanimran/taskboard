@@ -8,12 +8,18 @@ import { lockIdempotencyKey } from "./locks";
 const K = schema.idempotencyKeys;
 const DAY_MS = 86_400_000;
 
-export type IdempotencyKind = "board" | "task" | "comment" | "stage" | "task_duplicate";
+export type IdempotencyKind =
+  "board" | "task" | "comment" | "stage" | "task_duplicate" | "user" | "user_link";
 
-export type IdempotencyOptions = {
+export type IdempotencyOptions<T extends { id: string } = { id: string }> = {
   key: string;
   kind: IdempotencyKind;
   request: unknown;
+  /**
+   * For a record whose secret is shown only once (such as an invite link), a repeat with the
+   * same key replaces the first record with a fresh one and points the key at it.
+   */
+  replace?: (ctx: Ctx, previousId: string) => Promise<T>;
 };
 
 function canonical(value: unknown): string {
@@ -75,7 +81,7 @@ async function findKey(ctx: Ctx, key: string): Promise<typeof K.$inferSelect | u
  */
 export async function withIdempotency<T extends { id: string }>(
   ctx: Ctx,
-  opts: IdempotencyOptions,
+  opts: IdempotencyOptions<T>,
   create: (ctx: Ctx) => Promise<T>,
   read: (ctx: Ctx, id: string) => Promise<T | null>,
 ): Promise<T> {
@@ -83,7 +89,21 @@ export async function withIdempotency<T extends { id: string }>(
   return await tx(ctx, async (ctx) => {
     await lockIdempotencyKey(ctx, scopeOf(ctx), opts.key);
     const existing = await findKey(ctx, opts.key);
-    if (existing) return await replay(ctx, existing, opts.kind, requestHash, read);
+    if (existing) {
+      if (existing.kind !== opts.kind || existing.requestHash !== requestHash) {
+        throw new ServiceError(
+          "idempotency_conflict",
+          "Idempotency-Key was already used for a different request",
+        );
+      }
+      if (!opts.replace) return await replay(ctx, existing, opts.kind, requestHash, read);
+      const created = await opts.replace(ctx, existing.rowId);
+      await ctx.db
+        .update(K)
+        .set({ rowId: created.id })
+        .where(and(eq(K.actor, scopeOf(ctx)), eq(K.key, opts.key)));
+      return created;
+    }
     const created = await create(ctx);
     await ctx.db.insert(K).values({
       actor: scopeOf(ctx),

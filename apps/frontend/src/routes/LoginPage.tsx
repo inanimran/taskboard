@@ -131,6 +131,9 @@ export function LoginPage() {
             id="login-username"
             name="username"
             autoComplete="username"
+            autoCapitalize="none"
+            autoCorrect="off"
+            spellCheck={false}
             autoFocus
             value={username}
             onChange={(e) => setUsername(e.target.value)}
@@ -191,6 +194,9 @@ export function LoginPage() {
         >
           {retryAfter > 0 ? `Locked (${retryAfter}s)` : "Sign in"}
         </Button>
+        <p className="text-center text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+          Forgot your password? Ask an admin for a reset link.
+        </p>
       </form>
     </AuthFrame>
   );

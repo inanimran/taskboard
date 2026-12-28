@@ -4,7 +4,7 @@ import { errorMessage } from "../../api/client";
 import { useBoards, useUnarchiveBoard } from "../../api/hooks";
 import { Badge, Button, useToast } from "../../ui";
 
-export function ArchivedBoardsSection() {
+export function ArchivedBoardsSection({ showTitle = true }: { showTitle?: boolean } = {}) {
   const { data: allBoards = [] } = useBoards({ includeArchived: true });
   const unarchiveBoard = useUnarchiveBoard();
   const { toast } = useToast();
@@ -30,9 +30,11 @@ export function ArchivedBoardsSection() {
 
   return (
     <section className="space-y-2 rounded-[var(--radius-lg)] border border-border bg-surface p-4 pointer-coarse:space-y-3">
-      <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6">
-        Archived boards
-      </h2>
+      {showTitle && (
+        <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6">
+          Archived boards
+        </h2>
+      )}
       {archivedBoards.length === 0 ? (
         <p className="text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
           No archived boards.

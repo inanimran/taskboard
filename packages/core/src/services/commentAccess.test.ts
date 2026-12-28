@@ -9,6 +9,7 @@ import {
   deleteComment,
   deleteTask,
   listComments,
+  listTrash,
   restoreComment,
   restoreTask,
 } from "../index";
@@ -69,6 +70,48 @@ describe("comment restore permission", () => {
     expect(await deleteComment(owner, byAgent.id)).toBe(true);
     await expect(restoreComment(member, byAgent.id)).rejects.toMatchObject({ code: "forbidden" });
     expect((await restoreComment(owner, byAgent.id)).restored.comment).toBe(1);
+  });
+
+  it("lists whether each trashed comment can be restored with the same rule", async () => {
+    const { db } = await useTestDb();
+    const owner = await createTestCtx({ db, actor: "owner", role: "owner" });
+    const member = await createTestCtx({ db, actor: "member", role: "member" });
+    const other = await createTestCtx({ db, actor: "other", role: "member" });
+    const board = await createBoard(owner, { name: "Trash permissions" });
+    const task = await createTask(owner, { boardId: board.id, title: "Task" });
+
+    const own = await createComment(member, task.id, "Writer deletes");
+    await deleteComment(member, own.id);
+    expect((await listTrash(member)).items[0]).toMatchObject({
+      type: "comment",
+      id: own.id,
+      canRestore: true,
+    });
+    expect((await listTrash(other)).items[0]).toMatchObject({
+      type: "comment",
+      id: own.id,
+      canRestore: false,
+    });
+    expect((await listTrash(owner)).items[0]).toMatchObject({
+      type: "comment",
+      id: own.id,
+      canRestore: true,
+    });
+    await restoreComment(member, own.id);
+
+    const managed = await createComment(member, task.id, "Manager deletes");
+    await deleteComment(owner, managed.id);
+    expect((await listTrash(member)).items[0]).toMatchObject({
+      type: "comment",
+      id: managed.id,
+      canRestore: false,
+    });
+    expect((await listTrash(owner)).items[0]).toMatchObject({
+      type: "comment",
+      id: managed.id,
+      canRestore: true,
+    });
+    expect((await listTrash(member, { type: "task" })).items).toEqual([]);
   });
 
   it("lets the writer restore only after their own deletion, and managers after a manager's deletion", async () => {

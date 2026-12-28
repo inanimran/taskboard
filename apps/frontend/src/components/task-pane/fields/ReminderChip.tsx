@@ -1,7 +1,7 @@
 import type { Task } from "@taskboard/client";
 import { Bell, Check } from "lucide-react";
-import { formatClock, type TimeFormat } from "../../../lib/date";
-import { formatReminderOffset } from "../../../lib/reminder";
+import type { TimeFormat } from "../../../lib/date";
+import { formatReminderOffset, reminderAllDayHint } from "../../../lib/reminder";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../../ui";
 import { type ChipMenuProps, FIELD_INLINE_TRIGGER_CLS } from "./Chip";
 
@@ -16,12 +16,16 @@ const REMINDER_OPTIONS: Array<{ value: number | null; label: string }> = [
 /** Only for tasks with a due date, which it counts from. */
 export function ReminderChip({
   task,
+  tz,
+  sharedTz,
   timeFormat = "auto",
   open,
   onOpenChange,
   onSelect,
 }: ChipMenuProps & {
   task: Task;
+  tz?: string;
+  sharedTz?: string;
   timeFormat?: TimeFormat;
   onSelect: (remindOffset: number | null) => void;
 }) {
@@ -33,7 +37,7 @@ export function ReminderChip({
       : "None";
 
   const allDay = !task.dueHasTime;
-  const dayStart = formatClock("09:00", timeFormat);
+  const allDayHint = reminderAllDayHint(timeFormat, tz, sharedTz);
 
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
@@ -41,7 +45,7 @@ export function ReminderChip({
         <button
           type="button"
           aria-label={`Reminder: ${label}`}
-          title={allDay ? `Counts from ${dayStart} for all-day tasks` : undefined}
+          title={allDay ? allDayHint : undefined}
           className={FIELD_INLINE_TRIGGER_CLS}
         >
           <Bell className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
@@ -67,7 +71,7 @@ export function ReminderChip({
         ))}
         {allDay && (
           <p className="px-2 pt-1 pb-1.5 text-2xs text-ink-muted pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-secondary)]">
-            Counts from {dayStart} for all-day tasks
+            {allDayHint}
           </p>
         )}
       </DropdownMenuContent>

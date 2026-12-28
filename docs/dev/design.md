@@ -242,6 +242,19 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
   task. Deleted comments leave no mention line; a deleted comment link shows a calm notice in History. Comment
   links use `?task=WEB-1&comment=<id>`.
 
+## Settings and people
+
+- Settings has two quiet groups: Personal (Account, Preferences, Agent keys) for everyone, and Shared (General,
+  People) for owners and admins. On desktop the group list is a 176px sticky column beside the content; on phones
+  it is a sticky tab row under the top bar. Members see Archived boards only when there are archived boards.
+- Settings that save at once (time zone, time format, appearance, default board, shared time zone) show the new
+  value at once. A failed save goes back and says so.
+- Credential changes open small dialogs from short account rows. A dialog keeps its typed text when a request fails
+  and closing it returns the focus to the control that opened it.
+- People rows sit at 28px on desktop and stack their facts on phones; long usernames and emails truncate with the
+  full value in a title. Only rows you can manage have a menu. Destructive confirmations focus Cancel first.
+- A link page uses `AuthFrame`; its token is read from the address bar and removed from it at once.
+
 ## Deliberate exceptions
 
 - Home rows and board List rows look different: Home is an agenda, List is for working in a board.

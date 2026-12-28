@@ -2,10 +2,11 @@ import { randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } fr
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
 import { sessions, type UserRole, userLinks, users } from "@taskboard/database/schema";
 import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
-import { initializeAccount, normalizeTimezone, setFirstSetupSharedTimezone } from "./accountState";
+import { initializePlatformAccount } from "./accountInit";
 import { ServiceError } from "./errors";
 import { canManageAccount, canManageMember, isDemotion } from "./roles";
 import { createSession } from "./sessions";
+import { normalizeTimezone } from "./timezone";
 import { platformTransaction } from "./transaction";
 
 const DEFAULT_SCRYPT_N = 2 ** 15;
@@ -329,8 +330,10 @@ export async function bootstrapUser(
       .returning();
     if (!row) throw new ServiceError("not_found", "user not found");
     const txDb = tx as unknown as Db;
-    await initializeAccount(txDb, row.id, now, timezone !== null ? { timezone } : {});
-    if (timezone !== null) await setFirstSetupSharedTimezone(txDb, timezone, now);
+    await initializePlatformAccount(txDb, row.id, now, {
+      timezone,
+      firstShared: timezone !== null,
+    });
     return userFromRow(row);
   });
 }
@@ -356,8 +359,10 @@ export async function bootstrapUserWithSession(
       .returning();
     if (!row) throw new ServiceError("not_found", "user not found");
     const txDb = tx as unknown as Db;
-    await initializeAccount(txDb, row.id, now, timezone !== null ? { timezone } : {});
-    if (timezone !== null) await setFirstSetupSharedTimezone(txDb, timezone, now);
+    await initializePlatformAccount(txDb, row.id, now, {
+      timezone,
+      firstShared: timezone !== null,
+    });
     const sessionToken = await createSession(txDb, row.id, { now });
     return { user: userFromRow(row), sessionToken };
   });
@@ -380,7 +385,7 @@ export async function createUser(db: Db, input: CreateUserInput, opts: AdminWrit
         .values({ id: randomUUID(), username, email, passwordHash, role })
         .returning();
       if (!row) throw new ServiceError("not_found", "user not found");
-      await initializeAccount(txDb, row.id, opts.now ?? new Date());
+      await initializePlatformAccount(txDb, row.id, opts.now ?? new Date(), { timezone: null });
       return userFromRow(row);
     });
   } catch (err) {

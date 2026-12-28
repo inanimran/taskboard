@@ -3,6 +3,7 @@
 ## Using taskboard
 
 - [Install and settings](user/install.md): setup, updates, Postgres, port, HTTPS, accounts
+- [People and accounts](user/people.md): roles, adding people, links, turning accounts off, forgotten passwords
 - [Connect an agent](user/mcp.md): MCP settings, tokens, and what agents can do
 - [Set up taskboard with an agent](user/agents.md): instructions your agent can follow by itself
 - [Command line](user/cli.md): the `taskboard` command

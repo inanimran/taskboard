@@ -1,6 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { api, errorMessage } from "../api/client";
+import { api, errorMessage, onAccountChange, onSignOut } from "../api/client";
 import { useToast } from "../ui";
 import { CopyBlockedError, copyText } from "./clipboard";
 
@@ -29,6 +29,11 @@ const fetchPrompt = async (qc: QueryClient, idOrKey: string) => {
 };
 
 let warm: { idOrKey: string; at: number; text: string | null } | null = null;
+const clearWarmPrompt = () => {
+  warm = null;
+};
+onAccountChange(clearWarmPrompt);
+onSignOut(clearWarmPrompt);
 
 /** Loads the prompt when a menu that offers it opens, so choosing it can copy within the click itself. */
 export function warmAgentPrompt(qc: QueryClient, idOrKey: string): void {

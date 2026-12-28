@@ -47,7 +47,7 @@ The first account is the owner. The setup code for creating it is in the log unt
 with every restart. For automated installs, set `TASKBOARD_USERNAME`, `TASKBOARD_EMAIL` and `TASKBOARD_PASSWORD` in
 `.env` before the first start. There is exactly one owner; the owner can add admins and members, and admins can add
 members. Sign in with a username or an email address. You can change your own username, email and password in
-Settings.
+Settings. [People and accounts](people.md) covers adding people, invite and reset links, roles and turning accounts off.
 
 If you forgot your password, or need to get back in when no owner or admin can sign in:
 

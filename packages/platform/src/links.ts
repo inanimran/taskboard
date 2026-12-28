@@ -2,11 +2,12 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { Db } from "@taskboard/database";
 import { sessions, userLinks, users } from "@taskboard/database/schema";
 import { and, desc, eq, gt, inArray, isNull, lt, or } from "drizzle-orm";
-import { initializeAccount, normalizeTimezone } from "./accountState";
+import { initializePlatformAccount } from "./accountInit";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
 import { canManageAccount, type UserRole } from "./roles";
 import { createSession } from "./sessions";
+import { normalizeTimezone } from "./timezone";
 import { platformTransaction } from "./transaction";
 import {
   actorOf,
@@ -344,7 +345,7 @@ export async function acceptUserLink(
           })
           .returning();
         if (!row) throw new ServiceError("not_found", "user not found");
-        await initializeAccount(txDb, row.id, now, timezone !== null ? { timezone } : {});
+        await initializePlatformAccount(txDb, row.id, now, { timezone });
         await tx.update(userLinks).set({ usedAt: nowIso }).where(eq(userLinks.id, link.id));
         const sessionToken = await createSession(txDb, row.id, { now });
         return { kind: "invite" as const, user: userFromRow(row), sessionToken };

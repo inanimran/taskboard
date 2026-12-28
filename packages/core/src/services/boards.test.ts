@@ -237,6 +237,21 @@ describe("default boards", () => {
     ]);
   });
 
+  it("refuses starring and setting the default board for an API key", async () => {
+    const owner = await createTestCtx({ role: "owner" });
+    const key = { ...owner, actor: "token:agent", role: null };
+    const alpha = await createBoard(owner, { name: "Alpha" });
+    const beta = await createBoard(owner, { name: "Beta" });
+
+    await expectError(async () => await updateBoard(key, beta.id, { starred: true }), "forbidden");
+    await expectError(async () => await setDefaultBoard(key, beta.id), "forbidden");
+    expect((await listBoards(key)).find((board) => board.id === beta.id)?.starred).toBe(false);
+    expect(await getDefaultBoardId(key)).toBe(alpha.id);
+    // Reading still works, and an agent may change shared board fields.
+    const renamed = await updateBoard(key, beta.id, { name: "Renamed" });
+    expect(renamed.name).toBe("Renamed");
+  });
+
   it("can delete a board that is the default", async () => {
     const ctx = await createTestCtx();
     const keep = await createBoard(ctx, { name: "Keep" });
@@ -260,7 +275,7 @@ describe("board events and activity", () => {
       entity: "board",
       id: beta.id,
       boardId: beta.id,
-      action: "updated",
+      action: "starred",
       audience: { userIds: [ctx.userId as string], sessionsOnly: true },
     });
     expect((await listActivity(ctx, { boardId: beta.id, limit: 50 })).map((entry) => entry.id)).toEqual(
@@ -273,7 +288,7 @@ describe("board events and activity", () => {
       entity: "board",
       id: beta.id,
       boardId: beta.id,
-      action: "updated",
+      action: "default",
       audience: { userIds: [ctx.userId as string], sessionsOnly: true },
     });
     expect((await listActivity(ctx, { boardId: beta.id, limit: 50 })).map((entry) => entry.id)).toEqual(

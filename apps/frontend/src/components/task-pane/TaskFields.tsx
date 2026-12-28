@@ -169,6 +169,8 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
               <ChipSlot {...slot("reminder")}>
                 <ReminderChip
                   task={task}
+                  tz={tz}
+                  sharedTz={sharedTz}
                   timeFormat={timeFormat}
                   {...menu("reminder")}
                   onSelect={(remindOffset) => actions.setReminder(task, remindOffset)}

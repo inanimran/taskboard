@@ -1,7 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
 import { useCallback, useRef } from "react";
-import { api, errorMessage, isApiError } from "../api/client";
+import { api, errorMessage, isApiError, onAccountChange, onSignOut } from "../api/client";
 import { useCompleteTask, useReopenTask } from "../api/hooks";
 import { findTaskInCaches } from "../api/hooks/taskCaches";
 import { useToast } from "../ui";
@@ -10,6 +10,11 @@ import { checkCompletionUndo } from "./completionUndo";
 /** The second click of a double click must not take the first one back. */
 const DOUBLE_CLICK_MS = 300;
 let last = { id: "", at: 0 };
+const clearLast = () => {
+  last = { id: "", at: 0 };
+};
+onAccountChange(clearLast);
+onSignOut(clearLast);
 
 /** Completes or reopens a task with the usual Undo toast for a completion. */
 export function useTaskCompletion() {

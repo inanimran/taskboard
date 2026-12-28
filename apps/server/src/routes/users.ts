@@ -1,3 +1,4 @@
+import { withIdempotency } from "@taskboard/core";
 import {
   adminSetUserPassword,
   canManageAccount,
@@ -11,6 +12,7 @@ import {
   revokeUserLink,
   rolesManaging,
   type User,
+  type UserLinkRecord,
   type UserRole,
   type UserWithActivity,
   updateUserAdmin,
@@ -18,7 +20,7 @@ import {
 import { Hono } from "hono";
 import { z } from "zod";
 import type { EventHub } from "../events";
-import { ApiError, type AppEnv, parseBody, requireSession } from "../http";
+import { ApiError, type AppEnv, parseBody, parseIdempotencyKey, requireSession } from "../http";
 import { log } from "../log";
 
 const createUserSchema = z
@@ -71,6 +73,19 @@ function linkAudience(role: UserRole | null) {
   return { roles: rolesManaging(role), sessionsOnly: true };
 }
 
+async function linkAudienceFor(
+  db: Parameters<typeof getUser>[0],
+  link: Pick<UserLinkRecord, "kind" | "role" | "userId">,
+) {
+  const role =
+    link.kind === "invite"
+      ? link.role
+      : link.userId
+        ? ((await getUser(db, link.userId))?.role ?? null)
+        : null;
+  return linkAudience(role);
+}
+
 export function userRoutes({ events }: { events: EventHub }) {
   const app = new Hono<AppEnv>();
 
@@ -91,18 +106,45 @@ export function userRoutes({ events }: { events: EventHub }) {
 
   app.post("/users", async (c) => {
     const auth = requireSession(c);
+    const idempotencyKey = parseIdempotencyKey(c);
     const input = await parseBody(c, createUserSchema);
     const ctx = c.get("ctx");
-    const user = await createUser(ctx.db, input, { actorId: auth.user.id });
-    events.publish({
-      entity: "user",
-      id: user.id,
-      boardId: null,
-      action: "created",
-      ...(ctx.origin ? { origin: ctx.origin } : {}),
-    });
-    log.info({ component: "auth", userId: user.id }, "user created");
-    return c.json(adminUser({ ...user, lastActivityAt: null }), 201);
+    if (idempotencyKey === undefined) {
+      const user = await createUser(ctx.db, input, { actorId: auth.user.id });
+      events.publish({
+        entity: "user",
+        id: user.id,
+        boardId: null,
+        action: "created",
+        ...(ctx.origin ? { origin: ctx.origin } : {}),
+      });
+      log.info({ component: "auth", userId: user.id }, "user created");
+      return c.json(adminUser({ ...user, lastActivityAt: null }), 201);
+    }
+    const outcome = await withIdempotency(
+      ctx,
+      { key: idempotencyKey, kind: "user", request: input },
+      async (txCtx) => {
+        const user = await createUser(txCtx.db, input, { actorId: auth.user.id });
+        return { ...user, lastActivityAt: null, created: true };
+      },
+      async (readCtx, id) => {
+        const found = await getUserWithActivity(readCtx.db, id);
+        return found ? { ...found, created: false } : null;
+      },
+    );
+    const { created, ...user } = outcome;
+    if (created) {
+      events.publish({
+        entity: "user",
+        id: user.id,
+        boardId: null,
+        action: "created",
+        ...(ctx.origin ? { origin: ctx.origin } : {}),
+      });
+      log.info({ component: "auth", userId: user.id }, "user created");
+    }
+    return c.json(adminUser(user), 201);
   });
 
   app.patch("/users/:id", async (c) => {
@@ -172,17 +214,57 @@ export function userRoutes({ events }: { events: EventHub }) {
 
   app.post("/users/links", async (c) => {
     const auth = requireSession(c);
+    const idempotencyKey = parseIdempotencyKey(c);
     const ctx = c.get("ctx");
     const input = await parseBody(c, linkCreateSchema);
-    const { token, record } = await createUserLink(ctx.db, input, ctx.now(), {
-      actorId: auth.user.id,
-    });
-    const targetRole =
-      record.kind === "invite"
-        ? record.role
-        : record.userId
-          ? ((await getUser(ctx.db, record.userId))?.role ?? null)
-          : null;
+    type LinkOutcome = UserLinkRecord & { token: string; replacedId: string | null };
+    let outcome: LinkOutcome;
+    if (idempotencyKey === undefined) {
+      const { token, record } = await createUserLink(ctx.db, input, ctx.now(), {
+        actorId: auth.user.id,
+      });
+      outcome = { ...record, token, replacedId: null };
+    } else {
+      // The raw link is never stored, so a retry with the same key revokes the first link and
+      // mints a fresh one; only one open link is ever left from a retried request.
+      outcome = await withIdempotency(
+        ctx,
+        {
+          key: idempotencyKey,
+          kind: "user_link",
+          request: input,
+          replace: async (txCtx, previousId) => {
+            const old = await revokeUserLink(txCtx.db, previousId, ctx.now(), {
+              actorId: auth.user.id,
+            });
+            const created = await createUserLink(txCtx.db, input, ctx.now(), {
+              actorId: auth.user.id,
+            });
+            return { ...created.record, token: created.token, replacedId: old?.id ?? null };
+          },
+        },
+        async (txCtx) => {
+          const created = await createUserLink(txCtx.db, input, ctx.now(), {
+            actorId: auth.user.id,
+          });
+          return { ...created.record, token: created.token, replacedId: null as string | null };
+        },
+        async () => null,
+      );
+    }
+    const { token, replacedId, ...record } = outcome;
+    if (replacedId) {
+      events.publish(
+        {
+          entity: "user_link",
+          id: replacedId,
+          boardId: null,
+          action: "revoked",
+          ...(ctx.origin ? { origin: ctx.origin } : {}),
+        },
+        await linkAudienceFor(ctx.db, record),
+      );
+    }
     events.publish(
       {
         entity: "user_link",
@@ -191,7 +273,7 @@ export function userRoutes({ events }: { events: EventHub }) {
         action: "created",
         ...(ctx.origin ? { origin: ctx.origin } : {}),
       },
-      linkAudience(targetRole),
+      await linkAudienceFor(ctx.db, record),
     );
     log.info({ component: "auth", userId: record.userId }, "link created");
     return c.json({ link: record, path: `/link#${token}` }, 201);

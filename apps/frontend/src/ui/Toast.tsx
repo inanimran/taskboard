@@ -10,7 +10,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { errorMessage, onSignOut } from "../api/client";
+import { errorMessage, onAccountChange, onSignOut } from "../api/client";
 import { cn } from "../lib/cn";
 import { Button } from "./Button";
 import { Kbd } from "./Kbd";
@@ -283,17 +283,21 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     [show, update],
   );
 
-  useEffect(
-    () =>
-      onSignOut(() => {
-        sessionRef.current += 1;
-        actionSeqRef.current = 0;
-        historyRef.current = [];
-        queue.reset();
-        update([]);
-      }),
-    [queue, update],
-  );
+  useEffect(() => {
+    const clearToasts = () => {
+      sessionRef.current += 1;
+      actionSeqRef.current = 0;
+      historyRef.current = [];
+      queue.reset();
+      update([]);
+    };
+    const stopSignOut = onSignOut(clearToasts);
+    const stopAccountChange = onAccountChange(clearToasts);
+    return () => {
+      stopSignOut();
+      stopAccountChange();
+    };
+  }, [queue, update]);
 
   const shown = stack.at(-1);
   const exitingKey = shown?.exiting ? shown.key : undefined;

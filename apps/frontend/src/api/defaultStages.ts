@@ -1,14 +1,22 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { DefaultStage, Settings } from "@taskboard/client";
-import { api } from "./client";
+import { api, onAccountChange } from "./client";
 import { queryKeys } from "./keys";
 import { createLatestSender } from "./latestSender";
 
-const sender = createLatestSender((defaultStages: DefaultStage[]) =>
-  api.settings.update({ shared: { defaultStages } }),
-);
+const makeSender = () =>
+  createLatestSender((defaultStages: DefaultStage[]) => api.settings.update({ shared: { defaultStages } }));
+let sender = makeSender();
 /** What the server last had while newer lists are on their way: what a failure goes back to. */
 let savedStages: DefaultStage[] | undefined;
+/** Bumped when another account signs in, so a late answer from the old one changes nothing. */
+let accountGeneration = 0;
+
+onAccountChange(() => {
+  accountGeneration += 1;
+  savedStages = undefined;
+  sender = makeSender();
+});
 
 export const cachedDefaultStages = (qc: QueryClient) =>
   qc.getQueryData<Settings>(queryKeys.settings)?.shared.defaultStages;
@@ -44,12 +52,15 @@ export async function saveDefaultStages(qc: QueryClient, stages: DefaultStage[])
       (settings) => settings && withStages(settings, defaultStages),
     );
 
+  const mine = accountGeneration;
+  const currentSender = sender;
   void qc.cancelQueries({ queryKey: queryKeys.settings });
   savedStages ??= cachedDefaultStages(qc);
   show(stages);
   try {
-    const updated = await sender.push(stages);
-    if (sender.isBusy()) {
+    const updated = await currentSender.push(stages);
+    if (mine !== accountGeneration) return;
+    if (currentSender.isBusy()) {
       savedStages = updated.shared.defaultStages;
       return;
     }
@@ -61,6 +72,7 @@ export async function saveDefaultStages(qc: QueryClient, stages: DefaultStage[])
       void qc.invalidateQueries({ queryKey: queryKeys.settings });
     }
   } catch (error) {
+    if (mine !== accountGeneration) return;
     if (savedStages) show(savedStages);
     savedStages = undefined;
     void qc.invalidateQueries({ queryKey: queryKeys.settings });

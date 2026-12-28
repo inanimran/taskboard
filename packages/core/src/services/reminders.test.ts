@@ -9,6 +9,8 @@ import {
   fireDueReminders,
   getTask,
   homeTaskGroups,
+  reminderStateAfterEdit,
+  reminderStateFor,
   undoBatch,
   updateTask,
 } from "../index";
@@ -232,6 +234,38 @@ describe("reminders", () => {
     expect(errors).toHaveLength(1);
     expect((await getTask(ctx, good.id))?.remindedAt).toBe("2026-10-17T12:00:00.000Z");
     expect((await getTask(ctx, failing.id))?.remindedAt).toBeNull();
+  });
+
+  it("uses the shared zone for reminderStateFor and reminderStateAfterEdit", async () => {
+    const ctx = await createTestCtx({
+      tz: "Asia/Tokyo",
+      sharedTz: "UTC",
+      now: () => new Date("2026-12-29T08:00:00.000Z"),
+    });
+    expect(reminderStateFor(ctx, "2026-12-29", 0, new Date("2026-12-29T08:59:00.000Z"))).toEqual({
+      remindedAt: null,
+      reminderSeenAt: null,
+    });
+    expect(reminderStateFor(ctx, "2026-12-29", 0, new Date("2026-12-29T09:01:00.000Z"))).toEqual({
+      remindedAt: "2026-12-29T09:01:00.000Z",
+      reminderSeenAt: "2026-12-29T09:01:00.000Z",
+    });
+
+    const before = {
+      dueAt: "2026-12-29",
+      remindOffset: 0,
+      remindedAt: "2026-12-29T09:00:00.000Z",
+      reminderSeenAt: "2026-12-29T09:00:00.000Z",
+    };
+    expect(
+      reminderStateAfterEdit(ctx, before, "2026-12-30", 0, new Date("2026-12-30T08:59:00.000Z")),
+    ).toEqual({ remindedAt: null, reminderSeenAt: null });
+    expect(
+      reminderStateAfterEdit(ctx, before, "2026-12-30", 0, new Date("2026-12-30T09:01:00.000Z")),
+    ).toEqual({
+      remindedAt: "2026-12-30T09:01:00.000Z",
+      reminderSeenAt: "2026-12-30T09:01:00.000Z",
+    });
   });
 
   it("fires due reminders in creation time and id order", async () => {

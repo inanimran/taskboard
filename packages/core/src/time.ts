@@ -1,3 +1,5 @@
+import { normalizeTimezone } from "@taskboard/platform/timezone";
+
 export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** A real calendar day, as an ISO date string (YYYY-MM-DD). */
@@ -201,24 +203,12 @@ export function zonedTimeToUtc(day: string, time: string, tz: string): Date {
 
 /** Whether `tz` is a time zone name the runtime accepts; offsets like +05:30 are refused. */
 export function isValidTimezone(tz: string): boolean {
-  const name = tz.trim();
-  if (!name || name.startsWith("+") || name.startsWith("-")) return false;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: name });
-    return true;
-  } catch {
-    return false;
-  }
+  return normalizeTimezone(tz) !== null;
 }
 
 /** The IANA name `Intl` resolves `tz` to, e.g. `europe/london` -> `Europe/London`; unknown names pass through. */
 export function canonicalTimezone(tz: string): string {
-  const name = tz.trim();
-  try {
-    return new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone || name;
-  } catch {
-    return name;
-  }
+  return normalizeTimezone(tz) ?? tz.trim();
 }
 
 /** The calendar day a task is due on in `tz`, or null when it has no due date. */
@@ -236,4 +226,32 @@ export function clockOf(due: string | null | undefined, tz: string): string | nu
   if (Number.isNaN(at.getTime())) return null;
   const p = zonedParts(at, tz);
   return `${pad(p.hh)}:${pad(p.mm)}`;
+}
+
+/**
+ * The instant on caller day `day` whose shared-zone wall clock is `clock`, near an existing due
+ * instant `referenceDue`. Returns null only for an unusable reference.
+ */
+export function instantForClockOnCallerDay(
+  day: string,
+  clock: string,
+  callerTz: string,
+  sharedTz: string,
+  referenceDue: string,
+): string | null {
+  const ref = new Date(referenceDue);
+  if (Number.isNaN(ref.getTime()) || !isValidClockTime(clock) || !isDateString(day)) return null;
+  const oldCallerDay = dayKey(ref, callerTz);
+  const oldSharedDay = dayKey(ref, sharedTz);
+  if (!isDateString(oldCallerDay) || !isDateString(oldSharedDay)) return null;
+  const baseShared = addDays(oldSharedDay, daysBetweenDays(oldCallerDay, day));
+  let fallback: string | null = null;
+  for (const offset of [0, -1, 1, -2, 2]) {
+    const sharedDay = addDays(baseShared, offset);
+    const at = zonedTimeToUtc(sharedDay, clock, sharedTz);
+    if (dayKey(at, callerTz) !== day) continue;
+    if (clockOf(at.toISOString(), sharedTz) === clock) return at.toISOString();
+    if (fallback === null) fallback = at.toISOString();
+  }
+  return fallback;
 }

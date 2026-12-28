@@ -1,11 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { accountEventQueryKeys } from "./eventEffects";
+import { accountEventQueryKeys, boardEventPlan, settingEventPlan } from "./eventEffects";
 import { queryKeys } from "./keys";
 
 describe("account event refreshes", () => {
-  it("refreshes only the users and own-account queries for user events", () => {
+  it("refreshes only the users, links and own-account queries for user events", () => {
     const keys = accountEventQueryKeys("user");
-    expect(keys).toEqual([queryKeys.users, queryKeys.auth, queryKeys.tokens]);
+    expect(keys).toEqual([queryKeys.users, queryKeys.userLinks, queryKeys.auth, queryKeys.tokens]);
     expect(JSON.stringify(keys)).not.toContain("board");
     expect(JSON.stringify(keys)).not.toContain("task");
     expect(JSON.stringify(keys)).not.toContain("home");
@@ -14,10 +14,79 @@ describe("account event refreshes", () => {
   });
 
   it("refreshes links and keys from their id-only events and leaves other events alone", () => {
-    expect(accountEventQueryKeys("user_link")).toEqual([queryKeys.users]);
+    expect(accountEventQueryKeys("user_link")).toEqual([queryKeys.users, queryKeys.userLinks]);
     expect(accountEventQueryKeys("token")).toEqual([queryKeys.tokens]);
     expect(accountEventQueryKeys("board")).toBeNull();
     expect(accountEventQueryKeys("task")).toBeNull();
     expect(accountEventQueryKeys("comment")).toBeNull();
+  });
+});
+
+describe("setting and board event refreshes", () => {
+  it("refreshes only settings for a time format change", () => {
+    expect(settingEventPlan("personal", "timeFormat")).toEqual({ keys: [queryKeys.settings] });
+  });
+
+  it("refreshes only what depends on agentSeenAt", () => {
+    const plan = settingEventPlan("agentSeenAt", "updated");
+    expect(plan?.keys).toEqual([queryKeys.settings, queryKeys.agentChanges, queryKeys.activityUnseen]);
+    expect(plan?.boardCards).toBe(true);
+    expect(plan?.keys).not.toContainEqual(queryKeys.home());
+    expect(plan?.keys).not.toContainEqual(queryKeys.calendar());
+    expect(plan?.keys).not.toContainEqual(queryKeys.tasks());
+    expect(plan?.keys).not.toContainEqual(queryKeys.trash());
+    expect(plan?.keys).not.toContainEqual(queryKeys.activity());
+    expect(plan?.keys).not.toContainEqual(queryKeys.boards());
+    expect(plan?.keys).not.toContainEqual(queryKeys.users);
+  });
+
+  it("refreshes boards and settings for a default board change without task views, trash or activity", () => {
+    const fromSettings = settingEventPlan("personal", "defaultBoard");
+    expect(fromSettings).toEqual({
+      keys: [queryKeys.settings, queryKeys.boards()],
+      allBoardDetails: true,
+    });
+    const fromBoardMenu = boardEventPlan("b1", "default");
+    expect(fromBoardMenu).toEqual({
+      keys: [queryKeys.boards(), queryKeys.settings],
+      allBoardDetails: true,
+    });
+    for (const plan of [fromSettings, fromBoardMenu]) {
+      expect(plan?.keys).not.toContainEqual(queryKeys.home());
+      expect(plan?.keys).not.toContainEqual(queryKeys.tasks());
+      expect(plan?.keys).not.toContainEqual(queryKeys.calendar());
+      expect(plan?.keys).not.toContainEqual(queryKeys.trash());
+      expect(plan?.keys).not.toContainEqual(queryKeys.activity());
+      expect(plan?.keys).not.toContainEqual(queryKeys.activityUnseen);
+      expect(plan?.keys).not.toContainEqual(["board"]);
+    }
+  });
+
+  it("refreshes only boards for a star change and never tasks, trash or activity", () => {
+    for (const action of ["starred", "unstarred"]) {
+      const plan = boardEventPlan("b1", action);
+      expect(plan).toEqual({ keys: [queryKeys.boards()], boardDetailIds: ["b1"] });
+      expect(plan?.keys).not.toContainEqual(queryKeys.settings);
+      expect(plan?.keys).not.toContainEqual(queryKeys.home());
+      expect(plan?.keys).not.toContainEqual(queryKeys.tasks());
+      expect(plan?.keys).not.toContainEqual(queryKeys.trash());
+      expect(plan?.keys).not.toContainEqual(queryKeys.activity());
+    }
+  });
+
+  it("handles a personal time zone change without trash or activity", () => {
+    const plan = settingEventPlan("personal", "updated");
+    expect(plan?.keys).toEqual([
+      queryKeys.settings,
+      queryKeys.boards(),
+      queryKeys.home(),
+      queryKeys.calendar(),
+      queryKeys.tasks(),
+    ]);
+    expect(plan?.boardCards).toBe(true);
+    expect(plan?.keys).not.toContainEqual(queryKeys.trash());
+    expect(plan?.keys).not.toContainEqual(queryKeys.activity());
+    expect(plan?.keys).not.toContainEqual(queryKeys.activityUnseen);
+    expect(plan?.keys).not.toContainEqual(queryKeys.agentChanges);
   });
 });

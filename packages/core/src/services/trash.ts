@@ -657,7 +657,9 @@ export type TrashItem = {
   id: string;
   label: string;
   deletedAt: string;
+  deletedBy: string;
   batchId: string;
+  canRestore: boolean;
 };
 
 export async function listTrash(
@@ -691,7 +693,9 @@ async function readTrash(
       id: row.id,
       label: labelOf("board", row),
       deletedAt: row.deletedAt,
+      deletedBy: row.deletedBy ?? "",
       batchId: batchIdOf("board", row.id),
+      canRestore: true,
     });
   }
 
@@ -712,7 +716,9 @@ async function readTrash(
       id: row.id,
       label: labelOf("stage", row),
       deletedAt: row.deletedAt,
+      deletedBy: row.deletedBy ?? "",
       batchId: batchIdOf("stage", row.id),
+      canRestore: true,
     });
   }
 
@@ -733,7 +739,9 @@ async function readTrash(
       id: row.id,
       label: labelOf("task", row),
       deletedAt: row.deletedAt,
+      deletedBy: row.deletedBy ?? "",
       batchId: batchIdOf("task", row.id),
+      canRestore: true,
     });
   }
 
@@ -754,7 +762,16 @@ async function readTrash(
       id: row.id,
       label: labelOf("comment", row),
       deletedAt: row.deletedAt,
+      deletedBy: row.deletedBy ?? "",
       batchId: batchIdOf("comment", row.id),
+      canRestore: await canRestoreComment(
+        ctx,
+        {
+          authorUserId: (row.authorUserId as string | null) ?? null,
+          authorLabel: (row.authorLabel as string | null) ?? null,
+        },
+        (row.deletedByUserId as string | null) ?? null,
+      ),
     });
   }
 

@@ -1,4 +1,3 @@
-import { arrayMove } from "@dnd-kit/sortable";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   Board,
@@ -95,26 +94,13 @@ export function useUpdateBoard() {
       if (patch.key !== undefined || patch.name !== undefined) invalidateBoardViews(qc);
       else void qc.invalidateQueries({ queryKey: queryKeys.boards() });
     },
-    onError: (_err, { id }, ctx) => {
+    onError: (_err, { id, patch }, ctx) => {
       if (ctx?.previous !== undefined) qc.setQueryData(queryKeys.boards(), ctx.previous);
       if (ctx?.previousBoard !== undefined) qc.setQueryData(queryKeys.board(id), ctx.previousBoard);
-      invalidateBoardViews(qc);
+      if (patch.starred !== undefined) void qc.invalidateQueries({ queryKey: queryKeys.boards() });
+      else invalidateBoardViews(qc);
     },
   });
-}
-
-/** The full visible board id order after a drop, or null when the drop is ignored. */
-export function reorderBoardIds(
-  boards: BoardListResult,
-  activeId: string,
-  overId: string | null,
-): string[] | null {
-  if (!overId || activeId === overId) return null;
-  const ids = boards.map((board) => board.id);
-  const from = ids.indexOf(activeId);
-  const to = ids.indexOf(overId);
-  if (from < 0 || to < 0) return null;
-  return arrayMove(ids, from, to);
 }
 
 function sharedBoardOrder(a: BoardListResult[number], b: BoardListResult[number]): number {
@@ -123,6 +109,35 @@ function sharedBoardOrder(a: BoardListResult[number], b: BoardListResult[number]
     (a.createdAt ?? "").localeCompare(b.createdAt ?? "") ||
     a.id.localeCompare(b.id)
   );
+}
+
+/**
+ * The new shared order after a drop, or null when the drop is ignored. Only the dragged board moves
+ * in the shared order, beside its target; starred and unstarred boards are separate groups.
+ */
+export function reorderBoardIds(
+  boards: BoardListResult,
+  activeId: string,
+  overId: string | null,
+): string[] | null {
+  if (!overId || activeId === overId) return null;
+  const active = boards.find((board) => board.id === activeId);
+  const over = boards.find((board) => board.id === overId);
+  if (!active || !over) return null;
+  if (Boolean(active.starred) !== Boolean(over.starred)) return null;
+  const visible = orderBoardsForCaller(boards);
+  const fromVisible = visible.findIndex((board) => board.id === activeId);
+  const toVisible = visible.findIndex((board) => board.id === overId);
+  if (fromVisible < 0 || toVisible < 0) return null;
+  const shared = [...boards].sort(sharedBoardOrder);
+  const fromShared = shared.findIndex((board) => board.id === activeId);
+  if (fromShared < 0) return null;
+  const [moved] = shared.splice(fromShared, 1);
+  if (!moved) return null;
+  const toShared = shared.findIndex((board) => board.id === overId);
+  if (toShared < 0) return null;
+  shared.splice(fromVisible < toVisible ? toShared + 1 : toShared, 0, moved);
+  return shared.map((board) => board.id);
 }
 
 /** The caller's board order: starred boards first, each group in the shared order. */

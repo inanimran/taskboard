@@ -4,6 +4,7 @@ import {
   createRouter,
   lazyRouteComponent,
   Outlet,
+  redirect,
 } from "@tanstack/react-router";
 import { queryClient } from "./api/client";
 import { preloadActivity } from "./api/hooks/activity";
@@ -20,7 +21,17 @@ const pages = {
   calendar: lazyRouteComponent(() => import("./routes/CalendarPage"), "CalendarPage"),
   activity: lazyRouteComponent(() => import("./routes/ActivityPage"), "ActivityPage"),
   trash: lazyRouteComponent(() => import("./routes/TrashPage"), "TrashPage"),
-  settings: lazyRouteComponent(() => import("./routes/SettingsPage"), "SettingsPage"),
+  link: lazyRouteComponent(() => import("./routes/LinkPage"), "LinkPage"),
+  settingsLayout: lazyRouteComponent(() => import("./routes/settings/SettingsLayout"), "SettingsLayout"),
+  settingsAccount: lazyRouteComponent(() => import("./routes/settings/AccountPage"), "AccountPage"),
+  settingsPreferences: lazyRouteComponent(
+    () => import("./routes/settings/PreferencesPage"),
+    "PreferencesPage",
+  ),
+  settingsKeys: lazyRouteComponent(() => import("./routes/settings/KeysPage"), "KeysPage"),
+  settingsGeneral: lazyRouteComponent(() => import("./routes/settings/GeneralPage"), "GeneralPage"),
+  settingsPeople: lazyRouteComponent(() => import("./routes/settings/PeoplePage"), "PeoplePage"),
+  settingsArchived: lazyRouteComponent(() => import("./routes/settings/ArchivedPage"), "ArchivedPage"),
 };
 
 /** Downloads the code of every page while the browser is idle, so opening one never waits for it. */
@@ -69,6 +80,12 @@ const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/login",
   component: LoginPage,
+});
+
+const linkRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/link",
+  component: pages.link,
 });
 
 const authedRoute = createRoute({
@@ -125,7 +142,51 @@ const trashRoute = createRoute({
 const settingsRoute = createRoute({
   getParentRoute: () => authedRoute,
   path: "/settings",
-  component: pages.settings,
+  component: pages.settingsLayout,
+});
+
+const settingsIndexRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "/",
+  beforeLoad: () => {
+    throw redirect({ to: "/settings/account", replace: true });
+  },
+});
+
+const settingsAccountRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "account",
+  component: pages.settingsAccount,
+});
+
+const settingsPreferencesRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "preferences",
+  component: pages.settingsPreferences,
+});
+
+const settingsKeysRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "keys",
+  component: pages.settingsKeys,
+});
+
+const settingsGeneralRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "general",
+  component: pages.settingsGeneral,
+});
+
+const settingsPeopleRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "people",
+  component: pages.settingsPeople,
+});
+
+const settingsArchivedRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "archived",
+  component: pages.settingsArchived,
 });
 
 const notFoundRoute = createRoute({
@@ -136,13 +197,22 @@ const notFoundRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   loginRoute,
+  linkRoute,
   authedRoute.addChildren([
     homeRoute,
     boardRoute,
     calendarRoute,
     activityRoute,
     trashRoute,
-    settingsRoute,
+    settingsRoute.addChildren([
+      settingsIndexRoute,
+      settingsAccountRoute,
+      settingsPreferencesRoute,
+      settingsKeysRoute,
+      settingsGeneralRoute,
+      settingsPeopleRoute,
+      settingsArchivedRoute,
+    ]),
     notFoundRoute,
   ]),
 ]);

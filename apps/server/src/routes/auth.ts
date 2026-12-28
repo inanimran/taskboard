@@ -301,7 +301,7 @@ export function authRoutes({
     if (!signedIn) {
       log.warn({ component: "auth", ip, reason: "credentials" }, "sign-in failed");
       return c.json(
-        errorBody({ status: 401, code: "invalid_credentials", message: "Invalid username or password" }),
+        errorBody({ status: 401, code: "invalid_credentials", message: "Wrong username, email or password" }),
         401,
       );
     }

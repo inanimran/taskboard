@@ -1,11 +1,11 @@
 import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
 import { ServiceError } from "@taskboard/platform/errors";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { BUILT_IN_DEFAULT_STAGES } from "./constants";
-import { createBoard, ensureDefaultBoard, listStages } from "./services";
-import { getPersonalSettings, getSettings, getSharedSettings, updateSettings } from "./settings";
+import { archiveBoard, createBoard, ensureDefaultBoard, getDefaultBoardId, listStages } from "./services";
+import { getSettings, getSharedSettings, updateSettings } from "./settings";
 import { createTestCtx } from "./testing";
 
 describe("settings", () => {
@@ -49,7 +49,7 @@ describe("settings", () => {
     });
     expect(updated.shared).toEqual({ timezone: "Asia/Karachi", defaultStages: BUILT_IN_DEFAULT_STAGES });
     expect(await getSettings(admin)).toEqual(updated);
-    expect(await getPersonalSettings(admin)).toEqual(updated.personal);
+    expect((await getSettings(admin)).personal).toEqual(updated.personal);
 
     const sharedRows = await admin.db.select().from(schema.settings);
     expect(Object.fromEntries(sharedRows.map((r) => [r.key, JSON.parse(r.value)]))).toEqual({
@@ -74,10 +74,10 @@ describe("settings", () => {
     const blair = await createTestCtx({ db: alex.db, actor: "blair", role: "member" });
     await updateSettings(alex, { personal: { timezone: "America/New_York", timeFormat: "24h" } });
     await updateSettings(blair, { personal: { timezone: "Asia/Tokyo", timeFormat: "12h" } });
-    expect((await getPersonalSettings(alex)).timezone).toBe("America/New_York");
-    expect((await getPersonalSettings(alex)).timeFormat).toBe("24h");
-    expect((await getPersonalSettings(blair)).timezone).toBe("Asia/Tokyo");
-    expect((await getPersonalSettings(blair)).timeFormat).toBe("12h");
+    expect((await getSettings(alex)).personal.timezone).toBe("America/New_York");
+    expect((await getSettings(alex)).personal.timeFormat).toBe("24h");
+    expect((await getSettings(blair)).personal.timezone).toBe("Asia/Tokyo");
+    expect((await getSettings(blair)).personal.timeFormat).toBe("12h");
   });
 
   it("never lets an API key change personal settings", async () => {
@@ -88,6 +88,83 @@ describe("settings", () => {
     await expect(updateSettings(ctx, { shared: { timezone: "Asia/Tokyo" } })).rejects.toMatchObject({
       code: "forbidden",
     });
+  });
+});
+
+describe("personal settings patches", () => {
+  it("uses the shared zone when a missing user_settings row only gets timeFormat", async () => {
+    const ctx = await createTestCtx({ actor: "alex", role: "member" });
+    await ctx.db
+      .insert(schema.settings)
+      .values({
+        key: "timezone",
+        value: JSON.stringify("Europe/Berlin"),
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      })
+      .onConflictDoUpdate({ target: schema.settings.key, set: { value: JSON.stringify("Europe/Berlin") } });
+    await ctx.db.delete(schema.userSettings).where(eq(schema.userSettings.userId, ctx.userId as string));
+
+    const first = await updateSettings(ctx, { personal: { timeFormat: "24h" } });
+    expect(first.personal).toMatchObject({ timezone: "Europe/Berlin", timeFormat: "24h" });
+    expect(
+      (await ctx.db.select().from(schema.userSettings)).find((row) => row.userId === ctx.userId),
+    ).toMatchObject({
+      timezone: "Europe/Berlin",
+      timeFormat: "24h",
+    });
+
+    await updateSettings(ctx, { personal: { timezone: "Asia/Tokyo" } });
+    const third = await updateSettings(ctx, { personal: { timeFormat: "12h" } });
+    expect(third.personal).toMatchObject({ timezone: "Asia/Tokyo", timeFormat: "12h" });
+  });
+
+  it("writes user_settings in one upsert for both fields", async () => {
+    const ctx = await createTestCtx({ actor: "alex", role: "member" });
+    await ctx.db.delete(schema.userSettings).where(eq(schema.userSettings.userId, ctx.userId as string));
+    await ctx.db.execute(sql.raw("create table user_settings_writes (n int)"));
+    await ctx.db.execute(
+      sql.raw(
+        "create function log_user_settings_write() returns trigger language plpgsql as $$ begin insert into user_settings_writes values (1); return new; end $$",
+      ),
+    );
+    await ctx.db.execute(
+      sql.raw(
+        "create trigger log_user_settings_write after insert or update on user_settings for each row execute function log_user_settings_write()",
+      ),
+    );
+    const writes = async () => {
+      const result = await ctx.db.execute<{ n: number }>(
+        sql`select count(*)::int as n from user_settings_writes`,
+      );
+      return Number(result.rows[0]?.n ?? 0);
+    };
+    await updateSettings(ctx, { personal: { timezone: "Asia/Tokyo", timeFormat: "24h" } });
+    expect(await writes()).toBe(1);
+    await updateSettings(ctx, { personal: { timeFormat: "12h" } });
+    expect(await writes()).toBe(2);
+  });
+
+  it("sets and clears the default board through the shared default-board write", async () => {
+    const ctx = await createTestCtx({ actor: "alex", role: "owner" });
+    const alpha = await createBoard(ctx, { name: "Alpha" });
+    const beta = await createBoard(ctx, { name: "Beta" });
+
+    await updateSettings(ctx, { personal: { defaultBoardId: beta.id } });
+    expect(await getDefaultBoardId(ctx)).toBe(beta.id);
+    await archiveBoard(ctx, beta.id, true);
+    await expect(updateSettings(ctx, { personal: { defaultBoardId: beta.id } })).rejects.toMatchObject({
+      code: "invalid",
+    });
+    await expect(updateSettings(ctx, { personal: { defaultBoardId: "missing" } })).rejects.toMatchObject({
+      code: "not_found",
+    });
+    const cleared = await updateSettings(ctx, { personal: { defaultBoardId: null } });
+    expect(cleared.personal.defaultBoardId).toBe(alpha.id);
+    const [state] = await ctx.db
+      .select()
+      .from(schema.userWorkspaceState)
+      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+    expect(state?.defaultBoardId).toBeNull();
   });
 });
 

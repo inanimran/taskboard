@@ -2,10 +2,11 @@ import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
+import { getAgentSeenCursor } from "../agentSeen";
 import type { DefaultStage } from "../constants";
 import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { normalizeBoardKey, suggestBoardKey } from "../identifiers";
-import { getSharedSettings } from "../settings";
+import { getSharedSettings } from "../sharedSettings";
 import { dayKey } from "../time";
 import { logActivity } from "./activity";
 import { defaultBoardIdSql, readDefaultBoardId } from "./boardDefaults";
@@ -105,14 +106,24 @@ async function readBoards(ctx: Ctx, opts: { includeArchived?: boolean }): Promis
   const stageOf = new Map(stages.map((r) => [r.boardId, Number(r.n)]));
 
   const where = opts.includeArchived ? liveBoards : and(liveBoards, isNull(B.archivedAt));
-  const starredOrder = ctx.userId
-    ? sql`case when exists (select 1 from user_board_stars s where s.user_id = ${ctx.userId} and s.board_id = ${B.id}) then 0 else 1 end`
-    : sql`0`;
-  const boards = await ctx.db
-    .select(boardSelection(ctx))
-    .from(B)
+  const base = ctx.db
+    .select({
+      ...getTableColumns(B),
+      starred: ctx.userId ? sql<boolean>`${STARS.userId} is not null` : sql<boolean>`false`,
+      isDefault: sql<boolean>`coalesce(${B.id} = ${defaultBoardIdSql(ctx.userId)}, false)`,
+    })
+    .from(B);
+  const joined = ctx.userId
+    ? base.leftJoin(STARS, and(eq(STARS.userId, ctx.userId), eq(STARS.boardId, B.id)))
+    : base;
+  const boards = await joined
     .where(where)
-    .orderBy(starredOrder, asc(B.position), asc(B.createdAt), sql`${B.id} collate "C" asc`);
+    .orderBy(
+      ctx.userId ? sql`case when ${STARS.userId} is not null then 0 else 1 end` : sql`0`,
+      asc(B.position),
+      asc(B.createdAt),
+      sql`${B.id} collate "C" asc`,
+    );
   return boards.map((board) => ({
     ...board,
     stageCount: stageOf.get(board.id) ?? 0,
@@ -257,6 +268,9 @@ export type BoardPatch = {
 };
 
 export async function updateBoard(ctx: Ctx, idOrKey: string, patch: BoardPatch): Promise<Board> {
+  if (patch.starred !== undefined && ctx.role === null) {
+    throw new ServiceError("forbidden", "Only a signed-in session can star a board");
+  }
   return await tx(ctx, async (ctx) => {
     if (patch.key !== undefined) await lockBoardList(ctx);
     const { id } = await requireBoard(ctx, idOrKey);
@@ -282,7 +296,9 @@ export async function updateBoard(ctx: Ctx, idOrKey: string, patch: BoardPatch):
     }
     let starChanged = false;
     if (patch.starred !== undefined && patch.starred !== before.starred) {
-      if (!ctx.userId) throw new ServiceError("forbidden", "Starring needs an account");
+      if (!ctx.userId || ctx.role === null) {
+        throw new ServiceError("forbidden", "Only a signed-in session can star a board");
+      }
       if (patch.starred) {
         await ctx.db
           .insert(STARS)
@@ -309,7 +325,7 @@ export async function updateBoard(ctx: Ctx, idOrKey: string, patch: BoardPatch):
         entity: "board",
         id,
         boardId: id,
-        action: "updated",
+        action: patch.starred ? "starred" : "unstarred",
         audience: { userIds: [ctx.userId], sessionsOnly: true },
       });
     }
@@ -321,41 +337,82 @@ export async function starBoard(ctx: Ctx, id: string, starred: boolean): Promise
   return await updateBoard(ctx, id, { starred });
 }
 
-/** Makes a board the caller's default (the target of quick-add and tasks created without a board). */
-export async function setDefaultBoard(ctx: Ctx, idOrKey: string): Promise<Board> {
-  return await tx(ctx, async (ctx) => {
-    if (!ctx.userId) throw new ServiceError("forbidden", "A default board belongs to an account");
-    const { id } = await requireBoard(ctx, idOrKey);
+/**
+ * Writes the caller's stored default board (or clears it) inside a transaction. Locks the chosen
+ * board share and then the state row, checks the board is live and active, and fills in a missing
+ * seen marker so a state row created here never hides agent changes. Returns the board id or null.
+ */
+export async function writeDefaultBoard(ctx: Ctx, idOrKey: string | null): Promise<string | null> {
+  if (!ctx.userId) throw new ServiceError("forbidden", "A default board belongs to an account");
+  const userId = ctx.userId;
+  let id: string | null = null;
+  if (idOrKey !== null) {
+    id = (await resolveBoardId(ctx, idOrKey)) ?? idOrKey;
     await lockBoards(ctx, [id], "share");
     const board = await requireBoard(ctx, id);
     if (board.archivedAt) {
       throw new ServiceError("invalid", "This board is archived; unarchive it first");
     }
-    const lockedState = await ctx.db
-      .select({ defaultBoardId: schema.userWorkspaceState.defaultBoardId })
-      .from(schema.userWorkspaceState)
-      .where(eq(schema.userWorkspaceState.userId, ctx.userId))
-      .limit(1)
-      .for("no key update");
-    const current = lockedState[0];
-    if (current?.defaultBoardId !== id) {
-      const nowIso = ctx.now().toISOString();
-      await ctx.db
-        .insert(schema.userWorkspaceState)
-        .values({ userId: ctx.userId, defaultBoardId: id, updatedAt: nowIso })
-        .onConflictDoUpdate({
-          target: schema.userWorkspaceState.userId,
-          set: { defaultBoardId: id, updatedAt: nowIso },
-        });
-      emitChange(ctx, {
-        entity: "board",
-        id,
-        boardId: id,
-        action: "updated",
-        audience: { userIds: [ctx.userId], sessionsOnly: true },
-      });
+  }
+  const nowIso = ctx.now().toISOString();
+  const marker = await getAgentSeenCursor(ctx);
+  await ctx.db
+    .insert(schema.userWorkspaceState)
+    .values({
+      userId,
+      defaultBoardId: id,
+      agentSeenAt: marker?.at ?? nowIso,
+      agentSeenSeq: marker?.seq ?? 0,
+      updatedAt: nowIso,
+    })
+    .onConflictDoNothing();
+  const [state] = await ctx.db
+    .select({
+      defaultBoardId: schema.userWorkspaceState.defaultBoardId,
+      agentSeenAt: schema.userWorkspaceState.agentSeenAt,
+      agentSeenSeq: schema.userWorkspaceState.agentSeenSeq,
+    })
+    .from(schema.userWorkspaceState)
+    .where(eq(schema.userWorkspaceState.userId, userId))
+    .limit(1)
+    .for("no key update");
+  if (!state) throw new ServiceError("not_found", "Workspace state not found");
+  const markerMissing = state.agentSeenAt === null || state.agentSeenSeq === null;
+  const changed = state.defaultBoardId !== id;
+  if (changed || markerMissing) {
+    await ctx.db
+      .update(schema.userWorkspaceState)
+      .set({
+        defaultBoardId: id,
+        agentSeenAt: state.agentSeenAt ?? marker?.at ?? nowIso,
+        agentSeenSeq: state.agentSeenSeq === null ? (marker?.seq ?? 0) : Number(state.agentSeenSeq),
+        updatedAt: nowIso,
+      })
+      .where(eq(schema.userWorkspaceState.userId, userId));
+  }
+  if (changed && id !== null) {
+    emitChange(ctx, {
+      entity: "board",
+      id,
+      boardId: id,
+      action: "default",
+      audience: { userIds: [userId], sessionsOnly: true },
+    });
+  }
+  return id;
+}
+
+/** Makes a board the caller's default (the target of quick-add and tasks created without a board). */
+export async function setDefaultBoard(ctx: Ctx, idOrKey: string): Promise<Board> {
+  if (ctx.role === null) {
+    throw new ServiceError("forbidden", "Only a signed-in session can change the default board");
+  }
+  return await tx(ctx, async (ctx) => {
+    if (ctx.role === null) {
+      throw new ServiceError("forbidden", "Only a signed-in session can change the default board");
     }
-    return await requireBoard(ctx, id);
+    const id = await writeDefaultBoard(ctx, idOrKey);
+    return await requireBoard(ctx, id as string);
   });
 }
 

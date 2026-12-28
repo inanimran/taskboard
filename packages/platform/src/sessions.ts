@@ -1,10 +1,10 @@
 import { randomBytes } from "node:crypto";
 import type { Db } from "@taskboard/database";
-import { sessions, userLinks, userSettings, users } from "@taskboard/database/schema";
+import { sessions, userLinks, users } from "@taskboard/database/schema";
 import { and, eq, isNull, lte, sql } from "drizzle-orm";
-import { timezonesFromRows } from "./accountState";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
+import { type AuthZoneOptions, defaultAuthZones } from "./timezone";
 import { platformTransaction } from "./transaction";
 import {
   hashPassword,
@@ -127,27 +127,27 @@ export async function validateSessionState(
   db: Db,
   token: string,
   now: Date,
-  opts: { slide?: boolean } = {},
+  opts: { slide?: boolean } & AuthZoneOptions = {},
 ): Promise<SessionValidation | null> {
   if (!token) return null;
 
   const id = hashToken(token);
+  const zoneCols = opts.zones?.(sessions.userId);
   const [row] = await db
     .select({
       session: sessions,
       user: users,
-      personalTimezone: userSettings.timezone,
-      sharedRaw: sql<string | null>`(select value from settings where key = 'timezone')`,
+      personalTimezone: zoneCols?.personal ?? sql<string | null>`null`,
+      sharedRaw: zoneCols?.shared ?? sql<string | null>`null`,
     })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
-    .leftJoin(userSettings, eq(userSettings.userId, sessions.userId))
     .where(eq(sessions.id, id))
     .limit(1);
   if (!row) return null;
   const { session } = row;
   const user = userFromRow(row.user);
-  const timezones = timezonesFromRows(row.personalTimezone, row.sharedRaw);
+  const timezones = (opts.parseZones ?? defaultAuthZones)(row.personalTimezone, row.sharedRaw);
 
   const nowMs = now.getTime();
   const currentExpires = new Date(session.expiresAt);
@@ -187,7 +187,7 @@ export async function validateSession(
   db: Db,
   token: string,
   now: Date,
-  opts: { slide?: boolean } = {},
+  opts: { slide?: boolean } & AuthZoneOptions = {},
 ): Promise<User | null> {
   return (await validateSessionState(db, token, now, opts))?.user ?? null;
 }

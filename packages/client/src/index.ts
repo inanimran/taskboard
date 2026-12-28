@@ -522,7 +522,12 @@ export function createClient(options: ClientOptions) {
 
     users: {
       list: () => request<UserListItem[]>("/users"),
-      create: (input: CreateUserInput) => request<AdminUser>("/users", { method: "POST", body: input }),
+      create: (input: CreateUserInput, options: CreateRequestOptions = {}) =>
+        request<AdminUser>("/users", {
+          method: "POST",
+          body: input,
+          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+        }),
       update: (id: string, patch: UpdateUserInput) =>
         request<AdminUser>(`/users/${enc(id)}`, { method: "PATCH", body: patch }),
       setPassword: (id: string, password: string) =>
@@ -531,8 +536,12 @@ export function createClient(options: ClientOptions) {
           body: { password },
         }),
       links: () => request<UserLink[]>("/users/links"),
-      createLink: (input: CreateUserLinkInput) =>
-        request<CreatedUserLink>("/users/links", { method: "POST", body: input }),
+      createLink: (input: CreateUserLinkInput, options: CreateRequestOptions = {}) =>
+        request<CreatedUserLink>("/users/links", {
+          method: "POST",
+          body: input,
+          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+        }),
       revokeLink: (id: string) => request<void>(`/users/links/${enc(id)}`, { method: "DELETE" }),
     },
 

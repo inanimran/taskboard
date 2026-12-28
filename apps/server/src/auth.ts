@@ -1,4 +1,4 @@
-import { type Ctx, type Db, loadCtxTimezones } from "@taskboard/core";
+import { authTimezonesSql, type Ctx, type Db, loadCtxTimezones, timezonesFromRows } from "@taskboard/core";
 import {
   DEFAULT_SESSION_TTL_DAYS,
   type UserRole,
@@ -158,9 +158,10 @@ export function createAuthMiddleware({
     let idempotencyScope: string;
     let timezones: { tz: string; sharedTz: string };
 
+    const zoneOptions = { zones: authTimezonesSql, parseZones: timezonesFromRows };
     if (authorization?.toLowerCase().startsWith("bearer")) {
       const raw = bearerToken(authorization);
-      const token = raw ? await verifyApiToken(db, raw, now()) : null;
+      const token = raw ? await verifyApiToken(db, raw, now(), zoneOptions) : null;
       if (!token) throw new ApiError(401, "unauthorized", "Invalid or revoked API token");
       auth = { kind: "token", token };
       actor = `token:${token.name}`;
@@ -170,7 +171,7 @@ export function createAuthMiddleware({
       timezones = { tz: token.tz, sharedTz: token.sharedTz };
     } else {
       const sessionToken = getCookie(c, SESSION_COOKIE);
-      const state = sessionToken ? await validateSessionState(db, sessionToken, now()) : null;
+      const state = sessionToken ? await validateSessionState(db, sessionToken, now(), zoneOptions) : null;
       if (!sessionToken || !state) throw new ApiError(401, "unauthorized", "Authentication required");
 
       const isWrite = !["GET", "HEAD", "OPTIONS"].includes(c.req.method.toUpperCase());

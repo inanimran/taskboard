@@ -1,118 +1,12 @@
-import { Check, ChevronDown } from "lucide-react";
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { errorMessage } from "../../api/client";
 import { useSettings, useUpdateSettings } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import { clockOf, formatClock, safeTimezone, type TimeFormat, timeFormatOf } from "../../lib/date";
-import {
-  Button,
-  Input,
-  Popover,
-  PopoverContent,
-  PopoverList,
-  PopoverTrigger,
-  Spinner,
-  useToast,
-} from "../../ui";
-
-function getSupportedTimezones(): string[] {
-  try {
-    const intl = Intl as typeof Intl & { supportedValuesOf?: (key: string) => string[] };
-    if (typeof intl.supportedValuesOf === "function") {
-      const list = intl.supportedValuesOf("timeZone");
-      if (list.length > 0) return list.includes("UTC") ? list : ["UTC", ...list];
-    }
-  } catch {
-    // Fallback if runtime lacks Intl.supportedValuesOf.
-  }
-  return [
-    "UTC",
-    "America/New_York",
-    "America/Chicago",
-    "America/Los_Angeles",
-    "Europe/London",
-    "Europe/Berlin",
-    "Asia/Tokyo",
-  ];
-}
-
-function TimezoneSelect({ value, onChange }: { value: string; onChange: (tz: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
-  const timezones = useMemo(getSupportedTimezones, []);
-  const selectedRef = useRef<HTMLButtonElement>(null);
-
-  const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return timezones;
-    return timezones.filter((tz) => tz.toLowerCase().includes(q));
-  }, [search, timezones]);
-
-  useEffect(() => {
-    if (!open) return;
-    const frame = requestAnimationFrame(() => {
-      selectedRef.current?.scrollIntoView({ block: "start" });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [open]);
-
-  return (
-    <Popover
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next) setSearch("");
-      }}
-    >
-      <PopoverTrigger asChild>
-        <button
-          id="settings-timezone"
-          type="button"
-          aria-label="Time zone"
-          className="inline-flex h-7 w-full items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border-strong/80 bg-surface px-3 text-sm text-ink hover:border-border-strong focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 cursor-pointer pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-body)]"
-        >
-          <span className="truncate">{value || "Select time zone…"}</span>
-          <ChevronDown
-            className="h-3.5 w-3.5 shrink-0 text-ink-muted pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
-            aria-hidden="true"
-          />
-        </button>
-      </PopoverTrigger>
-      <PopoverContent align="start" className="w-68 p-2">
-        <div className="space-y-2">
-          <Input
-            aria-label="Search time zones"
-            placeholder="Search by city or region"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            autoFocus
-          />
-          <PopoverList>
-            {filtered.length === 0 ? (
-              <p className="px-2 py-3 text-center text-xs text-ink-muted">No matching time zone.</p>
-            ) : (
-              filtered.map((tz) => (
-                <button
-                  key={tz}
-                  ref={tz === value ? selectedRef : undefined}
-                  type="button"
-                  onClick={() => {
-                    onChange(tz);
-                    setOpen(false);
-                  }}
-                  className="flex h-7 w-full items-center justify-between gap-2 rounded-[var(--radius-sm)] px-2 text-left text-sm text-ink hover:bg-surface-hover cursor-pointer pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]"
-                >
-                  <span className="truncate">{tz}</span>
-                  {tz === value && <Check className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />}
-                </button>
-              ))
-            )}
-          </PopoverList>
-        </div>
-      </PopoverContent>
-    </Popover>
-  );
-}
+import { browserTimezoneOffer } from "../../lib/preferencesLogic";
+import { Button, Spinner } from "../../ui";
+import { CARD_CLASS, CARD_SUBTITLE_CLASS, CARD_TITLE_CLASS, FIELD_LABEL } from "./formStyles";
+import { TimezoneSelect } from "./TimezoneSelect";
 
 const TIME_FORMAT_OPTIONS: Array<{ value: TimeFormat; label: string }> = [
   { value: "auto", label: "Automatic" },
@@ -123,75 +17,82 @@ const TIME_FORMAT_OPTIONS: Array<{ value: TimeFormat; label: string }> = [
 export function ProfileSection() {
   const { data: settings, isLoading } = useSettings();
   const updateSettings = useUpdateSettings();
-  const { toast } = useToast();
 
-  const [timezone, setTimezone] = useState("UTC");
-  const [timeFormat, setTimeFormat] = useState<TimeFormat>("auto");
-  const [profileError, setProfileError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [now, setNow] = useState(() => new Date());
+  const [browserZone, setBrowserZone] = useState<string | undefined>(undefined);
 
   useEffect(() => {
-    if (!settings) return;
-    setTimezone(settings.personal.timezone);
-    setTimeFormat(timeFormatOf(settings.personal.timeFormat));
-  }, [settings]);
+    try {
+      setBrowserZone(Intl.DateTimeFormat().resolvedOptions().timeZone);
+    } catch {
+      setBrowserZone(undefined);
+    }
+  }, []);
 
   useEffect(() => {
     const timer = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(timer);
   }, []);
 
-  const exampleClock = clockOf(now.toISOString(), safeTimezone(timezone.trim()));
+  const timezone = settings?.personal.timezone ?? "";
+  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
+  const exampleClock = clockOf(now.toISOString(), safeTimezone(timezone));
   const example = exampleClock ? formatClock(exampleClock, timeFormat) : "";
+  const offer = settings ? browserTimezoneOffer(timezone, browserZone) : null;
+
+  const chooseTimezone = async (next: string) => {
+    if (!next || next === timezone) return;
+    setError(null);
+    try {
+      await updateSettings.mutateAsync({ personal: { timezone: next } });
+    } catch (err) {
+      setError(errorMessage(err, "Failed to save settings."));
+    }
+  };
 
   const chooseTimeFormat = async (next: TimeFormat) => {
     if (next === timeFormat) return;
-    const previous = timeFormat;
-    setTimeFormat(next);
-    setProfileError(null);
+    setError(null);
     try {
       await updateSettings.mutateAsync({ personal: { timeFormat: next } });
     } catch (err) {
-      setTimeFormat(previous);
-      setProfileError(errorMessage(err, "Failed to save settings."));
+      setError(errorMessage(err, "Failed to save settings."));
     }
   };
-
-  const handleSaveProfile = async (e: FormEvent) => {
-    e.preventDefault();
-    setProfileError(null);
-    try {
-      await updateSettings.mutateAsync({
-        personal: { timezone: timezone.trim() },
-      });
-      toast({ title: "Settings saved", variant: "success" });
-    } catch (err) {
-      setProfileError(errorMessage(err, "Failed to save settings."));
-    }
-  };
-
-  const isDirty = settings !== undefined && timezone.trim() !== settings.personal.timezone;
 
   return (
-    <section className="rounded-[var(--radius-lg)] border border-border bg-surface p-4">
-      <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6">
-        Date and time
-      </h2>
-      {isLoading ? (
+    <section className={CARD_CLASS}>
+      <h2 className={CARD_TITLE_CLASS}>Date and time</h2>
+      <p className={CARD_SUBTITLE_CLASS}>Used for your Home agenda, Calendar, and timestamps.</p>
+      {isLoading || !settings ? (
         <div className="mt-2 flex items-center gap-2 text-sm text-ink-secondary pointer-coarse:mt-3.5">
           <Spinner size="sm" />
           <span>Loading settings…</span>
         </div>
       ) : (
-        <form onSubmit={handleSaveProfile} className="mt-2 space-y-4 pointer-coarse:mt-3.5">
+        <div className="mt-4 space-y-4">
           <div>
-            <label
-              htmlFor="settings-timezone"
-              className="mb-1 block text-sm font-medium text-ink pointer-coarse:mb-1.5 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:leading-5"
-            >
-              Time zone
+            <label htmlFor="preferences-timezone" className={FIELD_LABEL}>
+              Your time zone
             </label>
-            <TimezoneSelect value={timezone} onChange={setTimezone} />
+            <TimezoneSelect
+              id="preferences-timezone"
+              value={timezone}
+              onChange={(tz) => void chooseTimezone(tz)}
+              disabled={updateSettings.isPending}
+            />
+            {offer && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="mt-1 px-0 text-accent hover:bg-transparent hover:text-accent-hover hover:underline"
+                disabled={updateSettings.isPending}
+                onClick={() => void chooseTimezone(offer)}
+              >
+                Use {offer}
+              </Button>
+            )}
           </div>
           <div>
             <div className="mb-1 flex items-baseline justify-between gap-2 pointer-coarse:mb-1.5">
@@ -233,22 +134,12 @@ export function ProfileSection() {
               })}
             </fieldset>
           </div>
-          {profileError && (
-            <p role="alert" className="text-sm text-danger">
-              {profileError}
+          {error && (
+            <p role="alert" className="text-sm text-danger pointer-coarse:text-[length:var(--tb-text-body)]">
+              {error}
             </p>
           )}
-          <div className="flex justify-end">
-            <Button
-              type="submit"
-              variant="primary"
-              loading={updateSettings.isPending}
-              disabled={!isDirty || updateSettings.isPending}
-            >
-              Save changes
-            </Button>
-          </div>
-        </form>
+        </div>
       )}
     </section>
   );

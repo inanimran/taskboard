@@ -1,11 +1,11 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
-import { apiTokens, userSettings, users } from "@taskboard/database/schema";
+import { apiTokens, users } from "@taskboard/database/schema";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { timezonesFromRows } from "./accountState";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
 import { canManageMember, manageableRoles, type UserRole } from "./roles";
+import { type AuthZoneOptions, defaultAuthZones } from "./timezone";
 import { platformTransaction } from "./transaction";
 import { actorOf, assertCanManageMember, lockUsers, touchUserActivity } from "./users";
 
@@ -174,24 +174,25 @@ export async function verifyApiToken(
   db: Db,
   raw: string,
   now: Date,
+  opts: AuthZoneOptions = {},
 ): Promise<(ApiTokenRecord & { tz: string; sharedTz: string }) | null> {
+  const zoneCols = opts.zones?.(apiTokens.userId);
   const [row] = await db
     .select({
       token: apiTokens,
       disabledAt: users.disabledAt,
       lastActiveAt: users.lastActiveAt,
-      personalTimezone: userSettings.timezone,
-      sharedRaw: sql<string | null>`(select value from settings where key = 'timezone')`,
+      personalTimezone: zoneCols?.personal ?? sql<string | null>`null`,
+      sharedRaw: zoneCols?.shared ?? sql<string | null>`null`,
     })
     .from(apiTokens)
     .innerJoin(users, eq(users.id, apiTokens.userId))
-    .leftJoin(userSettings, eq(userSettings.userId, apiTokens.userId))
     .where(eq(apiTokens.tokenHash, hashToken(raw)))
     .limit(1);
   if (!row || row.token.revokedAt !== null || row.disabledAt !== null) return null;
 
   const token = row.token;
-  const timezones = timezonesFromRows(row.personalTimezone, row.sharedRaw);
+  const timezones = (opts.parseZones ?? defaultAuthZones)(row.personalTimezone, row.sharedRaw);
   await touchUserActivity(db, token.userId, now, row.lastActiveAt);
   const nowMs = now.getTime();
   const lastUsedMs = token.lastUsedAt ? Date.parse(token.lastUsedAt) : Number.NaN;

@@ -94,8 +94,9 @@ export async function moveTaskToDay(ctx: Ctx, idOrIdentifier: string, day: strin
     if (row.completedAt) throw new ServiceError("invalid", "Completed tasks cannot be moved");
     const due = dueFieldsOf(row);
     const timedDue = due.dueAt && !isDateOnly(due.dueAt) ? due.dueAt : null;
+    const recurringTimed = timedDue && row.recurrence && row.recurrenceClock;
     let dueAt = day;
-    if (timedDue) {
+    if (timedDue && !recurringTimed) {
       const p = zonedParts(new Date(timedDue), ctx.tz);
       const time = `${String(p.hh).padStart(2, "0")}:${String(p.mm).padStart(2, "0")}`;
       dueAt = zonedTimeToUtc(day, time, ctx.tz).toISOString();

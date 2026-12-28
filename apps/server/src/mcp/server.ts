@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
-import type { Db } from "@taskboard/core";
+import { authTimezonesSql, type Db, timezonesFromRows } from "@taskboard/core";
 import { verifyApiToken } from "@taskboard/platform";
 import { bearerToken, createRequestCtx, requestOrigin } from "../auth";
 import type { EventHub } from "../events";
@@ -30,7 +30,7 @@ function serverVersion(): string {
 const SERVER_INFO = { name: "taskboard", version: serverVersion() };
 
 const INSTRUCTIONS =
-  "Task manager for a single user. Boards (projects) hold stages (kanban columns) and tasks with " +
+  "Task manager for people and their AI agents. Boards (projects) hold stages (kanban columns) and tasks with " +
   "identifiers like WEB-12; board keys look like WEB. Start with list_boards and list_tasks; " +
   "list_boards and home return today (YYYY-MM-DD) and your owner's time zone. Use get_task for notes, " +
   "subtasks, dependencies, comments and activity, and get_agent_prompt to hand a task to another agent. " +
@@ -83,7 +83,12 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
   const raw = bearerToken(req.headers.get("authorization"));
   let token: Awaited<ReturnType<typeof verifyApiToken>>;
   try {
-    token = raw ? await verifyApiToken(deps.db, raw, deps.now()) : null;
+    token = raw
+      ? await verifyApiToken(deps.db, raw, deps.now(), {
+          zones: authTimezonesSql,
+          parseZones: timezonesFromRows,
+        })
+      : null;
   } catch (err) {
     return setupFailure(err);
   }

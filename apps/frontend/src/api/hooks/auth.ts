@@ -85,6 +85,21 @@ export function useChangeUsername() {
   });
 }
 
+export function useChangeEmail() {
+  const qc = useQueryClient();
+  return useMutation({
+    meta: { ignoreUnauthorized: true },
+    mutationFn: ({ current, email }: { current: string; email: string }) =>
+      api.auth.changeEmail({ current, email }),
+    onSuccess: (res) => {
+      qc.setQueryData<MeResponse>(queryKeys.auth, (prev) => ({
+        user: res.user,
+        token: prev?.token ?? null,
+      }));
+    },
+  });
+}
+
 export function useLogout() {
   return useMutation({
     mutationFn: () => api.auth.logout(),

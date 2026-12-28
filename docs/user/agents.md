@@ -110,3 +110,4 @@ The MCP server explains its tools itself. In short:
 - When you need a decision, use `add_comment` with `needs_answer=true` and one clear question. Add up to four short
   `suggested_answers`, then continue with other work. `list_tasks` with `answered=true` shows the replies.
 - Use `complete_task` only when the work is really done.
+- Stars and the default board belong to the person; change them in the browser, not through the agent.

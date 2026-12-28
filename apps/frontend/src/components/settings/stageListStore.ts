@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { DefaultStage } from "@taskboard/client";
+import { onAccountChange } from "../../api/client";
 import { cachedDefaultStages, hasPendingDefaultStages, saveDefaultStages } from "../../api/defaultStages";
 import { randomId } from "../../api/ownEvents";
 import { onDraftStorage, readDraftRecord, readDraftRecords, writeDraftRecord } from "../task-pane/drafts";
@@ -55,6 +56,14 @@ export function setStageList(next: StageList): void {
   stored = texts;
   for (const listener of listeners) listener();
 }
+
+function clearStageList(): void {
+  stored = new Map();
+  list = { rows: [], newNames: [] };
+  for (const listener of listeners) listener();
+}
+
+onAccountChange(clearStageList);
 
 /** Starts the page's list: the one from before while it is still being saved, or else a new one. */
 export function openStageList(stages: DefaultStage[]): void {

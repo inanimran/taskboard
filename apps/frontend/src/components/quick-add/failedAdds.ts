@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { onSignOut } from "../../api/client";
+import { onAccountChange, onSignOut } from "../../api/client";
 import type { QuickCreateVars } from "../../api/hooks/quickAdd";
 import { randomId } from "../../api/ownEvents";
 import { settleFailedAddsOnFailure, settleFailedAddsOnSuccess } from "./failedAddsLogic";
@@ -47,11 +47,16 @@ function set(next: FailedAdd[]) {
   for (const listener of listeners) listener();
 }
 
-onSignOut((deliberate) => {
-  if (!deliberate) return;
+function clearFailedAdds() {
   inFlight.clear();
   set([]);
+}
+
+onSignOut((deliberate) => {
+  if (!deliberate) return;
+  clearFailedAdds();
 });
+onAccountChange(clearFailedAdds);
 
 export function findFailedAdd(id: string): FailedAdd | undefined {
   return failed.find((add) => add.id === id);

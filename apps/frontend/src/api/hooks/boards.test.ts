@@ -14,13 +14,36 @@ const board = (id: string, starred = false, position = 1000, archivedAt: string 
 const ids = (boards: BoardListResult | undefined) => boards?.map((item) => item.id);
 
 describe("board reordering", () => {
-  it("builds the full visible order and allows drops across starred and unstarred boards", () => {
+  it("moves only the dragged board in the shared order and refuses drops across star groups", () => {
     const boards = [board("a", true, 1000), board("b", true, 2000), board("c", false, 3000)];
     expect(reorderBoardIds(boards, "a", "b")).toEqual(["b", "a", "c"]);
-    expect(reorderBoardIds(boards, "a", "c")).toEqual(["b", "c", "a"]);
+    expect(reorderBoardIds(boards, "a", "c")).toBeNull();
     expect(reorderBoardIds(boards, "a", "a")).toBeNull();
     expect(reorderBoardIds(boards, "a", null)).toBeNull();
     expect(reorderBoardIds(boards, "a", "missing")).toBeNull();
+
+    // The shared order is a(1000), u1(2000), s2(3000), u2(4000), not the caller's starred-first order.
+    const shared = [
+      board("s1", true, 1000),
+      board("u1", false, 2000),
+      board("s2", true, 3000),
+      board("u2", false, 4000),
+    ];
+    expect(reorderBoardIds(shared, "u2", "u1")).toEqual(["s1", "u2", "u1", "s2"]);
+    expect(reorderBoardIds(shared, "s2", "s1")).toEqual(["s2", "s1", "u1", "u2"]);
+    expect(reorderBoardIds(shared, "u1", "s1")).toBeNull();
+    expect(reorderBoardIds(shared, "s1", "u2")).toBeNull();
+  });
+
+  it("uses createdAt and id as shared-order tie breakers", () => {
+    const byTime = [
+      { ...board("a", false, 1000), createdAt: "2026-01-02T00:00:00.000Z" },
+      { ...board("b", false, 1000), createdAt: "2026-01-01T00:00:00.000Z" },
+      board("c", false, 2000),
+    ];
+    expect(reorderBoardIds(byTime, "a", "b")).toEqual(["a", "b", "c"]);
+    const byId = [board("b", false, 1000), board("a", false, 1000), board("c", false, 2000)];
+    expect(reorderBoardIds(byId, "a", "b")).toEqual(["b", "a", "c"]);
   });
 
   it("shows the requested shared order with starred boards first, without changing the old list", () => {

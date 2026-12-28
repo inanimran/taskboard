@@ -36,5 +36,7 @@ export const queryKeys = {
   trash: (query?: TrashQuery) => (query ? (["trash", query] as const) : (["trash"] as const)),
   settings: ["settings"] as const,
   tokens: ["tokens"] as const,
+  tokensAll: ["tokens", "all"] as const,
   users: ["users"] as const,
+  userLinks: ["user-links"] as const,
 };

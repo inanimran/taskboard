@@ -1,4 +1,5 @@
 import * as schema from "@taskboard/database/schema";
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import {
   activityUnseenCounts,
@@ -17,6 +18,7 @@ import {
   listActivity,
   markAgentChangesSeen,
   moveTask,
+  setDefaultBoard,
   setTaskLabels,
   updateStage,
   updateTask,
@@ -392,6 +394,128 @@ describe("agent changes feed", () => {
     expect((await getTask(blair, task.id))?.agentChanged).toBe(true);
     expect((await activityUnseenCounts(alex)).agentChanges).toBe(0);
     expect((await activityUnseenCounts(blair)).agentChanges).toBe(1);
+  });
+
+  it("counts a missing or null marker from account creation and fills it when setting a default board", async () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const ctx = await createTestCtx({ actor: "alex", now: () => now });
+    await ctx.db
+      .update(schema.users)
+      .set({ createdAt: now.toISOString() })
+      .where(eq(schema.users.id, ctx.userId as string));
+    const board = await createBoard(ctx, { name: "Marker board" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Task" });
+    now = new Date("2026-12-22T10:01:00.000Z");
+    const agent = { ...ctx, actor: "token:Claude", now: () => now };
+    await updateTask(agent, task.id, { priority: "high" });
+
+    await ctx.db
+      .delete(schema.userWorkspaceState)
+      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+    expect((await getAgentChanges(ctx)).total).toBe(1);
+
+    await ctx.db
+      .delete(schema.userWorkspaceState)
+      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+    await setDefaultBoard(ctx, board.id);
+    const [state] = await ctx.db
+      .select()
+      .from(schema.userWorkspaceState)
+      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+    expect(state?.agentSeenAt).not.toBeNull();
+    expect(state?.agentSeenSeq).not.toBeNull();
+    expect((await getAgentChanges(ctx)).total).toBe(1);
+
+    await ctx.db
+      .delete(schema.userWorkspaceState)
+      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+    await ctx.db.insert(schema.userWorkspaceState).values({
+      userId: ctx.userId as string,
+      defaultBoardId: board.id,
+      updatedAt: now.toISOString(),
+    });
+    expect((await getAgentChanges(ctx)).total).toBe(1);
+  });
+
+  it("uses seq consistently for latestEventId, the time path and the regress check", async () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const ctx = await createTestCtx({ now: () => now });
+    const board = await createBoard(ctx, { name: "Seq feed" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Task" });
+    const last = await markAgentChangesSeen(ctx, { at: now.toISOString() });
+    expect(last.personal.agentSeenAt).toBe(now.toISOString());
+
+    const insertAgent = async (id: string, at: string, changes: Record<string, unknown>) => {
+      await ctx.db.insert(schema.taskActivity).values({
+        id,
+        taskId: task.id,
+        boardId: board.id,
+        action: "task.updated",
+        actor: "token:Claude",
+        details: { changes },
+        at,
+      });
+    };
+    await insertAgent("low-seq-later-at", "2026-12-22T10:02:00.000Z", {
+      title: { from: "Task", to: "Later at" },
+    });
+    await insertAgent("high-seq-earlier-at", "2026-12-22T10:01:00.000Z", {
+      title: { from: "Task", to: "Earlier at" },
+    });
+    const feed = await getAgentChanges(ctx);
+    expect(feed.entries.map((entry) => entry.lastEventId)).toEqual(["high-seq-earlier-at"]);
+    expect(feed.latestEventId).toBe("high-seq-earlier-at");
+    await markAgentChangesSeen(ctx, { eventId: feed.latestEventId ?? "" });
+    expect((await getAgentChanges(ctx)).total).toBe(0);
+
+    // A marker from the time path picks the highest seq, not the latest at, and never regresses.
+    await ctx.db.delete(schema.taskActivity).where(eq(schema.taskActivity.boardId, board.id));
+    await insertAgent("time-row", "2026-12-22T10:02:00.000Z", {
+      title: { from: "Task", to: "Time row" },
+    });
+    await insertAgent("after-time-row", "2026-12-22T10:01:00.000Z", {
+      title: { from: "Task", to: "After time" },
+    });
+    now = new Date("2026-12-22T10:03:00.000Z");
+    const timed = await markAgentChangesSeen(ctx, { at: "2026-12-22T10:03:00.000Z" });
+    expect(timed.personal.agentSeenAt).toBe("2026-12-22T10:03:00.000Z");
+    expect((await getAgentChanges(ctx)).total).toBe(0);
+
+    // Lower seq but later at must not move the marker back.
+    await ctx.db.delete(schema.taskActivity).where(eq(schema.taskActivity.boardId, board.id));
+    await insertAgent("low-seq-late-at", "2026-12-22T10:09:00.000Z", {
+      title: { from: "Task", to: "Low late" },
+    });
+    await insertAgent("high-seq-early-at", "2026-12-22T10:08:00.000Z", {
+      title: { from: "Task", to: "High early" },
+    });
+    await markAgentChangesSeen(ctx, { eventId: "high-seq-early-at" });
+    expect((await getAgentChanges(ctx)).total).toBe(0);
+    const stored = await ctx.db
+      .select({
+        at: schema.userWorkspaceState.agentSeenAt,
+        seq: schema.userWorkspaceState.agentSeenSeq,
+      })
+      .from(schema.userWorkspaceState)
+      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+    const seqOf = async (id: string) =>
+      Number(
+        (
+          await ctx.db
+            .select({ seq: schema.taskActivity.seq })
+            .from(schema.taskActivity)
+            .where(eq(schema.taskActivity.id, id))
+        )[0]?.seq,
+      );
+    const highSeq = await seqOf("high-seq-early-at");
+    expect(stored[0]?.seq).toBe(highSeq);
+    await markAgentChangesSeen(ctx, { eventId: "low-seq-late-at" });
+    const storedAfter = await ctx.db
+      .select({ seq: schema.userWorkspaceState.agentSeenSeq })
+      .from(schema.userWorkspaceState)
+      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+    expect(Number(storedAfter[0]?.seq)).toBe(highSeq);
+    expect((await getAgentChanges(ctx)).total).toBe(0);
   });
 
   it("rejects a seen marker in year zero", async () => {

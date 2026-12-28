@@ -118,7 +118,6 @@ describe("mcp", () => {
           "reorder_stages",
           "restore_task",
           "restore_trash",
-          "set_default_board",
           "unarchive_board",
           "undo_batch",
           "update_board",
@@ -445,7 +444,7 @@ describe("mcp", () => {
     }
   });
 
-  it("sets the owner's default board and star through the owner's key", async () => {
+  it("does not offer starring or setting the default board through an API key", async () => {
     const { app, db, login } = await setupApp();
     const { cookie: ownerCookie } = await login();
     await addAccount(db, "blair", "blair password");
@@ -459,35 +458,33 @@ describe("mcp", () => {
     const token = await createToken(app, ownerCookie, "owner-key");
     const client = await connect(app, token);
     try {
+      const { tools } = await client.listTools();
+      expect(tools.map((tool) => tool.name)).not.toContain("set_default_board");
+      const updateBoard = tools.find((tool) => tool.name === "update_board");
+      expect(updateBoard?.inputSchema.properties).not.toHaveProperty("starred");
       const starred = await client.callTool({
         name: "update_board",
         arguments: { board: "SND", starred: true },
       });
-      expect(starred.isError).toBeFalsy();
-      const chosen = await client.callTool({
-        name: "set_default_board",
-        arguments: { board: "SND" },
-      });
-      expect(chosen.isError).toBeFalsy();
-      expect(JSON.parse(toolText(chosen)).board).toMatchObject({ key: "SND", is_default: true });
+      expect(starred.isError).toBe(true);
       const listed = await client.callTool({ name: "list_boards", arguments: {} });
       const boards = (JSON.parse(toolText(listed)) as { boards: Array<Record<string, unknown>> }).boards;
-      expect(boards.map((board) => board.key)).toEqual(["SND", "FRS"]);
-      expect(boards[0]).toMatchObject({ starred: true, is_default: true });
+      expect(boards.map((board) => board.key)).toEqual(["FRS", "SND"]);
+      expect(boards[0]).toMatchObject({ starred: false, is_default: true });
     } finally {
       await client.close();
     }
     const ownerBoards = await json<Array<{ id: string; starred: boolean; isDefault: boolean }>>(
       await app.request("/api/v1/boards", { headers: { Cookie: ownerCookie } }),
     );
-    expect(ownerBoards.map((board) => board.id)).toEqual([second.id, first.id]);
-    expect(ownerBoards[0]).toMatchObject({ starred: true, isDefault: true });
+    expect(ownerBoards.map((board) => board.id)).toEqual([first.id, second.id]);
+    expect(ownerBoards[0]).toMatchObject({ starred: false, isDefault: true });
     const blairBoards = await json<Array<{ id: string; starred: boolean; isDefault: boolean }>>(
       await app.request("/api/v1/boards", { headers: { Cookie: blairCookie } }),
     );
     expect(blairBoards.map((board) => board.id)).toEqual([first.id, second.id]);
-    expect(blairBoards[1]).toMatchObject({ starred: false, isDefault: false });
     expect(blairBoards[0]).toMatchObject({ starred: false, isDefault: true });
+    expect(blairBoards[1]).toMatchObject({ starred: false, isDefault: false });
   });
 
   it("adds a question with suggested answers and returns them in comments", async () => {

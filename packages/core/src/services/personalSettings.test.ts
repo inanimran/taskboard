@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  bulkUpdateTasks,
   calendarTasks,
   completeTask,
   createBoard,
@@ -9,6 +10,8 @@ import {
   homeTaskGroups,
   listBoards,
   listTasks,
+  moveTaskToDay,
+  updateTask,
 } from "../index";
 import { createTestCtx } from "../testing";
 
@@ -119,6 +122,130 @@ describe("personal and shared time zones", () => {
     now = new Date("2027-03-14T18:00:00.000Z");
     const second = await completeTask(alex, first.spawned?.id as string, { at: now.toISOString() });
     expect(second.spawned?.dueAt).toBe("2027-03-15T14:00:00.000Z"); // still 10:00 EDT
+  });
+
+  it("keeps the shared clock when moving a repeating task to another day across DST changes", async () => {
+    // Shared Los Angeles switches to PDT on 2027-03-14; caller Auckland is still on NZDT until April.
+    const sharedTz = "America/Los_Angeles";
+    const auckland = await createTestCtx({
+      actor: "alex",
+      tz: "Pacific/Auckland",
+      sharedTz,
+      now: () => new Date("2027-03-13T12:00:00.000Z"),
+    });
+    const board = await createBoard(auckland, { name: "Shared clock" });
+    const dueAt = "2027-03-13T21:00:00.000Z"; // Auckland Mar 14 10:00, Los Angeles Mar 13 13:00
+    const make = async (title: string) =>
+      await createTask(auckland, {
+        boardId: board.id,
+        title,
+        dueAt,
+        recurrence: "daily",
+      });
+    const expected = "2027-03-14T20:00:00.000Z"; // Los Angeles Mar 14 13:00 PDT, Auckland Mar 15 09:00 NZDT
+
+    const first = await make("Move endpoint");
+    expect(first.recurrenceClock).toBe("13:00");
+    const moved = await moveTaskToDay(auckland, first.id, "2027-03-15");
+    expect(moved).toMatchObject({
+      dueAt: expected,
+      dueHasTime: true,
+      recurrenceClock: "13:00",
+    });
+
+    const second = await make("Date-only edit");
+    const edited = await updateTask(auckland, second.id, { dueAt: "2027-03-15" });
+    expect(edited).toMatchObject({ dueAt: expected, dueHasTime: true, recurrenceClock: "13:00" });
+
+    const third = await make("Bulk edit");
+    await bulkUpdateTasks(auckland, [third.id], { dueAt: "2027-03-15" });
+    expect(await getTask(auckland, third.id)).toMatchObject({
+      dueAt: expected,
+      dueHasTime: true,
+      recurrenceClock: "13:00",
+    });
+
+    // A calendar drag / tomorrow shortcut sends the same caller wall clock as an instant.
+    const fourth = await make("Instant day move");
+    const dayMove = await updateTask(auckland, fourth.id, {
+      dueAt: "2027-03-14T21:00:00.000Z", // Auckland Mar 15 10:00 NZDT
+    });
+    expect(dayMove).toMatchObject({ dueAt: expected, dueHasTime: true, recurrenceClock: "13:00" });
+
+    // Really changing the time changes the shared clock.
+    const retimed = await updateTask(auckland, third.id, { dueAt: "2027-03-15T11:00" });
+    expect(retimed).toMatchObject({
+      dueAt: "2027-03-14T22:00:00.000Z",
+      dueHasTime: true,
+      recurrenceClock: "15:00",
+    });
+  });
+
+  it("keeps a shared Auckland clock for a Los Angeles caller across the caller's DST change", async () => {
+    const losAngeles = await createTestCtx({
+      actor: "alex",
+      tz: "America/Los_Angeles",
+      sharedTz: "Pacific/Auckland",
+      now: () => new Date("2027-03-13T12:00:00.000Z"),
+    });
+    const board = await createBoard(losAngeles, { name: "LA caller" });
+    const task = await createTask(losAngeles, {
+      boardId: board.id,
+      title: "Daily",
+      dueAt: "2027-03-13T20:00:00.000Z", // Los Angeles Mar 13 12:00 PST, Auckland Mar 14 09:00 NZDT
+      recurrence: "daily",
+    });
+    expect(task.recurrenceClock).toBe("09:00");
+    const moved = await moveTaskToDay(losAngeles, task.id, "2027-03-15");
+    expect(moved).toMatchObject({
+      dueAt: "2027-03-15T20:00:00.000Z", // Auckland Mar 16 09:00 NZDT, Los Angeles Mar 15 13:00 PDT
+      dueHasTime: true,
+      recurrenceClock: "09:00",
+    });
+  });
+
+  it("keeps a Karachi shared clock for an Auckland caller across Auckland's DST change", async () => {
+    const auckland = await createTestCtx({
+      actor: "alex",
+      tz: "Pacific/Auckland",
+      sharedTz: "Asia/Karachi",
+      now: () => new Date("2027-04-02T12:00:00.000Z"),
+    });
+    const board = await createBoard(auckland, { name: "Karachi clock" });
+    const task = await createTask(auckland, {
+      boardId: board.id,
+      title: "Daily",
+      dueAt: "2027-04-03T05:00:00.000Z", // Auckland Apr 3 18:00 NZDT, Karachi Apr 3 10:00
+      recurrence: "daily",
+    });
+    expect(task.recurrenceClock).toBe("10:00");
+    const moved = await moveTaskToDay(auckland, task.id, "2027-04-05");
+    expect(moved).toMatchObject({
+      dueAt: "2027-04-05T05:00:00.000Z", // Karachi Apr 5 10:00, Auckland Apr 5 17:00 NZST
+      dueHasTime: true,
+      recurrenceClock: "10:00",
+    });
+  });
+
+  it("computes recurrenceDay in the shared zone when updateTask changes the rule or due date", async () => {
+    const ctx = await createTestCtx({
+      tz: "Asia/Tokyo",
+      sharedTz: "America/Los_Angeles",
+      now: () => new Date("2027-01-15T12:00:00.000Z"),
+    });
+    const board = await createBoard(ctx, { name: "Monthly" });
+    const task = await createTask(ctx, {
+      boardId: board.id,
+      title: "Monthly",
+      dueAt: "2027-01-31T20:30:00.000Z", // Jan 31 12:30 in Los Angeles, Feb 1 in Tokyo
+      recurrence: "weekly",
+    });
+    expect(task.recurrenceClock).toBe("12:30");
+    expect(task.recurrenceDay).toBeNull();
+    const monthly = await updateTask(ctx, task.id, { recurrence: "monthly" });
+    expect(monthly.recurrenceDay).toBe(31);
+    const moved = await updateTask(ctx, monthly.id, { dueAt: "2027-02-28T20:30:00.000Z" });
+    expect(moved).toMatchObject({ recurrenceClock: "12:30", recurrenceDay: 28 });
   });
 
   it("reads a typed wall clock in the caller's zone but stores the repeat clock in the shared zone", async () => {

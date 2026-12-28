@@ -1,4 +1,4 @@
-import { errorMessage, isApiError } from "../../api/client";
+import { errorMessage, isApiError, onAccountChange, onSignOut } from "../../api/client";
 import {
   type DraftState,
   isDirty,
@@ -47,6 +47,14 @@ export type AutosaveView = {
 /** Fields on screen or still saving, so reopening a task during a save picks up where it was. */
 const sessions = new Map<string, AutosaveSession>();
 
+function discardSessions(): void {
+  for (const session of sessions.values()) session.discard();
+  sessions.clear();
+}
+
+onAccountChange(discardSessions);
+onSignOut(discardSessions);
+
 export function openSession(key: string, server: string): AutosaveSession {
   const open = sessions.get(key);
   return open?.isActive ? open : new AutosaveSession(key, server);
@@ -73,6 +81,7 @@ export class AutosaveSession {
   private lastError: unknown = null;
   private savedRecently = false;
   private mounted = 0;
+  private discarded = false;
   private saveAgain = false;
   private pauseTimer: ReturnType<typeof setTimeout> | undefined;
   private badgeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -94,7 +103,17 @@ export class AutosaveSession {
   }
 
   get isActive(): boolean {
-    return this.mounted > 0 || this.state.sending !== null;
+    return !this.discarded && (this.mounted > 0 || this.state.sending !== null);
+  }
+
+  /** Stops this session remembering or saving one account's text in the browser. */
+  discard(): void {
+    this.discarded = true;
+    clearTimeout(this.pauseTimer);
+    this.pauseTimer = undefined;
+    clearTimeout(this.badgeTimer);
+    this.badgeTimer = undefined;
+    this.unsubscribeStorage();
   }
 
   subscribe = (listener: () => void) => {
@@ -147,6 +166,7 @@ export class AutosaveSession {
   }
 
   type = (text: string) => {
+    if (this.discarded) return;
     this.savedRecently = false;
     this.changed = true;
     this.update(typed(this.state, text));
@@ -155,6 +175,7 @@ export class AutosaveSession {
 
   /** Saves the text if the user changed it. Without a change there is never a request. */
   commit = async (): Promise<void> => {
+    if (this.discarded) return;
     clearTimeout(this.pauseTimer);
     this.pauseTimer = undefined;
     if (this.state.sending !== null) {
@@ -198,13 +219,16 @@ export class AutosaveSession {
         const saved = keepalive
           ? await this.handlers.save(started.text, started.base, true)
           : await this.handlers.save(started.text, started.base);
+        if (this.discarded) return;
         this.lastError = null;
         this.showSaved();
         this.update(saveDone(this.state, saved));
       } catch (err) {
+        if (this.discarded) return;
         this.fail(err);
         break;
       }
+      if (this.discarded) return;
     } while (this.saveAgain);
     this.release();
   }

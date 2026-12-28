@@ -5,7 +5,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, StartOver, snapshot, tx } from "../ctx";
 import { parseTaskIdentifier, taskIdentifierOf } from "../identifiers";
 import { normalizeTaskDue, recurrenceDayFor, validateRemindOffset } from "../recurrence";
-import { clockOf } from "../time";
+import { clockOf, dueDay, instantForClockOnCallerDay, isDateOnly, isDateString } from "../time";
 import { logActivity, logNotesSaveActivity, type PendingActivity } from "./activity";
 import {
   ensureDefaultBoard,
@@ -399,7 +399,50 @@ export async function updateTaskInTx(
   if (patch.priority !== undefined) values.priority = validatePriority(patch.priority);
 
   if (patch.dueAt !== undefined) {
-    const due = normalizeTaskDue(patch.dueAt, ctx.tz);
+    let due = normalizeTaskDue(patch.dueAt, ctx.tz);
+    let preservedClock: string | null = null;
+    const rawDue = typeof patch.dueAt === "string" ? patch.dueAt.trim() : null;
+    const keepsRecurrence =
+      patch.recurrence === undefined
+        ? before.recurrence !== null
+        : patch.recurrence !== null && patch.recurrence.trim() !== "";
+    const hasTimedClock =
+      beforeDue.dueHasTime && beforeDue.dueAt !== null && before.recurrenceClock !== null && keepsRecurrence;
+    if (hasTimedClock) {
+      if (rawDue !== null && isDateOnly(rawDue)) {
+        if (!isDateString(rawDue)) throw new ServiceError("invalid", "Enter a valid due date");
+        const next = instantForClockOnCallerDay(
+          rawDue,
+          before.recurrenceClock as string,
+          ctx.tz,
+          ctx.sharedTz,
+          beforeDue.dueAt as string,
+        );
+        if (next) {
+          due = { dueAt: next, dueHasTime: true };
+          preservedClock = before.recurrenceClock;
+        }
+      } else if (due.dueHasTime && due.dueAt && beforeDue.dueAt) {
+        const oldLocalClock = clockOf(beforeDue.dueAt, ctx.tz);
+        const nextLocalClock = clockOf(due.dueAt, ctx.tz);
+        if (oldLocalClock && nextLocalClock && oldLocalClock === nextLocalClock) {
+          const chosenDay = dueDay(due.dueAt, ctx.tz);
+          if (chosenDay) {
+            const next = instantForClockOnCallerDay(
+              chosenDay,
+              before.recurrenceClock as string,
+              ctx.tz,
+              ctx.sharedTz,
+              beforeDue.dueAt,
+            );
+            if (next) {
+              due = { dueAt: next, dueHasTime: true };
+              preservedClock = before.recurrenceClock;
+            }
+          }
+        }
+      }
+    }
     Object.assign(values, dueColumns(due.dueAt, due.dueHasTime));
     dueAfter = due.dueAt;
     if (patch.recurrence !== undefined) {
@@ -427,10 +470,15 @@ export async function updateTaskInTx(
         : null;
     }
     const rule = values.recurrence !== undefined ? values.recurrence : before.recurrence;
-    const sameInstant = due.dueAt === beforeDue.dueAt;
-    const clock =
-      sameInstant && before.recurrence !== null ? before.recurrenceClock : clockOf(due.dueAt, ctx.sharedTz);
-    values.recurrenceClock = rule && due.dueHasTime ? clock : null;
+    if (rule && due.dueHasTime) {
+      values.recurrenceClock =
+        preservedClock ??
+        (due.dueAt === beforeDue.dueAt && before.recurrence !== null
+          ? before.recurrenceClock
+          : clockOf(due.dueAt, ctx.sharedTz));
+    } else {
+      values.recurrenceClock = null;
+    }
     if (!due.dueAt) {
       values.remindOffset = null;
       if (patch.recurrence === undefined && before.recurrence) {

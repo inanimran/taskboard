@@ -68,11 +68,11 @@ export function TokensSection({
       const res = await createToken.mutateAsync({ name });
       onCreated({ id: res.record.id, token: res.token });
       setTokenName("");
-      toast({ title: `Created token "${res.record.name}"`, variant: "success" });
+      toast({ title: `Created key "${res.record.name}"`, variant: "success" });
     } catch (err) {
       toast({
-        title: "Could not create token",
-        description: errorMessage(err, "Failed to create API token."),
+        title: "Could not create key",
+        description: errorMessage(err, "Failed to create agent key."),
         variant: "danger",
         group: {
           key: "failed:token",
@@ -104,12 +104,12 @@ export function TokensSection({
     try {
       await revokeToken.mutateAsync(revokedId);
       if (createdToken?.id === revokedId) onDismiss();
-      toast({ title: `Revoked token "${revokeTarget.name}"` });
+      toast({ title: `Revoked key "${revokeTarget.name}"` });
       setRevokeTarget(null);
     } catch (err) {
       toast({
-        title: "Could not revoke token",
-        description: errorMessage(err, "Failed to revoke API token."),
+        title: "Could not revoke key",
+        description: errorMessage(err, "Failed to revoke agent key."),
         variant: "danger",
         group: {
           key: "failed:token",
@@ -124,7 +124,7 @@ export function TokensSection({
       <section className="space-y-4 rounded-[var(--radius-lg)] border border-border bg-surface p-4">
         <div className="flex items-center gap-2">
           <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6">
-            API tokens
+            Your agent keys
           </h2>
         </div>
 
@@ -133,8 +133,8 @@ export function TokensSection({
           className="flex items-center gap-2 pointer-coarse:flex-wrap max-sm:flex-col max-sm:items-stretch"
         >
           <Input
-            aria-label="New API token name"
-            placeholder="Token name (e.g. Claude MCP, CLI)"
+            aria-label="New agent key name"
+            placeholder="Key name (e.g. Claude MCP, CLI)"
             value={tokenName}
             onChange={(e) => setTokenName(e.target.value)}
             maxLength={100}
@@ -148,7 +148,7 @@ export function TokensSection({
             className="max-sm:w-full"
           >
             <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Create token</span>
+            <span>Create key</span>
           </Button>
         </form>
 
@@ -158,7 +158,7 @@ export function TokensSection({
             className="space-y-2 rounded-[var(--radius-md)] border border-warning/40 bg-warning-soft p-3"
           >
             <p className="text-sm font-medium text-ink">
-              Copy this token now — you will not be able to see it again.
+              Copy this key now — you will not be able to see it again.
             </p>
             <div className="flex items-center gap-2">
               <code className="min-w-0 flex-1 overflow-x-auto rounded-[var(--radius-sm)] bg-surface-subtle px-2 py-1 font-mono text-xs text-ink">
@@ -187,11 +187,11 @@ export function TokensSection({
         {tokensLoading ? (
           <div className="flex items-center gap-2 text-xs text-ink-secondary">
             <Spinner size="sm" />
-            <span>Loading tokens…</span>
+            <span>Loading keys…</span>
           </div>
         ) : activeTokens.length === 0 ? (
           <p className="text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
-            No API tokens created yet.
+            No agent keys yet.
           </p>
         ) : (
           <ul className="divide-y divide-border">
@@ -230,7 +230,7 @@ export function TokensSection({
       <Dialog open={Boolean(revokeTarget)} onOpenChange={(open) => !open && setRevokeTarget(null)}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Revoke API token</DialogTitle>
+            <DialogTitle>Revoke agent key</DialogTitle>
             <DialogDescription>
               Revoking <span className="font-medium text-ink">{revokeTarget?.name}</span> will immediately
               reject any agent or script using it.
@@ -245,7 +245,7 @@ export function TokensSection({
               loading={revokeToken.isPending}
               onClick={() => void handleConfirmRevoke()}
             >
-              Revoke token
+              Revoke key
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -11,7 +11,6 @@ import {
   listLabels,
   listProperties,
   listStages,
-  setDefaultBoard,
   updateBoard,
 } from "@taskboard/core";
 import { z } from "zod";
@@ -97,14 +96,13 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     "update_board",
     {
       title: "Update board",
-      description: "Rename or re-key a board, change its description, or star/unstar it for your owner.",
+      description: "Rename or re-key a board or change its description.",
       inputSchema: z
         .object({
           board: boardRef,
           name: boardUpdateSchema.shape.name.describe("New board name."),
           description: boardUpdateSchema.shape.description.describe("New description."),
           key: boardUpdateSchema.shape.key.describe("New 2-5 character key; old keys stay retired."),
-          starred: boardUpdateSchema.shape.starred.describe("Star or unstar the board."),
         })
         .strict(),
     },
@@ -115,7 +113,6 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
           name: args.name,
           description: args.description,
           key: args.key,
-          starred: args.starred,
         });
         return { board: renderBoard(await updateBoard(ctx, board.id, patch)) };
       }),
@@ -163,20 +160,6 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
         const board = await resolveBoard(ctx, args.board);
         const deleted = await deleteBoard(ctx, board.id);
         return { deleted, board: renderBoard(board) };
-      }),
-  );
-
-  server.registerTool(
-    "set_default_board",
-    {
-      title: "Set default board",
-      description: "Make a board your owner's default for quick-add and tasks created without a board.",
-      inputSchema: z.object({ board: boardRef }).strict(),
-    },
-    (args) =>
-      runTool(async () => {
-        const board = await resolveBoard(ctx, args.board);
-        return { board: renderBoard(await setDefaultBoard(ctx, board.id)) };
       }),
   );
 }

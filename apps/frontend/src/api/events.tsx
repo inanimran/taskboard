@@ -7,7 +7,7 @@ import { noteMotion } from "../lib/motion";
 import { useToast } from "../ui";
 import { api, errorMessage, isApiError, setLiveUpdates, signOutLocally } from "./client";
 import { eventFlushDelay } from "./eventBatching";
-import { accountEventQueryKeys } from "./eventEffects";
+import { accountEventQueryKeys, boardEventPlan, type EventQueryPlan, settingEventPlan } from "./eventEffects";
 import { confirmReminders } from "./hooks/home";
 import { dropDeletedTask, findTaskInCaches, mentionsTask, resolveBoardKeys } from "./hooks/taskCaches";
 import { noteForeignChange } from "./hooks/taskWrites";
@@ -41,6 +41,9 @@ export function useEventStream(enabled = true): EventStreamStatus {
     const pendingTaskBoards = new Set<string | null>();
     let pendingComments = false;
     let pendingResync = false;
+    const pendingBoardDetailIds = new Set<string>();
+    let pendingAllBoardDetails = false;
+    let pendingBoardCards = false;
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     let lastFlushAt: number | null = null;
     let closedHandled = false;
@@ -56,9 +59,15 @@ export function useEventStream(enabled = true): EventStreamStatus {
       const taskIds = new Set(pendingTaskIds);
       const taskBoards = new Set(pendingTaskBoards);
       const [comments, resync] = [pendingComments, pendingResync];
+      const boardDetailIds = new Set(pendingBoardDetailIds);
+      const allBoardDetails = pendingAllBoardDetails;
+      const boardCards = pendingBoardCards;
       pendingKeys.clear();
       pendingTaskIds.clear();
       pendingTaskBoards.clear();
+      pendingBoardDetailIds.clear();
+      pendingAllBoardDetails = false;
+      pendingBoardCards = false;
       pendingComments = pendingResync = false;
       if (resync) {
         void qc.invalidateQueries({ refetchType: "active" });
@@ -68,6 +77,16 @@ export function useEventStream(enabled = true): EventStreamStatus {
       void qc.invalidateQueries({
         predicate: ({ queryKey, state }) => {
           if (keys.some((key) => key.every((part, i) => part === queryKey[i]))) return true;
+          if (allBoardDetails && queryKey[0] === "board" && queryKey.length === 2) return true;
+          if (
+            boardDetailIds.size > 0 &&
+            queryKey[0] === "board" &&
+            queryKey.length === 2 &&
+            boardDetailIds.has(String(queryKey[1]))
+          ) {
+            return true;
+          }
+          if (boardCards && queryKey[0] === "board" && queryKey[2] === "cards") return true;
           if (taskIds.size > 0 && mentionsTask(state.data, taskIds)) return true;
           if (queryKey[0] !== "task") return false;
           if (queryKey[2] === "comments") return comments;
@@ -90,6 +109,14 @@ export function useEventStream(enabled = true): EventStreamStatus {
     const enqueue = (...queryKeysToRefresh: Array<readonly unknown[]>) => {
       for (const key of queryKeysToRefresh) pendingKeys.set(JSON.stringify(key), key);
       scheduleFlush();
+    };
+
+    const applyPlan = (plan: EventQueryPlan) => {
+      if (plan.keys.length > 0) enqueue(...plan.keys);
+      for (const id of plan.boardDetailIds ?? []) pendingBoardDetailIds.add(id);
+      if (plan.allBoardDetails) pendingAllBoardDetails = true;
+      if (plan.boardCards) pendingBoardCards = true;
+      if (plan.keys.length === 0) scheduleFlush();
     };
 
     const handleClosed = async () => {
@@ -195,16 +222,18 @@ export function useEventStream(enabled = true): EventStreamStatus {
       }
 
       if (entity === "setting") {
-        enqueue(queryKeys.activityUnseen);
-        enqueue(
-          queryKeys.settings,
-          queryKeys.agentChanges,
-          queryKeys.home(),
-          queryKeys.tasks(),
-          queryKeys.calendar(),
-        );
-        enqueue(["board"]);
+        const plan = settingEventPlan(id, action);
+        if (plan) applyPlan(plan);
+        else enqueue(queryKeys.settings);
         return;
+      }
+
+      if (entity === "board") {
+        const plan = boardEventPlan(id, action);
+        if (plan) {
+          applyPlan(plan);
+          return;
+        }
       }
 
       // Only an edit of one task leaves the others alone; anything else can change their fields.

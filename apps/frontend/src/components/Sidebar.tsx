@@ -274,7 +274,7 @@ export function Sidebar({
         />
         <NavItem
           to="/settings"
-          active={pathname === "/settings"}
+          active={pathname === "/settings" || pathname.startsWith("/settings/")}
           icon={
             <Settings
               className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"

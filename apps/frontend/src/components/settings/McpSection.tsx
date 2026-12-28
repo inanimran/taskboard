@@ -57,9 +57,7 @@ export function McpSection({ token }: { token: string | null }) {
         </h2>
       </div>
       <p className="text-xs text-ink-secondary pointer-coarse:mt-1.5 pointer-coarse:text-[length:var(--tb-text-secondary)] pointer-coarse:leading-5">
-        {token
-          ? "Your new token is filled in."
-          : "Connect MCP-compatible agents using an API token created above."}
+        {token ? "Your new key is filled in." : "Connect MCP-compatible agents using one of your keys above."}
       </p>
 
       <div className="space-y-1 pt-2">

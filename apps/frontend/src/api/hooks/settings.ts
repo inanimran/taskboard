@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import type {
   CalendarQuery,
   HomeQuery,
+  Settings,
   SettingsPatch,
   TokenCreateInput,
   TrashQuery,
@@ -12,6 +13,7 @@ import { api } from "../client";
 import { withCachedDefaultStages } from "../defaultStages";
 import { queryKeys } from "../keys";
 import { calendarQuery, homeQuery, preloadAdjacentMonths, settingsQuery } from "../queries";
+import { applySettingsPatch, restoredSettings, settingsInvalidation } from "../settingsOptimistic";
 import { invalidateTaskViews } from "./taskCaches";
 
 export function useSettings() {
@@ -22,12 +24,28 @@ export function useUpdateSettings() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (patch: SettingsPatch) => api.settings.update(patch),
-    onSuccess: (updated) => {
-      qc.setQueryData(queryKeys.settings, withCachedDefaultStages(qc, updated));
-      // A new time zone moves every day boundary.
-      invalidateTaskViews(qc);
+    onMutate: (patch) => {
+      void qc.cancelQueries({ queryKey: queryKeys.settings });
+      const previous = qc.getQueryData<Settings>(queryKeys.settings);
+      if (previous) qc.setQueryData<Settings>(queryKeys.settings, applySettingsPatch(previous, patch));
+      return { previous };
     },
-    onError: () => void qc.invalidateQueries({ queryKey: queryKeys.settings }),
+    onSuccess: (updated, patch) => {
+      qc.setQueryData(queryKeys.settings, withCachedDefaultStages(qc, updated));
+      const effect = settingsInvalidation(patch);
+      // A new time zone moves every day boundary; a new default board changes quick-add targets.
+      if (effect.taskViews) invalidateTaskViews(qc);
+      if (effect.boards) void qc.invalidateQueries({ queryKey: queryKeys.boards() });
+      if (effect.boardDetails) {
+        void qc.invalidateQueries({
+          predicate: ({ queryKey }) => queryKey[0] === "board" && queryKey.length === 2,
+        });
+      }
+    },
+    onError: (_error, _patch, context) => {
+      const previous = restoredSettings(context?.previous);
+      if (previous) qc.setQueryData(queryKeys.settings, previous);
+    },
   });
 }
 

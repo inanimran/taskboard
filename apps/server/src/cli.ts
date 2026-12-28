@@ -2,6 +2,7 @@ import { createInterface } from "node:readline/promises";
 import { databaseUrlFromEnv, migrationsDirFromEnv } from "@taskboard/config";
 import { closeDb, openDb } from "@taskboard/core";
 import { bootstrapUser, listUsers, setUserCredentials, updateUserAdmin } from "@taskboard/platform";
+import "./accountState";
 
 function printUserSetHelp(): void {
   console.log("Usage: pnpm --filter @taskboard/server user:set [options]");

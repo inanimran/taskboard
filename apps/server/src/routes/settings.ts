@@ -18,16 +18,18 @@ export function settingsRoutes({ events }: { events: EventHub }) {
     const after = await updateSettings(ctx, patch);
     const origin = ctx.origin ? { origin: ctx.origin } : {};
     if (JSON.stringify(before.personal) !== JSON.stringify(after.personal)) {
-      events.publish(
-        {
-          entity: "setting",
-          id: "personal",
-          boardId: null,
-          action: "updated",
-          ...origin,
-        },
-        { userIds: [auth.user.id], sessionsOnly: true },
-      );
+      const audience = { userIds: [auth.user.id], sessionsOnly: true };
+      const publishPersonal = (action: string) =>
+        events.publish({ entity: "setting", id: "personal", boardId: null, action, ...origin }, audience);
+      const timezoneChanged = before.personal.timezone !== after.personal.timezone;
+      if (timezoneChanged || before.personal.timeFormat !== after.personal.timeFormat) {
+        // "updated" is the broad personal event inherited from the first personal settings release.
+        if (timezoneChanged) publishPersonal("updated");
+        else publishPersonal("timeFormat");
+      }
+      if (before.personal.defaultBoardId !== after.personal.defaultBoardId) {
+        publishPersonal("defaultBoard");
+      }
     }
     if (JSON.stringify(before.shared) !== JSON.stringify(after.shared)) {
       events.publish({ entity: "setting", id: "shared", boardId: null, action: "updated", ...origin });

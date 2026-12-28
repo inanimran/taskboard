@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { TaskComment } from "@taskboard/client";
 import { SendHorizontal } from "lucide-react";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
-import { api, errorMessage, isApiError, onSignOut } from "../../api/client";
+import { api, errorMessage, isApiError, onAccountChange, onSignOut } from "../../api/client";
 import { useCreateComment, useDeleteComment } from "../../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { randomId } from "../../api/ownEvents";
@@ -18,7 +18,9 @@ export const draftKey = (taskId: string) => `${taskId}:comment`;
 
 const suggestionKeys = new Map<string, string>();
 const suggestionKey = (questionId: string, text: string) => `${questionId}\0${text}`;
-onSignOut(() => suggestionKeys.clear());
+const clearSuggestionKeys = () => suggestionKeys.clear();
+onSignOut(clearSuggestionKeys);
+onAccountChange(clearSuggestionKeys);
 
 const undoFailure = (error: unknown) => !isApiError(error) || error.status === 0 || error.status >= 500;
 

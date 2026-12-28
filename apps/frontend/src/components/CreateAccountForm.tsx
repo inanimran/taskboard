@@ -108,9 +108,14 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4" noValidate>
-      <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)]">
-        Create your account
-      </h2>
+      <div>
+        <h2 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)]">
+          Create your account
+        </h2>
+        <p className="mt-1 text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]">
+          This account becomes the owner.
+        </p>
+      </div>
       <div>
         <label htmlFor="setup-code" className={LABEL}>
           Setup code
@@ -146,6 +151,9 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
           id="setup-username"
           name="username"
           autoComplete="username"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           value={username}
           onChange={(e) => setUsername(e.target.value)}
           invalid={Boolean(errors.username)}
@@ -167,6 +175,9 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
           name="email"
           type="email"
           autoComplete="email"
+          autoCapitalize="none"
+          autoCorrect="off"
+          spellCheck={false}
           value={email}
           onChange={(e) => setEmail(e.target.value)}
           invalid={Boolean(errors.email)}

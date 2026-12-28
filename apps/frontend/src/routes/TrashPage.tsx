@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../api/client";
 import { useRestoreTrash, useSettings, useTrash } from "../api/hooks";
 import { useTopBar } from "../components/AppShell";
+import { describeActor } from "../components/board/TaskMeta";
 import { PageState } from "../components/states/PageState";
 import { cn } from "../lib/cn";
 import { formatDateTime, formatRelativeTime, safeTimezone, timeFormatOf } from "../lib/date";
@@ -166,6 +167,8 @@ export function TrashPage() {
             {items.map((item) => {
               const meta = TYPE_META[item.type];
               const Icon = meta.icon;
+              const actor = item.deletedBy ? describeActor(item.deletedBy) : null;
+              const deletedBy = actor ? `${actor.name}${actor.agent ? " (agent)" : ""}` : "someone";
               return (
                 <li
                   key={item.batchId}
@@ -194,15 +197,24 @@ export function TrashPage() {
                     >
                       Deleted {formatRelativeTime(item.deletedAt)}
                     </span>
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      loading={restoringId === item.batchId}
-                      onClick={() => void handleRestore(item)}
-                    >
-                      <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>Restore</span>
-                    </Button>
+                    {item.canRestore ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        loading={restoringId === item.batchId}
+                        onClick={() => void handleRestore(item)}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Restore</span>
+                      </Button>
+                    ) : (
+                      <span
+                        className="max-w-36 truncate text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]"
+                        title={`Deleted by ${deletedBy}`}
+                      >
+                        Deleted by {deletedBy}
+                      </span>
+                    )}
                   </div>
                 </li>
               );

@@ -1,6 +1,7 @@
 import type { Task } from "@taskboard/client";
 import { ArrowUp } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { onAccountChange, onSignOut } from "../../api/client";
 import { useBoards, useStages } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import { useIsMobile } from "../../lib/useMediaQuery";
@@ -15,6 +16,11 @@ const RECEIPT_MS = 4000;
 
 /** The board picked last, until the page is closed. */
 let lastBoardId = "";
+const clearLastBoard = () => {
+  lastBoardId = "";
+};
+onAccountChange(clearLastBoard);
+onSignOut(clearLastBoard);
 
 /**
  * The Home page's always-visible quick add, with a board picker for tasks that name no board. The line
