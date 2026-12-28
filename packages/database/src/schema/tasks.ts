@@ -12,6 +12,7 @@ import {
 import { boardStages } from "./boardStages";
 import { boards } from "./boards";
 import { createdAt, softDelete, timestamp, updatedAt } from "./columns";
+import { users } from "./users";
 
 export const TASK_STATUSES = ["open", "done"] as const;
 export const TASK_PRIORITIES = ["none", "low", "normal", "high"] as const;
@@ -58,6 +59,7 @@ export const tasks = t(
     completedAt: timestamp("completed_at"),
     /** Actor label of the creator (username or token name). */
     createdBy: text("created_by"),
+    createdByUserId: text("created_by_user_id").references(() => users.id),
     /** The occurrence this task spawned on completion; a second completion never spawns another. */
     nextTaskId: text("next_task_id"),
     ...softDelete(),

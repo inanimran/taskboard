@@ -17,7 +17,9 @@ import {
   getActivityFeed,
   getTask,
   homeTaskGroups,
+  listActivity,
   listComments,
+  listMentionedIn,
   listOpenQuestions,
   listTasks,
   reopenTask,
@@ -177,7 +179,8 @@ describe("agent answers", () => {
     const neverAsked = await createTask(ctx, { boardId: board.id, title: "Never asked" });
     await createComment(ctx, neverAsked.id, "Plain owner comment");
     expect(
-      (await agentQuestionDigests(agent, [neverAsked.id], agent.actor)).get(neverAsked.id)?.answers,
+      (await agentQuestionDigests(agent, [neverAsked.id], agent.actor, agent.userId)).get(neverAsked.id)
+        ?.answers,
     ).toEqual([]);
     expect((await listTasks(agent, { answered: true })).tasks.map((task) => task.id)).not.toContain(
       neverAsked.id,
@@ -188,7 +191,7 @@ describe("agent answers", () => {
     expect((await listTasks(agent, { answered: true })).tasks).toEqual([]);
     const reply = await createComment(ctx, asked.id, "Medium");
     expect(
-      (await agentQuestionDigests(agent, [asked.id], agent.actor))
+      (await agentQuestionDigests(agent, [asked.id], agent.actor, agent.userId))
         .get(asked.id)
         ?.answers.map((comment) => comment.id),
     ).toEqual([reply.id]);
@@ -202,7 +205,8 @@ describe("agent answers", () => {
     await dismissQuestion(ctx, dismissedQuestion.id);
     await createComment(ctx, dismissed.id, "Later");
     expect(
-      (await agentQuestionDigests(agent, [dismissed.id], agent.actor)).get(dismissed.id)?.answers,
+      (await agentQuestionDigests(agent, [dismissed.id], agent.actor, agent.userId)).get(dismissed.id)
+        ?.answers,
     ).toEqual([]);
     expect((await listTasks(agent, { answered: true })).tasks.map((task) => task.id)).not.toContain(
       dismissed.id,
@@ -225,14 +229,40 @@ describe("agent answers", () => {
     await createComment(one, task.id, "For me?", { needsAnswer: true });
     const reply = await createComment(ctx, task.id, "Here you go");
     expect(
-      (await agentQuestionDigests(one, [task.id], one.actor))
+      (await agentQuestionDigests(one, [task.id], one.actor, one.userId))
         .get(task.id)
         ?.answers.map((comment) => comment.id),
     ).toEqual([reply.id]);
-    expect((await agentQuestionDigests(two, [task.id], two.actor)).get(task.id)?.answers).toEqual([]);
+    expect((await agentQuestionDigests(two, [task.id], two.actor, two.userId)).get(task.id)?.answers).toEqual(
+      [],
+    );
     expect((await listTasks(one, { answered: true })).tasks.map((item) => item.id)).toEqual([task.id]);
     expect((await listTasks(two, { answered: true })).tasks).toEqual([]);
     expect((await listTasks(ctx, { answered: true })).tasks.map((item) => item.id)).toEqual([task.id]);
+  });
+
+  it("does not let another account's same-named agent retract the answer", async () => {
+    const alex = await createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+    const blair = await createTestCtx({
+      db: alex.db,
+      actor: "blair",
+      now: () => new Date("2026-12-22T10:00:00.000Z"),
+    });
+    const agentAlex = { ...alex, actor: "token:helper" };
+    const agentBlair = { ...blair, actor: "token:helper" };
+    const board = await createBoard(alex, { name: "Same named agents" });
+    const task = await createTask(alex, { boardId: board.id, title: "Shared" });
+    await createComment(agentAlex, task.id, "Which one?", { needsAnswer: true });
+    const reply = await createComment(alex, task.id, "The blue one");
+    await createComment(agentBlair, task.id, "Same-named agent elsewhere");
+
+    const digest = (await agentQuestionDigests(agentAlex, [task.id], agentAlex.actor, agentAlex.userId)).get(
+      task.id,
+    );
+    expect(digest?.answers.map((comment) => comment.id)).toEqual([reply.id]);
+    expect(
+      (await listTasks(agentAlex, { boardId: board.id, answered: true })).tasks.map((item) => item.id),
+    ).toEqual([task.id]);
   });
 
   it("ignores an open owner question as a reply and clears answers after the agent comments", async () => {
@@ -243,22 +273,23 @@ describe("agent answers", () => {
     await createComment(agent, replied.id, "Which size?", { needsAnswer: true });
     const reply = await createComment(ctx, replied.id, "Medium");
     expect(
-      (await agentQuestionDigests(agent, [replied.id], agent.actor))
+      (await agentQuestionDigests(agent, [replied.id], agent.actor, agent.userId))
         .get(replied.id)
         ?.answers.map((comment) => comment.id),
     ).toEqual([reply.id]);
     expect((await listTasks(agent, { answered: true })).tasks.map((item) => item.id)).toEqual([replied.id]);
     await createComment(agent, replied.id, "Working on it");
-    expect((await agentQuestionDigests(agent, [replied.id], agent.actor)).get(replied.id)?.answers).toEqual(
-      [],
-    );
+    expect(
+      (await agentQuestionDigests(agent, [replied.id], agent.actor, agent.userId)).get(replied.id)?.answers,
+    ).toEqual([]);
     expect((await listTasks(agent, { answered: true })).tasks).toEqual([]);
 
     const askedBack = await createTask(ctx, { boardId: board.id, title: "Asked back" });
     await createComment(agent, askedBack.id, "Which colour?", { needsAnswer: true });
     await createComment(ctx, askedBack.id, "What size?", { needsAnswer: true });
     expect(
-      (await agentQuestionDigests(agent, [askedBack.id], agent.actor)).get(askedBack.id)?.answers,
+      (await agentQuestionDigests(agent, [askedBack.id], agent.actor, agent.userId)).get(askedBack.id)
+        ?.answers,
     ).toEqual([]);
     expect((await listTasks(agent, { answered: true })).tasks).toEqual([]);
   });
@@ -309,6 +340,67 @@ describe("activity feed", () => {
     const deletedEntry = after.entries.find((entry) => entry.task.id === second.id);
     expect(deletedEntry?.task).toMatchObject({ title: "Second", deleted: true });
     expect(after.entries.some((entry) => entry.task.id === first.id)).toBe(true);
+  });
+});
+
+describe("activity feed accounts", () => {
+  it("keeps two people's entries and same-named agents apart, and filters me to the caller", async () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const alex = await createTestCtx({ actor: "alex", now: () => now });
+    const blair = await createTestCtx({ db: alex.db, actor: "blair", now: () => now });
+    const board = await createBoard(alex, { name: "Feed people" });
+    const task = await createTask(alex, { boardId: board.id, title: "Shared" });
+    now = new Date(now.getTime() + 10_000);
+    await updateTask(alex, task.id, { title: "Alex title" });
+    now = new Date(now.getTime() + 10_000);
+    await updateTask(blair, task.id, { title: "Blair title" });
+
+    const agentAlex = { ...alex, actor: "token:helper" };
+    const agentBlair = { ...blair, actor: "token:helper" };
+    now = new Date(now.getTime() + 10_000);
+    await updateTask(agentAlex, task.id, { priority: "high" });
+    now = new Date(now.getTime() + 10_000);
+    await updateTask(agentBlair, task.id, { priority: "low" });
+
+    const feed = await getActivityFeed(alex, { limit: 20 });
+    for (const entry of feed.entries) {
+      expect(new Set(entry.events.map((event) => event.userId)).size).toBe(1);
+      expect(entry.userId).toBe(entry.events[0]?.userId);
+    }
+    const agentEntries = feed.entries.filter((entry) => entry.actor === "token:helper");
+    expect(new Set(agentEntries.map((entry) => entry.userId))).toEqual(new Set([alex.userId, blair.userId]));
+    const blairUpdateEvent = feed.entries
+      .flatMap((entry) => entry.events)
+      .find((event) => event.actor === "blair" && event.action === "task.updated");
+    expect(blairUpdateEvent?.userId).toBe(blair.userId);
+
+    const mine = await getActivityFeed(alex, { limit: 20, actor: "me" });
+    expect(mine.entries.length).toBeGreaterThan(0);
+    expect(mine.entries.every((entry) => entry.userId === alex.userId)).toBe(true);
+    expect(mine.entries.every((entry) => !entry.actor?.startsWith("token:"))).toBe(true);
+    expect(
+      mine.entries.flatMap((entry) => entry.events).some((event) => event.id === blairUpdateEvent?.id),
+    ).toBe(false);
+
+    const owner = await getActivityFeed(alex, { limit: 20, actor: "owner" });
+    expect(owner.entries.some((entry) => entry.userId === blair.userId)).toBe(true);
+    expect(owner.entries.every((entry) => !entry.actor?.startsWith("token:"))).toBe(true);
+  });
+
+  it("marks note saves and task output with the account id next to the label", async () => {
+    const ctx = await createTestCtx({ actor: "alex" });
+    const board = await createBoard(ctx, { name: "Ids" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Task" });
+    expect(task.createdBy).toBe("alex");
+    expect(task.createdByUserId).toBe(ctx.userId);
+    const comment = await createComment(ctx, task.id, "Hello");
+    expect(comment.authorUserId).toBe(ctx.userId);
+    const activity = await listActivity(ctx, { taskId: task.id, limit: 10 });
+    expect(activity.every((entry) => entry.userId === ctx.userId)).toBe(true);
+    const target = await createTask(ctx, { boardId: board.id, title: "Target" });
+    await updateTask(ctx, task.id, { notes: "See @IDS-2" });
+    const mentioned = await listMentionedIn(ctx, target.id);
+    expect(mentioned[0]).toMatchObject({ actor: "alex", userId: ctx.userId });
   });
 });
 

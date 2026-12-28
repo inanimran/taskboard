@@ -280,8 +280,9 @@ export function authRoutes({
       );
     }
     setSessionCookie(c, changed.sessionToken, { secureCookies, trustProxy });
-    // Every old session is gone; close their open streams too. API tokens stay valid.
-    events.invalidateSessions();
+    // Every old session of this account is gone; close their open streams too. Other accounts and
+    // API tokens stay valid.
+    events.invalidateSessions(auth.user.id);
     return c.json({ user: changed.user });
   });
 
@@ -296,7 +297,7 @@ export function authRoutes({
     const check = await verifyCurrentPassword(c, auth, current, at);
     if (!check.ok) return check.response;
 
-    const user = await setUserCredentials(db, { username });
+    const user = await setUserCredentials(db, auth.user.id, { username });
     return c.json({ user });
   });
 
@@ -304,7 +305,11 @@ export function authRoutes({
     const auth = c.get("auth");
     if (auth.kind === "session") {
       await deleteSession(db, auth.sessionToken);
-      events.invalidate({ kind: "session", sessionId: sessionIdOf(auth.sessionToken) });
+      events.invalidate({
+        kind: "session",
+        sessionId: sessionIdOf(auth.sessionToken),
+        userId: auth.user.id,
+      });
     }
     clearSessionCookie(c, { secureCookies, trustProxy });
     return c.body(null, 204);

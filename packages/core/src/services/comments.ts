@@ -116,6 +116,7 @@ export async function createComment(
       taskId: task.id,
       body: text,
       authorLabel: ctx.actor,
+      authorUserId: ctx.userId,
       needsAnswer,
       suggestedAnswers,
       createdAt: nowIso,
@@ -203,10 +204,12 @@ export async function updateComment(
   const expected = typeof input === "string" ? opts.expected : input.expected;
   return tx(ctx, async (ctx) => {
     const before = await lockComment(ctx, id);
-    const actorIsOwner = isOwnerActor(ctx.actor);
-    const commentByOwner = !before.authorLabel || isOwnerActor(before.authorLabel);
-    const mayEdit = actorIsOwner ? commentByOwner : before.authorLabel === ctx.actor;
-    if (!mayEdit) {
+    const actorIsAgent = !isOwnerActor(ctx.actor);
+    const authorIsAgent = before.authorLabel ? !isOwnerActor(before.authorLabel) : false;
+    const samePerson =
+      !actorIsAgent && !authorIsAgent && ctx.userId !== null && before.authorUserId === ctx.userId;
+    const sameAgent = actorIsAgent && before.authorUserId === ctx.userId && before.authorLabel === ctx.actor;
+    if (!samePerson && !sameAgent) {
       throw new ServiceError("forbidden", "You can only edit your own comments.");
     }
     const text = body.trim();

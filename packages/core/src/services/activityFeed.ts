@@ -45,6 +45,7 @@ export type ActivityFeedEvent = {
   boardId: string | null;
   action: string;
   actor: string | null;
+  userId: string | null;
   details: Record<string, unknown> | null;
   batchId: string | null;
   at: string;
@@ -54,6 +55,7 @@ export type ActivityFeedEntry = {
   id: string;
   task: ActivityFeedTask;
   actor: string | null;
+  userId: string | null;
   actorKind: "agent" | "owner";
   actorName: string;
   /** Newest event time in this group. */
@@ -114,6 +116,7 @@ type FeedRow = {
   boardId: string | null;
   action: string;
   actor: string | null;
+  userId: string | null;
   details: Record<string, unknown> | null;
   batchId: string | null;
   at: string;
@@ -127,6 +130,7 @@ async function toEvent(row: FeedRow, ctx: Ctx): Promise<ActivityFeedEvent> {
     boardId: row.boardId,
     action: row.action,
     actor: row.actor,
+    userId: row.userId,
     details: await enrichActivityDetails(ctx, row.action, row.details),
     batchId: row.batchId,
     at: row.at,
@@ -149,7 +153,7 @@ export async function getActivityFeed(ctx: Ctx, query: ActivityFeedQuery = {}): 
 async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<ActivityFeedResult> {
   const limit = Math.max(1, Math.floor(query.limit ?? 30));
   const rawActor = query.actor ?? "all";
-  const actorKind = rawActor === "everyone" ? "all" : rawActor === "me" ? "owner" : rawActor;
+  const actorKind = rawActor === "everyone" ? "all" : rawActor;
   const boardId = query.boardId ? ((await resolveBoardId(ctx, query.boardId)) ?? query.boardId) : undefined;
   let cursor: Cursor | null = query.cursor ? decodeCursor(query.cursor) : null;
   if (cursor && !Number.isSafeInteger(cursor.rowId)) {
@@ -168,9 +172,12 @@ async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<Act
     ...(boardId ? [eq(A.boardId, boardId)] : []),
     ...(actorKind === "agents" ? [sql`left(${A.actor}, 6) = 'token:'`] : []),
     ...(actorKind === "owner" ? [sql`coalesce(left(${A.actor}, 6), '') <> 'token:'`] : []),
+    ...(actorKind === "me"
+      ? [sql`${A.userId} = ${ctx.userId}`, sql`coalesce(left(${A.actor}, 6), '') <> 'token:'`]
+      : []),
   ];
 
-  type RawGroup = { taskId: string; actor: string | null; rows: FeedRow[] };
+  type RawGroup = { taskId: string; actor: string | null; userId: string | null; rows: FeedRow[] };
   const groups: RawGroup[] = [];
   let stoppedAtNextGroup = false;
 
@@ -182,6 +189,7 @@ async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<Act
     return (
       group.taskId === row.taskId &&
       (group.actor ?? null) === (row.actor ?? null) &&
+      (group.userId ?? null) === (row.userId ?? null) &&
       Date.parse(oldest.at) - Date.parse(row.at) <= GROUP_WINDOW_MS &&
       Date.parse(row.at) <= Date.parse(newest.at)
     );
@@ -199,6 +207,7 @@ async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<Act
           boardId: A.boardId,
           action: A.action,
           actor: A.actor,
+          userId: A.userId,
           details: A.details,
           batchId: A.batchId,
           at: A.at,
@@ -228,7 +237,7 @@ async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<Act
       if (joinable(last, row) && last) {
         last.rows.push(row);
       } else {
-        groups.push({ taskId, actor: row.actor, rows: [row] });
+        groups.push({ taskId, actor: row.actor, userId: row.userId, rows: [row] });
       }
     }
     if (stoppedAtNextGroup) break;
@@ -302,6 +311,7 @@ async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<Act
       id: newest.id,
       task,
       actor: group.actor,
+      userId: group.userId,
       actorKind: kind,
       actorName: agentDisplayName(group.actor) ?? "Unknown",
       at: newest.at,

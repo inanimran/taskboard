@@ -29,6 +29,7 @@ export const CommentItem = memo(function CommentItem({
   comment,
   boardArchived = false,
   ownUsername,
+  ownUserId,
   time,
   timeTitle,
   settled = false,
@@ -39,6 +40,7 @@ export const CommentItem = memo(function CommentItem({
   comment: TaskComment;
   boardArchived?: boolean;
   ownUsername: string | undefined;
+  ownUserId: string | undefined;
   time: string;
   timeTitle?: string;
   settled?: boolean;
@@ -96,9 +98,12 @@ export const CommentItem = memo(function CommentItem({
     setEditing(true);
   };
 
-  const isOwn = !comment.authorLabel?.startsWith("token:");
+  const isOwn =
+    !comment.authorLabel?.startsWith("token:") &&
+    ownUserId !== undefined &&
+    comment.authorUserId === ownUserId;
   const actor = describeActor(comment.authorLabel ?? "System");
-  const authorLabel = comment.authorLabel ? actor.name : (ownUsername ?? actor.name);
+  const authorLabel = comment.authorLabel ? actor.name : isOwn ? (ownUsername ?? actor.name) : actor.name;
 
   const saveEdit = async (e?: FormEvent) => {
     e?.preventDefault();

@@ -226,6 +226,7 @@ export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
       position,
       completedAt: status === "done" ? nowIso : null,
       createdBy: ctx.actor,
+      createdByUserId: ctx.userId,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
@@ -1143,6 +1144,7 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
         position: isRoot ? position : node.position,
         completedAt: null,
         createdBy: ctx.actor,
+        createdByUserId: ctx.userId,
         createdAt: nowIso,
         updatedAt: nowIso,
       });
@@ -1161,6 +1163,7 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
           targetTaskId: mention.targetTaskId,
           text: mention.text,
           actor: ctx.actor,
+          userId: ctx.userId,
           createdAt: nowIso,
         });
       }
@@ -1170,6 +1173,7 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
         boardId: node.boardId,
         action: "task.created",
         actor: ctx.actor,
+        userId: ctx.userId,
         details: { title },
         batchId: null,
         at: ctx.now().toISOString(),

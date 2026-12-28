@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { bigint, boolean, index, pgTable as t, text } from "drizzle-orm/pg-core";
 import { createdAt, json, softDelete, timestamp, updatedAt } from "./columns";
 import { tasks } from "./tasks";
+import { users } from "./users";
 
 export const taskComments = t(
   "task_comments",
@@ -15,6 +16,7 @@ export const taskComments = t(
     body: text("body").notNull(),
     /** Stored as written so a renamed or deleted account still names the author. */
     authorLabel: text("author_label"),
+    authorUserId: text("author_user_id").references(() => users.id),
     /** True when this comment asks the owner a question that needs an answer. */
     needsAnswer: boolean("needs_answer").notNull().default(false),
     /** Up to 4 short answers the owner can pick with one tap, in order; null when none. */

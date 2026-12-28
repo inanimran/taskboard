@@ -1,6 +1,6 @@
 import { sql } from "drizzle-orm";
 import { pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
-import { createdAt } from "./columns";
+import { createdAt } from "./timestamps";
 
 export const users = t(
   "users",

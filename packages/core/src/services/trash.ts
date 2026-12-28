@@ -22,6 +22,7 @@ type AnyRow = Record<string, unknown> & {
   id: string;
   deletedAt: string | null;
   deletedBy: string | null;
+  deletedByUserId: string | null;
   deleteBatchId: string | null;
 };
 type TrashRootRow = AnyRow & { deletedAt: string };
@@ -85,7 +86,12 @@ function labelOf(type: TrashType, row: AnyRow): string {
   }
 }
 
-type Mark = { deletedAt: string; deletedBy: string; deleteBatchId: string };
+type Mark = {
+  deletedAt: string;
+  deletedBy: string;
+  deletedByUserId: string | null;
+  deleteBatchId: string;
+};
 
 async function taskSubtreeLiveIds(ctx: Ctx, rootId: string): Promise<string[]> {
   const result = await ctx.db.execute<{ id: string }>(sql`
@@ -163,7 +169,12 @@ export async function softDelete(ctx: Ctx, type: TrashType, id: string): Promise
     const row = await getAny(ctx, type, id);
     if (!row || row.deletedAt) return false;
     const stamp = ctx.now().toISOString();
-    const mark: Mark = { deletedAt: stamp, deletedBy: ctx.actor, deleteBatchId: batchIdOf(type, id) };
+    const mark: Mark = {
+      deletedAt: stamp,
+      deletedBy: ctx.actor,
+      deletedByUserId: ctx.userId,
+      deleteBatchId: batchIdOf(type, id),
+    };
 
     if (type === "board") {
       if (row.isDefault) {
@@ -509,7 +520,7 @@ export async function restoreBatch(
       const ids = members.comment.map((r) => r.id);
       await ctx.db
         .update(schema.taskComments)
-        .set({ deletedAt: null, deletedBy: null, deleteBatchId: null })
+        .set({ deletedAt: null, deletedBy: null, deletedByUserId: null, deleteBatchId: null })
         .where(inArray(schema.taskComments.id, ids));
       const targets = await ctx.db
         .select({ id: schema.tasks.id, boardId: schema.tasks.boardId })
@@ -529,7 +540,7 @@ export async function restoreBatch(
       const ids = members.task.map((r) => r.id);
       await ctx.db
         .update(schema.tasks)
-        .set({ deletedAt: null, deletedBy: null, deleteBatchId: null })
+        .set({ deletedAt: null, deletedBy: null, deletedByUserId: null, deleteBatchId: null })
         .where(inArray(schema.tasks.id, ids));
       restored.task = ids.length;
     }
@@ -537,7 +548,7 @@ export async function restoreBatch(
       const ids = members.stage.map((r) => r.id);
       await ctx.db
         .update(schema.boardStages)
-        .set({ deletedAt: null, deletedBy: null, deleteBatchId: null })
+        .set({ deletedAt: null, deletedBy: null, deletedByUserId: null, deleteBatchId: null })
         .where(inArray(schema.boardStages.id, ids));
       restored.stage = ids.length;
     }
@@ -545,7 +556,7 @@ export async function restoreBatch(
       const ids = members.board.map((r) => r.id);
       await ctx.db
         .update(schema.boards)
-        .set({ deletedAt: null, deletedBy: null, deleteBatchId: null })
+        .set({ deletedAt: null, deletedBy: null, deletedByUserId: null, deleteBatchId: null })
         .where(inArray(schema.boards.id, ids));
       await ctx.db
         .update(schema.boards)
@@ -566,6 +577,7 @@ export async function restoreBatch(
         taskId: row.taskId as string,
         createdAt: row.createdAt as string,
         authorLabel: row.authorLabel as string | null,
+        authorUserId: row.authorUserId as string | null,
         needsAnswer: Boolean(row.needsAnswer),
       });
     }
@@ -583,6 +595,7 @@ export async function restoreBatch(
         boardId: entry.boardId ?? null,
         action: entry.action,
         actor: ctx.actor,
+        userId: ctx.userId,
         details: entry.details ?? null,
         batchId: null,
         at: ctx.now().toISOString(),

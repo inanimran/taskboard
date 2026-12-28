@@ -76,6 +76,7 @@ const baseTask = (id: string, i: number): Task => ({
   position: (i + 1) * 1000,
   completedAt: null,
   createdBy: null,
+  createdByUserId: null,
   nextTaskId: null,
   labels: [],
   dependsOn: [],

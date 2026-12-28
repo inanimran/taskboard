@@ -288,6 +288,7 @@ export function HistorySection({
               comment={item.comment}
               boardArchived={boardArchived}
               ownUsername={me?.user?.username}
+              ownUserId={me?.user?.id}
               time={historyTime(item.at, tz, now, timeFormat)}
               timeTitle={formatDateTime(item.at, tz, timeFormat)}
               settled={settledCommentId === item.id}

@@ -44,6 +44,7 @@ export type MentionedInRef = {
   text: string;
   at: string;
   actor: string | null;
+  userId: string | null;
   /** True when the source task or source comment is in the trash. */
   deleted: boolean;
 };
@@ -165,6 +166,7 @@ type MentionActivity = {
   at: string;
   action: string;
   actor: string | null;
+  userId: string | null;
   details: Record<string, unknown> | null;
 };
 
@@ -184,6 +186,7 @@ async function loadMentionActivities(
         at: ACT.at,
         action: ACT.action,
         actor: ACT.actor,
+        userId: ACT.userId,
         details: ACT.details,
       })
       .from(ACT)
@@ -203,6 +206,7 @@ export type SyncMentionOptions = {
   /** False to skip timeline entries. */
   timeline?: boolean;
   actor?: string | null;
+  userId?: string | null;
   createdAt?: string;
 };
 
@@ -249,6 +253,7 @@ export async function syncMentions(
   const removed: MentionRow[] = [];
   const nowIso = opts.createdAt ?? ctx.now().toISOString();
   const actor = opts.actor !== undefined ? opts.actor : timeline ? ctx.actor : null;
+  const userId = opts.userId !== undefined ? opts.userId : timeline ? ctx.userId : null;
   const toInsert: (typeof M.$inferInsert)[] = [];
 
   for (const [targetId, item] of desired) {
@@ -266,6 +271,7 @@ export async function syncMentions(
         targetTaskId: targetId,
         text: item.text,
         actor,
+        userId,
         createdAt: nowIso,
       });
       added.push(targetId);
@@ -350,6 +356,7 @@ export async function syncMentions(
         boardId: target.boardId,
         action: "task.mentioned",
         actor: ctx.actor,
+        userId: ctx.userId,
         details: {
           sourceTaskId,
           sourceKind: sourceCommentId === null ? "description" : "comment",
@@ -458,6 +465,7 @@ export async function copyTaskMentions(
   fromTaskId: string,
   toTaskId: string,
   actor: string | null,
+  userId: string | null,
   createdAt: string,
 ): Promise<void> {
   const rows = await ctx.db
@@ -474,6 +482,7 @@ export async function copyTaskMentions(
       targetTaskId: row.targetTaskId,
       text: row.text,
       actor,
+      userId,
       createdAt,
     })),
   );
@@ -492,6 +501,7 @@ export async function listMentionedIn(
       text: M.text,
       at: M.createdAt,
       actor: M.actor,
+      userId: M.userId,
       taskId: A.id,
       number: A.number,
       title: A.title,
@@ -527,6 +537,7 @@ export async function listMentionedIn(
       text: row.text,
       at: row.at,
       actor: row.actor,
+      userId: row.userId,
       deleted: Boolean(row.taskDeletedAt) || commentDeleted,
     };
   });

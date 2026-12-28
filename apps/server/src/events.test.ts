@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { json, readToEnd, sessionInit, setupApp, streamsClosed, TEST_USER } from "./test-util";
+import { addAccount, json, readToEnd, sessionInit, setupApp, streamsClosed, TEST_USER } from "./test-util";
 
 describe("SSE", () => {
   it("delivers a change event to a connected client after a write", async () => {
@@ -146,6 +146,55 @@ describe("SSE", () => {
     } finally {
       await sessionReader.cancel().catch(() => {});
       await tokenReader.cancel().catch(() => {});
+    }
+    await streamsClosed(events);
+  });
+
+  it("closes only the changing account's session streams on password change", async () => {
+    const { app, events, login, db } = await setupApp();
+    const { cookie: alexCookie } = await login();
+    await addAccount(db, "blair", "blair password");
+    const { cookie: blairCookie } = await login("blair", "blair password");
+
+    const alexStream = await app.request("/api/v1/events", { headers: { Cookie: alexCookie } });
+    const blairStream = await app.request("/api/v1/events", { headers: { Cookie: blairCookie } });
+    const alexReader = alexStream.body?.getReader();
+    const blairReader = blairStream.body?.getReader();
+    if (!alexReader || !blairReader) throw new Error("expected SSE stream bodies");
+
+    try {
+      expect((await alexReader.read()).done).toBe(false);
+      expect((await blairReader.read()).done).toBe(false);
+
+      const changed = await app.request(
+        "/api/v1/auth/password",
+        sessionInit(alexCookie, "POST", { current: TEST_USER.password, next: "new correct horse" }),
+      );
+      expect(changed.status).toBe(200);
+      const newAlexCookie = (changed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      await readToEnd(alexReader);
+
+      // Blair's session and stream keep working.
+      expect((await app.request("/api/v1/auth/me", { headers: { Cookie: blairCookie } })).status).toBe(200);
+      const write = await app.request(
+        "/api/v1/boards",
+        sessionInit(blairCookie, "POST", { name: "Still connected" }),
+      );
+      expect(write.status).toBe(201);
+      const decoder = new TextDecoder();
+      let received = "";
+      while (!received.includes('"entity":"board"')) {
+        const { value, done } = await blairReader.read();
+        if (done) break;
+        received += decoder.decode(value, { stream: true });
+      }
+      expect(received).toContain('"entity":"board"');
+
+      // The new session from the password change works.
+      expect((await app.request("/api/v1/auth/me", { headers: { Cookie: newAlexCookie } })).status).toBe(200);
+    } finally {
+      await alexReader.cancel().catch(() => {});
+      await blairReader.cancel().catch(() => {});
     }
     await streamsClosed(events);
   });

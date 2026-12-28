@@ -5,9 +5,13 @@ export type { ReminderEvent };
 export type ServerEvent = ChangeEvent | ReminderEvent;
 
 /** Who an SSE stream authenticated as; used to close streams when that credential is revoked. */
-export type StreamAuth = { kind: "session"; sessionId: string } | { kind: "token"; tokenId: string };
+export type StreamAuth =
+  { kind: "session"; sessionId: string; userId: string } | { kind: "token"; tokenId: string };
 
-export type InvalidationEvent = { type: "invalidate"; auth: StreamAuth | "sessions" | "all" };
+export type InvalidationEvent = {
+  type: "invalidate";
+  auth: StreamAuth | { kind: "sessions"; userId: string } | "all";
+};
 export type HubEvent = ServerEvent | InvalidationEvent;
 
 export function isInvalidation(event: HubEvent): event is InvalidationEvent {
@@ -36,9 +40,9 @@ export class EventHub {
     this.notify({ type: "invalidate", auth });
   }
 
-  /** Closes every open browser session stream. */
-  invalidateSessions(): void {
-    this.notify({ type: "invalidate", auth: "sessions" });
+  /** Closes every open browser session stream belonging to one account. */
+  invalidateSessions(userId: string): void {
+    this.notify({ type: "invalidate", auth: { kind: "sessions", userId } });
   }
 
   /** Closes every open stream (used on shutdown). */

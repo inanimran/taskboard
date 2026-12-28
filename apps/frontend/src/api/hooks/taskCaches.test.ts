@@ -27,6 +27,7 @@ const task = (id: string, fields: Partial<Task> = {}): Task => ({
   position: 1000,
   completedAt: null,
   createdBy: null,
+  createdByUserId: null,
   nextTaskId: null,
   labels: [],
   dependsOn: [],

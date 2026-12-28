@@ -3,6 +3,7 @@ import { bigint, index, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-c
 import { createdAt } from "./columns";
 import { taskComments } from "./taskComments";
 import { tasks } from "./tasks";
+import { users } from "./users";
 
 /**
  * A task mentioned as `@WEB-12` in a source task's notes (sourceCommentId null) or a comment.
@@ -25,6 +26,7 @@ export const taskMentions = t(
     /** The identifier as written, without the leading `@`. */
     text: text("text").notNull(),
     actor: text("actor"),
+    userId: text("user_id").references(() => users.id),
     createdAt: createdAt(),
   },
   (tbl) => [

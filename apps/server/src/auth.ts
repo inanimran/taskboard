@@ -98,6 +98,7 @@ export type AuthMiddlewareDeps = RequestCtxDeps & CookieSecurity;
 export async function createRequestCtx(
   deps: RequestCtxDeps,
   actor: string,
+  userId: string | null,
   origin?: string,
   baseUrl?: string,
   idempotencyScope?: string,
@@ -106,6 +107,7 @@ export async function createRequestCtx(
   return {
     db: deps.db,
     actor,
+    userId,
     now: deps.now,
     tz: settings.timezone,
     ...(origin ? { origin } : {}),
@@ -136,6 +138,7 @@ export function createAuthMiddleware({
     const authorization = c.req.header("authorization");
     let auth: AuthInfo;
     let actor: string;
+    let userId: string | null;
     let idempotencyScope: string;
 
     if (authorization?.toLowerCase().startsWith("bearer")) {
@@ -144,6 +147,7 @@ export function createAuthMiddleware({
       if (!token) throw new ApiError(401, "unauthorized", "Invalid or revoked API token");
       auth = { kind: "token", token };
       actor = `token:${token.name}`;
+      userId = token.userId;
       idempotencyScope = `token:${token.id}`;
     } else {
       const sessionToken = getCookie(c, SESSION_COOKIE);
@@ -160,6 +164,7 @@ export function createAuthMiddleware({
       }
       auth = { kind: "session", user: state.user, sessionToken };
       actor = state.user.username;
+      userId = state.user.id;
       idempotencyScope = `user:${state.user.id}`;
     }
     setActor(actor);
@@ -170,6 +175,7 @@ export function createAuthMiddleware({
       await createRequestCtx(
         { db, now, events },
         actor,
+        userId,
         parseClientId(c.req.header("x-taskboard-client")),
         requestOrigin(c.req.url, c.req.raw.headers, trustProxy),
         idempotencyScope,

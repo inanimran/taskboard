@@ -214,7 +214,9 @@ export async function deleteStage(
       from: deletedAt,
       to: batchIdOf("stage", id),
     });
-    await ctx.db.insert(schema.taskBatches).values({ id: batchId, actor: ctx.actor, ops, createdAt: nowIso });
+    await ctx.db
+      .insert(schema.taskBatches)
+      .values({ id: batchId, actor: ctx.actor, userId: ctx.userId, ops, createdAt: nowIso });
     await logActivity(ctx, {
       boardId: stage.boardId,
       action: "board_stage.deleted",

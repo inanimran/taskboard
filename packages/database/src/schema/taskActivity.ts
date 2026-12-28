@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import { bigint, index, pgTable as t, text } from "drizzle-orm/pg-core";
 import { jsonOrdered, timestamp } from "./columns";
+import { users } from "./users";
 
 /** Append-only task and board log; owner notes saves merge while typing. purgeTrash removes rows of purged tasks/boards. */
 export const taskActivity = t(
@@ -13,6 +14,7 @@ export const taskActivity = t(
     boardId: text("board_id"),
     action: text("action").notNull(), // task.created, task.moved, comment.added, …
     actor: text("actor"),
+    userId: text("user_id").references(() => users.id),
     details: jsonOrdered<Record<string, unknown>>("details"),
     batchId: text("batch_id"),
     at: timestamp("at").notNull().default(sql`now()`),

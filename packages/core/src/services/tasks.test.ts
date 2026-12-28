@@ -869,6 +869,61 @@ describe("custom properties", () => {
     expect(rows[0]?.details).toEqual({ changes: { notes: { from: "typed", to: "later" } } });
   });
 
+  it("does not merge notes saves by two people", async () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const alex = await createTestCtx({ actor: "alex", now: () => now });
+    const blair = await createTestCtx({ db: alex.db, actor: "blair", now: () => now });
+    const board = await createBoard(alex, { name: "Notes two people" });
+    const task = await createTask(alex, { boardId: board.id, title: "Task", notes: "start" });
+    const before = (await listActivity(alex, { taskId: task.id, limit: 50 })).length;
+    const tick = (ms: number) => {
+      now = new Date(now.getTime() + ms);
+    };
+
+    tick(60_000);
+    await updateTask(alex, task.id, { notes: "alex draft" });
+    tick(60_000);
+    await updateTask(alex, task.id, { notes: "alex final" });
+    tick(60_000);
+    await updateTask(blair, task.id, { notes: "blair draft" });
+    tick(60_000);
+    await updateTask(blair, task.id, { notes: "blair final" });
+
+    const rows = await listActivity(alex, { taskId: task.id, limit: 50 });
+    expect(rows.length).toBe(before + 2);
+    expect(rows[0]).toMatchObject({ actor: "blair", userId: blair.userId });
+    expect(rows[0]?.details).toEqual({
+      changes: { notes: { from: "alex final", to: "blair final" } },
+    });
+    expect(rows[1]).toMatchObject({ actor: "alex", userId: alex.userId });
+  });
+
+  it("does not merge notes saves by two people whose labels are equal", async () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const alex = await createTestCtx({ actor: "alex", now: () => now });
+    const blair = await createTestCtx({ db: alex.db, actor: "blair", now: () => now });
+    const renamedBlair = { ...blair, actor: "alex", now: () => now };
+    const board = await createBoard(alex, { name: "Equal labels" });
+    const task = await createTask(alex, { boardId: board.id, title: "Task", notes: "start" });
+    const before = (await listActivity(alex, { taskId: task.id, limit: 50 })).length;
+    const tick = (ms: number) => {
+      now = new Date(now.getTime() + ms);
+    };
+
+    tick(60_000);
+    await updateTask(alex, task.id, { notes: "alex draft" });
+    tick(60_000);
+    await updateTask(renamedBlair, task.id, { notes: "other draft" });
+
+    const rows = await listActivity(alex, { taskId: task.id, limit: 50 });
+    expect(rows.length).toBe(before + 2);
+    expect(rows[0]).toMatchObject({ actor: "alex", userId: blair.userId });
+    expect(rows[0]?.details).toEqual({
+      changes: { notes: { from: "alex draft", to: "other draft" } },
+    });
+    expect(rows[1]).toMatchObject({ actor: "alex", userId: alex.userId });
+  });
+
   it("sorts tasks by every custom property type with missing values last in both directions", async () => {
     const ctx = await createTestCtx();
     const board = await createBoard(ctx, { name: "Sort props" });

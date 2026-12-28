@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { eq, sql } from "drizzle-orm";
 import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
@@ -74,7 +75,7 @@ describe("openDb", () => {
         const migrations = await db.execute<{ n: number }>(
           sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
         );
-        expect(migrations.rows[0]?.n).toBe(1);
+        expect(migrations.rows[0]?.n).toBe(2);
         expect(await db.select().from(schema.boards)).toEqual([]);
       } finally {
         await closeDb(db);
@@ -133,7 +134,7 @@ describe("openDb", () => {
       const migrations = await first.execute<{ n: number }>(
         sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
       );
-      expect(migrations.rows[0]?.n).toBe(1);
+      expect(migrations.rows[0]?.n).toBe(2);
       expect(await first.select().from(schema.boards)).toEqual([]);
     } finally {
       await Promise.all(dbs.map((db) => closeDb(db)));
@@ -385,6 +386,169 @@ describe("openDb", () => {
       await watch.end().catch(() => {});
       await closeDb(db).catch(() => {});
       await testDb.cleanup();
+    }
+  });
+});
+
+async function applyInitMigrationOnly(url: string): Promise<void> {
+  const realDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
+  const journal = JSON.parse(readFileSync(join(realDir, "meta", "_journal.json"), "utf8")) as {
+    version: string;
+    dialect: string;
+    entries: Array<Record<string, unknown>>;
+  };
+  const first = journal.entries[0];
+  if (!first) throw new Error("missing initial migration entry");
+  const tempDir = mkdtempSync(join(tmpdir(), "taskboard-init-"));
+  try {
+    mkdirSync(join(tempDir, "meta"), { recursive: true });
+    writeFileSync(join(tempDir, "0000_init.sql"), readFileSync(join(realDir, "0000_init.sql"), "utf8"));
+    writeFileSync(join(tempDir, "meta", "_journal.json"), JSON.stringify({ ...journal, entries: [first] }));
+    const db = await openDb(url, { migrationsFolder: tempDir });
+    await closeDb(db);
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+describe("0001 user ids migration", () => {
+  it("backfills existing 0.1.0 rows from the account and leaves system rows without an id", async () => {
+    const fresh = await createFreshDatabase();
+    try {
+      await applyInitMigrationOnly(fresh.url);
+      const client = new pg.Client({ connectionString: fresh.url, options: "-c TimeZone=UTC" });
+      await client.connect();
+      try {
+        await client.query(`
+          insert into users (id, username, password_hash, created_at)
+          values ('u1', 'inan', 'hash', '2026-01-01T00:00:00.000Z');
+          insert into boards (id, name, key, deleted_by) values ('b1', 'Work', 'WRK', 'token:Claude');
+          insert into board_stages (id, board_id, name, deleted_by) values ('s1', 'b1', 'Todo', 'inan'), ('s2', 'b1', 'Done', 'system');
+          insert into tasks (id, number, board_id, title, created_by, deleted_by)
+            values ('t1', 1, 'b1', 'One', 'token:Claude', 'inan'),
+                   ('t2', 2, 'b1', 'Two', 'system', 'system');
+          insert into task_comments (id, task_id, body, author_label, deleted_by)
+            values ('c1', 't1', 'Agent', 'token:Claude', 'inan'),
+                   ('c2', 't1', 'System', null, 'system');
+          insert into api_tokens (id, name, token_hash, prefix, revoked_at)
+            values ('k1', 'agent', 'hash1', 'p1', null),
+                   ('k2', 'old', 'hash2', 'p2', '2026-01-02T00:00:00.000Z');
+          insert into task_activity (id, action, actor)
+            values ('a1', 'task.created', 'inan'), ('a2', 'task.created', 'token:Claude'),
+                   ('a3', 'task.reminded', 'system'), ('a4', 'task.updated', null);
+          insert into task_batches (id, actor, ops)
+            values ('bt1', 'token:Claude', '[]'::jsonb), ('bt2', 'system', '[]'::jsonb);
+          insert into task_mentions (id, source_task_id, target_task_id, text, actor)
+            values ('m1', 't1', 't2', 'WRK-2', 'inan'), ('m2', 't2', 't1', 'WRK-1', 'system');
+        `);
+      } finally {
+        await client.end();
+      }
+
+      const db = await openDb(fresh.url);
+      try {
+        const tokens = await db.execute<{ id: string; user_id: string | null }>(
+          sql`select id, user_id from api_tokens order by id`,
+        );
+        expect(tokens.rows).toEqual([
+          { id: "k1", user_id: "u1" },
+          { id: "k2", user_id: "u1" },
+        ]);
+        const comments = await db.execute<{
+          id: string;
+          author_user_id: string | null;
+          deleted_by_user_id: string | null;
+        }>(sql`select id, author_user_id, deleted_by_user_id from task_comments order by id`);
+        expect(comments.rows).toEqual([
+          { id: "c1", author_user_id: "u1", deleted_by_user_id: "u1" },
+          { id: "c2", author_user_id: "u1", deleted_by_user_id: null },
+        ]);
+        const activity = await db.execute<{ id: string; user_id: string | null }>(
+          sql`select id, user_id from task_activity order by id`,
+        );
+        expect(activity.rows).toEqual([
+          { id: "a1", user_id: "u1" },
+          { id: "a2", user_id: "u1" },
+          { id: "a3", user_id: null },
+          { id: "a4", user_id: null },
+        ]);
+        const batches = await db.execute<{ id: string; user_id: string | null }>(
+          sql`select id, user_id from task_batches order by id`,
+        );
+        expect(batches.rows).toEqual([
+          { id: "bt1", user_id: "u1" },
+          { id: "bt2", user_id: null },
+        ]);
+        const mentions = await db.execute<{ id: string; user_id: string | null }>(
+          sql`select id, user_id from task_mentions order by id`,
+        );
+        expect(mentions.rows).toEqual([
+          { id: "m1", user_id: "u1" },
+          { id: "m2", user_id: null },
+        ]);
+        const tasks = await db.execute<{
+          id: string;
+          created_by_user_id: string | null;
+          deleted_by_user_id: string | null;
+        }>(sql`select id, created_by_user_id, deleted_by_user_id from tasks order by id`);
+        expect(tasks.rows).toEqual([
+          { id: "t1", created_by_user_id: "u1", deleted_by_user_id: "u1" },
+          { id: "t2", created_by_user_id: null, deleted_by_user_id: null },
+        ]);
+        const boards = await db.execute<{ deleted_by_user_id: string | null }>(
+          sql`select deleted_by_user_id from boards where id = 'b1'`,
+        );
+        expect(boards.rows).toEqual([{ deleted_by_user_id: "u1" }]);
+        const stages = await db.execute<{ id: string; deleted_by_user_id: string | null }>(
+          sql`select id, deleted_by_user_id from board_stages order by id`,
+        );
+        expect(stages.rows).toEqual([
+          { id: "s1", deleted_by_user_id: "u1" },
+          { id: "s2", deleted_by_user_id: null },
+        ]);
+        const columns = await db.execute<{ column_name: string; is_nullable: string }>(sql`
+          select column_name, is_nullable from information_schema.columns
+          where table_schema = 'public' and table_name = 'api_tokens' and column_name = 'user_id'
+        `);
+        expect(columns.rows).toEqual([{ column_name: "user_id", is_nullable: "NO" }]);
+        const index = await db.execute<{ indexdef: string }>(sql`
+          select indexdef from pg_indexes
+          where schemaname = 'public' and indexname = 'api_tokens_active_name_unique'
+        `);
+        expect(index.rows[0]?.indexdef).toContain("(user_id, name)");
+      } finally {
+        await closeDb(db);
+      }
+    } finally {
+      await fresh.drop();
+    }
+  });
+
+  it("applies cleanly to an empty 0.1.0 database with no account", async () => {
+    const fresh = await createFreshDatabase();
+    try {
+      await applyInitMigrationOnly(fresh.url);
+      const db = await openDb(fresh.url);
+      try {
+        const users = await db.execute<{ n: number }>(sql`select count(*)::int as n from users`);
+        expect(users.rows[0]?.n).toBe(0);
+        const columns = await db.execute<{ column_name: string; is_nullable: string }>(sql`
+          select column_name, is_nullable from information_schema.columns
+          where table_schema = 'public' and table_name = 'api_tokens' and column_name = 'user_id'
+        `);
+        expect(columns.rows).toEqual([{ column_name: "user_id", is_nullable: "NO" }]);
+        const nullable = await db.execute<{ n: number }>(sql`
+          select count(*)::int as n from information_schema.columns
+          where table_schema = 'public' and column_name in
+            ('author_user_id', 'created_by_user_id', 'deleted_by_user_id', 'user_id')
+            and table_name <> 'api_tokens' and is_nullable = 'YES'
+        `);
+        expect(nullable.rows[0]?.n).toBeGreaterThan(0);
+      } finally {
+        await closeDb(db);
+      }
+    } finally {
+      await fresh.drop();
     }
   });
 });

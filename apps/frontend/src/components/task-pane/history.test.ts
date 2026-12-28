@@ -17,10 +17,15 @@ const names: HistoryNames = {
   tz: "UTC",
 };
 let n = 0;
-const entry = (at: string, action: string, details: Record<string, unknown> | null, actor = "token:Claude") =>
-  ({ id: `a${n++}`, at: `2026-12-22T${at}.000Z`, action, details, actor }) as TaskActivityEntry;
-const effort = (at: string, from: number, to: number, actor?: string) =>
-  entry(at, "task.updated", { changes: { properties: { Effort: { from, to } } } }, actor);
+const entry = (
+  at: string,
+  action: string,
+  details: Record<string, unknown> | null,
+  actor = "token:Claude",
+  userId: string | null = null,
+) => ({ id: `a${n++}`, at: `2026-12-22T${at}.000Z`, action, details, actor, userId }) as TaskActivityEntry;
+const effort = (at: string, from: number, to: number, actor?: string, userId?: string) =>
+  entry(at, "task.updated", { changes: { properties: { Effort: { from, to } } } }, actor, userId);
 const comment = (at: string) =>
   ({ id: `c${n++}`, createdAt: `2026-12-22T${at}.000Z`, body: "hi" }) as TaskComment;
 
@@ -108,6 +113,24 @@ it("reads a run of changes by one actor as one, without what was undone in it", 
     "comment",
     "token:Claude: changed Effort from 9 to 10",
   ]);
+});
+
+it("does not group changes or mentions by different accounts that share a label", () => {
+  expect(
+    lines([
+      effort("08:00:00", 1, 2, "alex", "u1"),
+      effort("08:01:00", 2, 3, "alex", "u2"),
+      entry("08:02:00", "task.completed", null, "alex", "u1"),
+    ]),
+  ).toEqual(["alex: changed Effort from 1 to 2", "alex: changed Effort from 2 to 3", "alex: completed this"]);
+  const items = buildHistory(
+    [
+      entry("09:00:02", "task.mentioned", mentionDetails("c2", "comment"), "alex", "u2"),
+      entry("09:00:01", "task.mentioned", mentionDetails("c1", "comment"), "alex", "u1"),
+    ],
+    [],
+  );
+  expect(items.map((item) => item.kind)).toEqual(["mention", "mention"]);
 });
 
 it("leaves out reorders, and comments older than the loaded changes", () => {

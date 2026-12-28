@@ -91,7 +91,7 @@ describe("sessions", () => {
     const verified = await verifyLoginWithHash(db, "alex", "correct horse", { cost: 2 ** 10 });
     if (!verified) throw new Error("login should verify");
 
-    await setUserCredentials(db, { password: "new correct horse" }, { cost: 2 ** 10 });
+    await setUserCredentials(db, user.id, { password: "new correct horse" }, { cost: 2 ** 10 });
     expect(
       await createSessionForVerifiedPassword(db, verified.user.id, verified.passwordHash, { now: T0 }),
     ).toBeNull();

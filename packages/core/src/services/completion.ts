@@ -102,6 +102,7 @@ export async function completeTask(
         boardId: rowById.get(taskId)?.boardId ?? null,
         action: "task.completed",
         actor: ctx.actor,
+        userId: ctx.userId,
         details: null,
         batchId: null,
         at: ctx.now().toISOString(),
@@ -218,6 +219,7 @@ export async function reopenTask(
             boardId: occurrence.boardId,
             action: "task.deleted",
             actor: ctx.actor,
+            userId: ctx.userId,
             details: { byUndo: true },
             batchId: null,
             at: ctx.now().toISOString(),
@@ -257,6 +259,7 @@ export async function reopenTask(
       boardId: row.boardId,
       action: "task.reopened",
       actor: ctx.actor,
+      userId: ctx.userId,
       details: null,
       batchId: null,
       at: ctx.now().toISOString(),
@@ -338,6 +341,7 @@ type SubtreeNode = {
   parentTaskId: string | null;
   position: number;
   createdBy: string | null;
+  createdByUserId: string | null;
   nextTaskId: string | null;
   depth: number;
 };
@@ -384,7 +388,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
       t.due_date as "dueDate", t.due_at as "dueAt", t.remind_offset as "remindOffset",
       t.recurrence, t.recurrence_day as "recurrenceDay", t.recurrence_clock as "recurrenceClock",
       t.parent_task_id as "parentTaskId", t.position, t.created_by as "createdBy",
-      t.next_task_id as "nextTaskId", d.depth
+      t.created_by_user_id as "createdByUserId", t.next_task_id as "nextTaskId", d.depth
     from tasks t join d on d.id = t.id
     order by d.depth, t.position, t.id collate "C"
   `);
@@ -488,7 +492,13 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     if (number === undefined) throw new ServiceError("not_found", "Board not found");
     return number;
   };
-  const pushMentions = (sourceTaskId: string, newId: string, actor: string | null, createdAt: string) => {
+  const pushMentions = (
+    sourceTaskId: string,
+    newId: string,
+    actor: string | null,
+    userId: string | null,
+    createdAt: string,
+  ) => {
     for (const mention of (mentionsByTask.get(sourceTaskId) ?? []).slice(0, 50)) {
       mentionRows.push({
         id: randomUUID(),
@@ -497,6 +507,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
         targetTaskId: mention.targetTaskId,
         text: mention.text,
         actor,
+        userId,
         createdAt,
       });
     }
@@ -522,6 +533,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     position,
     completedAt: null,
     createdBy: row.createdBy,
+    createdByUserId: row.createdByUserId,
     createdAt: nowIso,
     updatedAt: nowIso,
   });
@@ -535,7 +547,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
       value: property.value,
     });
   }
-  pushMentions(taskId, rootNewId, row.createdBy, nowIso);
+  pushMentions(taskId, rootNewId, row.createdBy, row.createdByUserId, nowIso);
 
   for (const node of copiedNodes) {
     const id = randomUUID();
@@ -564,6 +576,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
       parentTaskId,
       position: node.position,
       createdBy: node.createdBy,
+      createdByUserId: node.createdByUserId,
       createdAt: nowIso,
       updatedAt: nowIso,
     });
@@ -573,7 +586,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     for (const property of propertiesByTask.get(node.id) ?? []) {
       propertyRows.push({ taskId: id, propertyId: property.propertyId, value: property.value });
     }
-    pushMentions(node.id, id, node.createdBy, nowIso);
+    pushMentions(node.id, id, node.createdBy, node.createdByUserId, nowIso);
     newOf.set(node.id, id);
     changes.push({ id, boardId: node.boardId });
     activityRows.push({
@@ -582,6 +595,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
       boardId: node.boardId,
       action: "task.created",
       actor: ctx.actor,
+      userId: ctx.userId,
       details: { from: node.id, dueAt: due },
       batchId: null,
       at: ctx.now().toISOString(),
@@ -593,6 +607,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     boardId: row.boardId,
     action: "task.spawned",
     actor: ctx.actor,
+    userId: ctx.userId,
     details: { from: taskId, dueAt: newDue },
     batchId: null,
     at: ctx.now().toISOString(),

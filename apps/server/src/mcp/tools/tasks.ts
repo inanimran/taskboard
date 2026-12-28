@@ -192,6 +192,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           ctx,
           result.tasks.map((task) => task.id),
           ctx.actor,
+          ctx.userId,
         );
         const digestIds = [...digests.values()].flatMap((digest) => [
           ...digest.openQuestions.map((comment) => comment.id),
@@ -241,7 +242,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
         });
         const activity = await listActivity(ctx, { taskId: task.id, limit: 10 });
         const propertyDefs = await propertyDefsFor(ctx, [task, ...subtasks]);
-        const digest = (await agentQuestionDigests(ctx, [task.id], ctx.actor)).get(task.id);
+        const digest = (await agentQuestionDigests(ctx, [task.id], ctx.actor, ctx.userId)).get(task.id);
         const digestIds = [
           ...(digest?.openQuestions ?? []).map((comment) => comment.id),
           ...(digest?.answers ?? []).map((comment) => comment.id),

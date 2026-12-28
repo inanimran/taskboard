@@ -183,7 +183,7 @@ describe("shutdown", () => {
       const hold = new Promise<void>((resolve) => {
         releaseLock = resolve;
       });
-      const lockCtx: Ctx = { db: testDb.db, actor: "test", now: () => new Date(), tz: "UTC" };
+      const lockCtx: Ctx = { db: testDb.db, actor: "test", userId: null, now: () => new Date(), tz: "UTC" };
       locking = tx(lockCtx, async (ctx) => {
         await updateTask(ctx, task.id, { title: "Held" });
         markLocked();

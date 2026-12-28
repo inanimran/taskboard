@@ -1,6 +1,6 @@
 import { LoginThrottle } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
-import { json, sessionInit, setupApp, TEST_USER } from "./test-util";
+import { addAccount, json, sessionInit, setupApp, TEST_USER } from "./test-util";
 
 const NEW_PASSWORD = "new correct horse";
 
@@ -60,7 +60,14 @@ describe("password change", () => {
 
     let closedStreams = 0;
     events.subscribe((event) => {
-      if ("type" in event && event.type === "invalidate" && event.auth === "sessions") closedStreams += 1;
+      if (
+        "type" in event &&
+        event.type === "invalidate" &&
+        event.auth !== "all" &&
+        event.auth.kind === "sessions"
+      ) {
+        closedStreams += 1;
+      }
     });
 
     const res = await app.request(
@@ -176,6 +183,33 @@ describe("username change", () => {
 
     expect((await login(TEST_USER.username, TEST_USER.password)).res.status).toBe(401);
     expect((await login("newname", TEST_USER.password)).res.status).toBe(200);
+  });
+
+  it("renames only the second account when it changes its own username", async () => {
+    const { app, login, db } = await setupApp();
+    await addAccount(db, "blair", "blair password");
+    const { cookie } = await login("blair", "blair password");
+
+    const taken = await app.request(
+      "/api/v1/auth/username",
+      sessionInit(cookie, "POST", { current: "blair password", username: TEST_USER.username.toUpperCase() }),
+    );
+    expect(taken.status).toBe(409);
+    const takenBody = await json<{ error: { code: string; message: string } }>(taken);
+    expect(takenBody.error).toMatchObject({
+      code: "conflict",
+      message: "That username is already taken",
+    });
+
+    const res = await app.request(
+      "/api/v1/auth/username",
+      sessionInit(cookie, "POST", { current: "blair password", username: "casey" }),
+    );
+    expect(res.status).toBe(200);
+    expect((await json<{ user: { username: string } }>(res)).user.username).toBe("casey");
+    expect((await login(TEST_USER.username, TEST_USER.password)).res.status).toBe(200);
+    expect((await login("casey", "blair password")).res.status).toBe(200);
+    expect((await login("blair", "blair password")).res.status).toBe(401);
   });
 
   it("refuses a bearer token and shares the password throttle", async () => {

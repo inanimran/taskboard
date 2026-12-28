@@ -15,6 +15,7 @@ export type ActivityInput = {
   boardId?: string | null;
   action: string;
   actor?: string | null;
+  userId?: string | null;
   details?: Record<string, unknown> | null;
   batchId?: string | null;
 };
@@ -237,6 +238,7 @@ export async function logActivity(ctx: Ctx, entry: ActivityInput): Promise<strin
     boardId: entry.boardId ?? null,
     action: entry.action,
     actor: entry.actor ?? ctx.actor,
+    userId: entry.userId !== undefined ? entry.userId : ctx.userId,
     details: await enrichActivityDetails(ctx, entry.action, entry.details),
     batchId: entry.batchId ?? null,
     at: ctx.now().toISOString(),
@@ -257,6 +259,7 @@ export async function logActivities(ctx: Ctx, entries: PendingActivity[]): Promi
       boardId: entry.boardId ?? null,
       action: entry.action,
       actor: entry.actor ?? ctx.actor,
+      userId: entry.userId !== undefined ? entry.userId : ctx.userId,
       details: await enrichActivityDetails(ctx, entry.action, entry.details),
       batchId: entry.batchId ?? null,
       at: ctx.now().toISOString(),
@@ -291,6 +294,7 @@ export async function logNotesSaveActivity(
       latest &&
       latest.action === "task.updated" &&
       latest.actor === ctx.actor &&
+      latest.userId === ctx.userId &&
       latest.batchId === null &&
       isDict(latest.details)
     ) {

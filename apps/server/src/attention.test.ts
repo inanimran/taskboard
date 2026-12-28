@@ -25,6 +25,7 @@ describe("attention api", () => {
     const systemCtx: Ctx = {
       db,
       actor: "system",
+      userId: null,
       now: () => now,
       tz: (await getSettings(db)).timezone,
     };

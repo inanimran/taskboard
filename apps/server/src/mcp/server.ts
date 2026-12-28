@@ -111,8 +111,10 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
     ctx = await createRequestCtx(
       deps,
       `token:${token.name}`,
+      token.userId,
       undefined,
       requestOrigin(req.url, req.headers, deps.trustProxy),
+      `token:${token.id}`,
     );
   } catch (err) {
     return setupFailure(err);

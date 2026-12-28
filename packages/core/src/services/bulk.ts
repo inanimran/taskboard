@@ -808,7 +808,7 @@ export async function bulkUpdateTasks(
     if (pendingTaskActivity.length) await logActivities(ctx, pendingTaskActivity);
     await ctx.db
       .insert(schema.taskBatches)
-      .values({ id: batchId, actor: ctx.actor, ops, createdAt: ctx.now().toISOString() });
+      .values({ id: batchId, actor: ctx.actor, userId: ctx.userId, ops, createdAt: ctx.now().toISOString() });
     await logActivity(ctx, {
       boardId: rows[0]?.boardId ?? null,
       action: "task.bulk_updated",

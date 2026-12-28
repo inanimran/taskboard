@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
-import type { Db } from "@taskboard/database";
+import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
 import { sessions, users } from "@taskboard/database/schema";
-import { eq, sql } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { ServiceError } from "./errors";
 
 const DEFAULT_SCRYPT_N = 2 ** 15;
@@ -74,6 +74,9 @@ function requireUsername(username: string): string {
   }
   if (value.startsWith("token:")) {
     throw new ServiceError("invalid", 'username cannot start with "token:"');
+  }
+  if (value === "system") {
+    throw new ServiceError("invalid", 'username cannot be "system"');
   }
   return value;
 }
@@ -168,13 +171,20 @@ export async function bootstrapUser(
   });
 }
 
-/** Updates the account's username and/or password; a new password ends all existing sessions. */
+/** Every account, oldest first. */
+export async function listUsers(db: Db): Promise<User[]> {
+  const rows = await db.select().from(users).orderBy(asc(users.createdAt), asc(users.id));
+  return rows.map(toUser);
+}
+
+/** Updates one account's username and/or password; a new password ends all of its existing sessions. */
 export async function setUserCredentials(
   db: Db,
+  userId: string,
   patch: CredentialUpdate,
   opts: ScryptOptions = {},
 ): Promise<User> {
-  const [row] = await db.select().from(users).limit(1);
+  const [row] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
   if (!row) throw new ServiceError("not_found", "user not found");
 
   const update: { username?: string; passwordHash?: string } = {};
@@ -182,12 +192,19 @@ export async function setUserCredentials(
   if (patch.password !== undefined) update.passwordHash = await hashPassword(patch.password, opts.cost);
   if (update.username === undefined && update.passwordHash === undefined) return toUser(row);
 
-  await db.transaction(async (tx) => {
-    await tx.update(users).set(update).where(eq(users.id, row.id));
-    if (update.passwordHash !== undefined) {
-      await tx.delete(sessions).where(eq(sessions.userId, row.id));
+  try {
+    await db.transaction(async (tx) => {
+      await tx.update(users).set(update).where(eq(users.id, row.id));
+      if (update.passwordHash !== undefined) {
+        await tx.delete(sessions).where(eq(sessions.userId, row.id));
+      }
+    });
+  } catch (err) {
+    if (dbErrorCode(err) === "23505" && dbErrorConstraint(err) === "users_username_unique") {
+      throw new ServiceError("conflict", "That username is already taken");
     }
-  });
+    throw err;
+  }
   return toUser({
     ...row,
     username: update.username ?? row.username,

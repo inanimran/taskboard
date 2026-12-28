@@ -18,6 +18,7 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         ? {
             kind: "session" as const,
             sessionId: sessionIdOf(auth.sessionToken),
+            userId: auth.user.id,
             sessionToken: auth.sessionToken,
           }
         : { kind: "token" as const, tokenId: auth.token.id };
@@ -53,8 +54,8 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         if (isInvalidation(event)) {
           const matches =
             event.auth === "all" ||
-            (event.auth === "sessions"
-              ? streamAuth.kind === "session"
+            (event.auth.kind === "sessions"
+              ? streamAuth.kind === "session" && streamAuth.userId === event.auth.userId
               : event.auth.kind === streamAuth.kind &&
                 (event.auth.kind === "session"
                   ? event.auth.sessionId === streamAuth.sessionId

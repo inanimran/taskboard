@@ -422,6 +422,7 @@ export async function pruneRestoredDependencyCycles(ctx: Ctx, restoredIds: strin
       boardId: owner.boardId,
       action: "task.depends_on_set",
       actor: ctx.actor,
+      userId: ctx.userId,
       details: { from: before, to: after, byRestore: true },
       batchId: null,
       at: ctx.now().toISOString(),

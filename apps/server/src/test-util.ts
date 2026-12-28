@@ -1,5 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { type Db, type User, users } from "@taskboard/core";
 import { useTestDb } from "@taskboard/database/testing";
-import { bootstrapUser, type LoginThrottle } from "@taskboard/platform";
+import { bootstrapUser, hashPassword, type LoginThrottle } from "@taskboard/platform";
 import { createApp } from "./app";
 import { EventHub } from "./events";
 
@@ -19,7 +21,8 @@ export async function setupApp(
   } = {},
 ) {
   const { db } = await useTestDb();
-  await bootstrapUser(db, TEST_USER);
+  const user = await bootstrapUser(db, TEST_USER);
+  if (!user) throw new Error("test account was not created");
   const events = new EventHub();
   const app = await createApp({
     db,
@@ -47,7 +50,18 @@ export async function setupApp(
     return { res, cookie: setCookie.split(";")[0] ?? "" };
   }
 
-  return { db, events, app, login };
+  return { db, events, app, login, user };
+}
+
+/** Adds a second account with a real password hash so both accounts can sign in. */
+export async function addAccount(db: Db, username: string, password: string): Promise<User> {
+  const passwordHash = await hashPassword(password);
+  const [row] = await db
+    .insert(users)
+    .values({ id: randomUUID(), username: username.toLowerCase(), passwordHash })
+    .returning();
+  if (!row) throw new Error("test account was not created");
+  return { id: row.id, username: row.username, createdAt: row.createdAt };
 }
 
 export async function setupSetupApp(

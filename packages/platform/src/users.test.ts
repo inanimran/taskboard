@@ -2,7 +2,14 @@ import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { createTestDb, type TestDb } from "@taskboard/database/testing";
 import { afterEach, describe, expect, it } from "vitest";
-import { bootstrapUser, getUser, resolveScryptCost, setUserCredentials, verifyLogin } from "./users";
+import {
+  bootstrapUser,
+  getUser,
+  listUsers,
+  resolveScryptCost,
+  setUserCredentials,
+  verifyLogin,
+} from "./users";
 
 const TEST_COST = 2 ** 10;
 
@@ -65,14 +72,19 @@ describe("users", () => {
     const db = await newDb();
     await bootstrapUser(db, { username: "Alex", password: "correct horse" }, { cost: TEST_COST });
 
-    const renamed = await setUserCredentials(db, { username: "  NewName  " }, { cost: TEST_COST });
+    const user = await verifyLogin(db, "alex", "correct horse", { cost: TEST_COST });
+    if (!user) throw new Error("login should verify");
+    const renamed = await setUserCredentials(db, user.id, { username: "  NewName  " }, { cost: TEST_COST });
     expect(renamed.username).toBe("newname");
 
-    for (const bad of ["alex smith", "a".repeat(51), "bad\u0000name", "token:name"]) {
-      await expect(setUserCredentials(db, { username: bad }, { cost: TEST_COST })).rejects.toThrow();
+    for (const bad of ["alex smith", "a".repeat(51), "bad\u0000name", "token:name", "system", "SYSTEM"]) {
+      await expect(setUserCredentials(db, user.id, { username: bad }, { cost: TEST_COST })).rejects.toThrow();
     }
     await expect(
       bootstrapUser(await newDb(), { username: "bad name", password: "correct horse" }),
+    ).rejects.toThrow();
+    await expect(
+      bootstrapUser(await newDb(), { username: "system", password: "correct horse" }),
     ).rejects.toThrow();
 
     const longName = "x".repeat(60);
@@ -80,6 +92,31 @@ describe("users", () => {
     expect(await verifyLogin(db, longName, "correct horse", { cost: TEST_COST })).toMatchObject({
       username: longName,
     });
+  });
+
+  it("updates only the given account and lists accounts oldest first", async () => {
+    const db = await newDb();
+    const first = await bootstrapUser(
+      db,
+      { username: "alex", password: "correct horse" },
+      { cost: TEST_COST },
+    );
+    if (!first) throw new Error("bootstrap should create an account");
+    await db.insert(schema.users).values({
+      id: "second-user",
+      username: "blair",
+      passwordHash: "unused",
+    });
+    expect((await listUsers(db)).map((user) => user.username)).toEqual(["alex", "blair"]);
+
+    await expect(
+      setUserCredentials(db, "second-user", { username: "ALEX" }, { cost: TEST_COST }),
+    ).rejects.toMatchObject({ code: "conflict", message: "That username is already taken" });
+
+    const renamed = await setUserCredentials(db, "second-user", { username: "casey" }, { cost: TEST_COST });
+    expect(renamed.username).toBe("casey");
+    expect((await getUser(db, first.id))?.username).toBe("alex");
+    expect((await getUser(db, "second-user"))?.username).toBe("casey");
   });
 
   it("validates scrypt cost with one shared rule", () => {

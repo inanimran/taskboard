@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline/promises";
 import { databaseUrlFromEnv, migrationsDirFromEnv } from "@taskboard/config";
 import { closeDb, openDb } from "@taskboard/core";
-import { bootstrapUser, hasUser, setUserCredentials } from "@taskboard/platform";
+import { bootstrapUser, listUsers, setUserCredentials } from "@taskboard/platform";
 
 function printUserSetHelp(): void {
   console.log("Usage: pnpm --filter @taskboard/server user:set [--username NAME]");
@@ -89,7 +89,8 @@ async function runUserSet(argv: string[]): Promise<void> {
   const migrationsDir = migrationsDirFromEnv();
   const db = await openDb(databaseUrl, migrationsDir ? { migrationsFolder: migrationsDir } : {});
   try {
-    if (!(await hasUser(db))) {
+    const accounts = await listUsers(db);
+    if (accounts.length === 0) {
       if (username === undefined) {
         throw new Error("No account exists yet. Run with --username NAME to create the account.");
       }
@@ -100,9 +101,16 @@ async function runUserSet(argv: string[]): Promise<void> {
       console.log(`Created user "${user.username}".`);
       return;
     }
+    if (accounts.length > 1) {
+      throw new Error(
+        `There are ${accounts.length} accounts. user:set changes credentials only when a single account exists.`,
+      );
+    }
+    const account = accounts[0];
+    if (!account) throw new Error("No account exists yet.");
     const password = await readPassword();
     if (!password) throw new Error("No password given");
-    const user = await setUserCredentials(db, {
+    const user = await setUserCredentials(db, account.id, {
       ...(username !== undefined ? { username } : {}),
       password,
     });

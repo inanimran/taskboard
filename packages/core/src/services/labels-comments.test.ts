@@ -2,6 +2,7 @@ import * as schema from "@taskboard/database/schema";
 import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import {
+  agentQuestionDigests,
   countComments,
   createBoard,
   createComment,
@@ -13,6 +14,8 @@ import {
   listActivity,
   listComments,
   listLabels,
+  listOpenQuestions,
+  listTasks,
   listTrash,
   restoreBatch,
   restoreComment,
@@ -300,5 +303,57 @@ describe("comments", () => {
       (await listTrash(ctx)).items.find((item) => item.id === answer.id)?.batchId ?? "",
     );
     expect(await answered()).toBe(answer.createdAt);
+  });
+
+  it("keeps two accounts' comments and same-named agents apart", async () => {
+    const alex = await createTestCtx({ actor: "alex" });
+    const blair = await createTestCtx({ db: alex.db, actor: "blair" });
+    expect(alex.userId).not.toBe(blair.userId);
+    const board = await createBoard(alex, { name: "Two people" });
+    const task = await createTask(alex, { boardId: board.id, title: "Shared" });
+
+    const alexComment = await createComment(alex, task.id, "From alex");
+    const blairComment = await createComment(blair, task.id, "From blair");
+    expect(alexComment.authorUserId).toBe(alex.userId);
+    expect(blairComment.authorUserId).toBe(blair.userId);
+    await expectError(async () => await updateComment(blair, alexComment.id, "hijack"), "forbidden");
+    await expectError(async () => await updateComment(alex, blairComment.id, "hijack"), "forbidden");
+    expect((await updateComment(alex, alexComment.id, "Alex edited")).body).toBe("Alex edited");
+
+    const agentAlex = { ...alex, actor: "token:helper" };
+    const agentBlair = { ...blair, actor: "token:helper" };
+    const question = await createComment(agentAlex, task.id, "Which one?", { needsAnswer: true });
+    const otherAgentComment = await createComment(agentBlair, task.id, "Other owner's agent");
+    expect(question.authorUserId).toBe(alex.userId);
+    expect(otherAgentComment.authorUserId).toBe(blair.userId);
+
+    await expectError(async () => await updateComment(agentBlair, question.id, "hijack"), "forbidden");
+    await expectError(
+      async () => await updateComment(agentAlex, otherAgentComment.id, "hijack"),
+      "forbidden",
+    );
+    expect((await updateComment(agentAlex, question.id, "Which one now?")).body).toBe("Which one now?");
+
+    // A new key with the same name for the same owner is the same agent.
+    const replacement = { ...alex, actor: "token:helper" };
+    expect((await listOpenQuestions(replacement, [task.id])).map((item) => item.id)).toContain(question.id);
+
+    const answer = await createComment(blair, task.id, "The blue one");
+    const digestAlex = (
+      await agentQuestionDigests(agentAlex, [task.id], agentAlex.actor, agentAlex.userId)
+    ).get(task.id);
+    const digestBlair = (
+      await agentQuestionDigests(agentBlair, [task.id], agentBlair.actor, agentBlair.userId)
+    ).get(task.id);
+    const digestReplacement = (
+      await agentQuestionDigests(replacement, [task.id], replacement.actor, replacement.userId)
+    ).get(task.id);
+    expect(digestAlex?.answers.map((comment) => comment.id)).toEqual([answer.id]);
+    expect(digestReplacement?.answers.map((comment) => comment.id)).toEqual([answer.id]);
+    expect(digestBlair?.answers).toEqual([]);
+    expect(
+      (await listTasks(agentAlex, { boardId: board.id, answered: true })).tasks.map((item) => item.id),
+    ).toEqual([task.id]);
+    expect((await listTasks(agentBlair, { boardId: board.id, answered: true })).tasks).toEqual([]);
   });
 });

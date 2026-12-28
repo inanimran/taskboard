@@ -11,21 +11,21 @@ export function tokenRoutes({ events }: { events: EventHub }) {
   const app = new Hono<AppEnv>();
 
   app.get("/tokens", async (c) => {
-    requireSession(c);
+    const auth = requireSession(c);
     const { includeRevoked } = parseQuery(c, tokenListQuerySchema);
-    return c.json(await listApiTokens(c.get("ctx").db, { includeRevoked }));
+    return c.json(await listApiTokens(c.get("ctx").db, auth.user.id, { includeRevoked }));
   });
 
   app.post("/tokens", async (c) => {
-    requireSession(c);
+    const auth = requireSession(c);
     const { name } = await parseBody(c, tokenCreateSchema);
-    return c.json(await createApiToken(c.get("ctx").db, name, c.get("ctx").now()), 201);
+    return c.json(await createApiToken(c.get("ctx").db, auth.user.id, name, c.get("ctx").now()), 201);
   });
 
   app.delete("/tokens/:id", async (c) => {
-    requireSession(c);
+    const auth = requireSession(c);
     const id = c.req.param("id");
-    const revoked = await revokeApiToken(c.get("ctx").db, id, c.get("ctx").now());
+    const revoked = await revokeApiToken(c.get("ctx").db, auth.user.id, id, c.get("ctx").now());
     if (!revoked) throw new ApiError(404, "not_found", "Token not found");
     events.invalidate({ kind: "token", tokenId: id });
     return c.body(null, 204);

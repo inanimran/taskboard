@@ -20,6 +20,7 @@ async function systemCtx(db: Db, now: () => Date, events: EventHub): Promise<Ctx
   return {
     db,
     actor: "system",
+    userId: null,
     now,
     tz: settings.timezone,
     onChange: (event) => events.publish(event),

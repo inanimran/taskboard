@@ -65,6 +65,7 @@ function placeholderTask(
     position: input.position ?? Number.MAX_SAFE_INTEGER,
     completedAt: null,
     createdBy: null,
+    createdByUserId: null,
     nextTaskId: null,
     labels: labels
       .filter((l) => input.labelIds?.includes(l.id))

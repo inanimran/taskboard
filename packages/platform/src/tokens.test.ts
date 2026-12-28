@@ -19,18 +19,25 @@ async function newDb(): Promise<Db> {
   return testDb.db;
 }
 
-async function storedToken(db: Db) {
-  const row = (await db.select().from(schema.apiTokens))[0];
+async function storedToken(db: Db, id?: string) {
+  const rows = await db.select().from(schema.apiTokens);
+  const row = id ? rows.find((item) => item.id === id) : rows[0];
   if (!row) throw new Error("token row missing");
   return row;
+}
+
+async function addUser(db: Db, id: string, username: string) {
+  await db.insert(schema.users).values({ id, username, passwordHash: "unused" });
 }
 
 describe("API tokens", () => {
   it("stores only the hash and prefix, verifies by token, and throttles lastUsedAt", async () => {
     const db = await newDb();
-    const { token, record } = await createApiToken(db, "laptop agent", T0);
+    await addUser(db, "u1", "alex");
+    const { token, record } = await createApiToken(db, "u1", "laptop agent", T0);
 
     expect(token.startsWith("tb_")).toBe(true);
+    expect(record.userId).toBe("u1");
     expect(record.prefix).toBe(token.slice(3, 11));
     expect(record).not.toHaveProperty("tokenHash");
 
@@ -39,14 +46,14 @@ describe("API tokens", () => {
     expect(stored.tokenHash).not.toBe(token);
     expect(JSON.stringify(stored)).not.toContain(token);
 
-    const listed = await listApiTokens(db);
+    const listed = await listApiTokens(db, "u1");
     expect(listed).toHaveLength(1);
     expect(listed[0]).not.toHaveProperty("tokenHash");
 
     expect(await verifyApiToken(db, "tb_not-a-real-token", T0)).toBeNull();
 
     const firstUse = new Date(T0.getTime() + 5_000);
-    expect((await verifyApiToken(db, token, firstUse))?.id).toBe(record.id);
+    expect(await verifyApiToken(db, token, firstUse)).toMatchObject({ id: record.id, userId: "u1" });
     expect((await storedToken(db)).lastUsedAt).toBe(firstUse.toISOString());
 
     await verifyApiToken(db, token, new Date(firstUse.getTime() + 30_000));
@@ -59,24 +66,26 @@ describe("API tokens", () => {
 
   it("rejects revoked tokens and keeps the first revocation timestamp", async () => {
     const db = await newDb();
-    const { token, record } = await createApiToken(db, "agent", T0);
+    await addUser(db, "u1", "alex");
+    const { token, record } = await createApiToken(db, "u1", "agent", T0);
 
-    expect(await revokeApiToken(db, record.id, T0)).toBe(true);
+    expect(await revokeApiToken(db, "u1", record.id, T0)).toBe(true);
     expect(await verifyApiToken(db, token, T0)).toBeNull();
     expect(await isApiTokenActive(db, record.id)).toBe(false);
-    expect(await listApiTokens(db)).toEqual([]);
+    expect(await listApiTokens(db, "u1")).toEqual([]);
 
     const later = new Date(T0.getTime() + 60_000);
-    expect(await revokeApiToken(db, record.id, later)).toBe(false);
+    expect(await revokeApiToken(db, "u1", record.id, later)).toBe(false);
     expect((await storedToken(db)).revokedAt).toBe(T0.toISOString());
-    expect((await listApiTokens(db, { includeRevoked: true }))[0]?.revokedAt).toBe(T0.toISOString());
+    expect((await listApiTokens(db, "u1", { includeRevoked: true }))[0]?.revokedAt).toBe(T0.toISOString());
   });
 
   it("rejects parallel creates of the same active name and allows reusing a revoked name", async () => {
     const db = await newDb();
+    await addUser(db, "u1", "alex");
     const results = await Promise.allSettled([
-      createApiToken(db, "agent", T0),
-      createApiToken(db, "agent", T0),
+      createApiToken(db, "u1", "agent", T0),
+      createApiToken(db, "u1", "agent", T0),
     ]);
     const fulfilled = results.filter((result) => result.status === "fulfilled");
     const rejected = results.filter((result) => result.status === "rejected");
@@ -88,11 +97,33 @@ describe("API tokens", () => {
     const rows = await db.select().from(schema.apiTokens);
     expect(rows).toHaveLength(1);
 
-    await createApiToken(db, "AGENT", T0);
+    await createApiToken(db, "u1", "AGENT", T0);
     const active = (await db.select().from(schema.apiTokens)).find((row) => row.name === "agent");
     if (!active) throw new Error("active token missing");
-    expect(await revokeApiToken(db, active.id, T0)).toBe(true);
-    const recreated = await createApiToken(db, "agent", T0);
+    expect(await revokeApiToken(db, "u1", active.id, T0)).toBe(true);
+    const recreated = await createApiToken(db, "u1", "agent", T0);
     expect(recreated.record.name).toBe("agent");
+  });
+
+  it("keeps keys of two accounts apart and returns each owner from verify", async () => {
+    const db = await newDb();
+    await addUser(db, "u1", "alex");
+    await addUser(db, "u2", "blair");
+    const first = await createApiToken(db, "u1", "agent", T0);
+    const second = await createApiToken(db, "u2", "agent", T0);
+
+    expect((await listApiTokens(db, "u1")).map((item) => item.id)).toEqual([first.record.id]);
+    expect((await listApiTokens(db, "u2")).map((item) => item.id)).toEqual([second.record.id]);
+
+    expect(await revokeApiToken(db, "u1", second.record.id, T0)).toBe(false);
+    expect(await verifyApiToken(db, second.token, T0)).toMatchObject({
+      id: second.record.id,
+      userId: "u2",
+    });
+    expect(await revokeApiToken(db, "u1", first.record.id, T0)).toBe(true);
+    expect((await listApiTokens(db, "u2")).map((item) => item.id)).toEqual([second.record.id]);
+    expect((await listApiTokens(db, "u1", { includeRevoked: true })).map((item) => item.id)).toEqual([
+      first.record.id,
+    ]);
   });
 });

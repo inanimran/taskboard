@@ -219,7 +219,7 @@ export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQ
     where.push(filters.needsYou ? questionExpr : sql`not (${questionExpr})`);
   }
   if (filters.answered !== undefined) {
-    const answeredExpr = answeredQuestionSql(A.id, ctx.actor);
+    const answeredExpr = answeredQuestionSql(A.id, ctx.actor, ctx.userId);
     where.push(filters.answered ? answeredExpr : sql`not (${answeredExpr})`);
   }
   const propertyWhere = await propertyFilterWhere(ctx, filters);

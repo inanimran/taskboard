@@ -17,6 +17,8 @@ export type ChangeEvent = {
 export type Ctx = {
   db: Db;
   actor: string;
+  /** The account behind `actor`; null for system work such as reminders. */
+  userId: string | null;
   /** The scope that Idempotency-Keys belong to; defaults to actor. */
   idempotencyScope?: string;
   now(): Date;

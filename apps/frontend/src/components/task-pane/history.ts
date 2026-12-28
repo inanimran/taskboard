@@ -10,6 +10,7 @@ export type ChangeGroup = {
   kind: "changes";
   id: string;
   actor: string | null;
+  userId: string | null;
   at: string;
   changes: Change[];
 };
@@ -19,6 +20,7 @@ export type MentionHistoryItem = {
   id: string;
   at: string;
   actor: string | null;
+  userId: string | null;
   sourceTaskId: string;
   sourceKind: "description" | "comment";
   commentId: string | null;
@@ -209,6 +211,7 @@ function parseMentionEntry(entry: TaskActivityEntry): MentionHistoryItem | null 
     id: entry.id,
     at: entry.at,
     actor: entry.actor,
+    userId: entry.userId,
     sourceTaskId: typeof d.sourceTaskId === "string" ? d.sourceTaskId : (sourceTask?.id ?? ""),
     sourceKind,
     commentId,
@@ -254,11 +257,23 @@ export function buildHistory(
     }
     const changes = entry ? entryChanges(entry) : [];
     if (!entry || changes.length === 0) continue;
-    if (group && group.actor === entry.actor && Date.parse(at) - Date.parse(group.at) <= GROUP_GAP_MS) {
+    if (
+      group &&
+      group.actor === entry.actor &&
+      group.userId === entry.userId &&
+      Date.parse(at) - Date.parse(group.at) <= GROUP_GAP_MS
+    ) {
       group.changes.push(...changes);
       group.at = at;
     } else {
-      group = { kind: "changes", id: entry.id, actor: entry.actor, at, changes: [...changes] };
+      group = {
+        kind: "changes",
+        id: entry.id,
+        actor: entry.actor,
+        userId: entry.userId,
+        at,
+        changes: [...changes],
+      };
       items.push(group);
     }
   }
@@ -277,6 +292,7 @@ export function buildHistory(
     if (
       previous?.kind === "mention" &&
       previous.actor === item.actor &&
+      previous.userId === item.userId &&
       previous.sourceTaskId === item.sourceTaskId
     ) {
       out[out.length - 1] = {

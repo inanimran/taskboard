@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { useTestDb } from "@taskboard/database/testing";
 import { verifyLogin } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
+import { addAccount } from "./test-util";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SERVER_DIR = resolve(ROOT, "apps", "server");
@@ -48,6 +49,20 @@ describe("user:set", () => {
     expect(updated.stdout).toContain('Updated credentials for user "alex".');
     expect(await verifyLogin(testDb.db, "alex", "correct horse")).toBeNull();
     expect(await verifyLogin(testDb.db, "alex", "new correct horse")).not.toBeNull();
+  }, 30_000);
+
+  it("refuses to guess when more than one account exists", async () => {
+    const testDb = await useTestDb();
+    expect(runUserSet(testDb.url, ["--username", "alex"], "correct horse\n").status).toBe(0);
+    await addAccount(testDb.db, "blair", "blair password");
+
+    const result = runUserSet(testDb.url, [], "new password\n");
+    expect(result.status).toBe(1);
+    const output = `${result.stdout}${result.stderr}`;
+    expect(output).toContain("2 accounts");
+    expect(output).toContain("single account");
+    expect(await verifyLogin(testDb.db, "alex", "correct horse")).not.toBeNull();
+    expect(await verifyLogin(testDb.db, "blair", "blair password")).not.toBeNull();
   }, 30_000);
 
   it("does not print query params or connection strings on errors", async () => {

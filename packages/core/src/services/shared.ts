@@ -87,6 +87,7 @@ export type Task = {
   position: number;
   completedAt: string | null;
   createdBy: string | null;
+  createdByUserId: string | null;
   nextTaskId: string | null;
   labels: TaskLabelRef[];
   /** Tasks this one waits for; open ones first, trashed targets left out. */
@@ -392,6 +393,7 @@ export function toTask(ctx: Ctx, row: TaskRow, rc: TaskReadContext): Task {
     position: row.position,
     completedAt: row.completedAt,
     createdBy: row.createdBy,
+    createdByUserId: row.createdByUserId,
     nextTaskId: row.nextTaskId,
     labels: rc.labels.get(row.id) ?? [],
     dependsOn: rc.dependsOn.get(row.id) ?? [],

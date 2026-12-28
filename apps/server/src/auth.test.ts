@@ -1,6 +1,6 @@
 import { LoginThrottle } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
-import { json, readToEnd, sessionInit, setupApp, setupSetupApp, TEST_USER } from "./test-util";
+import { addAccount, json, readToEnd, sessionInit, setupApp, setupSetupApp, TEST_USER } from "./test-util";
 
 describe("auth", () => {
   it("logs in with the session cookie and returns the user from /auth/me", async () => {
@@ -91,6 +91,90 @@ describe("auth", () => {
     expect(res.status).toBe(401);
     const body = await json<{ error: { code: string } }>(res);
     expect(body.error.code).toBe("unauthorized");
+  });
+
+  it("keeps two accounts' API tokens apart and remembers the agent behind a replaced key", async () => {
+    const { app, login, db } = await setupApp();
+    const { cookie: alexCookie } = await login();
+    await addAccount(db, "blair", "blair password");
+    const { cookie: blairCookie } = await login("blair", "blair password");
+
+    const alexTokenRes = await app.request(
+      "/api/v1/tokens",
+      sessionInit(alexCookie, "POST", { name: "helper" }),
+    );
+    const blairTokenRes = await app.request(
+      "/api/v1/tokens",
+      sessionInit(blairCookie, "POST", { name: "helper" }),
+    );
+    expect(alexTokenRes.status).toBe(201);
+    expect(blairTokenRes.status).toBe(201);
+    const alexToken = await json<{ token: string; record: { id: string } }>(alexTokenRes);
+    const blairToken = await json<{ token: string; record: { id: string } }>(blairTokenRes);
+
+    const alexList = await json<{ id: string }[]>(
+      await app.request("/api/v1/tokens", { headers: { Cookie: alexCookie } }),
+    );
+    const blairList = await json<{ id: string }[]>(
+      await app.request("/api/v1/tokens", { headers: { Cookie: blairCookie } }),
+    );
+    expect(alexList.map((item) => item.id)).toEqual([alexToken.record.id]);
+    expect(blairList.map((item) => item.id)).toEqual([blairToken.record.id]);
+
+    const crossRevoke = await app.request(
+      `/api/v1/tokens/${blairToken.record.id}`,
+      sessionInit(alexCookie, "DELETE"),
+    );
+    expect(crossRevoke.status).toBe(404);
+    expect(
+      (
+        await json<{ id: string }[]>(
+          await app.request("/api/v1/tokens", { headers: { Cookie: blairCookie } }),
+        )
+      ).map((item) => item.id),
+    ).toEqual([blairToken.record.id]);
+
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(alexCookie, "POST", { name: "Agent keys" })),
+    );
+    const task = await json<{ id: string; identifier: string }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(alexCookie, "POST", { title: "Keyed", boardId: board.id }),
+      ),
+    );
+    const asked = await app.request(`/api/v1/tasks/${task.identifier}/comments`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${alexToken.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ body: "Which one?", needsAnswer: true }),
+    });
+    expect(asked.status).toBe(201);
+    const answer = await app.request(
+      `/api/v1/tasks/${task.id}/comments`,
+      sessionInit(alexCookie, "POST", { body: "This one" }),
+    );
+    expect(answer.status).toBe(201);
+
+    expect(
+      (await app.request(`/api/v1/tokens/${alexToken.record.id}`, sessionInit(alexCookie, "DELETE"))).status,
+    ).toBe(204);
+    const replacedRes = await app.request(
+      "/api/v1/tokens",
+      sessionInit(alexCookie, "POST", { name: "helper" }),
+    );
+    expect(replacedRes.status).toBe(201);
+    const replaced = await json<{ token: string }>(replacedRes);
+
+    const answered = await json<{ tasks: { id: string }[] }>(
+      await app.request("/api/v1/tasks?answered=true", {
+        headers: { Authorization: `Bearer ${replaced.token}` },
+      }),
+    );
+    expect(answered.tasks.map((item) => item.id)).toEqual([task.id]);
+    const otherOwner = await app.request("/api/v1/tasks?answered=true", {
+      headers: { Authorization: `Bearer ${blairToken.token}` },
+    });
+    expect((await json<{ tasks: unknown[] }>(otherOwner)).tasks).toEqual([]);
   });
 
   it("requires X-Taskboard on cookie-authenticated writes and login, and JSON content type on JSON bodies", async () => {

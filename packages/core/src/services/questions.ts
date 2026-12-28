@@ -64,10 +64,10 @@ export function isOwnerActor(actor: string): boolean {
   return !actor.startsWith("token:");
 }
 
-function questionActorFilterSql(alias: string, actor: string): SQL {
+function questionActorFilterSql(alias: string, actor: string, userId: string | null): SQL {
   const q = sql.raw(alias);
   return actor.startsWith("token:")
-    ? sql`${q}.author_label = ${actor}`
+    ? sql`${q}.author_label = ${actor} and ${q}.author_user_id = ${userId}`
     : sql`left(${q}.author_label, 6) = 'token:'`;
 }
 
@@ -86,14 +86,14 @@ function newerCommentSql(later: string, earlier: string): SQL {
  * The shared answer rule: a live owner comment newer than a question by `actor` that is not itself
  * an open question, with no later comment from that question's author.
  */
-function answerCommentSql(replyAlias: string, actor: string): SQL {
+function answerCommentSql(replyAlias: string, actor: string, userId: string | null): SQL {
   const r = sql.raw(replyAlias);
   return sql`${r}.deleted_at is null
     and coalesce(left(${r}.author_label, 6), '') <> 'token:'
     and not (${openQuestionCommentSql(replyAlias)})
     and exists (select 1 from task_comments q
       where q.task_id = ${r}.task_id
-        and ${questionActorFilterSql("q", actor)}
+        and ${questionActorFilterSql("q", actor, userId)}
         and q.needs_answer
         and q.deleted_at is null
         and q.dismissed_at is null
@@ -102,6 +102,7 @@ function answerCommentSql(replyAlias: string, actor: string): SQL {
           where a.task_id = q.task_id
             and a.deleted_at is null
             and a.author_label = q.author_label
+            and a.author_user_id = q.author_user_id
             and ${newerCommentSql("a", replyAlias)}))`;
 }
 
@@ -118,6 +119,7 @@ export async function agentQuestionDigests(
   ctx: Ctx,
   taskIds: string[],
   actor: string,
+  userId: string | null,
 ): Promise<Map<string, AgentQuestionDigest>> {
   const unique = [...new Set(taskIds)];
   const out = new Map<string, AgentQuestionDigest>();
@@ -140,7 +142,7 @@ export async function agentQuestionDigests(
         await ctx.db
           .select()
           .from(C)
-          .where(and(inArray(C.taskId, chunk), sql`${answerCommentSql("task_comments", actor)}`))
+          .where(and(inArray(C.taskId, chunk), sql`${answerCommentSql("task_comments", actor, userId)}`))
           .orderBy(asc(C.createdAt), asc(C.seq))
       ).map(questionFields),
     );
@@ -156,12 +158,12 @@ export async function agentQuestionDigests(
 }
 
 /** True when this actor asked a question and there is an owner reply satisfying the shared rule. */
-export function answeredQuestionSql(taskId: SQL | AnyPgColumn, actor: string): SQL {
+export function answeredQuestionSql(taskId: SQL | AnyPgColumn, actor: string, userId: string | null): SQL {
   return sql`exists (select 1 from tasks t join boards b on b.id = t.board_id
     where t.id = ${taskId} and t.deleted_at is null and b.archived_at is null
       and exists (select 1 from task_comments r
         where r.task_id = t.id
-          and ${answerCommentSql("r", actor)}))`;
+          and ${answerCommentSql("r", actor, userId)}))`;
 }
 
 /** Closes every open question on a task, except an optional comment id (the new comment itself). */
@@ -224,7 +226,7 @@ async function setQuestionAnsweredAt(
  */
 export async function reopenQuestionsAnsweredBy(
   ctx: Ctx,
-  comment: Pick<QuestionRow, "taskId" | "createdAt" | "authorLabel">,
+  comment: Pick<QuestionRow, "taskId" | "createdAt" | "authorLabel" | "authorUserId">,
 ): Promise<number> {
   if (!isOwnerActor(comment.authorLabel ?? "")) return 0;
   const questions = await ctx.db
@@ -250,7 +252,7 @@ export async function reopenQuestionsAnsweredBy(
 /** Closes older open questions again when an owner comment that answered them is restored. */
 export async function closeQuestionsAnsweredBy(
   ctx: Ctx,
-  comment: Pick<QuestionRow, "id" | "taskId" | "createdAt" | "authorLabel" | "needsAnswer">,
+  comment: Pick<QuestionRow, "id" | "taskId" | "createdAt" | "authorLabel" | "authorUserId" | "needsAnswer">,
 ): Promise<number> {
   if (!isOwnerActor(comment.authorLabel ?? "") || comment.needsAnswer) return 0;
   const questions = await ctx.db
