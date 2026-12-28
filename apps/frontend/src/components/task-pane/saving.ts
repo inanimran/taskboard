@@ -123,7 +123,7 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
             restored: `Title of ${task.identifier} restored`,
             run: async () => {
               edit.recorded = false;
-              while (edit.saving) await edit.saving;
+              while (edit.saving !== null) await edit.saving;
               const savedTitle = titleUndoFrom(edit.start, edit.saved);
               if (savedTitle === null) return false;
               const current = findTaskInCaches(queryClient, task.id);

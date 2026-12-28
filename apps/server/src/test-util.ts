@@ -1,4 +1,4 @@
-import { openDb } from "@taskboard/core";
+import { useTestDb } from "@taskboard/database/testing";
 import { bootstrapUser, type LoginThrottle } from "@taskboard/platform";
 import { createApp } from "./app";
 import { EventHub } from "./events";
@@ -17,10 +17,10 @@ export async function setupApp(
     webDist?: string;
   } = {},
 ) {
-  const db = openDb(":memory:");
+  const { db } = await useTestDb();
   await bootstrapUser(db, TEST_USER);
   const events = new EventHub();
-  const app = createApp({
+  const app = await createApp({
     db,
     events,
     throttle: opts.throttle,
@@ -57,9 +57,9 @@ export async function setupSetupApp(
     now?: () => Date;
   } = {},
 ) {
-  const db = openDb(":memory:");
+  const { db } = await useTestDb();
   const events = new EventHub();
-  const app = createApp({
+  const app = await createApp({
     db,
     events,
     setupCode: opts.setupCode ?? "ABCD-EFGH",

@@ -1,60 +1,83 @@
 import * as schema from "@taskboard/database/schema";
-import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { reminderInstant } from "../recurrence";
 import { logActivity } from "./activity";
-import { type Task, taskDto } from "./shared";
+import { lockTasks } from "./locks";
+import { dueFieldsOf, type Task, tasksDto } from "./shared";
 import { resolveTaskId } from "./taskRows";
 
 const A = schema.tasks;
 const liveTask = isNull(A.deletedAt);
 
 /**
- * Fires every open reminder whose time has come and returns the fired tasks. The stamp
- * (`remindedAt`) is written atomically with the condition that it is still null, so a crash or a
- * rerun can never fire the same reminder twice.
+ * Fires every open reminder whose time has come and returns the fired tasks. Each task is locked
+ * and checked again before its stamp (`remindedAt`) is written, so a reminder never fires twice, nor
+ * for a task that was completed or moved to another day meanwhile.
  */
-export function fireDueReminders(ctx: Ctx, at: Date): Task[] {
+export async function fireDueReminders(ctx: Ctx, at: Date): Promise<Task[]> {
   const iso = at.toISOString();
-  const due = ctx.db
+  const onActiveBoard = sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`;
+  const due = await ctx.db
     .select()
     .from(A)
     .where(
       and(
         liveTask,
-        sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`,
+        onActiveBoard,
         eq(A.status, "open"),
         isNull(A.remindedAt),
         isNotNull(A.remindOffset),
-        isNotNull(A.dueAt),
+        or(isNotNull(A.dueDate), isNotNull(A.dueAt)),
       ),
     )
-    .all();
-  const firedTasks: Task[] = [];
+    .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
+  const firedRows: (typeof A.$inferSelect)[] = [];
   for (const row of due) {
-    const instant = reminderInstant(row.dueAt, row.remindOffset, ctx.tz);
+    const instant = reminderInstant(dueFieldsOf(row).dueAt, row.remindOffset, ctx.tz);
     if (!instant || instant.getTime() > at.getTime()) continue;
-    const fired = tx(ctx, () => {
-      const changes = ctx.db
-        .update(A)
-        .set({ remindedAt: iso })
-        .where(and(eq(A.id, row.id), liveTask, isNull(A.remindedAt), eq(A.status, "open")))
-        .run().changes;
-      if (!changes) return null;
-      const fresh = ctx.db.select().from(A).where(eq(A.id, row.id)).get();
-      if (!fresh) return null;
-      emitChange(ctx, { entity: "task", id: row.id, boardId: row.boardId, action: "reminder" });
-      logActivity(ctx, {
-        taskId: row.id,
-        boardId: row.boardId,
-        action: "task.reminded",
-        details: { remindedAt: iso },
+    let after: typeof A.$inferSelect | null;
+    try {
+      after = await tx(ctx, async (ctx) => {
+        const fresh = (await lockTasks(ctx, [row.id])).get(row.id);
+        if (
+          !fresh ||
+          fresh.deletedAt ||
+          fresh.status !== "open" ||
+          fresh.remindedAt ||
+          fresh.remindOffset === null
+        ) {
+          return null;
+        }
+        const freshInstant = reminderInstant(dueFieldsOf(fresh).dueAt, fresh.remindOffset, ctx.tz);
+        if (!freshInstant || freshInstant.getTime() > at.getTime()) return null;
+        const result = await ctx.db
+          .update(A)
+          .set({ remindedAt: iso })
+          .where(and(eq(A.id, row.id), onActiveBoard));
+        if (!result.rowCount) return null;
+        emitChange(ctx, { entity: "task", id: row.id, boardId: fresh.boardId, action: "reminder" });
+        await logActivity(ctx, {
+          taskId: row.id,
+          boardId: fresh.boardId,
+          action: "task.reminded",
+          details: { remindedAt: iso },
+        });
+        const [updated] = await ctx.db.select().from(A).where(eq(A.id, row.id)).limit(1);
+        return updated ?? null;
       });
-      return taskDto(ctx, fresh);
-    });
-    if (fired) firedTasks.push(fired);
+    } catch (err) {
+      try {
+        if (ctx.onError) ctx.onError("reminder failed", err);
+        else console.error("reminder failed", err);
+      } catch {
+        // A failing error reporter must not stop the other reminders.
+      }
+      continue;
+    }
+    if (after) firedRows.push(after);
   }
-  return firedTasks;
+  return await tasksDto(ctx, firedRows);
 }
 
 export type ReminderState = { remindedAt: string | null; reminderSeenAt: string | null };
@@ -108,19 +131,18 @@ export function reminderStateAfterEdit(
  * Confirms (dismisses from the missed-reminder block) one or more fired reminders. Confirming is
  * idempotent; each newly confirmed task emits a change event. Returns the ids that changed.
  */
-export function confirmReminders(ctx: Ctx, ids: string[]): string[] {
-  return tx(ctx, () => {
-    const resolved = [...new Set(ids.map((id) => resolveTaskId(ctx, id)))];
+export async function confirmReminders(ctx: Ctx, ids: string[]): Promise<string[]> {
+  return tx(ctx, async (ctx) => {
+    const resolved: string[] = [];
+    for (const id of ids) resolved.push(await resolveTaskId(ctx, id));
+    const unique = [...new Set(resolved)];
+    const rows = await lockTasks(ctx, unique);
     const confirmed: string[] = [];
     const nowIso = ctx.now().toISOString();
-    for (const id of resolved) {
-      const row = ctx.db.select().from(A).where(eq(A.id, id)).get();
+    for (const id of unique) {
+      const row = rows.get(id);
       if (!row || row.deletedAt || !row.remindedAt || row.reminderSeenAt) continue;
-      ctx.db
-        .update(A)
-        .set({ reminderSeenAt: nowIso, updatedAt: nowIso })
-        .where(and(eq(A.id, id), isNull(A.reminderSeenAt)))
-        .run();
+      await ctx.db.update(A).set({ reminderSeenAt: nowIso, updatedAt: nowIso }).where(eq(A.id, id));
       emitChange(ctx, {
         entity: "task",
         id: row.id,

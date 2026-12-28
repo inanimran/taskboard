@@ -1,18 +1,35 @@
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { randomBytes } from "node:crypto";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import Database from "better-sqlite3";
-import { drizzle } from "drizzle-orm/better-sqlite3";
+import { sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
+import type { NodePgQueryResultHKT } from "drizzle-orm/node-postgres";
+import { drizzle } from "drizzle-orm/node-postgres";
+import type { PgDatabase } from "drizzle-orm/pg-core";
+import pg from "pg";
 import * as schema from "./schema";
 
 const MIGRATIONS_FOLDER = resolve(dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
+const DEFAULT_POOL_MAX = 10;
+const DEFAULT_CONNECTION_TIMEOUT_MS = 10_000;
+const IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS = 60_000;
+const MIGRATION_LOCK_A = 0x6d696772;
+const MIGRATION_LOCK_B = 1;
+
+pg.types.setTypeParser(pg.types.builtins.INT8, (value) => Number(value));
+pg.types.setTypeParser(pg.types.builtins.NUMERIC, (value) => Number(value));
+pg.types.setTypeParser(pg.types.builtins.DATE, (value) => value);
 
 export type OpenDbOptions = {
   /** Directory holding drizzle migrations; defaults to the package's bundled `drizzle/` folder. */
   migrationsFolder?: string;
+  max?: number;
+  idleTimeoutMillis?: number;
+  allowExitOnIdle?: boolean;
+  connectionTimeoutMillis?: number;
+  onPoolError?: (err: Error) => void;
+  /** Skip applying migrations; for callers that know the schema is already current. */
+  skipMigrations?: boolean;
 };
 
 function resolveMigrationsFolder(opts: OpenDbOptions): string {
@@ -23,310 +40,417 @@ function resolveMigrationsFolder(opts: OpenDbOptions): string {
   return migrationsFolder;
 }
 
-/**
- * Applies pending migrations in one transaction and runs the foreign key check before committing,
- * so a migration that leaves broken links is rolled back instead of partially upgrading the file.
- */
-function applyMigrations(sqlite: Database.Database, migrationsFolder: string): void {
-  const migrations = readMigrationFiles({ migrationsFolder });
-  sqlite.exec(`
-    CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (
-      id SERIAL PRIMARY KEY,
-      hash text NOT NULL,
-      created_at numeric
-    )
-  `);
-  const last = sqlite
-    .prepare('SELECT id, hash, created_at FROM "__drizzle_migrations" ORDER BY created_at DESC LIMIT 1')
-    .get() as { created_at: number | string | null } | undefined;
-  const lastMillis =
-    last?.created_at !== null && last?.created_at !== undefined ? Number(last.created_at) : null;
-  const pending = migrations.filter(
-    (migration) => lastMillis === null || !Number.isFinite(lastMillis) || lastMillis < migration.folderMillis,
-  );
-  if (pending.length === 0) return;
+function createPool(url: string, opts: OpenDbOptions): pg.Pool {
+  const pool = new pg.Pool({
+    connectionString: url,
+    max: opts.max ?? DEFAULT_POOL_MAX,
+    options: "-c TimeZone=UTC",
+    application_name: "taskboard",
+    connectionTimeoutMillis: opts.connectionTimeoutMillis ?? DEFAULT_CONNECTION_TIMEOUT_MS,
+    idle_in_transaction_session_timeout: IDLE_IN_TRANSACTION_SESSION_TIMEOUT_MS,
+    ...(opts.idleTimeoutMillis !== undefined ? { idleTimeoutMillis: opts.idleTimeoutMillis } : {}),
+    ...(opts.allowExitOnIdle !== undefined ? { allowExitOnIdle: opts.allowExitOnIdle } : {}),
+  });
+  const reported = new WeakSet<object>();
+  const report = (err: Error) => {
+    if (err && typeof err === "object") {
+      if (reported.has(err)) return;
+      reported.add(err);
+    }
+    try {
+      opts.onPoolError?.(err);
+    } catch {
+      // A listener failure must not take the process down.
+    }
+  };
+  pool.on("error", report);
+  pool.on("connect", (client) => {
+    client.on("error", report);
+  });
+  return pool;
+}
 
-  sqlite.exec("BEGIN");
-  try {
-    for (const migration of pending) {
+/** Applies pending migrations in one transaction, including the migration bookkeeping. */
+async function applyMigrations(db: Db, migrationsFolder: string): Promise<void> {
+  const migrations = readMigrationFiles({ migrationsFolder });
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(${MIGRATION_LOCK_A}::int4, ${MIGRATION_LOCK_B}::int4)`);
+    await tx.execute(sql`create schema if not exists "drizzle"`);
+    await tx.execute(sql`
+      create table if not exists "drizzle"."__drizzle_migrations" (
+        id serial primary key,
+        hash text not null,
+        created_at bigint
+      )
+    `);
+    const last = await tx.execute<{ created_at: string | number | null }>(
+      sql`select created_at from "drizzle"."__drizzle_migrations" order by created_at desc limit 1`,
+    );
+    const lastCreatedAt = last.rows[0]?.created_at;
+    const lastMillis = lastCreatedAt === null || lastCreatedAt === undefined ? null : Number(lastCreatedAt);
+    for (const migration of migrations) {
+      if (lastMillis !== null && Number.isFinite(lastMillis) && lastMillis >= migration.folderMillis) {
+        continue;
+      }
       for (const statement of migration.sql) {
         if (!statement.trim()) continue;
-        sqlite.exec(statement);
+        await tx.execute(sql.raw(statement));
       }
-      sqlite
-        .prepare('INSERT INTO "__drizzle_migrations" ("hash", "created_at") VALUES (?, ?)')
-        .run(migration.hash, migration.folderMillis);
+      await tx.execute(
+        sql`insert into "drizzle"."__drizzle_migrations" ("hash", "created_at") values (${migration.hash}, ${migration.folderMillis})`,
+      );
     }
-    const violations = sqlite.pragma("foreign_key_check") as unknown[];
-    if (Array.isArray(violations) && violations.length > 0) {
-      throw new Error(`openDb: foreign_key_check failed (${JSON.stringify(violations.slice(0, 5))})`);
-    }
-    sqlite.exec("COMMIT");
-  } catch (err) {
-    try {
-      sqlite.exec("ROLLBACK");
-    } catch {
-      // The transaction may already have been rolled back by SQLite.
-    }
-    throw err;
-  }
+  });
 }
 
-/**
- * Whether an existing, non-empty database file has migrations from `migrationsFolder` that have
- * not been applied yet. Used to back up before an upgrade; a missing or empty file is a new
- * database and has nothing to back up.
- */
-export function hasPendingMigrations(path: string, opts: OpenDbOptions = {}): boolean {
-  if (typeof path !== "string" || path.trim() === "") {
-    throw new Error("hasPendingMigrations: path must be a non-empty string");
+export type Db = PgDatabase<NodePgQueryResultHKT, typeof schema>;
+
+/** Opens a Postgres pool at `url`, applies pending migrations, and returns the Drizzle handle. */
+export async function openDb(url: string, opts: OpenDbOptions = {}): Promise<Db> {
+  if (typeof url !== "string" || url.trim() === "") {
+    throw new Error("openDb: database URL must be a non-empty string");
   }
   const migrationsFolder = resolveMigrationsFolder(opts);
-  if (!existsSync(path) || statSync(path).size === 0) return false;
-  const migrations = readMigrationFiles({ migrationsFolder });
-  if (migrations.length === 0) return false;
-  const sqlite = new Database(path, { readonly: true, fileMustExist: true });
+  const pool = createPool(url, opts);
+  const db = drizzle(pool, { schema });
   try {
-    sqlite.pragma("busy_timeout = 5000");
-    const migrationTable = sqlite
-      .prepare("SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name = '__drizzle_migrations'")
-      .get();
-    if (!migrationTable) {
-      const userTable = sqlite
-        .prepare(
-          "SELECT 1 AS found FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' LIMIT 1",
-        )
-        .get();
-      return Boolean(userTable);
-    }
-    const last = sqlite
-      .prepare('SELECT created_at FROM "__drizzle_migrations" ORDER BY created_at DESC LIMIT 1')
-      .get() as { created_at: number | string | null } | undefined;
-    if (!last || last.created_at === null) return true;
-    const lastMillis = Number(last.created_at);
-    if (!Number.isFinite(lastMillis)) return true;
-    return migrations.some((migration) => lastMillis < migration.folderMillis);
-  } finally {
-    sqlite.close();
-  }
-}
-
-/** Opens a SQLite database at `path`, applies pending migrations, and returns the Drizzle handle. */
-export function openDb(path: string, opts: OpenDbOptions = {}) {
-  if (typeof path !== "string" || path.trim() === "") {
-    throw new Error("openDb: path must be a non-empty string");
-  }
-  const migrationsFolder = resolveMigrationsFolder(opts);
-  if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true });
-
-  const sqlite = new Database(path);
-  try {
-    // Sorting and table rebuilds must not depend on a writable TMPDIR (read-only containers, full /tmp).
-    sqlite.pragma("temp_store = MEMORY");
-    if (path !== ":memory:") {
-      sqlite.pragma("journal_mode = WAL");
-      // better-sqlite3 builds SQLite with WAL defaulting to NORMAL, which can lose the last commits on
-      // a power cut. FULL makes every committed write durable before it returns.
-      sqlite.pragma("synchronous = FULL");
-    }
-    // Migrations may rebuild a table (DROP TABLE + rename) to change constraints. With foreign keys ON
-    // that DROP cascades into child rows, and `PRAGMA foreign_keys` is a no-op inside the migration
-    // transaction, so it is disabled before migrating and checked explicitly inside the transaction.
-    sqlite.pragma("foreign_keys = OFF");
-    sqlite.pragma("busy_timeout = 5000");
-
-    const db = drizzle(sqlite, { schema });
-    applyMigrations(sqlite, migrationsFolder);
-
-    sqlite.pragma("foreign_keys = ON");
-    const violations = sqlite.pragma("foreign_key_check") as unknown[];
-    if (Array.isArray(violations) && violations.length > 0) {
-      throw new Error(`openDb: foreign_key_check failed (${JSON.stringify(violations.slice(0, 5))})`);
-    }
+    if (!opts.skipMigrations) await applyMigrations(db, migrationsFolder);
     return db;
   } catch (err) {
-    sqlite.close();
+    await pool.end().catch(() => {});
     throw err;
   }
 }
 
-export type Db = ReturnType<typeof openDb>;
+const closedPools = new WeakSet<pg.Pool>();
 
-export type IntegrityCheck = { ok: boolean; messages: string[]; kind?: "corrupt" | "io_error" };
-
-function quickCheck(sqlite: Database.Database): IntegrityCheck {
-  const rows = sqlite.pragma("quick_check") as Record<string, unknown>[];
-  const messages = rows.map((row) => String(Object.values(row)[0])).filter((value) => value !== "ok");
-  if (rows.length === 0) return { ok: false, messages: ["PRAGMA quick_check returned no rows"] };
-  return { ok: messages.length === 0, messages };
+function poolOf(db: Db, operation: string): pg.Pool {
+  const pool = (db as unknown as { $client?: pg.Pool }).$client;
+  if (!pool) throw new Error(`${operation}: handle is not a database pool`);
+  return pool;
 }
 
-/**
- * Runs `PRAGMA quick_check` on a disposable database copy opened in place. Opening a WAL-mode
- * database creates `-wal`/`-shm` files next to it, so callers must only use this on files they own
- * or created themselves (for example a temporary backup copy), never the live data directory.
- */
-export function checkDbCopyFile(path: string): IntegrityCheck {
-  let sqlite: Database.Database | undefined;
-  try {
-    sqlite = new Database(path, { fileMustExist: true });
-    sqlite.pragma("temp_store = MEMORY");
-    return quickCheck(sqlite);
-  } catch (err) {
-    return { ok: false, kind: "corrupt", messages: [err instanceof Error ? err.message : String(err)] };
-  } finally {
-    sqlite?.close();
-  }
+/** How many connections a handle returned by `openDb` can use at once. */
+export function maxConnections(db: Db): number {
+  return poolOf(db, "maxConnections").options.max;
 }
 
-/**
- * Checks an existing database file without modifying anything in its directory: copies the file
- * (and its `-wal` if present) to a private temporary directory and runs `PRAGMA quick_check` there.
- */
-const TEMP_IO_CODES = new Set(["EACCES", "EPERM", "EROFS", "ENOENT", "ENOSPC", "ENOTDIR"]);
-
-function isTempIoError(err: unknown): boolean {
-  const code = (err as NodeJS.ErrnoException | undefined)?.code;
-  return typeof code === "string" && TEMP_IO_CODES.has(code);
+/** Closes the connection pool behind a handle returned by `openDb`. */
+export async function closeDb(db: Db): Promise<void> {
+  const pool = poolOf(db, "closeDb");
+  if (closedPools.has(pool)) return;
+  closedPools.add(pool);
+  await pool.end();
 }
 
-function copyDbForCheck(path: string, root: string): IntegrityCheck {
-  let tempDir: string | undefined;
-  try {
-    tempDir = mkdtempSync(join(root, "taskboard-check-"));
-    const copy = join(tempDir, "check.db");
-    copyFileSync(path, copy);
-    if (existsSync(`${path}-wal`)) copyFileSync(`${path}-wal`, `${copy}-wal`);
-    if (existsSync(`${path}-journal`)) copyFileSync(`${path}-journal`, `${copy}-journal`);
-    return checkDbCopyFile(copy);
-  } finally {
-    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
-  }
-}
-
-export type CheckDbFileOptions = {
-  /** Fallback directory tested when the system temp directory cannot be written. */
-  tempRoot?: string;
-};
-
-/**
- * Checks an existing database file without modifying anything in its live directory: copies the
- * file (and its `-wal` if present) to a private temporary directory and runs `PRAGMA quick_check`
- * there. If the system temp directory is unusable (read-only, full, missing), retries inside
- * `tempRoot` (or the database's own directory) and reports an infrastructure error rather than
- * reporting the database is corrupt if no temporary copy can be made.
- */
-export function checkDbFile(path: string, opts: CheckDbFileOptions = {}): IntegrityCheck {
-  if (!existsSync(path)) {
-    return { ok: false, kind: "io_error", messages: [`database not found at ${path}`] };
-  }
-  const systemRoot = tmpdir();
-  const roots: string[] = [systemRoot];
-  const fallback = opts.tempRoot ?? dirname(resolve(path));
-  if (resolve(fallback) !== resolve(systemRoot)) roots.push(fallback);
-  let lastError: unknown;
-  for (const root of roots) {
-    try {
-      return copyDbForCheck(path, root);
-    } catch (err) {
-      lastError = err;
-      if (!isTempIoError(err)) {
-        return {
-          ok: false,
-          kind: "io_error",
-          messages: [err instanceof Error ? err.message : String(err)],
-        };
-      }
+function findInCause<T>(
+  err: unknown,
+  pick: (value: Record<string, unknown>) => T | undefined,
+): T | undefined {
+  const seen = new Set<unknown>();
+  let current: unknown = err;
+  while (current && typeof current === "object" && !seen.has(current)) {
+    seen.add(current);
+    const value = pick(current as Record<string, unknown>);
+    if (value !== undefined) return value;
+    const next = (current as { cause?: unknown }).cause;
+    if (next !== undefined) {
+      current = next;
+      continue;
     }
+    const errors = (current as { errors?: unknown }).errors;
+    if (Array.isArray(errors) && errors.length > 0) {
+      current = errors[0];
+      continue;
+    }
+    break;
   }
-  const message = lastError instanceof Error ? lastError.message : String(lastError);
-  return {
-    ok: false,
-    kind: "io_error",
-    messages: [`could not check database (temporary directory unusable): ${message}`],
-  };
+  return undefined;
 }
+
+/** The Postgres SQLSTATE code, including one wrapped in a driver error's `cause`. */
+export function dbErrorCode(err: unknown): string | undefined {
+  return findInCause(err, (value) => (typeof value.code === "string" ? value.code : undefined));
+}
+
+/** The failing constraint name, including one wrapped in a driver error's `cause`. */
+export function dbErrorConstraint(err: unknown): string | undefined {
+  return findInCause(err, (value) => (typeof value.constraint === "string" ? value.constraint : undefined));
+}
+
+const LOCK_KEY_A = 0x7461736b;
+const LOCK_KEY_B = 0x6c6f636b;
+const LOCK_SQL = "select pg_try_advisory_lock($1::int4, $2::int4) as locked";
+const UNLOCK_SQL = "select pg_advisory_unlock($1::int4, $2::int4)";
+const LOCK_HOLDER_SQL = `
+  select l.pid, a.application_name as name
+  from pg_locks l left join pg_stat_activity a on a.pid = l.pid
+  where l.locktype = 'advisory' and l.granted and l.objsubid = 2
+    and l.classid = $1::int4 and l.objid = $2::int4
+    and l.database = (select oid from pg_database where datname = current_database())`;
+const LOCK_RETRY_MS = 100;
+const LOCK_CONNECT_TIMEOUT_MS = 2_000;
+const LOCK_QUERY_TIMEOUT_MS = 5_000;
+const LOCK_CLOSE_TIMEOUT_MS = 1_000;
+/** How often the held connection is checked; with the query timeout, a dead one shows within 15 s. */
+const LOCK_CHECK_MS = 10_000;
+/** Postgres drops a peer that stops answering after 25 s, so never before this server noticed itself. */
+const LOCK_SESSION_OPTIONS =
+  "-c TimeZone=UTC -c tcp_keepalives_idle=10 -c tcp_keepalives_interval=5 -c tcp_keepalives_count=3";
+/** How long to keep trying while it is unclear who holds the lock. */
+const LOCK_RECONNECT_GRACE_MS = 30_000;
+/** How long another taskboard may be seen holding the lock before it counts as taken over. */
+const LOCK_TAKEN_GRACE_MS = 1_000;
+
+export type AcquireServerLockOptions = {
+  /** How long to wait for a closing server to release the lock. Defaults to 15 s. */
+  timeoutMs?: number;
+  /** Called when the connection dropped and another server took the lock before this one could. */
+  onLost?: () => void;
+  /** Tests shorten the time between two checks of the held connection. */
+  checkMs?: number;
+};
 
 export type ServerLock = {
-  /** Releases the OS/SQLite lock and closes the lock database. */
-  release(): void;
+  release(): Promise<void>;
 };
 
-/**
- * Takes an exclusive lock on `dataDir` for this process. Uses a dedicated DELETE-journal SQLite
- * database with `BEGIN EXCLUSIVE` held for the process lifetime: the kernel releases the lock
- * automatically on SIGKILL or power loss, so a leftover lock file never blocks a restart.
- */
-export function acquireServerLock(dataDir: string): ServerLock {
-  const dir = resolve(dataDir);
-  const lockPath = join(dir, ".taskboard.lock.db");
-  let sqlite: Database.Database;
+type LockSession = {
+  client: pg.Client;
+  /** Calls `cb` when the connection drops, also if that happened before. Returns an unsubscribe. */
+  onGone(cb: () => void): () => void;
+};
+
+async function closeLockSession(session: LockSession): Promise<void> {
+  const { client } = session;
+  const closing = client.end().catch(() => {});
+  let offGone: (() => void) | undefined;
+  const ended = new Promise<void>((resolve) => {
+    offGone = session.onGone(resolve);
+  });
+  // A connection that went silent never confirms the goodbye.
+  const timedOut = delay(LOCK_CLOSE_TIMEOUT_MS).then(() => {
+    (client as unknown as { connection: { stream: { destroy(): void } } }).connection.stream.destroy();
+  });
   try {
-    sqlite = new Database(lockPath);
-  } catch (err) {
-    throw new Error(
-      `could not open lock file ${lockPath}: ${err instanceof Error ? err.message : String(err)}`,
-    );
+    await Promise.race([closing, ended, timedOut]);
+  } finally {
+    offGone?.();
   }
-  try {
-    sqlite.pragma("busy_timeout = 0");
-    sqlite.pragma("journal_mode = DELETE");
-    sqlite.exec("BEGIN EXCLUSIVE");
-  } catch (err) {
-    sqlite.close();
-    throw new Error(
-      `another taskboard server is already using data directory ${dir} (lock ${lockPath}: ${
-        err instanceof Error ? err.message : String(err)
-      })`,
-    );
-  }
-  let released = false;
-  return {
-    release() {
-      if (released) return;
-      released = true;
-      try {
-        sqlite.exec("ROLLBACK");
-      } catch {
-        // The transaction may already be gone; closing still releases the lock.
+}
+
+async function openLockSession(url: string, name: string): Promise<LockSession> {
+  const client = new pg.Client({
+    connectionString: url,
+    options: LOCK_SESSION_OPTIONS,
+    application_name: name,
+    connectionTimeoutMillis: LOCK_CONNECT_TIMEOUT_MS,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+    query_timeout: LOCK_QUERY_TIMEOUT_MS,
+  });
+  let gone = false;
+  const goneListeners = new Set<() => void>();
+  const markGone = () => {
+    if (gone) return;
+    gone = true;
+    const listeners = [...goneListeners];
+    goneListeners.clear();
+    for (const listener of listeners) listener();
+  };
+  client.on("error", markGone);
+  client.on("end", markGone);
+  const session: LockSession = {
+    client,
+    onGone(cb) {
+      if (gone) {
+        queueMicrotask(cb);
+        return () => {};
       }
-      sqlite.close();
+      goneListeners.add(cb);
+      return () => {
+        goneListeners.delete(cb);
+      };
     },
   };
+  try {
+    await client.connect();
+    return session;
+  } catch (err) {
+    await closeLockSession(session);
+    throw err;
+  }
 }
 
-/** Closes the underlying SQLite connection. */
-export function closeDb(db: Db): void {
-  db.$client.close();
+async function tryLock({ client }: LockSession): Promise<boolean> {
+  const result = await client.query<{ locked: boolean }>(LOCK_SQL, [LOCK_KEY_A, LOCK_KEY_B]);
+  return result.rows[0]?.locked === true;
 }
 
 /**
- * Logical database fingerprint: a SHA-256 over SQLite's serialized database, independent of WAL
- * files and file headers, used to recognize that a pre-migration backup already holds this state.
+ * Whether another taskboard holds the lock. A session of this process that Postgres still believes
+ * in is ended instead, which frees the lock.
  */
-export function databaseStateFingerprint(path: string): string {
-  const sqlite = new Database(path, { readonly: true, fileMustExist: true });
-  try {
-    sqlite.pragma("busy_timeout = 5000");
-    const bytes = sqlite.serialize();
-    return createHash("sha256").update(bytes).digest("hex");
-  } finally {
-    sqlite.close();
-  }
+async function heldByAnother({ client }: LockSession, ownName: string): Promise<boolean> {
+  const { rows } = await client.query<{ pid: number; name: string | null }>(LOCK_HOLDER_SQL, [
+    LOCK_KEY_A,
+    LOCK_KEY_B,
+  ]);
+  const [holder] = rows;
+  if (holder?.name !== ownName) return Boolean(holder?.name);
+  await client.query("select pg_terminate_backend($1)", [holder.pid]);
+  return false;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 /**
- * Uses SQLite's online backup API to write a consistent copy of `sourcePath` to `destinationPath`
- * (safe while the server is running, including WAL content). The destination directory must exist.
+ * Takes a session advisory lock on the database for this process. The lock is tied to a dedicated
+ * Postgres connection, so a crash or killed process releases it automatically. If that connection
+ * drops or goes silent, it reconnects and takes the lock again; if another process took it first,
+ * `onLost` runs.
+ *
+ * Writes go on while the lock is being taken back. Two servers writing at once do no harm to the
+ * data, because every write takes its row locks in Postgres. They must not go on for long, though: a
+ * newer server may change the tables. This one notices a silent connection before Postgres gives the
+ * lock away, and stops about a second after it sees another server holding it.
  */
-export async function backupDb(sourcePath: string, destinationPath: string): Promise<void> {
-  if (!existsSync(sourcePath)) {
-    throw new Error(`backupDb: database not found at ${sourcePath}`);
+export async function acquireServerLock(
+  url: string,
+  opts: AcquireServerLockOptions = {},
+): Promise<ServerLock> {
+  if (typeof url !== "string" || url.trim() === "") {
+    throw new Error("acquireServerLock: database URL must be a non-empty string");
   }
-  const sqlite = new Database(sourcePath, { readonly: true, fileMustExist: true });
+  const name = `taskboard-lock-${randomBytes(6).toString("hex")}`;
+  const deadline = Date.now() + (opts.timeoutMs ?? 15_000);
+
+  const first = await openLockSession(url, name);
   try {
-    await sqlite.backup(destinationPath);
-  } finally {
-    sqlite.close();
+    while (!(await tryLock(first))) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error("another taskboard server is already using this database");
+      }
+      await delay(Math.min(LOCK_RETRY_MS, remaining));
+    }
+  } catch (err) {
+    await closeLockSession(first);
+    throw err;
   }
+
+  let released = false;
+  const stoppedWaiters = new Set<() => void>();
+  const stop = (): void => {
+    for (const wake of [...stoppedWaiters]) wake();
+  };
+  /** Waits `ms`, or less when the lock is released or the given session drops. */
+  const pause = async (ms: number, session?: LockSession): Promise<"stopped" | "gone" | "waited"> => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let offGone: (() => void) | undefined;
+    let done = false;
+    let settle: (result: "stopped" | "gone" | "waited") => void = () => {};
+    const onStop = () => {
+      if (done) return;
+      done = true;
+      settle("stopped");
+    };
+    try {
+      return await new Promise<"stopped" | "gone" | "waited">((resolve) => {
+        settle = resolve;
+        stoppedWaiters.add(onStop);
+        if (session) {
+          offGone = session.onGone(() => {
+            if (done) return;
+            done = true;
+            resolve("gone");
+          });
+        }
+        timer = setTimeout(() => {
+          if (done) return;
+          done = true;
+          resolve("waited");
+        }, ms);
+      });
+    } finally {
+      if (timer) clearTimeout(timer);
+      stoppedWaiters.delete(onStop);
+      offGone?.();
+    }
+  };
+
+  /** Resolves when the session no longer answers, or on release. */
+  const untilDropped = async (session: LockSession): Promise<void> => {
+    while ((await pause(opts.checkMs ?? LOCK_CHECK_MS, session)) === "waited") {
+      try {
+        await session.client.query("select 1");
+      } catch {
+        return;
+      }
+    }
+  };
+
+  /** Takes the lock again on a new connection; null when another server has it, or on release. */
+  const takeBack = async (): Promise<LockSession | null> => {
+    let session: LockSession | null = null;
+    let blockedSince: number | undefined;
+    while (!released) {
+      try {
+        session ??= await openLockSession(url, name);
+        if (await tryLock(session)) return session;
+        blockedSince ??= Date.now();
+        const taken = await heldByAnother(session, name);
+        const grace = taken ? LOCK_TAKEN_GRACE_MS : LOCK_RECONNECT_GRACE_MS;
+        if (Date.now() - blockedSince >= grace) {
+          await closeLockSession(session);
+          return null;
+        }
+      } catch {
+        // Try again with a fresh connection.
+        if (session) await closeLockSession(session);
+        session = null;
+        blockedSince = undefined;
+      }
+      await pause(LOCK_RETRY_MS);
+    }
+    if (session) await closeLockSession(session);
+    return null;
+  };
+
+  const keeping = (async () => {
+    let session = first;
+    for (;;) {
+      await untilDropped(session);
+      if (released) {
+        // Closing the connection would free the lock too, but only once Postgres notices.
+        await session.client.query(UNLOCK_SQL, [LOCK_KEY_A, LOCK_KEY_B]).catch(() => {});
+        await closeLockSession(session);
+        return;
+      }
+      await closeLockSession(session);
+      const next = await takeBack();
+      if (next) {
+        session = next;
+        continue;
+      }
+      if (!released) {
+        try {
+          opts.onLost?.();
+        } catch {
+          // A listener failure must not become an unhandled rejection.
+        }
+      }
+      return;
+    }
+  })();
+
+  return {
+    release(): Promise<void> {
+      released = true;
+      stop();
+      return keeping;
+    },
+  };
 }

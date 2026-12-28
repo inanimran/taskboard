@@ -5,6 +5,7 @@ import { TASK_TITLE_MAX } from "../constants";
 import type { Ctx } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
 import { parseRecurrence, reminderInstant } from "../recurrence";
+import { isDateOnly } from "../time";
 import { loadAgentChangedTaskIds } from "./agentActivity";
 import { loadTaskMentions, type TaskMentionRef } from "./mentions";
 import { openQuestionTaskIds } from "./questions";
@@ -13,14 +14,36 @@ import { chunks } from "./util";
 export const POSITION_STEP = 1000;
 export const MAX_DUPLICATE_SUBTREE = 1000;
 
+/** API/DTO due fields from the two stored columns. */
+export function dueFieldsOf(row: { dueDate: string | null; dueAt: string | null }): {
+  dueAt: string | null;
+  dueHasTime: boolean;
+} {
+  if (row.dueAt !== null && row.dueAt !== undefined) return { dueAt: row.dueAt, dueHasTime: true };
+  return { dueAt: row.dueDate ?? null, dueHasTime: false };
+}
+
+/** Stored due columns from the API/DTO due fields. */
+export function dueColumns(
+  dueAt: string | null,
+  dueHasTime: boolean,
+): { dueDate: string | null; dueAt: string | null } {
+  if (dueAt === null) return { dueDate: null, dueAt: null };
+  if (!isDateOnly(dueAt)) {
+    if (!dueHasTime) throw new Error("dueColumns: timed due value requires dueHasTime");
+    return { dueDate: null, dueAt };
+  }
+  return { dueDate: dueAt, dueAt: null };
+}
+
 /** The next manual position for a live board (after every existing one). */
-export function nextBoardPosition(ctx: Ctx): number {
-  const row = ctx.db
+export async function nextBoardPosition(ctx: Ctx): Promise<number> {
+  const [row] = await ctx.db
     .select({ position: sql<number>`coalesce(max(${schema.boards.position}), 0)` })
     .from(schema.boards)
     .where(isNull(schema.boards.deletedAt))
-    .get();
-  return (row?.position ?? 0) + POSITION_STEP;
+    .limit(1);
+  return Number(row?.position ?? 0) + POSITION_STEP;
 }
 
 export type TaskRow = typeof schema.tasks.$inferSelect;
@@ -145,11 +168,11 @@ export type TaskReadContext = {
   needsYou: Set<string>;
 };
 
-function loadLabels(ctx: Ctx, taskIds: string[]): Map<string, TaskLabelRef[]> {
+async function loadLabels(ctx: Ctx, taskIds: string[]): Promise<Map<string, TaskLabelRef[]>> {
   const out = new Map<string, TaskLabelRef[]>();
   for (const chunk of chunks([...new Set(taskIds)])) {
     if (!chunk.length) continue;
-    const rows = ctx.db
+    const rows = await ctx.db
       .select({
         taskId: schema.taskLabels.taskId,
         id: schema.labels.id,
@@ -159,8 +182,11 @@ function loadLabels(ctx: Ctx, taskIds: string[]): Map<string, TaskLabelRef[]> {
       .from(schema.taskLabels)
       .innerJoin(schema.labels, eq(schema.labels.id, schema.taskLabels.labelId))
       .where(inArray(schema.taskLabels.taskId, chunk))
-      .orderBy(asc(schema.labels.position), asc(schema.labels.name), asc(schema.labels.id))
-      .all();
+      .orderBy(
+        asc(schema.labels.position),
+        sql`${schema.labels.name} collate "C" asc`,
+        sql`${schema.labels.id} collate "C" asc`,
+      );
     for (const row of rows) {
       const list = out.get(row.taskId);
       const label = { id: row.id, name: row.name, color: row.color };
@@ -204,15 +230,15 @@ function dependencyRefs(rows: DependencyJoinRow[]): Map<string, TaskDependencyRe
   return out;
 }
 
-function loadTaskDependencies(
+async function loadTaskDependencies(
   ctx: Ctx,
   taskIds: string[],
-): { dependsOn: Map<string, TaskDependencyRef[]>; requiredBy: Map<string, TaskDependencyRef[]> } {
+): Promise<{ dependsOn: Map<string, TaskDependencyRef[]>; requiredBy: Map<string, TaskDependencyRef[]> }> {
   const dependsOn = new Map<string, TaskDependencyRef[]>();
   const requiredBy = new Map<string, TaskDependencyRef[]>();
   for (const chunk of chunks([...new Set(taskIds)])) {
     if (!chunk.length) continue;
-    const outgoing = ctx.db
+    const outgoing = await ctx.db
       .select({
         ownerId: schema.taskDependencies.taskId,
         id: schema.tasks.id,
@@ -225,10 +251,9 @@ function loadTaskDependencies(
       .from(schema.taskDependencies)
       .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskDependencies.dependsOnId))
       .innerJoin(schema.boards, eq(schema.boards.id, schema.tasks.boardId))
-      .where(and(inArray(schema.taskDependencies.taskId, chunk), isNull(schema.tasks.deletedAt)))
-      .all();
+      .where(and(inArray(schema.taskDependencies.taskId, chunk), isNull(schema.tasks.deletedAt)));
     for (const [ownerId, list] of dependencyRefs(outgoing)) dependsOn.set(ownerId, list);
-    const incoming = ctx.db
+    const incoming = await ctx.db
       .select({
         ownerId: schema.taskDependencies.dependsOnId,
         id: schema.tasks.id,
@@ -241,20 +266,19 @@ function loadTaskDependencies(
       .from(schema.taskDependencies)
       .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskDependencies.taskId))
       .innerJoin(schema.boards, eq(schema.boards.id, schema.tasks.boardId))
-      .where(and(inArray(schema.taskDependencies.dependsOnId, chunk), isNull(schema.tasks.deletedAt)))
-      .all();
+      .where(and(inArray(schema.taskDependencies.dependsOnId, chunk), isNull(schema.tasks.deletedAt)));
     for (const [ownerId, list] of dependencyRefs(incoming)) requiredBy.set(ownerId, list);
   }
   return { dependsOn, requiredBy };
 }
 
-export function descendantProgress(ctx: Ctx, rootIds: string[]): Map<string, TaskProgress> {
+export async function descendantProgress(ctx: Ctx, rootIds: string[]): Promise<Map<string, TaskProgress>> {
   const out = new Map<string, TaskProgress>();
   for (const chunk of chunks([...new Set(rootIds)])) {
     if (!chunk.length) continue;
-    const rows = ctx.db.all<{ root: string; total: number; done: number }>(sql`
+    const result = await ctx.db.execute<{ root: string; total: number; done: number }>(sql`
       with recursive d(root, id, done) as (
-        select parent_task_id, id, case when status = 'done' then 1 else 0 end
+        select parent_task_id::text, id::text, case when status = 'done' then 1 else 0 end
         from tasks
         where parent_task_id in (${sql.join(
           chunk.map((id) => sql`${id}`),
@@ -268,27 +292,29 @@ export function descendantProgress(ctx: Ctx, rootIds: string[]): Map<string, Tas
       )
       select root, count(*) as total, coalesce(sum(done), 0) as done from d group by root
     `);
-    for (const row of rows) {
+    for (const row of result.rows) {
       out.set(row.root, { done: Number(row.done), total: Number(row.total) });
     }
   }
   return out;
 }
 
-function loadTaskProperties(ctx: Ctx, taskIds: string[]): Map<string, Record<string, unknown>> {
+async function loadTaskProperties(
+  ctx: Ctx,
+  taskIds: string[],
+): Promise<Map<string, Record<string, unknown>>> {
   const out = new Map<string, Record<string, unknown>>();
   for (const chunk of chunks([...new Set(taskIds)])) {
     if (!chunk.length) continue;
     // One query for every value on these tasks, not one query per card.
-    const rows = ctx.db
+    const rows = await ctx.db
       .select({
         taskId: schema.taskPropertyValues.taskId,
         propertyId: schema.taskPropertyValues.propertyId,
         value: schema.taskPropertyValues.value,
       })
       .from(schema.taskPropertyValues)
-      .where(inArray(schema.taskPropertyValues.taskId, chunk))
-      .all();
+      .where(inArray(schema.taskPropertyValues.taskId, chunk));
     for (const row of rows) {
       let map = out.get(row.taskId);
       if (!map) {
@@ -301,31 +327,39 @@ function loadTaskProperties(ctx: Ctx, taskIds: string[]): Map<string, Record<str
   return out;
 }
 
-export function loadReadContext(ctx: Ctx, rows: Pick<TaskRow, "id" | "boardId">[]): TaskReadContext {
+export async function loadReadContext(
+  ctx: Ctx,
+  rows: Pick<TaskRow, "id" | "boardId">[],
+): Promise<TaskReadContext> {
   const boardIds = [...new Set(rows.map((r) => r.boardId))];
   const boardKeys = new Map<string, string>();
   for (const chunk of chunks(boardIds)) {
     if (!chunk.length) continue;
-    const found = ctx.db
+    const found = await ctx.db
       .select({ id: schema.boards.id, key: schema.boards.key })
       .from(schema.boards)
-      .where(inArray(schema.boards.id, chunk))
-      .all();
+      .where(inArray(schema.boards.id, chunk));
     for (const board of found) boardKeys.set(board.id, board.key);
   }
   const ids = rows.map((r) => r.id);
-  const dependencies = loadTaskDependencies(ctx, ids);
+  const dependencies = await loadTaskDependencies(ctx, ids);
+  const labels = await loadLabels(ctx, ids);
+  const mentions = await loadTaskMentions(ctx, ids);
+  const properties = await loadTaskProperties(ctx, ids);
+  const progress = await descendantProgress(ctx, ids);
+  const agentChanged = rows.length ? await loadAgentChangedTaskIds(ctx) : new Set<string>();
+  const needsYou = rows.length ? await openQuestionTaskIds(ctx, ids) : new Set<string>();
   return {
     tz: ctx.tz,
     boardKeys,
-    labels: loadLabels(ctx, ids),
+    labels,
     dependsOn: dependencies.dependsOn,
     requiredBy: dependencies.requiredBy,
-    mentions: loadTaskMentions(ctx, ids),
-    properties: loadTaskProperties(ctx, ids),
-    progress: descendantProgress(ctx, ids),
-    agentChanged: rows.length ? loadAgentChangedTaskIds(ctx) : new Set(),
-    needsYou: rows.length ? openQuestionTaskIds(ctx, ids) : new Set(),
+    mentions,
+    properties,
+    progress,
+    agentChanged,
+    needsYou,
   };
 }
 
@@ -334,6 +368,7 @@ export function toTask(ctx: Ctx, row: TaskRow, rc: TaskReadContext): Task {
   if (!key) throw new ServiceError("not_found", "Board not found");
   const status = row.status === "done" ? "done" : "open";
   const priority = (["none", "low", "normal", "high"] as const).find((p) => p === row.priority) ?? "none";
+  const due = dueFieldsOf(row);
   return {
     id: row.id,
     title: row.title,
@@ -344,10 +379,10 @@ export function toTask(ctx: Ctx, row: TaskRow, rc: TaskReadContext): Task {
     stageId: row.stageId,
     status,
     priority,
-    dueAt: row.dueAt,
-    dueHasTime: Boolean(row.dueHasTime),
+    dueAt: due.dueAt,
+    dueHasTime: due.dueHasTime,
     remindOffset: row.remindOffset,
-    remindAt: reminderInstant(row.dueAt, row.remindOffset, ctx.tz)?.toISOString() ?? null,
+    remindAt: reminderInstant(due.dueAt, row.remindOffset, ctx.tz)?.toISOString() ?? null,
     remindedAt: row.remindedAt,
     reminderSeenAt: row.reminderSeenAt,
     recurrence: row.recurrence,
@@ -377,11 +412,11 @@ export function toTaskCard(ctx: Ctx, row: TaskRow, rc: TaskReadContext): TaskCar
   return { ...rest, hasNotes: Boolean(notes?.trim()) };
 }
 
-export function taskDto(ctx: Ctx, row: TaskRow): Task {
-  return toTask(ctx, row, loadReadContext(ctx, [row]));
+export async function taskDto(ctx: Ctx, row: TaskRow): Promise<Task> {
+  return toTask(ctx, row, await loadReadContext(ctx, [row]));
 }
 
-export function tasksDto(ctx: Ctx, rows: TaskRow[]): Task[] {
-  const rc = loadReadContext(ctx, rows);
+export async function tasksDto(ctx: Ctx, rows: TaskRow[]): Promise<Task[]> {
+  const rc = await loadReadContext(ctx, rows);
   return rows.map((row) => toTask(ctx, row, rc));
 }

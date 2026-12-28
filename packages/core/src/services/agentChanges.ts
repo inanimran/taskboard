@@ -1,9 +1,10 @@
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { inArray, sql } from "drizzle-orm";
-import { type Ctx, emitChange } from "../ctx";
+import { desc, eq, inArray, lte } from "drizzle-orm";
+import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
 import {
+  AGENT_SEEN_AT_KEY,
   type AgentSeenCursor,
   ensureAgentSeenAt,
   getAgentSeenCursor,
@@ -20,6 +21,7 @@ import {
   resolveAgentSeenMarker,
   taskLineage,
 } from "./agentActivity";
+import { lockSetting } from "./locks";
 import { chunks, isDict } from "./util";
 
 const CAP = 50;
@@ -145,16 +147,20 @@ function commentBodyFromEvent(details: Record<string, unknown>, bodies: Map<stri
 }
 
 /** Feed of unseen agent changes across boards, one net entry per top-level task, newest first. */
-export function getAgentChanges(ctx: Ctx): AgentChangesResult {
-  if (!getAgentSeenCursor(ctx.db)) ensureAgentSeenAt(ctx.db, ctx.now().toISOString());
-  const rows = listUnseenAgentActivity(ctx);
-  const questionOnlyRoots = openQuestionOnlyRoots(ctx, rows);
-  const settings = getSettings(ctx.db);
+export async function getAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
+  if (!(await getAgentSeenCursor(ctx.db))) await ensureAgentSeenAt(ctx.db, ctx.now().toISOString());
+  return await snapshot(ctx, readAgentChanges);
+}
+
+async function readAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
+  const rows = await listUnseenAgentActivity(ctx);
+  const questionOnlyRoots = await openQuestionOnlyRoots(ctx, rows);
+  const settings = await getSettings(ctx.db);
   if (!rows.length) {
     return { entries: [], total: 0, latestEventId: null, seenAt: settings.agentSeenAt };
   }
 
-  const lineage = taskLineage(
+  const lineage = await taskLineage(
     ctx,
     rows.map((row) => row.taskId),
   );
@@ -179,7 +185,7 @@ export function getAgentChanges(ctx: Ctx): AgentChangesResult {
   }
   const taskRows = new Map<string, typeof schema.tasks.$inferSelect>();
   for (const chunk of chunks([...taskIds])) {
-    for (const row of ctx.db.select().from(schema.tasks).where(inArray(schema.tasks.id, chunk)).all()) {
+    for (const row of await ctx.db.select().from(schema.tasks).where(inArray(schema.tasks.id, chunk))) {
       taskRows.set(row.id, row);
     }
   }
@@ -189,7 +195,7 @@ export function getAgentChanges(ctx: Ctx): AgentChangesResult {
   for (const row of rows) if (row.boardId) boardIds.add(row.boardId);
   const boardRows = new Map<string, typeof schema.boards.$inferSelect>();
   for (const chunk of chunks([...boardIds])) {
-    for (const board of ctx.db.select().from(schema.boards).where(inArray(schema.boards.id, chunk)).all()) {
+    for (const board of await ctx.db.select().from(schema.boards).where(inArray(schema.boards.id, chunk))) {
       boardRows.set(board.id, board);
     }
   }
@@ -203,11 +209,10 @@ export function getAgentChanges(ctx: Ctx): AgentChangesResult {
   }
   const commentBodies = new Map<string, string>();
   for (const chunk of chunks([...commentIds])) {
-    for (const comment of ctx.db
+    for (const comment of await ctx.db
       .select({ id: schema.taskComments.id, body: schema.taskComments.body })
       .from(schema.taskComments)
-      .where(inArray(schema.taskComments.id, chunk))
-      .all()) {
+      .where(inArray(schema.taskComments.id, chunk))) {
       commentBodies.set(comment.id, comment.body);
     }
   }
@@ -278,8 +283,8 @@ export function getAgentChanges(ctx: Ctx): AgentChangesResult {
         event.taskId === root && (event.action === "task.created" || event.action === "task.spawned"),
     );
 
-    events.forEach((event, index) => {
-      const details = enrichActivityDetails(ctx, event.action, event.details) ?? {};
+    for (const [index, event] of events.entries()) {
+      const details = (await enrichActivityDetails(ctx, event.action, event.details)) ?? {};
       const name = agentDisplayName(event.actor);
       if (name) agentNames.add(name);
       if (event.at > lastChangeAt) lastChangeAt = event.at;
@@ -299,39 +304,39 @@ export function getAgentChanges(ctx: Ctx): AgentChangesResult {
           const body = commentBodyFromEvent(details, commentBodies);
           if (body !== null) comments.lastAgentComment = body;
         }
-        return;
+        continue;
       }
 
       if (isDescendant) {
         if (event.action === "task.completed") {
           applySubtaskStatus(event.taskId, "done");
-          return;
+          continue;
         }
         if (event.action === "task.reopened") {
           applySubtaskStatus(event.taskId, "open");
-          return;
+          continue;
         }
-        if (event.action === "task.created" || event.action === "task.spawned") return;
+        if (event.action === "task.created" || event.action === "task.spawned") continue;
       }
 
       if (!isDescendant && createdIndex !== -1 && index < createdIndex) {
         // Initial labels/properties are logged just before task.created in the same transaction.
-        if (event.action === "task.labels_set" || event.action === "task.properties_set") return;
+        if (event.action === "task.labels_set" || event.action === "task.properties_set") continue;
       }
 
       if (event.action === "task.created" || event.action === "task.spawned") {
         if (!isDescendant) created = true;
-        return;
+        continue;
       }
-      if (event.action === "task.deleted" || event.action === "task.restored") return;
+      if (event.action === "task.deleted" || event.action === "task.restored") continue;
 
       if (event.action === "task.completed") {
         applyField(key("status"), "status", "Status", "open", "done", scope);
-        return;
+        continue;
       }
       if (event.action === "task.reopened") {
         applyField(key("status"), "status", "Status", "done", "open", scope);
-        return;
+        continue;
       }
       if (event.action === "task.labels_set") {
         applyLabels(
@@ -339,14 +344,14 @@ export function getAgentChanges(ctx: Ctx): AgentChangesResult {
           labelRefs(details.to, details.toLabels),
           scope,
         );
-        return;
+        continue;
       }
       if (event.action === "task.properties_set") {
         const props = isDict(details.properties) ? details.properties : {};
         for (const [propName, value] of Object.entries(props)) {
           applyField(key(`property:${propName}`), "property", propName, null, value, scope);
         }
-        return;
+        continue;
       }
       if (event.action === "task.depends_on_set") {
         applyField(
@@ -357,9 +362,9 @@ export function getAgentChanges(ctx: Ctx): AgentChangesResult {
           taskRefs(details.to, details.toTasks),
           scope,
         );
-        return;
+        continue;
       }
-      if (event.action !== "task.updated" && event.action !== "task.moved") return;
+      if (event.action !== "task.updated" && event.action !== "task.moved") continue;
 
       if (Array.isArray(details.droppedLabelIds) && details.droppedLabelIds.length) {
         const dropped = labelRefs(details.droppedLabelIds, details.droppedLabels);
@@ -444,7 +449,7 @@ export function getAgentChanges(ctx: Ctx): AgentChangesResult {
             break;
         }
       }
-    });
+    }
 
     const netFields = [...fields.values()]
       .filter((field) => !same(field.from, field.to))
@@ -561,50 +566,66 @@ export function getAgentChanges(ctx: Ctx): AgentChangesResult {
  * monotonic, and using the snapshot's event id keeps changes logged after the client fetched the
  * feed unseen. Emits a setting change event so other open pages refresh.
  */
-export function markAgentChangesSeen(ctx: Ctx, input: AgentSeenInput): Settings {
-  const timeInput = input.at ?? input.seenAt;
-  let candidate: { at: string; eventId: string | null; rowId: number | null };
-  if (input.eventId) {
-    const row = ctx.db.get<{ at: string; rowId: number; id: string }>(
-      sql`select id, at, rowid as rowId from task_activity where id = ${input.eventId}`,
-    );
-    if (!row) throw new ServiceError("invalid", "eventId: unknown activity event");
-    candidate = { at: row.at, eventId: row.id, rowId: Number(row.rowId) };
-  } else if (timeInput) {
-    const parsed = Date.parse(timeInput);
-    if (Number.isNaN(parsed)) throw new ServiceError("invalid", "at: enter a valid ISO date-time");
-    // Never trust a client clock ahead of the server: a future marker would hide later changes.
-    // Keep milliseconds and the row id tiebreaker so changes in the same millisecond stay unseen.
-    const at = new Date(Math.min(parsed, ctx.now().getTime())).toISOString();
-    const rowId = Number(
-      ctx.db.get<{ n: number }>(sql`select coalesce(max(rowid), 0) as n from task_activity where at <= ${at}`)
-        ?.n ?? 0,
-    );
-    candidate = { at, eventId: null, rowId };
-  } else {
-    throw new ServiceError("invalid", "Pass at (ISO time) or eventId");
-  }
-
-  const current = resolveAgentSeenMarker(ctx);
-  if (current) {
-    let regress = false;
-    if (candidate.at < current.at) regress = true;
-    else if (candidate.at === current.at) {
-      if (candidate.rowId !== null && current.rowId !== null) {
-        if (candidate.rowId <= current.rowId) regress = true;
-      } else if (candidate.rowId === null) {
-        regress = true;
+export async function markAgentChangesSeen(ctx: Ctx, input: AgentSeenInput): Promise<Settings> {
+  return await tx(ctx, async (ctx) => {
+    const timeInput = input.at ?? input.seenAt;
+    const A = schema.taskActivity;
+    let candidate: { at: string; eventId: string | null; rowId: number | null };
+    if (input.eventId) {
+      const [row] = await ctx.db
+        .select({ at: A.at, rowId: A.seq, id: A.id })
+        .from(A)
+        .where(eq(A.id, input.eventId))
+        .limit(1);
+      if (!row) throw new ServiceError("invalid", "eventId: unknown activity event");
+      candidate = { at: row.at, eventId: row.id, rowId: Number(row.rowId) };
+    } else if (timeInput) {
+      const parsed = Date.parse(timeInput);
+      if (Number.isNaN(parsed) || new Date(parsed).getUTCFullYear() < 1) {
+        throw new ServiceError("invalid", "at: enter a valid ISO date-time");
       }
+      // Never trust a client clock ahead of the server: a future marker would hide later changes.
+      // Keep milliseconds and the row id tiebreaker so changes in the same millisecond stay unseen.
+      const at = new Date(Math.min(parsed, ctx.now().getTime())).toISOString();
+      const [latest] = await ctx.db
+        .select({ rowId: A.seq })
+        .from(A)
+        .where(lte(A.at, at))
+        .orderBy(desc(A.at), desc(A.seq))
+        .limit(1);
+      const rowId = Number(latest?.rowId ?? 0);
+      candidate = { at, eventId: null, rowId };
+    } else {
+      throw new ServiceError("invalid", "Pass at (ISO time) or eventId");
     }
-    if (regress) return getSettings(ctx.db);
-  }
 
-  const cursor: AgentSeenCursor = {
-    at: candidate.at,
-    eventId: candidate.eventId,
-    rowId: candidate.rowId,
-  };
-  storeAgentSeenCursor(ctx.db, cursor, ctx.now().toISOString());
-  emitChange(ctx, { entity: "setting", id: "agentSeenAt", boardId: null, action: "updated" });
-  return getSettings(ctx.db);
+    // Make sure the setting row exists before locking it; keep any marker already stored.
+    await ctx.db
+      .insert(schema.settings)
+      .values({ key: AGENT_SEEN_AT_KEY, value: "null", updatedAt: candidate.at })
+      .onConflictDoNothing();
+    await lockSetting(ctx, AGENT_SEEN_AT_KEY);
+    const current = await resolveAgentSeenMarker(ctx);
+    if (current) {
+      let regress = false;
+      if (candidate.at < current.at) regress = true;
+      else if (candidate.at === current.at) {
+        if (candidate.rowId !== null && current.rowId !== null) {
+          if (candidate.rowId <= current.rowId) regress = true;
+        } else if (candidate.rowId === null) {
+          regress = true;
+        }
+      }
+      if (regress) return await getSettings(ctx.db);
+    }
+
+    const cursor: AgentSeenCursor = {
+      at: candidate.at,
+      eventId: candidate.eventId,
+      rowId: candidate.rowId,
+    };
+    await storeAgentSeenCursor(ctx.db, cursor, ctx.now().toISOString());
+    emitChange(ctx, { entity: "setting", id: "agentSeenAt", boardId: null, action: "updated" });
+    return await getSettings(ctx.db);
+  });
 }

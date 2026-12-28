@@ -1,4 +1,4 @@
-import { index, sqliteTable as t, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
 import { createdAt } from "./columns";
 
 /** Keys for idempotent REST creates; a row records the created record for one scope and key. `actor` holds that scope. */

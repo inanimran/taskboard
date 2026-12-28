@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { ServiceError } from "@taskboard/core";
 import { z } from "zod";
+import { databaseErrorInfo } from "../../http";
 import { log, withRequestId } from "../../log";
 
 export const boardRef = z.string().min(1).describe("Board id or key.");
@@ -52,6 +53,13 @@ export function runTool(fn: () => unknown | Promise<unknown>): Promise<CallToolR
           const issue = err.issues[0];
           const path = issue?.path.length ? `${issue.path.join(".")}: ` : "";
           return toolError(`${path}${issue?.message ?? "Invalid input"}`);
+        }
+        const databaseError = databaseErrorInfo(err);
+        if (databaseError) {
+          if (databaseError.status >= 500) {
+            log.warn({ component: "mcp", err }, "database unavailable");
+          }
+          return toolError(databaseError.message);
         }
         log.error({ component: "mcp", err }, "tool failed");
         return toolError(withRequestId("Internal error"));

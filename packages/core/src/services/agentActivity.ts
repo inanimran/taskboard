@@ -1,5 +1,5 @@
 import * as schema from "@taskboard/database/schema";
-import { and, asc, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
 import { getAgentSeenCursor } from "../settings";
 import { openQuestionWhere } from "./questions";
@@ -72,36 +72,38 @@ export function agentDisplayName(actor: string | null | undefined): string | nul
 export type SeenMarker = { at: string; rowId: number | null };
 
 /** Resolves the stored seen marker, including the event row order when an event id is stored. */
-export function resolveAgentSeenMarker(ctx: Ctx): SeenMarker | null {
-  const cursor = getAgentSeenCursor(ctx.db);
+export async function resolveAgentSeenMarker(ctx: Ctx): Promise<SeenMarker | null> {
+  const cursor = await getAgentSeenCursor(ctx.db);
   if (!cursor) return null;
   let rowId = cursor.rowId;
   if (rowId === null && cursor.eventId) {
-    const row = ctx.db.get<{ at: string; rowId: number }>(
-      sql`select at, rowid as rowId from task_activity where id = ${cursor.eventId}`,
-    );
+    const [row] = await ctx.db
+      .select({ at: A.at, rowId: A.seq })
+      .from(A)
+      .where(eq(A.id, cursor.eventId))
+      .limit(1);
     if (row && row.at === cursor.at) rowId = Number(row.rowId);
   }
   return { at: cursor.at, rowId };
 }
 
 function unseenWhere(marker: SeenMarker) {
-  const agent = sql`substr(${A.actor}, 1, 6) = 'token:'`;
+  const agent = sql`left(${A.actor}, 6) = 'token:'`;
   if (marker.rowId !== null) {
     return and(
       agent,
       isNotNull(A.taskId),
-      sql`(${A.at} > ${marker.at} or (${A.at} = ${marker.at} and task_activity.rowid > ${marker.rowId}))`,
+      sql`(${A.at}, ${A.seq}) > (${marker.at}::timestamptz, ${marker.rowId}::bigint)`,
     );
   }
-  return and(agent, isNotNull(A.taskId), sql`${A.at} > ${marker.at}`);
+  return and(agent, isNotNull(A.taskId), sql`${A.at} > ${marker.at}::timestamptz`);
 }
 
 /** Unseen agent activity rows (all visible changes), oldest first. */
-export function listUnseenAgentActivity(ctx: Ctx): AgentActivityRow[] {
-  const marker = resolveAgentSeenMarker(ctx);
+export async function listUnseenAgentActivity(ctx: Ctx): Promise<AgentActivityRow[]> {
+  const marker = await resolveAgentSeenMarker(ctx);
   if (!marker) return [];
-  const rows = ctx.db
+  const rows = await ctx.db
     .select({
       id: A.id,
       taskId: A.taskId,
@@ -110,12 +112,11 @@ export function listUnseenAgentActivity(ctx: Ctx): AgentActivityRow[] {
       actor: A.actor,
       details: A.details,
       at: A.at,
-      rowId: sql<number>`task_activity.rowid`,
+      rowId: A.seq,
     })
     .from(A)
     .where(unseenWhere(marker))
-    .orderBy(asc(A.at), sql`task_activity.rowid asc`)
-    .all();
+    .orderBy(asc(A.at), asc(A.seq));
   return rows
     .filter((row) => row.taskId !== null && isEffectiveAgentActivity(row.action, row.details))
     .map((row) => ({
@@ -130,7 +131,7 @@ export function listUnseenAgentActivity(ctx: Ctx): AgentActivityRow[] {
  * For each task id, the chain from itself up through its parents to its top-level task
  * (`[self, parent, ..., root]`). Missing (purged) rows end the chain.
  */
-export function taskLineage(ctx: Ctx, ids: string[]): Map<string, string[]> {
+export async function taskLineage(ctx: Ctx, ids: string[]): Promise<Map<string, string[]>> {
   const unique = [...new Set(ids)];
   const parentOf = new Map<string, string | null>();
   const loaded = new Set<string>();
@@ -138,11 +139,10 @@ export function taskLineage(ctx: Ctx, ids: string[]): Map<string, string[]> {
   while (pending.length) {
     const next: string[] = [];
     for (const chunk of chunks(pending)) {
-      const rows = ctx.db
+      const rows = await ctx.db
         .select({ id: schema.tasks.id, parentTaskId: schema.tasks.parentTaskId })
         .from(schema.tasks)
-        .where(inArray(schema.tasks.id, chunk))
-        .all();
+        .where(inArray(schema.tasks.id, chunk));
       const seen = new Set<string>();
       for (const row of rows) {
         seen.add(row.id);
@@ -187,6 +187,12 @@ const nonVisibleFieldsSql = () =>
     sql`, `,
   );
 
+/** The value as JSONB, or `[]` when missing or JSON null, matching `details?.x ?? []`. */
+function detailsValueOrEmptyArray(key: "from" | "to") {
+  const field = sql.raw(`'${key}'`);
+  return sql`(case when json_typeof(${A.details}->${field}) in ('object', 'array', 'string', 'number', 'boolean') then (${A.details}->${field})::jsonb else '[]'::jsonb end)`;
+}
+
 /** Same visible-change rule as `isEffectiveAgentActivity`, evaluated in SQL over `details`. */
 function effectiveAgentActivitySql() {
   const ignored = ignoredActionsSql();
@@ -196,31 +202,25 @@ function effectiveAgentActivitySql() {
     and case
       when ${A.action} in ('task.updated', 'task.moved') then
         case
-          when exists (
-            select 1 from json_each(${A.details}, '$.changes') where key not in (${nonVisible})
-          ) then 1
-          when json_type(${A.details}, '$.changes') is not 'object' then 1
-          else 0
+          when json_typeof(${A.details}) = 'object'
+            and json_typeof(${A.details}->'changes') = 'object' then
+            exists (
+              select 1 from json_each(${A.details}->'changes') where key not in (${nonVisible})
+            )
+          else true
         end
       when ${A.action} = 'task.properties_set' then
         case
-          when exists (select 1 from json_each(${A.details}, '$.properties')) then 1
-          when json_type(${A.details}, '$.properties') is not 'object' then 1
-          else 0
+          when json_typeof(${A.details}) = 'object'
+            and json_typeof(${A.details}->'properties') = 'object' then
+            exists (select 1 from json_each(${A.details}->'properties'))
+          else false
         end
       when ${A.action} = 'task.labels_set' then
-        case
-          when coalesce(json_extract(${A.details}, '$.from'), '[]')
-            <> coalesce(json_extract(${A.details}, '$.to'), '[]') then 1
-          else 0
-        end
+        ${detailsValueOrEmptyArray("from")} is distinct from ${detailsValueOrEmptyArray("to")}
       when ${A.action} = 'task.depends_on_set' then
-        case
-          when coalesce(json_extract(${A.details}, '$.from'), '[]')
-            <> coalesce(json_extract(${A.details}, '$.to'), '[]') then 1
-          else 0
-        end
-      else 1
+        ${detailsValueOrEmptyArray("from")} is distinct from ${detailsValueOrEmptyArray("to")}
+      else true
     end
   )`;
 }
@@ -229,9 +229,9 @@ function effectiveAgentActivitySql() {
  * Roots whose unseen agent events are only comments that are still open questions. Those belong to
  * "Needs you", not to the list of changes.
  */
-export function openQuestionOnlyRoots(ctx: Ctx, rows: AgentActivityRow[]): Set<string> {
+export async function openQuestionOnlyRoots(ctx: Ctx, rows: AgentActivityRow[]): Promise<Set<string>> {
   if (!rows.length) return new Set();
-  const lineage = taskLineage(
+  const lineage = await taskLineage(
     ctx,
     rows.map((row) => row.taskId),
   );
@@ -248,11 +248,10 @@ export function openQuestionOnlyRoots(ctx: Ctx, rows: AgentActivityRow[]): Set<s
   }
   const open = new Set<string>();
   for (const chunk of chunks([...commentIds])) {
-    for (const comment of ctx.db
+    for (const comment of await ctx.db
       .select({ id: schema.taskComments.id })
       .from(schema.taskComments)
-      .where(and(inArray(schema.taskComments.id, chunk), openQuestionWhere()))
-      .all()) {
+      .where(and(inArray(schema.taskComments.id, chunk), openQuestionWhere()))) {
       open.add(comment.id);
     }
   }
@@ -272,17 +271,16 @@ export function openQuestionOnlyRoots(ctx: Ctx, rows: AgentActivityRow[]): Set<s
 }
 
 /** Task ids (and their ancestors) with unseen visible agent changes; decided in SQL, no payloads loaded. */
-export function loadAgentChangedTaskIds(ctx: Ctx): Set<string> {
-  const marker = resolveAgentSeenMarker(ctx);
+export async function loadAgentChangedTaskIds(ctx: Ctx): Promise<Set<string>> {
+  const marker = await resolveAgentSeenMarker(ctx);
   if (!marker) return new Set();
-  const rows = ctx.db
+  const rows = await ctx.db
     .selectDistinct({ taskId: A.taskId })
     .from(A)
-    .where(and(unseenWhere(marker), isNotNull(A.taskId), effectiveAgentActivitySql()))
-    .all();
+    .where(and(unseenWhere(marker), isNotNull(A.taskId), effectiveAgentActivitySql()));
   if (!rows.length) return new Set();
   const changed = new Set(rows.map((row) => row.taskId as string));
-  const lineage = taskLineage(ctx, [...changed]);
+  const lineage = await taskLineage(ctx, [...changed]);
   const out = new Set<string>();
   for (const id of changed) {
     for (const ancestor of lineage.get(id) ?? [id]) out.add(ancestor);

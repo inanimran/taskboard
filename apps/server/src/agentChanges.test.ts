@@ -1,11 +1,5 @@
-import {
-  createBoard,
-  createTask,
-  createTestCtx,
-  getAgentChanges,
-  markAgentChangesSeen,
-  updateTask,
-} from "@taskboard/core";
+import { createBoard, createTask, getAgentChanges, markAgentChangesSeen, updateTask } from "@taskboard/core";
+import { createTestCtx } from "@taskboard/core/testing";
 import { describe, expect, it } from "vitest";
 import { json, sessionInit, setupApp } from "./test-util";
 
@@ -223,19 +217,19 @@ describe("agent changes api", () => {
     expect(home.needsYou).toEqual([]);
   });
 
-  it("caps seen at at the server time without hiding same-second changes", () => {
+  it("caps seen at at the server time without hiding same-second changes", async () => {
     let now = new Date("2026-12-22T10:00:00.250Z");
-    const ctx = createTestCtx({ now: () => now });
-    const board = createBoard(ctx, { name: "Board" });
-    const task = createTask(ctx, { boardId: board.id, title: "Task" });
+    const ctx = await createTestCtx({ now: () => now });
+    const board = await createBoard(ctx, { name: "Board" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Task" });
     const agent = { ...ctx, actor: "token:Agent" };
     now = new Date("2026-12-22T10:00:00.500Z");
-    updateTask(agent, task.id, { priority: "high" });
-    const marked = markAgentChangesSeen(ctx, { at: "2027-01-01T00:00:00.000Z" });
+    await updateTask(agent, task.id, { priority: "high" });
+    const marked = await markAgentChangesSeen(ctx, { at: "2027-01-01T00:00:00.000Z" });
     expect(marked.agentSeenAt).toBe("2026-12-22T10:00:00.500Z");
-    expect(getAgentChanges(ctx).total).toBe(0);
-    updateTask(agent, task.id, { title: "Edited" });
-    const feed = getAgentChanges(ctx);
+    expect((await getAgentChanges(ctx)).total).toBe(0);
+    await updateTask(agent, task.id, { title: "Edited" });
+    const feed = await getAgentChanges(ctx);
     expect(feed.total).toBe(1);
     expect(feed.entries[0]?.changes.fields.some((field) => field.field === "title")).toBe(true);
   });

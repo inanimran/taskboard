@@ -58,19 +58,22 @@ export function renderProperty(property: BoardProperty) {
 }
 
 /** Maps stage ids to names for every board the given tasks belong to. */
-export function stageNamesFor(ctx: Ctx, tasks: Pick<Task, "boardId">[]): Map<string, string> {
+export async function stageNamesFor(ctx: Ctx, tasks: Pick<Task, "boardId">[]): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   for (const boardId of new Set(tasks.map((task) => task.boardId))) {
-    for (const stage of listStages(ctx, boardId)) names.set(stage.id, stage.name);
+    for (const stage of await listStages(ctx, boardId)) names.set(stage.id, stage.name);
   }
   return names;
 }
 
 /** Property definitions per board for the given tasks, loaded once per board. */
-export function propertyDefsFor(ctx: Ctx, tasks: Pick<Task, "boardId">[]): Map<string, BoardProperty[]> {
+export async function propertyDefsFor(
+  ctx: Ctx,
+  tasks: Pick<Task, "boardId">[],
+): Promise<Map<string, BoardProperty[]>> {
   const defs = new Map<string, BoardProperty[]>();
   for (const boardId of new Set(tasks.map((task) => task.boardId))) {
-    defs.set(boardId, listProperties(ctx, boardId));
+    defs.set(boardId, await listProperties(ctx, boardId));
   }
   return defs;
 }
@@ -107,7 +110,7 @@ export function renderMentionedIn(items: MentionedInRef[]) {
   }));
 }
 
-export function renderTask(
+export async function renderTask(
   ctx: Ctx,
   task: Omit<Task, "notes">,
   stages: Map<string, string>,
@@ -123,7 +126,7 @@ export function renderTask(
     due: task.dueAt,
     labels: task.labels.map((label) => label.name),
     mentions: (task.mentions ?? []).map(renderMentionRef),
-    properties: readableTaskProperties(
+    properties: await readableTaskProperties(
       ctx,
       task.boardId,
       task.properties ?? {},
@@ -135,13 +138,10 @@ export function renderTask(
   };
 }
 
-export function renderTaskDetail(
-  ctx: Ctx,
-  task: Task,
-  propertyDefs: Map<string, BoardProperty[]> = propertyDefsFor(ctx, [task]),
-) {
-  const stages = stageNamesFor(ctx, [task]);
-  const parent = task.parentTaskId ? getTask(ctx, task.parentTaskId) : null;
+export async function renderTaskDetail(ctx: Ctx, task: Task, propertyDefs?: Map<string, BoardProperty[]>) {
+  const defs = propertyDefs ?? (await propertyDefsFor(ctx, [task]));
+  const stages = await stageNamesFor(ctx, [task]);
+  const parent = task.parentTaskId ? await getTask(ctx, task.parentTaskId) : null;
   const renderDependencies = (list: NonNullable<Task["dependsOn"]>) =>
     list.map((dep) => ({
       id: dep.id,
@@ -150,8 +150,9 @@ export function renderTaskDetail(
       status: dep.status,
       stage: dep.stageId ? (stages.get(dep.stageId) ?? dep.stageId) : null,
     }));
+  const base = await renderTask(ctx, task, stages, defs);
   return {
-    ...renderTask(ctx, task, stages, propertyDefs),
+    ...base,
     depends_on: renderDependencies(task.dependsOn ?? []),
     required_by: renderDependencies(task.requiredBy ?? []),
     board_id: task.boardId,

@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { index, integer, sqliteTable as t, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { index, integer, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
 import { boards } from "./boards";
 import { createdAt, updatedAt } from "./columns";
 

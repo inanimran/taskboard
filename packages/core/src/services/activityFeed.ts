@@ -1,7 +1,7 @@
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import type { Ctx } from "../ctx";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { type Ctx, snapshot } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
 import { enrichActivityDetails } from "./activity";
 import {
@@ -95,7 +95,12 @@ function decodeCursor(raw: string): Cursor {
       typeof (parsed as { at?: unknown }).at === "string" &&
       Number.isInteger((parsed as { rowId?: unknown }).rowId)
     ) {
-      return { at: (parsed as Cursor).at, rowId: (parsed as Cursor).rowId };
+      const at = (parsed as { at: string }).at;
+      const parsedAt = Date.parse(at);
+      const date = new Date(parsedAt);
+      if (!Number.isNaN(parsedAt) && date.getUTCFullYear() >= 1) {
+        return { at: date.toISOString(), rowId: (parsed as Cursor).rowId };
+      }
     }
   } catch {
     // fall through to the validation error
@@ -115,14 +120,14 @@ type FeedRow = {
   rowId: number;
 };
 
-function toEvent(row: FeedRow, ctx: Ctx): ActivityFeedEvent {
+async function toEvent(row: FeedRow, ctx: Ctx): Promise<ActivityFeedEvent> {
   return {
     id: row.id,
     taskId: row.taskId,
     boardId: row.boardId,
     action: row.action,
     actor: row.actor,
-    details: enrichActivityDetails(ctx, row.action, row.details),
+    details: await enrichActivityDetails(ctx, row.action, row.details),
     batchId: row.batchId,
     at: row.at,
   };
@@ -137,19 +142,32 @@ function actorKindOf(actor: string | null): "agent" | "owner" {
  * one task by one actor within five minutes form one entry. The cursor points at the last event of
  * the last group, so later inserts never shift a page and groups are never split or repeated.
  */
-export function getActivityFeed(ctx: Ctx, query: ActivityFeedQuery = {}): ActivityFeedResult {
+export async function getActivityFeed(ctx: Ctx, query: ActivityFeedQuery = {}): Promise<ActivityFeedResult> {
+  return await snapshot(ctx, (ctx) => readActivityFeed(ctx, query));
+}
+
+async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<ActivityFeedResult> {
   const limit = Math.max(1, Math.floor(query.limit ?? 30));
   const rawActor = query.actor ?? "all";
   const actorKind = rawActor === "everyone" ? "all" : rawActor === "me" ? "owner" : rawActor;
-  const boardId = query.boardId ? (resolveBoardId(ctx, query.boardId) ?? query.boardId) : undefined;
+  const boardId = query.boardId ? ((await resolveBoardId(ctx, query.boardId)) ?? query.boardId) : undefined;
   let cursor: Cursor | null = query.cursor ? decodeCursor(query.cursor) : null;
+  if (cursor && !Number.isSafeInteger(cursor.rowId)) {
+    return {
+      entries: [],
+      nextCursor: null,
+      hasMore: false,
+      latestEventId: null,
+      unseen: await activityUnseenCounts(ctx),
+    };
+  }
 
   const where = [
     isNotNull(A.taskId),
     sql`${A.action} not in ('task.reordered', 'task.reminded', 'task.bulk_updated', 'task.batch_undone', 'task.mentioned')`,
     ...(boardId ? [eq(A.boardId, boardId)] : []),
-    ...(actorKind === "agents" ? [sql`substr(${A.actor}, 1, 6) = 'token:'`] : []),
-    ...(actorKind === "owner" ? [sql`coalesce(substr(${A.actor}, 1, 6), '') <> 'token:'`] : []),
+    ...(actorKind === "agents" ? [sql`left(${A.actor}, 6) = 'token:'`] : []),
+    ...(actorKind === "owner" ? [sql`coalesce(left(${A.actor}, 6), '') <> 'token:'`] : []),
   ];
 
   type RawGroup = { taskId: string; actor: string | null; rows: FeedRow[] };
@@ -171,26 +189,26 @@ export function getActivityFeed(ctx: Ctx, query: ActivityFeedQuery = {}): Activi
 
   while (!stoppedAtNextGroup) {
     const older = cursor
-      ? sql`(${A.at} < ${cursor.at} or (${A.at} = ${cursor.at} and task_activity.rowid < ${cursor.rowId}))`
+      ? sql`(${A.at}, ${A.seq}) < (${cursor.at}::timestamptz, ${cursor.rowId}::bigint)`
       : undefined;
-    const batch = ctx.db
-      .select({
-        id: A.id,
-        taskId: A.taskId,
-        boardId: A.boardId,
-        action: A.action,
-        actor: A.actor,
-        details: A.details,
-        batchId: A.batchId,
-        at: A.at,
-        rowId: sql<number>`task_activity.rowid`,
-      })
-      .from(A)
-      .where(and(...where, ...(older ? [older] : [])))
-      .orderBy(sql`${A.at} desc`, sql`task_activity.rowid desc`)
-      .limit(FETCH_BATCH)
-      .all()
-      .map((row) => ({ ...row, rowId: Number(row.rowId) }));
+    const batch = (
+      await ctx.db
+        .select({
+          id: A.id,
+          taskId: A.taskId,
+          boardId: A.boardId,
+          action: A.action,
+          actor: A.actor,
+          details: A.details,
+          batchId: A.batchId,
+          at: A.at,
+          rowId: A.seq,
+        })
+        .from(A)
+        .where(and(...where, ...(older ? [older] : [])))
+        .orderBy(desc(A.at), desc(A.seq))
+        .limit(FETCH_BATCH)
+    ).map((row) => ({ ...row, rowId: Number(row.rowId) }));
     if (!batch.length) break;
 
     for (const raw of batch) {
@@ -224,7 +242,7 @@ export function getActivityFeed(ctx: Ctx, query: ActivityFeedQuery = {}): Activi
   const taskIds = [...new Set(groups.map((group) => group.taskId))];
   const taskRows = new Map<string, typeof T.$inferSelect>();
   for (const chunk of chunks(taskIds)) {
-    for (const row of ctx.db.select().from(T).where(inArray(T.id, chunk)).all()) {
+    for (const row of await ctx.db.select().from(T).where(inArray(T.id, chunk))) {
       taskRows.set(row.id, row);
     }
   }
@@ -235,12 +253,13 @@ export function getActivityFeed(ctx: Ctx, query: ActivityFeedQuery = {}): Activi
   }
   const boardRows = new Map<string, typeof B.$inferSelect>();
   for (const chunk of chunks([...boardIds])) {
-    for (const row of ctx.db.select().from(B).where(inArray(B.id, chunk)).all()) {
+    for (const row of await ctx.db.select().from(B).where(inArray(B.id, chunk))) {
       boardRows.set(row.id, row);
     }
   }
 
-  const entries: ActivityFeedEntry[] = groups.map((group) => {
+  const entries: ActivityFeedEntry[] = [];
+  for (const group of groups) {
     const newest = group.rows[0];
     const oldest = group.rows[group.rows.length - 1];
     if (!newest || !oldest) throw new Error("Empty activity group");
@@ -277,7 +296,9 @@ export function getActivityFeed(ctx: Ctx, query: ActivityFeedQuery = {}): Activi
           deleted: true,
         };
     const kind = actorKindOf(group.actor);
-    return {
+    const events: ActivityFeedEvent[] = [];
+    for (const row of group.rows) events.push(await toEvent(row, ctx));
+    entries.push({
       id: newest.id,
       task,
       actor: group.actor,
@@ -285,9 +306,9 @@ export function getActivityFeed(ctx: Ctx, query: ActivityFeedQuery = {}): Activi
       actorName: agentDisplayName(group.actor) ?? "Unknown",
       at: newest.at,
       earliestAt: oldest.at,
-      events: group.rows.map((row) => toEvent(row, ctx)),
-    };
-  });
+      events,
+    });
+  }
 
   const lastGroup = groups[groups.length - 1];
   const lastRow = lastGroup?.rows[lastGroup.rows.length - 1];
@@ -299,17 +320,21 @@ export function getActivityFeed(ctx: Ctx, query: ActivityFeedQuery = {}): Activi
     nextCursor,
     hasMore,
     latestEventId: entries[0]?.events[0]?.id ?? null,
-    unseen: activityUnseenCounts(ctx),
+    unseen: await activityUnseenCounts(ctx),
   };
 }
 
 /** Sidebar number: unseen agent changes, open questions and unconfirmed reminders, once per task. */
-export function activityUnseenCounts(ctx: Ctx): ActivityUnseenCounts {
-  const rows = listUnseenAgentActivity(ctx);
-  const questionOnlyRoots = openQuestionOnlyRoots(ctx, rows);
+export async function activityUnseenCounts(ctx: Ctx): Promise<ActivityUnseenCounts> {
+  return await snapshot(ctx, readUnseenCounts);
+}
+
+async function readUnseenCounts(ctx: Ctx): Promise<ActivityUnseenCounts> {
+  const rows = await listUnseenAgentActivity(ctx);
+  const questionOnlyRoots = await openQuestionOnlyRoots(ctx, rows);
   const agentIds = [...new Set(rows.map((row) => row.taskId))];
-  const questionIds = [...openQuestionTaskIds(ctx)];
-  const reminderRows = ctx.db
+  const questionIds = [...(await openQuestionTaskIds(ctx))];
+  const reminderRows = await ctx.db
     .select({ id: T.id })
     .from(T)
     .where(
@@ -320,12 +345,11 @@ export function activityUnseenCounts(ctx: Ctx): ActivityUnseenCounts {
         isNotNull(T.remindedAt),
         isNull(T.reminderSeenAt),
       ),
-    )
-    .all();
+    );
   const reminderIds = reminderRows.map((row) => row.id);
 
   const allIds = [...new Set([...agentIds, ...questionIds, ...reminderIds])];
-  const lineage = allIds.length ? taskLineage(ctx, allIds) : new Map<string, string[]>();
+  const lineage = allIds.length ? await taskLineage(ctx, allIds) : new Map<string, string[]>();
   const roots = (ids: string[]): Set<string> => {
     const out = new Set<string>();
     for (const id of ids) {

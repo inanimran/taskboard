@@ -3,8 +3,9 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { describe, expect, it } from "vitest";
 import type { createApp } from "../app";
 import { json, sessionInit, setupApp } from "../test-util";
+import { handleMcpRequest } from "./server";
 
-type App = ReturnType<typeof createApp>;
+type App = Awaited<ReturnType<typeof createApp>>;
 
 function appFetch(app: App): typeof fetch {
   return async (input, init) => {
@@ -515,6 +516,90 @@ describe("mcp", () => {
       };
       const entry = body.activity.find((item) => item.action === "task.updated");
       expect(entry?.details?.changes?.dueAt).toEqual({ from: "2026-12-23", to: null });
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("answers database outages during token check and request setup with JSON-RPC 503", async () => {
+    const { app, db, events, login } = await setupApp();
+    const { cookie } = await login();
+    const token = await createToken(app, cookie, "outage");
+    const body = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "initialize",
+      params: {
+        protocolVersion: "2025-06-18",
+        capabilities: {},
+        clientInfo: { name: "outage-test", version: "0.0.0" },
+      },
+    });
+    const headers = {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    };
+    const outageDb = (failOnSelect: number) => {
+      let selects = 0;
+      return new Proxy(db, {
+        get(target, prop, receiver) {
+          if (prop === "select") {
+            return (...args: unknown[]) => {
+              selects += 1;
+              if (selects >= failOnSelect) {
+                throw Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), {
+                  code: "ECONNREFUSED",
+                });
+              }
+              return (target.select as (...a: unknown[]) => unknown)(...args);
+            };
+          }
+          const value = Reflect.get(target, prop, receiver);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      });
+    };
+    for (const failOnSelect of [1, 2]) {
+      const res = await handleMcpRequest(
+        new Request("http://taskboard.test/mcp", { method: "POST", headers, body }),
+        {
+          db: outageDb(failOnSelect) as never,
+          now: () => new Date(),
+          events,
+          trustProxy: 0,
+        },
+      );
+      expect(res.status).toBe(503);
+      expect(res.headers.get("content-type")).toContain("application/json");
+      const payload = (await res.json()) as {
+        jsonrpc?: string;
+        id?: unknown;
+        error?: { code?: unknown; message?: unknown };
+      };
+      expect(payload.jsonrpc).toBe("2.0");
+      expect(payload.error?.code).toBe(-32603);
+      expect(String(payload.error?.message)).toContain("Database is not available right now");
+    }
+  });
+
+  it("returns an error result for NUL text instead of an internal error", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const token = await createToken(app, cookie, "nul");
+    const client = await connect(app, token);
+    try {
+      const board = await client.callTool({
+        name: "create_board",
+        arguments: { name: "NUL" },
+      });
+      expect(board.isError).toBeFalsy();
+      const created = await client.callTool({
+        name: "create_task",
+        arguments: { title: "Bad\u0000title" },
+      });
+      expect(created.isError).toBe(true);
+      expect(toolText(created)).toBe("Text must not contain NUL characters");
     } finally {
       await client.close();
     }

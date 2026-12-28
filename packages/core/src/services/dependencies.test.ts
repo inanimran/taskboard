@@ -6,7 +6,6 @@ import {
   completeTask,
   createBoard,
   createTask,
-  createTestCtx,
   deleteTask,
   getTask,
   listActivity,
@@ -20,15 +19,16 @@ import {
   undoBatch,
   updateTask,
 } from "../index";
+import { createTestCtx } from "../testing";
 
 const must = <T>(value: T | null | undefined): T => {
   if (value === null || value === undefined) throw new Error("expected a value");
   return value;
 };
 
-function expectError(fn: () => unknown, code: string): ServiceError {
+async function expectError(fn: () => Promise<unknown>, code: string): Promise<ServiceError> {
   try {
-    fn();
+    await fn();
   } catch (error) {
     expect(error).toBeInstanceOf(ServiceError);
     expect((error as ServiceError).code).toBe(code);
@@ -38,62 +38,68 @@ function expectError(fn: () => unknown, code: string): ServiceError {
 }
 
 const depsOf = (task: Task | null) => task?.dependsOn ?? [];
-const depIds = (ctx: ReturnType<typeof createTestCtx>, id: string) =>
-  depsOf(getTask(ctx, id))
+const depIds = async (ctx: Awaited<ReturnType<typeof createTestCtx>>, id: string) =>
+  depsOf(await getTask(ctx, id))
     .map((dep) => dep.id)
     .sort();
 
 describe("task dependencies", () => {
-  it("refuses self, cross-board, ancestor/descendant and direct/indirect circles naming the circle", () => {
-    const ctx = createTestCtx();
-    const alpha = createBoard(ctx, { name: "Alpha" });
-    const beta = createBoard(ctx, { name: "Beta" });
-    const a = createTask(ctx, { boardId: alpha.id, title: "A" });
-    const b = createTask(ctx, { boardId: alpha.id, title: "B" });
-    const c = createTask(ctx, { boardId: alpha.id, title: "C" });
-    const other = createTask(ctx, { boardId: beta.id, title: "Other" });
-    const child = createTask(ctx, { boardId: alpha.id, title: "Child", parentTaskId: a.id });
+  it("refuses self, cross-board, ancestor/descendant and direct/indirect circles naming the circle", async () => {
+    const ctx = await createTestCtx();
+    const alpha = await createBoard(ctx, { name: "Alpha" });
+    const beta = await createBoard(ctx, { name: "Beta" });
+    const a = await createTask(ctx, { boardId: alpha.id, title: "A" });
+    const b = await createTask(ctx, { boardId: alpha.id, title: "B" });
+    const c = await createTask(ctx, { boardId: alpha.id, title: "C" });
+    const other = await createTask(ctx, { boardId: beta.id, title: "Other" });
+    const child = await createTask(ctx, { boardId: alpha.id, title: "Child", parentTaskId: a.id });
 
-    expectError(() => updateTask(ctx, a.id, { addDependsOn: [a.id] }), "invalid");
-    expectError(() => updateTask(ctx, a.id, { addDependsOn: [other.id] }), "invalid");
-    expectError(() => updateTask(ctx, a.id, { addDependsOn: [child.id] }), "invalid");
-    expectError(() => updateTask(ctx, child.id, { addDependsOn: [a.id] }), "invalid");
-    expectError(() => createTask(ctx, { boardId: alpha.id, title: "Bad", dependsOn: [other.id] }), "invalid");
+    await expectError(async () => await updateTask(ctx, a.id, { addDependsOn: [a.id] }), "invalid");
+    await expectError(async () => await updateTask(ctx, a.id, { addDependsOn: [other.id] }), "invalid");
+    await expectError(async () => await updateTask(ctx, a.id, { addDependsOn: [child.id] }), "invalid");
+    await expectError(async () => await updateTask(ctx, child.id, { addDependsOn: [a.id] }), "invalid");
+    await expectError(
+      async () => await createTask(ctx, { boardId: alpha.id, title: "Bad", dependsOn: [other.id] }),
+      "invalid",
+    );
 
-    updateTask(ctx, a.id, { addDependsOn: [b.id] });
-    const direct = expectError(() => updateTask(ctx, b.id, { addDependsOn: [a.id] }), "invalid");
+    await updateTask(ctx, a.id, { addDependsOn: [b.id] });
+    const direct = await expectError(
+      async () => await updateTask(ctx, b.id, { addDependsOn: [a.id] }),
+      "invalid",
+    );
     expect(direct.message).toContain(a.identifier);
     expect(direct.message).toContain(b.identifier);
 
-    updateTask(ctx, b.id, { addDependsOn: [c.id] });
-    const indirect = expectError(() => updateTask(ctx, c.id, { addDependsOn: [a.id] }), "invalid");
+    await updateTask(ctx, b.id, { addDependsOn: [c.id] });
+    const indirect = await expectError(
+      async () => await updateTask(ctx, c.id, { addDependsOn: [a.id] }),
+      "invalid",
+    );
     expect(indirect.message).toContain(a.identifier);
     expect(indirect.message).toContain(b.identifier);
     expect(indirect.message).toContain(c.identifier);
   });
 
-  it("finds a circle through 20 layers of two tasks", () => {
-    const ctx = createTestCtx();
-    const board = createBoard(ctx, { name: "Graph" });
+  it("finds a circle through 20 layers of two tasks", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Graph" });
     const stage = must(board.stages[0]);
-    const outside = createTask(ctx, { boardId: board.id, title: "Outside" });
+    const outside = await createTask(ctx, { boardId: board.id, title: "Outside" });
     // Layer 0 is the top task alone; every task depends on both tasks of the next layer.
     const layers = Array.from({ length: 21 }, (_, depth) =>
       depth === 0 ? ["top"] : [`left-${depth}`, `right-${depth}`],
     );
-    ctx.db
-      .insert(tasksTable)
-      .values(
-        layers.flat().map((id, index) => ({
-          id,
-          boardId: board.id,
-          stageId: stage.id,
-          number: index + 2,
-          title: id,
-        })),
-      )
-      .run();
-    ctx.db
+    await ctx.db.insert(tasksTable).values(
+      layers.flat().map((id, index) => ({
+        id,
+        boardId: board.id,
+        stageId: stage.id,
+        number: index + 2,
+        title: id,
+      })),
+    );
+    await ctx.db
       .insert(taskDependencies)
       .values(
         layers.flatMap((layer, depth) =>
@@ -101,144 +107,152 @@ describe("task dependencies", () => {
             (layers[depth + 1] ?? []).map((dependsOnId) => ({ taskId, dependsOnId })),
           ),
         ),
-      )
-      .run();
+      );
     // No circle here, so the search visits everything; following each path would never end.
-    expect(updateTask(ctx, outside.id, { addDependsOn: ["top"] }).dependsOn).toHaveLength(1);
+    expect((await updateTask(ctx, outside.id, { addDependsOn: ["top"] })).dependsOn).toHaveLength(1);
 
-    const top = must(getTask(ctx, "top"));
-    const bottom = must(getTask(ctx, "left-20"));
-    const error = expectError(() => updateTask(ctx, bottom.id, { addDependsOn: [top.id] }), "invalid");
+    const top = must(await getTask(ctx, "top"));
+    const bottom = must(await getTask(ctx, "left-20"));
+    const error = await expectError(
+      async () => await updateTask(ctx, bottom.id, { addDependsOn: [top.id] }),
+      "invalid",
+    );
     expect(error.message).toContain(top.identifier);
     expect(error.message).toContain(bottom.identifier);
   });
 
-  it("counts open dependencies across completion, reopening, trashing and restoring", () => {
-    const ctx = createTestCtx();
-    const board = createBoard(ctx, { name: "Counts" });
-    const dep = createTask(ctx, { boardId: board.id, title: "Dep" });
-    const task = createTask(ctx, { boardId: board.id, title: "Waiting", dependsOn: [dep.id] });
+  it("counts open dependencies across completion, reopening, trashing and restoring", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Counts" });
+    const dep = await createTask(ctx, { boardId: board.id, title: "Dep" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Waiting", dependsOn: [dep.id] });
 
-    expect(must(getTask(ctx, task.id)).openDependencies ?? 0).toBe(1);
-    expect(depsOf(getTask(ctx, task.id))[0]).toMatchObject({
+    expect(must(await getTask(ctx, task.id)).openDependencies ?? 0).toBe(1);
+    expect(depsOf(await getTask(ctx, task.id))[0]).toMatchObject({
       id: dep.id,
       identifier: dep.identifier,
       status: "open",
     });
-    expect((must(getTask(ctx, dep.id)).requiredBy ?? []).map((item) => item.id)).toEqual([task.id]);
+    expect((must(await getTask(ctx, dep.id)).requiredBy ?? []).map((item) => item.id)).toEqual([task.id]);
 
-    completeTask(ctx, dep.id);
-    expect(must(getTask(ctx, task.id)).openDependencies ?? 0).toBe(0);
-    expect(depsOf(getTask(ctx, task.id))[0]?.status).toBe("done");
+    await completeTask(ctx, dep.id);
+    expect(must(await getTask(ctx, task.id)).openDependencies ?? 0).toBe(0);
+    expect(depsOf(await getTask(ctx, task.id))[0]?.status).toBe("done");
 
-    reopenTask(ctx, dep.id);
-    expect(must(getTask(ctx, task.id)).openDependencies ?? 0).toBe(1);
+    await reopenTask(ctx, dep.id);
+    expect(must(await getTask(ctx, task.id)).openDependencies ?? 0).toBe(1);
 
-    deleteTask(ctx, dep.id);
-    expect(must(getTask(ctx, task.id)).openDependencies ?? 0).toBe(0);
-    expect(depsOf(getTask(ctx, task.id))).toEqual([]);
+    await deleteTask(ctx, dep.id);
+    expect(must(await getTask(ctx, task.id)).openDependencies ?? 0).toBe(0);
+    expect(depsOf(await getTask(ctx, task.id))).toEqual([]);
 
-    restoreTask(ctx, dep.id);
-    expect(must(getTask(ctx, task.id)).openDependencies ?? 0).toBe(1);
-    expect(depsOf(getTask(ctx, task.id))[0]?.id).toBe(dep.id);
+    await restoreTask(ctx, dep.id);
+    expect(must(await getTask(ctx, task.id)).openDependencies ?? 0).toBe(1);
+    expect(depsOf(await getTask(ctx, task.id))[0]?.id).toBe(dep.id);
 
-    expect(listTasks(ctx, { boardId: board.id, waiting: true }).tasks.map((t) => t.id)).toEqual([task.id]);
-    expect(listTasks(ctx, { boardId: board.id, waiting: false }).tasks.map((t) => t.id)).toEqual([dep.id]);
+    expect((await listTasks(ctx, { boardId: board.id, waiting: true })).tasks.map((t) => t.id)).toEqual([
+      task.id,
+    ]);
+    expect((await listTasks(ctx, { boardId: board.id, waiting: false })).tasks.map((t) => t.id)).toEqual([
+      dep.id,
+    ]);
     expect(
-      boardCards(ctx, board.id, { waiting: true })
-        .columns.flatMap((column) => column.tasks)
+      (await boardCards(ctx, board.id, { waiting: true })).columns
+        .flatMap((column) => column.tasks)
         .map((t) => t.id),
     ).toEqual([task.id]);
   });
 
-  it("adds and removes idempotently, logs activity, and undoes bulk removal of still-valid deps", () => {
+  it("adds and removes idempotently, logs activity, and undoes bulk removal of still-valid deps", async () => {
     let now = new Date("2026-01-01T00:00:00.000Z");
-    const ctx = createTestCtx({ now: () => now });
-    const alpha = createBoard(ctx, { name: "Alpha Undo" });
-    const beta = createBoard(ctx, { name: "Beta Undo" });
-    const task = createTask(ctx, { boardId: alpha.id, title: "Task" });
-    const a = createTask(ctx, { boardId: alpha.id, title: "A" });
-    const b = createTask(ctx, { boardId: alpha.id, title: "B" });
-    const c = createTask(ctx, { boardId: alpha.id, title: "C" });
+    const ctx = await createTestCtx({ now: () => now });
+    const alpha = await createBoard(ctx, { name: "Alpha Undo" });
+    const beta = await createBoard(ctx, { name: "Beta Undo" });
+    const task = await createTask(ctx, { boardId: alpha.id, title: "Task" });
+    const a = await createTask(ctx, { boardId: alpha.id, title: "A" });
+    const b = await createTask(ctx, { boardId: alpha.id, title: "B" });
+    const c = await createTask(ctx, { boardId: alpha.id, title: "C" });
 
-    updateTask(ctx, task.id, { addDependsOn: [a.id, b.id, c.id] });
-    updateTask(ctx, task.id, { addDependsOn: [a.id] });
-    expect(depIds(ctx, task.id)).toEqual([a.id, b.id, c.id].sort());
+    await updateTask(ctx, task.id, { addDependsOn: [a.id, b.id, c.id] });
+    await updateTask(ctx, task.id, { addDependsOn: [a.id] });
+    expect(await depIds(ctx, task.id)).toEqual([a.id, b.id, c.id].sort());
     expect(
-      listActivity(ctx, { taskId: task.id, limit: 50 }).some((e) => e.action === "task.depends_on_set"),
+      (await listActivity(ctx, { taskId: task.id, limit: 50 })).some(
+        (e) => e.action === "task.depends_on_set",
+      ),
     ).toBe(true);
-    updateTask(ctx, task.id, { removeDependsOn: [c.id] });
-    updateTask(ctx, task.id, { removeDependsOn: [c.id] });
-    expect(depIds(ctx, task.id)).toEqual([a.id, b.id].sort());
-    updateTask(ctx, task.id, { addDependsOn: [c.id] });
+    await updateTask(ctx, task.id, { removeDependsOn: [c.id] });
+    await updateTask(ctx, task.id, { removeDependsOn: [c.id] });
+    expect(await depIds(ctx, task.id)).toEqual([a.id, b.id].sort());
+    await updateTask(ctx, task.id, { addDependsOn: [c.id] });
 
-    const batch = bulkUpdateTasks(ctx, [task.id], { removeDependsOn: [a.id, b.id, c.id] });
-    expect(depIds(ctx, task.id)).toEqual([]);
-    moveTask(ctx, a.id, { boardId: beta.id });
-    deleteTask(ctx, b.id);
+    const batch = await bulkUpdateTasks(ctx, [task.id], { removeDependsOn: [a.id, b.id, c.id] });
+    expect(await depIds(ctx, task.id)).toEqual([]);
+    await moveTask(ctx, a.id, { boardId: beta.id });
+    await deleteTask(ctx, b.id);
     now = new Date("2026-02-15T00:00:00.000Z");
-    purgeTrash(ctx, 30);
+    await purgeTrash(ctx, 30);
 
-    const undone = undoBatch(ctx, must(batch.batchId));
+    const undone = await undoBatch(ctx, must(batch.batchId));
     expect(undone.status).toBe("partially_undone");
     expect(undone.skipped).toContain("dependsOn");
-    expect(depIds(ctx, task.id)).toEqual([c.id]);
+    expect(await depIds(ctx, task.id)).toEqual([c.id]);
   });
 
-  it("removes cross-board dependencies on move, keeps moved-together ones, and undo restores them", () => {
-    const ctx = createTestCtx();
-    const alpha = createBoard(ctx, { name: "Alpha Move" });
-    const beta = createBoard(ctx, { name: "Beta Move" });
-    const parent = createTask(ctx, { boardId: alpha.id, title: "Parent" });
-    const child1 = createTask(ctx, { boardId: alpha.id, title: "Child 1", parentTaskId: parent.id });
-    const child2 = createTask(ctx, { boardId: alpha.id, title: "Child 2", parentTaskId: parent.id });
-    const old1 = createTask(ctx, { boardId: alpha.id, title: "Old 1" });
-    const old2 = createTask(ctx, { boardId: alpha.id, title: "Old 2" });
-    updateTask(ctx, parent.id, { dependsOn: [old1.id] });
-    updateTask(ctx, child1.id, { dependsOn: [child2.id, old1.id] });
-    updateTask(ctx, old2.id, { dependsOn: [child1.id] });
+  it("removes cross-board dependencies on move, keeps moved-together ones, and undo restores them", async () => {
+    const ctx = await createTestCtx();
+    const alpha = await createBoard(ctx, { name: "Alpha Move" });
+    const beta = await createBoard(ctx, { name: "Beta Move" });
+    const parent = await createTask(ctx, { boardId: alpha.id, title: "Parent" });
+    const child1 = await createTask(ctx, { boardId: alpha.id, title: "Child 1", parentTaskId: parent.id });
+    const child2 = await createTask(ctx, { boardId: alpha.id, title: "Child 2", parentTaskId: parent.id });
+    const old1 = await createTask(ctx, { boardId: alpha.id, title: "Old 1" });
+    const old2 = await createTask(ctx, { boardId: alpha.id, title: "Old 2" });
+    await updateTask(ctx, parent.id, { dependsOn: [old1.id] });
+    await updateTask(ctx, child1.id, { dependsOn: [child2.id, old1.id] });
+    await updateTask(ctx, old2.id, { dependsOn: [child1.id] });
 
-    const batch = bulkUpdateTasks(ctx, [parent.id], { boardId: beta.id });
-    expect(must(getTask(ctx, parent.id)).boardId).toBe(beta.id);
-    expect(must(getTask(ctx, child1.id)).boardId).toBe(beta.id);
-    expect(must(getTask(ctx, child2.id)).boardId).toBe(beta.id);
-    expect(depIds(ctx, parent.id)).toEqual([]);
-    expect(depIds(ctx, child1.id)).toEqual([child2.id]);
-    expect(depIds(ctx, old2.id)).toEqual([]);
-    expect(must(getTask(ctx, old1.id)).requiredBy ?? []).toEqual([]);
+    const batch = await bulkUpdateTasks(ctx, [parent.id], { boardId: beta.id });
+    expect(must(await getTask(ctx, parent.id)).boardId).toBe(beta.id);
+    expect(must(await getTask(ctx, child1.id)).boardId).toBe(beta.id);
+    expect(must(await getTask(ctx, child2.id)).boardId).toBe(beta.id);
+    expect(await depIds(ctx, parent.id)).toEqual([]);
+    expect(await depIds(ctx, child1.id)).toEqual([child2.id]);
+    expect(await depIds(ctx, old2.id)).toEqual([]);
+    expect(must(await getTask(ctx, old1.id)).requiredBy ?? []).toEqual([]);
 
-    const undone = undoBatch(ctx, must(batch.batchId));
+    const undone = await undoBatch(ctx, must(batch.batchId));
     expect(undone.status).toBe("undone");
-    expect(must(getTask(ctx, parent.id)).boardId).toBe(alpha.id);
-    expect(depIds(ctx, parent.id)).toEqual([old1.id]);
-    expect(depIds(ctx, child1.id)).toEqual([child2.id, old1.id].sort());
-    expect(depIds(ctx, old2.id)).toEqual([child1.id]);
+    expect(must(await getTask(ctx, parent.id)).boardId).toBe(alpha.id);
+    expect(await depIds(ctx, parent.id)).toEqual([old1.id]);
+    expect(await depIds(ctx, child1.id)).toEqual([child2.id, old1.id].sort());
+    expect(await depIds(ctx, old2.id)).toEqual([child1.id]);
   });
 
-  it("drops a restored task's dependency that would now close a circle and starts recurrence copies clean", () => {
-    const ctx = createTestCtx();
-    const board = createBoard(ctx, { name: "Restore circle" });
-    const a = createTask(ctx, { boardId: board.id, title: "A" });
-    const b = createTask(ctx, { boardId: board.id, title: "B" });
-    const c = createTask(ctx, { boardId: board.id, title: "C" });
-    updateTask(ctx, a.id, { dependsOn: [b.id] });
-    updateTask(ctx, b.id, { dependsOn: [c.id] });
-    deleteTask(ctx, b.id);
-    updateTask(ctx, c.id, { addDependsOn: [a.id] });
-    restoreTask(ctx, b.id);
+  it("drops a restored task's dependency that would now close a circle and starts recurrence copies clean", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Restore circle" });
+    const a = await createTask(ctx, { boardId: board.id, title: "A" });
+    const b = await createTask(ctx, { boardId: board.id, title: "B" });
+    const c = await createTask(ctx, { boardId: board.id, title: "C" });
+    await updateTask(ctx, a.id, { dependsOn: [b.id] });
+    await updateTask(ctx, b.id, { dependsOn: [c.id] });
+    await deleteTask(ctx, b.id);
+    await updateTask(ctx, c.id, { addDependsOn: [a.id] });
+    await restoreTask(ctx, b.id);
 
-    expect(depIds(ctx, a.id)).toEqual([b.id]);
-    expect(depIds(ctx, b.id)).toEqual([]);
-    expect(depIds(ctx, c.id)).toEqual([a.id]);
+    expect(await depIds(ctx, a.id)).toEqual([b.id]);
+    expect(await depIds(ctx, b.id)).toEqual([]);
+    expect(await depIds(ctx, c.id)).toEqual([a.id]);
 
-    const recurring = createTask(ctx, {
+    const recurring = await createTask(ctx, {
       boardId: board.id,
       title: "Daily",
       dueAt: "2026-11-01",
       recurrence: "daily",
     });
-    updateTask(ctx, recurring.id, { addDependsOn: [a.id] });
-    const spawned = must(completeTask(ctx, recurring.id).spawned);
+    await updateTask(ctx, recurring.id, { addDependsOn: [a.id] });
+    const spawned = must((await completeTask(ctx, recurring.id)).spawned);
     expect(depsOf(spawned)).toEqual([]);
     expect(spawned.openDependencies ?? 0).toBe(0);
   });

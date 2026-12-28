@@ -25,9 +25,9 @@ export function registerPropertyTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
-        return { properties: listProperties(ctx, board.id).map(renderProperty) };
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
+        return { properties: (await listProperties(ctx, board.id)).map(renderProperty) };
       }),
   );
 
@@ -56,15 +56,15 @@ export function registerPropertyTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
         const input = propertyCreateSchema.parse({
           name: args.name,
           type: args.type,
           options: args.options,
           showInList: args.show_in_list,
         });
-        return { property: renderProperty(createProperty(ctx, board.id, input)) };
+        return { property: renderProperty(await createProperty(ctx, board.id, input)) };
       }),
   );
 
@@ -94,16 +94,16 @@ export function registerPropertyTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = args.board !== undefined ? resolveBoard(ctx, args.board) : undefined;
-        const property = resolveProperty(ctx, board?.id, args.property);
+      runTool(async () => {
+        const board = args.board !== undefined ? await resolveBoard(ctx, args.board) : undefined;
+        const property = await resolveProperty(ctx, board?.id, args.property);
         const patch = propertyUpdateSchema.parse({
           name: args.name,
           options: args.options,
           showInList: args.show_in_list,
           position: args.position,
         });
-        return { property: renderProperty(updateProperty(ctx, property.id, patch)) };
+        return { property: renderProperty(await updateProperty(ctx, property.id, patch)) };
       }),
   );
 
@@ -121,10 +121,10 @@ export function registerPropertyTools(server: McpServer, ctx: Ctx): void {
       annotations: { destructiveHint: true },
     },
     (args) =>
-      runTool(() => {
-        const board = args.board !== undefined ? resolveBoard(ctx, args.board) : undefined;
-        const property = resolveProperty(ctx, board?.id, args.property);
-        deleteProperty(ctx, property.id);
+      runTool(async () => {
+        const board = args.board !== undefined ? await resolveBoard(ctx, args.board) : undefined;
+        const property = await resolveProperty(ctx, board?.id, args.property);
+        await deleteProperty(ctx, property.id);
         return { deleted: true, id: property.id, name: property.name };
       }),
   );

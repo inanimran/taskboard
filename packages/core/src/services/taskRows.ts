@@ -3,42 +3,43 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { type Ctx, emitChange } from "../ctx";
 import { parseTaskIdentifier } from "../identifiers";
+import { lockFound } from "./locks";
 import { POSITION_STEP } from "./shared";
 import { resolveBoardIdForKey } from "./taskIdentifiers";
+import { chunks } from "./util";
 
 type TaskRow = typeof schema.tasks.$inferSelect;
 const A = schema.tasks;
 const liveTask = isNull(A.deletedAt);
 
-export function getTaskRow(ctx: Ctx, id: string): TaskRow | null {
-  return (
-    ctx.db
-      .select()
-      .from(A)
-      .where(and(eq(A.id, id), liveTask))
-      .get() ?? null
-  );
+export async function getTaskRow(ctx: Ctx, id: string): Promise<TaskRow | null> {
+  const [row] = await ctx.db
+    .select()
+    .from(A)
+    .where(and(eq(A.id, id), liveTask))
+    .limit(1);
+  return row ?? null;
 }
 
-export function findTaskRowByIdentifier(
+export async function findTaskRowByIdentifier(
   ctx: Ctx,
   raw: string,
   opts: { includeTrashed?: boolean } = {},
-): TaskRow | null {
+): Promise<TaskRow | null> {
   const parsed = parseTaskIdentifier(raw);
   if (!parsed) return null;
-  const boardId = resolveBoardIdForKey(ctx, parsed.key);
+  const boardId = await resolveBoardIdForKey(ctx, parsed.key);
   if (!boardId) return null;
-  const row = ctx.db
+  const [row] = await ctx.db
     .select()
     .from(A)
     .where(and(eq(A.boardId, boardId), eq(A.number, parsed.number)))
-    .get();
+    .limit(1);
   if (row) {
     if (row.deletedAt && !opts.includeTrashed) return null;
     return row;
   }
-  const old = ctx.db
+  const [old] = await ctx.db
     .select({ taskId: schema.taskOldIdentifiers.taskId })
     .from(schema.taskOldIdentifiers)
     .where(
@@ -47,15 +48,14 @@ export function findTaskRowByIdentifier(
         eq(schema.taskOldIdentifiers.number, parsed.number),
       ),
     )
-    .get();
+    .limit(1);
   if (!old) return null;
-  return (
-    ctx.db
-      .select()
-      .from(A)
-      .where(and(eq(A.id, old.taskId), ...(opts.includeTrashed ? [] : [liveTask])))
-      .get() ?? null
-  );
+  const [found] = await ctx.db
+    .select()
+    .from(A)
+    .where(and(eq(A.id, old.taskId), ...(opts.includeTrashed ? [] : [liveTask])))
+    .limit(1);
+  return found ?? null;
 }
 
 /**
@@ -63,77 +63,88 @@ export function findTaskRowByIdentifier(
  * Identifiers are case-insensitive and also resolve through a board's retired keys. Restore is the
  * only caller that passes `includeTrashed`.
  */
-export function resolveTaskId(
+export async function resolveTaskId(
   ctx: Ctx,
   idOrIdentifier: string,
   opts: { includeTrashed?: boolean } = {},
-): string {
+): Promise<string> {
   if (opts.includeTrashed) {
-    const anyRow = ctx.db.select({ id: A.id }).from(A).where(eq(A.id, idOrIdentifier)).get();
+    const [anyRow] = await ctx.db.select({ id: A.id }).from(A).where(eq(A.id, idOrIdentifier)).limit(1);
     if (anyRow) return anyRow.id;
-    return findTaskRowByIdentifier(ctx, idOrIdentifier, { includeTrashed: true })?.id ?? idOrIdentifier;
+    return (
+      (await findTaskRowByIdentifier(ctx, idOrIdentifier, { includeTrashed: true }))?.id ?? idOrIdentifier
+    );
   }
-  const row = getTaskRow(ctx, idOrIdentifier);
+  const row = await getTaskRow(ctx, idOrIdentifier);
   if (row) return row.id;
-  const byIdentifier = findTaskRowByIdentifier(ctx, idOrIdentifier);
+  const byIdentifier = await findTaskRowByIdentifier(ctx, idOrIdentifier);
   if (byIdentifier) return byIdentifier.id;
-  const ci = ctx.db
-    .select({ id: A.id })
-    .from(A)
-    .where(sql`lower(${A.id}) = ${idOrIdentifier.toLowerCase()} and ${A.deletedAt} is null`)
-    .get();
-  return ci?.id ?? idOrIdentifier;
+  // Stored ids are lower case, so the primary key finds one that was written in capitals.
+  const lower = idOrIdentifier.toLowerCase();
+  if (lower === idOrIdentifier) return idOrIdentifier;
+  return (await getTaskRow(ctx, lower))?.id ?? idOrIdentifier;
 }
 
-export function requireTaskRow(ctx: Ctx, idOrIdentifier: string): TaskRow {
-  const id = resolveTaskId(ctx, idOrIdentifier);
-  const row = getTaskRow(ctx, id);
+export async function requireTaskRow(ctx: Ctx, idOrIdentifier: string): Promise<TaskRow> {
+  const id = await resolveTaskId(ctx, idOrIdentifier);
+  const row = await getTaskRow(ctx, id);
   if (!row) throw new ServiceError("not_found", "Task not found");
   return row;
 }
 
-/** Every descendant id of `taskId` (not itself), in stable order. */
-export function taskDescendantIds(ctx: Ctx, taskId: string): string[] {
-  return ctx.db
-    .all<{ id: string }>(sql`
-      with recursive d(id) as (
-        select id from tasks where parent_task_id = ${taskId}
-        union
-        select t.id from tasks t join d on t.parent_task_id = d.id
-      ) select id from d order by id
-    `)
-    .map((r) => r.id);
+/** Every descendant id of a task or of several (not themselves), in stable order. */
+export async function taskDescendantIds(ctx: Ctx, taskId: string | string[]): Promise<string[]> {
+  const result = await ctx.db.execute<{ id: string }>(sql`
+    with recursive d(id) as (
+      select id from tasks where parent_task_id = any(${sql.param([taskId].flat())}::text[])
+      union
+      select t.id from tasks t join d on t.parent_task_id = d.id
+    ) select id from d order by id collate "C"
+  `);
+  return result.rows.map((r) => r.id);
+}
+
+/** Whether completing these tasks with everything below them can create a next occurrence. */
+export async function subtreeRepeats(ctx: Ctx, ids: string[]): Promise<boolean> {
+  const result = await ctx.db.execute(sql`
+    with recursive d(id) as (
+      select id from tasks where id = any(${sql.param(ids)}::text[])
+      union
+      select t.id from tasks t join d on t.parent_task_id = d.id
+    ) select 1 from tasks t join d on d.id = t.id where t.recurrence is not null limit 1
+  `);
+  return result.rows.length > 0;
 }
 
 /** True when `candidate` is `root` itself or below it; a parent move must not create a cycle. */
-export function inSubtree(ctx: Ctx, root: string, candidate: string): boolean {
-  return (
-    (ctx.db.get<{ n: number }>(sql`
-      with recursive d(id) as (
-        select ${root}
-        union
-        select t.id from tasks t join d on t.parent_task_id = d.id
-      ) select count(*) as n from d where id = ${candidate}
-    `)?.n ?? 0) > 0
-  );
+export async function inSubtree(ctx: Ctx, root: string, candidate: string): Promise<boolean> {
+  const result = await ctx.db.execute<{ n: number }>(sql`
+    with recursive d(id) as (
+      select ${root}::text
+      union
+      select t.id from tasks t join d on t.parent_task_id = d.id
+    ) select count(*) as n from d where id = ${candidate}
+  `);
+  return Number(result.rows[0]?.n ?? 0) > 0;
 }
 
-export function endPosition(ctx: Ctx, where: SQL | undefined): number {
-  const row = ctx.db
+export async function endPosition(ctx: Ctx, where: SQL | undefined): Promise<number> {
+  const [row] = await ctx.db
     .select({ position: sql<number>`coalesce(max(${A.position}), 0)` })
     .from(A)
     .where(and(liveTask, ...(where ? [where] : [])))
-    .get();
-  return (row?.position ?? 0) + POSITION_STEP;
+    .limit(1);
+  return Number(row?.position ?? 0) + POSITION_STEP;
 }
 
+/** The cards of one stage, or the subtasks of one task. */
+export type TaskList = Pick<TaskRow, "boardId" | "stageId" | "parentTaskId">;
+
 /** Live cards of one target list in display order, including completed cards. */
-export function siblingRows(
+export async function siblingRows(
   ctx: Ctx,
-  boardId: string,
-  stageId: string | null,
-  parentTaskId: string | null,
-): TaskRow[] {
+  { boardId, stageId, parentTaskId }: TaskList,
+): Promise<TaskRow[]> {
   const where = parentTaskId
     ? eq(A.parentTaskId, parentTaskId)
     : and(
@@ -141,25 +152,66 @@ export function siblingRows(
         stageId ? eq(A.stageId, stageId) : isNull(A.stageId),
         isNull(A.parentTaskId),
       );
-  return ctx.db
+  return await ctx.db
     .select()
     .from(A)
     .where(and(liveTask, where))
-    .orderBy(asc(A.position), asc(A.createdAt), asc(A.id))
-    .all();
+    .orderBy(asc(A.position), asc(A.createdAt), sql`${A.id} collate "C" asc`);
+}
+
+/** `siblingRows` with every row locked, for writing new positions to all of them. */
+export async function lockSiblingRows(ctx: Ctx, list: TaskList): Promise<TaskRow[]> {
+  let rows: TaskRow[] = [];
+  await lockFound(ctx, async () => {
+    rows = await siblingRows(ctx, list);
+    return rows.map((row) => row.id);
+  });
+  return rows;
+}
+
+/** Writes several position changes in chunked UPDATE ... FROM (VALUES ...) statements. */
+export async function updateTaskPositions(
+  ctx: Ctx,
+  updates: Array<{ id: string; position: number }>,
+  nowIso: string,
+): Promise<void> {
+  for (const chunk of chunks(updates, 5000)) {
+    if (!chunk.length) continue;
+    const values = sql.join(
+      chunk.map((item) => sql`(${item.id}::text, ${item.position}::integer)`),
+      sql`, `,
+    );
+    await ctx.db.execute(sql`
+      update tasks as t
+      set position = v.position, updated_at = ${nowIso}::timestamptz
+      from (values ${values}) as v(id, position)
+      where t.id = v.id
+    `);
+  }
+}
+
+/** Gives the changed rows of one list their new positions and announces them. */
+async function renumber(ctx: Ctx, rows: TaskRow[], positionAt: (index: number) => number): Promise<void> {
+  const changed = rows
+    .map((row, i) => ({ id: row.id, boardId: row.boardId, position: positionAt(i), before: row.position }))
+    .filter((row) => row.position !== row.before);
+  await updateTaskPositions(ctx, changed, ctx.now().toISOString());
+  for (const row of changed) {
+    emitChange(ctx, { entity: "task", id: row.id, boardId: row.boardId, action: "reordered" });
+  }
 }
 
 /**
- * The position for `id` in `rows` directly before/after a neighbour, or at the end when neither is
- * named. Renumbers the list only when no whole number is left between the two cards.
+ * The position for `id` in `list` directly before/after a neighbour. Renumbers the list only when
+ * no whole number is left between the two cards; two people may also have picked the same one.
  */
-export function relativePosition(
+export async function relativePosition(
   ctx: Ctx,
-  rows: TaskRow[],
+  list: TaskList,
   id: string,
   beforeId?: string | null,
   afterId?: string | null,
-): number {
+): Promise<number> {
   if (beforeId && afterId) {
     throw new ServiceError("invalid", "beforeId/afterId: pass one neighbour, not both");
   }
@@ -167,64 +219,53 @@ export function relativePosition(
   if (neighbourId === id) {
     throw new ServiceError("invalid", "beforeId/afterId: a task cannot be its own neighbour");
   }
-  const others = rows.filter((row) => row.id !== id);
-  if (!neighbourId) {
-    const last = others.at(-1);
-    return last ? last.position + POSITION_STEP : POSITION_STEP;
-  }
-  const at = others.findIndex((row) => row.id === neighbourId);
-  if (at < 0) {
-    throw new ServiceError(
-      "invalid",
-      `${beforeId ? "beforeId" : "afterId"}: that task is not in the target list`,
-    );
-  }
-  const index = beforeId ? at : at + 1;
-  const prev = others[index - 1];
-  const next = others[index];
-  if (!prev && !next) return POSITION_STEP;
-  if (!prev && next) return next.position - POSITION_STEP;
-  if (prev && !next) return prev.position + POSITION_STEP;
-  if (!prev || !next) return POSITION_STEP;
-  if (next.position - prev.position > 1) {
-    return prev.position + Math.floor((next.position - prev.position) / 2);
-  }
-  const nowIso = ctx.now().toISOString();
-  const ordered: Array<{ id: string; position?: number; boardId?: string }> = [...others];
-  ordered.splice(index, 0, { id });
-  ordered.forEach((row, i) => {
-    if (row.id === id) return;
-    const position = (i + 1) * POSITION_STEP * 2;
-    if (row.position === position) return;
-    ctx.db.update(A).set({ position, updatedAt: nowIso }).where(eq(A.id, row.id)).run();
-    emitChange(ctx, {
-      entity: "task",
-      id: row.id,
-      boardId: row.boardId ?? rows.find((r) => r.id === row.id)?.boardId ?? null,
-      action: "reordered",
-    });
-  });
+  const place = (rows: TaskRow[]): { others: TaskRow[]; index: number; position: number | null } => {
+    const others = rows.filter((row) => row.id !== id);
+    const at = neighbourId ? others.findIndex((row) => row.id === neighbourId) : others.length - 1;
+    if (neighbourId && at < 0) {
+      throw new ServiceError(
+        "invalid",
+        `${beforeId ? "beforeId" : "afterId"}: that task is not in the target list`,
+      );
+    }
+    const index = beforeId ? at : at + 1;
+    const prev = others[index - 1];
+    const next = others[index];
+    let position: number | null = null;
+    if (!prev) position = next ? next.position - POSITION_STEP : POSITION_STEP;
+    else if (!next) position = prev.position + POSITION_STEP;
+    else if (next.position - prev.position > 1) {
+      position = prev.position + Math.floor((next.position - prev.position) / 2);
+    }
+    return { others, index, position };
+  };
+  let found = place(await siblingRows(ctx, list));
+  if (found.position === null) found = place(await lockSiblingRows(ctx, list));
+  if (found.position !== null) return found.position;
+  const { others, index } = found;
+  await renumber(ctx, others, (i) => (i < index ? i + 1 : i + 2) * POSITION_STEP * 2);
   return (index + 1) * POSITION_STEP * 2 - POSITION_STEP;
 }
 
 /** Where a copy should sit to land directly after `afterId`, renumbering only when needed. */
-export function positionAfterRow(ctx: Ctx, rows: TaskRow[], afterId: string): number {
-  const at = rows.findIndex((row) => row.id === afterId);
-  const current = rows[at];
-  if (at < 0 || !current) throw new ServiceError("invalid", "duplicate: the task is not in its column");
-  const next = rows[at + 1];
-  if (!next) return current.position + POSITION_STEP;
-  if (next.position - current.position > 1) {
-    return current.position + Math.floor((next.position - current.position) / 2);
-  }
-  const nowIso = ctx.now().toISOString();
-  rows.forEach((row, i) => {
-    const position = (i + 1) * POSITION_STEP * 2;
-    if (row.position === position) return;
-    ctx.db.update(A).set({ position, updatedAt: nowIso }).where(eq(A.id, row.id)).run();
-    emitChange(ctx, { entity: "task", id: row.id, boardId: row.boardId, action: "reordered" });
-  });
-  return (at + 1) * POSITION_STEP * 2 + POSITION_STEP;
+export async function positionAfterRow(ctx: Ctx, list: TaskList, afterId: string): Promise<number> {
+  const place = (rows: TaskRow[]): { rows: TaskRow[]; at: number; position: number | null } => {
+    const at = rows.findIndex((row) => row.id === afterId);
+    const current = rows[at];
+    if (at < 0 || !current) throw new ServiceError("invalid", "duplicate: the task is not in its column");
+    const next = rows[at + 1];
+    let position: number | null = null;
+    if (!next) position = current.position + POSITION_STEP;
+    else if (next.position - current.position > 1) {
+      position = current.position + Math.floor((next.position - current.position) / 2);
+    }
+    return { rows, at, position };
+  };
+  let found = place(await siblingRows(ctx, list));
+  if (found.position === null) found = place(await lockSiblingRows(ctx, list));
+  if (found.position !== null) return found.position;
+  await renumber(ctx, found.rows, (i) => (i + 1) * POSITION_STEP * 2);
+  return (found.at + 1) * POSITION_STEP * 2 + POSITION_STEP;
 }
 
 function isCopiedCreation(details: Record<string, unknown> | null): boolean {
@@ -237,11 +278,11 @@ function isCopiedCreation(details: Record<string, unknown> | null): boolean {
  * subtree, or a board change (including one inherited from a moved parent). The copied subtasks'
  * own creation and dependencies inside the subtree are part of the spawn, not edits.
  */
-export function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): boolean {
-  const subtree = [id, ...taskDescendantIds(ctx, id)];
+export async function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): Promise<boolean> {
+  const subtree = [id, ...(await taskDescendantIds(ctx, id))];
   const subtreeSet = new Set(subtree);
   const createdOn = new Map<string, string | null>();
-  const activity = ctx.db
+  const activity = await ctx.db
     .select({
       taskId: schema.taskActivity.taskId,
       action: schema.taskActivity.action,
@@ -249,8 +290,7 @@ export function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): boolean {
       details: schema.taskActivity.details,
     })
     .from(schema.taskActivity)
-    .where(inArray(schema.taskActivity.taskId, subtree))
-    .all();
+    .where(inArray(schema.taskActivity.taskId, subtree));
   for (const row of activity) {
     if (!row.taskId) continue;
     const isSpawn =
@@ -259,18 +299,17 @@ export function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): boolean {
     if (!isSpawn) return true;
     if (!createdOn.has(row.taskId)) createdOn.set(row.taskId, row.boardId);
   }
-  const rows = ctx.db.select({ id: A.id, boardId: A.boardId }).from(A).where(inArray(A.id, subtree)).all();
+  const rows = await ctx.db.select({ id: A.id, boardId: A.boardId }).from(A).where(inArray(A.id, subtree));
   for (const row of rows) {
     if (createdOn.has(row.id) && createdOn.get(row.id) !== row.boardId) return true;
   }
-  const incoming = ctx.db
+  const incoming = await ctx.db
     .select({
       taskId: schema.taskDependencies.taskId,
       dependsOnId: schema.taskDependencies.dependsOnId,
     })
     .from(schema.taskDependencies)
-    .where(inArray(schema.taskDependencies.dependsOnId, subtree))
-    .all();
+    .where(inArray(schema.taskDependencies.dependsOnId, subtree));
   for (const edge of incoming) {
     if (!subtreeSet.has(edge.taskId)) return true;
   }
@@ -278,10 +317,11 @@ export function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): boolean {
 }
 
 /** Whether `number` has never been handed out on a board (trashed tasks still count). */
-export function taskNumberFree(ctx: Ctx, boardId: string, number: number): boolean {
-  return !ctx.db
+export async function taskNumberFree(ctx: Ctx, boardId: string, number: number): Promise<boolean> {
+  const [row] = await ctx.db
     .select({ id: A.id })
     .from(A)
     .where(and(eq(A.boardId, boardId), eq(A.number, number)))
-    .get();
+    .limit(1);
+  return !row;
 }

@@ -45,7 +45,7 @@ export function toastView({ members }: ToastEntry): ToastInput {
       label: last.action.label,
       // Newest first, so each undo finds the state it left behind.
       onClick: () => {
-        for (const member of [...members].reverse()) member.action?.onClick();
+        for (const member of [...members].reverse()) void member.action?.onClick();
       },
     },
   };

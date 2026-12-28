@@ -1,1 +1,0 @@
-ALTER TABLE `task_comments` ADD `suggested_answers` text;

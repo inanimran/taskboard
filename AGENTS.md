@@ -17,7 +17,7 @@ something new.
   writing their own requests.
 - Environment settings are read and checked in `packages/config`.
 - Server logs go through `apps/server/src/log.ts`; only that file imports pino.
-- Only `packages/core` and `packages/platform` use `packages/database`; apps never import it.
+- Only `packages/core` and `packages/platform` use `packages/database`; apps import it only in tests.
 - To change the database, edit the table's file in `packages/database/src/schema` and run
   `pnpm --filter @taskboard/database db:generate`. Never edit a migration that is already on `main`.
 - Support for several users is planned. Don't add code that makes it harder.
@@ -28,7 +28,7 @@ something new.
 - Try UI changes in a browser: on desktop, at phone width with touch, in light and dark.
 - Add tests for new logic and fixed bugs, in the package that owns the logic. Skip tests for
   wording and styling.
-- Use a throwaway `DATA_DIR` for trying things out, never a database you care about.
+- Use a throwaway database for trying things out, never one you care about.
 
 ## Rules that are easy to break
 
@@ -37,6 +37,9 @@ something new.
 - Every change to a task can be undone, and undo leaves newer changes by others alone.
 - A write is on disk before it is confirmed. The machine may lose power at any moment.
 - Sending the same create request twice must not make two items; see `Idempotency-Key`.
+- Inside `tx`, use only the `ctx` it hands you and await every database call.
+- Writes run side by side. Inside `tx`, lock first (`services/locks.ts`), then read what you decide on, and
+  keep nothing outside it: it runs again when two writes block each other.
 
 ## UI
 

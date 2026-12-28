@@ -2,22 +2,39 @@
 
 The [README](../../README.md#install) has the install steps. This page covers everything after that.
 
+taskboard needs Docker with Compose. Postgres 18 comes with `compose.yaml`; that is the version tested.
+
 All settings are in the `.env` file next to `compose.yaml`; [.env.example](../../.env.example) explains each one.
 After a change, run `docker compose up -d`.
 
 ## Update
 
+All data is in Postgres. Before you update, save a copy:
+
+```bash
+docker compose exec postgres pg_dump -U taskboard taskboard > taskboard.sql
+```
+
+To update, run:
+
 ```bash
 docker compose pull && docker compose up -d
 ```
 
-If the new version changes the database, it makes a backup first. To stay on one version, replace `latest` in
-`compose.yaml` with a version number.
+Versions up to 0.0.7 used SQLite. Coming from 0.0.7 or older, the new `compose.yaml` and `POSTGRES_PASSWORD` in
+`.env` are needed, and old data is not carried over. To stay on one version, replace `latest` in `compose.yaml` with a
+version number.
 
-## The data folder
+## Postgres
 
-`data` holds the database and the backups. It must be writable by user id 1000. If taskboard reports that it cannot
-write there, run `sudo chown -R 1000:1000 data`.
+`compose.yaml` keeps the database in `./postgres`. To use your own Postgres 18, create a database owned by the taskboard
+user, set `DATABASE_URL` in `.env` (for example `postgres://user:password@host:5432/taskboard`) and remove the
+`postgres` service and the `depends_on` block from `compose.yaml`.
+
+- Connect directly to Postgres, not through a transaction pooler such as PgBouncer: taskboard holds a lock on its
+  database connection.
+- Allow at least 12 connections for taskboard.
+- For TLS, add `?sslmode=` with the mode your server needs (for example `?sslmode=require`) to `DATABASE_URL`.
 
 ## Another port
 

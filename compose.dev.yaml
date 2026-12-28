@@ -1,0 +1,22 @@
+services:
+  postgres:
+    image: postgres:18.3-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: taskboard
+      POSTGRES_PASSWORD: taskboard
+      POSTGRES_DB: taskboard
+    command: ["postgres", "-c", "fsync=off", "-c", "max_connections=500"]
+    ports:
+      - "127.0.0.1:5440:5432"
+    volumes:
+      - taskboard-postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U taskboard -d taskboard"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+      start_period: 5s
+
+volumes:
+  taskboard-postgres:

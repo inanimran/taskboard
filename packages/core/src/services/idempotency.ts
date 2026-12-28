@@ -3,6 +3,7 @@ import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { and, eq, sql } from "drizzle-orm";
 import { type Ctx, tx } from "../ctx";
+import { lockIdempotencyKey } from "./locks";
 
 const K = schema.idempotencyKeys;
 const DAY_MS = 86_400_000;
@@ -35,19 +36,20 @@ export function idempotencyHash(kind: IdempotencyKind, request: unknown): string
     .digest("hex");
 }
 
-function replay<T>(
+async function replay<T>(
+  ctx: Ctx,
   existing: typeof K.$inferSelect,
   kind: IdempotencyKind,
   requestHash: string,
-  read: (id: string) => T | null,
-): T {
+  read: (ctx: Ctx, id: string) => Promise<T | null>,
+): Promise<T> {
   if (existing.kind !== kind || existing.requestHash !== requestHash) {
     throw new ServiceError(
       "idempotency_conflict",
       "Idempotency-Key was already used for a different request",
     );
   }
-  const row = read(existing.rowId);
+  const row = await read(ctx, existing.rowId);
   if (!row) {
     throw new ServiceError("idempotency_gone", "The original request is no longer available");
   }
@@ -56,64 +58,48 @@ function replay<T>(
 
 const scopeOf = (ctx: Ctx): string => ctx.idempotencyScope ?? ctx.actor;
 
-function findKey(ctx: Ctx, key: string): typeof K.$inferSelect | undefined {
-  return ctx.db
+async function findKey(ctx: Ctx, key: string): Promise<typeof K.$inferSelect | undefined> {
+  const [row] = await ctx.db
     .select()
     .from(K)
     .where(and(eq(K.actor, scopeOf(ctx)), eq(K.key, key)))
-    .get();
-}
-
-function isKeyConflict(err: unknown): boolean {
-  const code = (err as { code?: unknown } | undefined)?.code;
-  return (
-    typeof code === "string" &&
-    code.startsWith("SQLITE_CONSTRAINT") &&
-    err instanceof Error &&
-    err.message.includes("idempotency_keys")
-  );
+    .limit(1);
+  return row;
 }
 
 /**
  * Runs a create once per scope and key, in one transaction with the key row. A repeat with the same
  * request returns the original row as it is now, or fails with a conflict if the request differs or
- * the row is gone from normal reads. A failed first attempt rolls back and leaves the key unused.
+ * the row is gone from normal reads. A repeat that arrives early waits for the first one to finish.
+ * A failed first attempt rolls back and leaves the key unused.
  */
-export function withIdempotency<T extends { id: string }>(
+export async function withIdempotency<T extends { id: string }>(
   ctx: Ctx,
   opts: IdempotencyOptions,
-  create: () => T,
-  read: (id: string) => T | null,
-): T {
+  create: (ctx: Ctx) => Promise<T>,
+  read: (ctx: Ctx, id: string) => Promise<T | null>,
+): Promise<T> {
   const requestHash = idempotencyHash(opts.kind, opts.request);
-  try {
-    return tx(ctx, () => {
-      const existing = findKey(ctx, opts.key);
-      if (existing) return replay(existing, opts.kind, requestHash, read);
-      const created = create();
-      ctx.db
-        .insert(K)
-        .values({
-          actor: scopeOf(ctx),
-          key: opts.key,
-          kind: opts.kind,
-          rowId: created.id,
-          requestHash,
-          createdAt: ctx.now().toISOString(),
-        })
-        .run();
-      return created;
+  return await tx(ctx, async (ctx) => {
+    await lockIdempotencyKey(ctx, scopeOf(ctx), opts.key);
+    const existing = await findKey(ctx, opts.key);
+    if (existing) return await replay(ctx, existing, opts.kind, requestHash, read);
+    const created = await create(ctx);
+    await ctx.db.insert(K).values({
+      actor: scopeOf(ctx),
+      key: opts.key,
+      kind: opts.kind,
+      rowId: created.id,
+      requestHash,
+      createdAt: ctx.now().toISOString(),
     });
-  } catch (err) {
-    if (!isKeyConflict(err)) throw err;
-    const existing = findKey(ctx, opts.key);
-    if (!existing) throw err;
-    return replay(existing, opts.kind, requestHash, read);
-  }
+    return created;
+  });
 }
 
 /** Removes idempotency records older than the retention window (default 7 days). */
-export function purgeIdempotencyKeys(ctx: Ctx, olderThanDays = 7): number {
+export async function purgeIdempotencyKeys(ctx: Ctx, olderThanDays = 7): Promise<number> {
   const cutoff = new Date(ctx.now().getTime() - olderThanDays * DAY_MS).toISOString();
-  return ctx.db.delete(K).where(sql`${K.createdAt} < ${cutoff}`).run().changes;
+  const result = await ctx.db.delete(K).where(sql`${K.createdAt} < ${cutoff}`);
+  return result.rowCount ?? 0;
 }

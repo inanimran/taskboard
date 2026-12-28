@@ -1,3 +1,4 @@
+import * as schema from "@taskboard/database/schema";
 import { describe, expect, it } from "vitest";
 import {
   activityUnseenCounts,
@@ -7,7 +8,6 @@ import {
   createLabel,
   createProperty,
   createTask,
-  createTestCtx,
   deleteLabel,
   deleteProperty,
   dismissQuestion,
@@ -20,21 +20,23 @@ import {
   updateStage,
   updateTask,
 } from "../index";
+import { createTestCtx } from "../testing";
+import { isEffectiveAgentActivity, listUnseenAgentActivity, loadAgentChangedTaskIds } from "./agentActivity";
 
 describe("agent changes feed", () => {
-  it("reduces events to net changes per task with resolved names", () => {
+  it("reduces events to net changes per task with resolved names", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const events: string[] = [];
-    const ctx = createTestCtx({
+    const ctx = await createTestCtx({
       now: () => now,
       onChange: (event) => events.push(`${event.entity}.${event.action}`),
     });
-    const board = createBoard(ctx, { name: "Website" });
+    const board = await createBoard(ctx, { name: "Website" });
     const [backlog, doing] = board.stages;
     if (!backlog || !doing) throw new Error("stages missing");
-    const label = createLabel(ctx, board.id, { name: "Urgent" });
-    createProperty(ctx, board.id, { name: "Effort", type: "number" });
-    const task = createTask(ctx, {
+    const label = await createLabel(ctx, board.id, { name: "Urgent" });
+    await createProperty(ctx, board.id, { name: "Effort", type: "number" });
+    const task = await createTask(ctx, {
       boardId: board.id,
       title: "Original",
       notes: "old",
@@ -46,31 +48,31 @@ describe("agent changes feed", () => {
       now = new Date(now.getTime() + 60_000);
     };
     tick();
-    updateTask(agent, task.id, { properties: { Effort: 6 } });
+    await updateTask(agent, task.id, { properties: { Effort: 6 } });
     tick();
-    updateTask(agent, task.id, { properties: { Effort: 8 } });
+    await updateTask(agent, task.id, { properties: { Effort: 8 } });
     tick();
-    updateTask(agent, task.id, { title: "Temp" });
+    await updateTask(agent, task.id, { title: "Temp" });
     tick();
-    updateTask(agent, task.id, { title: "Original" });
+    await updateTask(agent, task.id, { title: "Original" });
     tick();
-    updateTask(agent, task.id, { notes: "draft" });
+    await updateTask(agent, task.id, { notes: "draft" });
     tick();
-    updateTask(agent, task.id, { notes: "final" });
+    await updateTask(agent, task.id, { notes: "final" });
     tick();
-    moveTask(agent, task.id, { stageId: doing.id });
+    await moveTask(agent, task.id, { stageId: doing.id });
     tick();
-    setTaskLabels(agent, task.id, [label.id]);
+    await setTaskLabels(agent, task.id, [label.id]);
     tick();
-    createComment(agent, task.id, "First");
+    await createComment(agent, task.id, "First");
     tick();
-    createComment(agent, task.id, "Last");
+    await createComment(agent, task.id, "Last");
     tick();
     // Later rename/delete must not lose the names recorded at the time of the change.
-    updateStage(ctx, doing.id, { name: "In progress" });
-    deleteLabel(ctx, label.id);
+    await updateStage(ctx, doing.id, { name: "In progress" });
+    await deleteLabel(ctx, label.id);
 
-    const feed = getAgentChanges(ctx);
+    const feed = await getAgentChanges(ctx);
     expect(feed.total).toBe(1);
     expect(feed.entries).toHaveLength(1);
     const entry = feed.entries[0];
@@ -104,93 +106,93 @@ describe("agent changes feed", () => {
       to: [{ id: label.id, name: "Urgent" }],
     });
 
-    const marked = markAgentChangesSeen(ctx, { eventId: feed.latestEventId ?? "" });
+    const marked = await markAgentChangesSeen(ctx, { eventId: feed.latestEventId ?? "" });
     expect(events).toContain("setting.updated");
     expect(marked.agentSeenAt).toBe(entry.lastChangeAt);
-    expect(getSettings(ctx.db).agentSeenAt).toBe(entry.lastChangeAt);
-    expect(getAgentChanges(ctx).total).toBe(0);
+    expect((await getSettings(ctx.db)).agentSeenAt).toBe(entry.lastChangeAt);
+    expect((await getAgentChanges(ctx)).total).toBe(0);
   });
 
-  it("leaves out a task whose only unseen agent change is an open question and counts it once in the sidebar", () => {
-    const ctx = createTestCtx({ now: () => new Date("2026-12-22T10:00:00.000Z") });
-    const board = createBoard(ctx, { name: "Questions" });
-    const task = createTask(ctx, { boardId: board.id, title: "Ask" });
+  it("leaves out a task whose only unseen agent change is an open question and counts it once in the sidebar", async () => {
+    const ctx = await createTestCtx({ now: () => new Date("2026-12-22T10:00:00.000Z") });
+    const board = await createBoard(ctx, { name: "Questions" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Ask" });
     const agent = { ...ctx, actor: "token:Claude" };
-    createComment(agent, task.id, "Which colour?", { needsAnswer: true });
+    await createComment(agent, task.id, "Which colour?", { needsAnswer: true });
 
-    const feed = getAgentChanges(ctx);
+    const feed = await getAgentChanges(ctx);
     expect(feed.entries).toEqual([]);
     expect(feed.total).toBe(0);
-    const unseen = activityUnseenCounts(ctx);
+    const unseen = await activityUnseenCounts(ctx);
     expect(unseen.count).toBe(1);
     expect(unseen.questions).toBe(1);
     expect(unseen.agentChanges).toBe(0);
   });
 
-  it("counts the same agent-changed tasks before and after a question is answered or dismissed", () => {
-    const ctx = createTestCtx({ now: () => new Date("2026-12-22T10:00:00.000Z") });
-    const board = createBoard(ctx, { name: "Counts" });
-    const changed = createTask(ctx, { boardId: board.id, title: "Changed" });
-    const answered = createTask(ctx, { boardId: board.id, title: "Answered" });
-    const dismissed = createTask(ctx, { boardId: board.id, title: "Dismissed" });
-    const stillOpen = createTask(ctx, { boardId: board.id, title: "Still open" });
+  it("counts the same agent-changed tasks before and after a question is answered or dismissed", async () => {
+    const ctx = await createTestCtx({ now: () => new Date("2026-12-22T10:00:00.000Z") });
+    const board = await createBoard(ctx, { name: "Counts" });
+    const changed = await createTask(ctx, { boardId: board.id, title: "Changed" });
+    const answered = await createTask(ctx, { boardId: board.id, title: "Answered" });
+    const dismissed = await createTask(ctx, { boardId: board.id, title: "Dismissed" });
+    const stillOpen = await createTask(ctx, { boardId: board.id, title: "Still open" });
     const agent = { ...ctx, actor: "token:Claude" };
-    updateTask(agent, changed.id, { priority: "high" });
-    createComment(agent, answered.id, "Which colour?", { needsAnswer: true });
-    const dismissedQuestion = createComment(agent, dismissed.id, "Which size?", { needsAnswer: true });
-    createComment(agent, stillOpen.id, "Which day?", { needsAnswer: true });
+    await updateTask(agent, changed.id, { priority: "high" });
+    await createComment(agent, answered.id, "Which colour?", { needsAnswer: true });
+    const dismissedQuestion = await createComment(agent, dismissed.id, "Which size?", { needsAnswer: true });
+    await createComment(agent, stillOpen.id, "Which day?", { needsAnswer: true });
 
-    const same = () => {
-      const feed = getAgentChanges(ctx);
-      const unseen = activityUnseenCounts(ctx);
+    const same = async () => {
+      const feed = await getAgentChanges(ctx);
+      const unseen = await activityUnseenCounts(ctx);
       expect(unseen.agentChanges).toBe(feed.total);
       expect(unseen.count).toBe(4);
       return { feed, unseen };
     };
 
-    const before = same();
+    const before = await same();
     expect(before.feed.total).toBe(1);
     expect(before.unseen.questions).toBe(3);
 
-    createComment(ctx, answered.id, "Blue.");
-    const afterAnswer = same();
+    await createComment(ctx, answered.id, "Blue.");
+    const afterAnswer = await same();
     expect(afterAnswer.feed.total).toBe(2);
     expect(afterAnswer.unseen.questions).toBe(2);
 
-    dismissQuestion(ctx, dismissedQuestion.id);
-    const afterDismiss = same();
+    await dismissQuestion(ctx, dismissedQuestion.id);
+    const afterDismiss = await same();
     expect(afterDismiss.feed.total).toBe(3);
     expect(afterDismiss.unseen.questions).toBe(1);
   });
 
-  it("leaves changes that arrive between reading the feed and marking it seen unseen", () => {
+  it("leaves changes that arrive between reading the feed and marking it seen unseen", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
-    const ctx = createTestCtx({ now: () => now });
-    const board = createBoard(ctx, { name: "Feed" });
-    const a = createTask(ctx, { boardId: board.id, title: "A" });
-    const b = createTask(ctx, { boardId: board.id, title: "B" });
-    const c = createTask(ctx, { boardId: board.id, title: "C" });
+    const ctx = await createTestCtx({ now: () => now });
+    const board = await createBoard(ctx, { name: "Feed" });
+    const a = await createTask(ctx, { boardId: board.id, title: "A" });
+    const b = await createTask(ctx, { boardId: board.id, title: "B" });
+    const c = await createTask(ctx, { boardId: board.id, title: "C" });
     const agent = { ...ctx, actor: "token:Codex" };
     const tick = () => {
       now = new Date(now.getTime() + 60_000);
     };
 
     tick();
-    updateTask(agent, a.id, { priority: "high" });
-    const first = getAgentChanges(ctx);
+    await updateTask(agent, a.id, { priority: "high" });
+    const first = await getAgentChanges(ctx);
     expect(first.entries.map((entry) => entry.task.id)).toEqual([a.id]);
 
     tick();
-    updateTask(agent, b.id, { priority: "high" });
-    const afterEventId = markAgentChangesSeen(ctx, { eventId: first.latestEventId ?? "" });
+    await updateTask(agent, b.id, { priority: "high" });
+    const afterEventId = await markAgentChangesSeen(ctx, { eventId: first.latestEventId ?? "" });
     expect(afterEventId.agentSeenAt).toBe(first.entries[0]?.lastChangeAt);
-    const second = getAgentChanges(ctx);
+    const second = await getAgentChanges(ctx);
     expect(second.entries.map((entry) => entry.task.id)).toEqual([b.id]);
 
     tick();
-    updateTask(agent, c.id, { priority: "low" });
-    markAgentChangesSeen(ctx, { at: second.entries[0]?.lastChangeAt ?? "" });
-    const third = getAgentChanges(ctx);
+    await updateTask(agent, c.id, { priority: "low" });
+    await markAgentChangesSeen(ctx, { at: second.entries[0]?.lastChangeAt ?? "" });
+    const third = await getAgentChanges(ctx);
     expect(third.entries.map((entry) => entry.task.id)).toEqual([c.id]);
     expect(third.total).toBe(1);
     expect(third.entries[0]?.changes.fields).toContainEqual({
@@ -201,30 +203,30 @@ describe("agent changes feed", () => {
     });
   });
 
-  it("returns one entry per task, never one per event, and rolls subtask completions up", () => {
+  it("returns one entry per task, never one per event, and rolls subtask completions up", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
-    const ctx = createTestCtx({ now: () => now });
-    const board = createBoard(ctx, { name: "Tasks" });
-    const parent = createTask(ctx, { boardId: board.id, title: "Parent" });
-    const child = createTask(ctx, { boardId: board.id, title: "Child task", parentTaskId: parent.id });
+    const ctx = await createTestCtx({ now: () => now });
+    const board = await createBoard(ctx, { name: "Tasks" });
+    const parent = await createTask(ctx, { boardId: board.id, title: "Parent" });
+    const child = await createTask(ctx, { boardId: board.id, title: "Child task", parentTaskId: parent.id });
     const agent = { ...ctx, actor: "token:Claude" };
     const tick = () => {
       now = new Date(now.getTime() + 60_000);
     };
 
     tick();
-    updateTask(agent, parent.id, { title: "Parent edited" });
+    await updateTask(agent, parent.id, { title: "Parent edited" });
     tick();
-    updateTask(agent, parent.id, { priority: "high" });
+    await updateTask(agent, parent.id, { priority: "high" });
     tick();
-    createComment(agent, parent.id, "One");
+    await createComment(agent, parent.id, "One");
     tick();
-    createComment(agent, parent.id, "Two");
+    await createComment(agent, parent.id, "Two");
     tick();
-    updateTask(agent, child.id, { title: "Child edited" });
+    await updateTask(agent, child.id, { title: "Child edited" });
     tick();
-    completeTask(agent, child.id);
-    const feed = getAgentChanges(ctx);
+    await completeTask(agent, child.id);
+    const feed = await getAgentChanges(ctx);
     expect(feed.total).toBe(1);
     expect(feed.entries).toHaveLength(1);
     expect(feed.entries[0]?.task.id).toBe(parent.id);
@@ -236,26 +238,26 @@ describe("agent changes feed", () => {
     expect(rootLabels).toEqual(["Title", "Priority"]);
   });
 
-  it("resolves activity old/new names even after a stage, label or property is renamed or deleted", () => {
-    const ctx = createTestCtx();
-    const board = createBoard(ctx, { name: "Activity" });
+  it("resolves activity old/new names even after a stage, label or property is renamed or deleted", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Activity" });
     const [backlog, doing] = board.stages;
     if (!backlog || !doing) throw new Error("stages missing");
-    const label = createLabel(ctx, board.id, { name: "Bug" });
-    const property = createProperty(ctx, board.id, { name: "Effort", type: "number" });
-    const task = createTask(ctx, { boardId: board.id, title: "Task" });
+    const label = await createLabel(ctx, board.id, { name: "Bug" });
+    const property = await createProperty(ctx, board.id, { name: "Effort", type: "number" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Task" });
     const agent = { ...ctx, actor: "token:Claude" };
-    updateTask(agent, task.id, {
+    await updateTask(agent, task.id, {
       stageId: doing.id,
       properties: { Effort: 5 },
     });
-    updateTask(agent, task.id, { properties: { Effort: 8 } });
-    setTaskLabels(agent, task.id, [label.id]);
-    updateStage(ctx, doing.id, { name: "Renamed" });
-    deleteLabel(ctx, label.id);
-    deleteProperty(ctx, property.id);
+    await updateTask(agent, task.id, { properties: { Effort: 8 } });
+    await setTaskLabels(agent, task.id, [label.id]);
+    await updateStage(ctx, doing.id, { name: "Renamed" });
+    await deleteLabel(ctx, label.id);
+    await deleteProperty(ctx, property.id);
 
-    const entries = listActivity(ctx, { taskId: task.id, limit: 50 });
+    const entries = await listActivity(ctx, { taskId: task.id, limit: 50 });
     const moved = entries.find((entry) => entry.action === "task.moved");
     const changes = moved?.details?.changes as Record<string, Record<string, unknown>> | undefined;
     expect(changes?.stageId).toMatchObject({
@@ -273,6 +275,93 @@ describe("agent changes feed", () => {
     const labels = entries.find((entry) => entry.action === "task.labels_set");
     expect(labels?.details).toMatchObject({
       toLabels: [{ id: label.id, name: "Bug" }],
+    });
+  });
+
+  it("evaluates effective agent activity in SQL exactly like JS for odd details", async () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const ctx = await createTestCtx({ now: () => now });
+    const board = await createBoard(ctx, { name: "Odd details" });
+    const actions = [
+      "task.updated",
+      "task.moved",
+      "task.properties_set",
+      "task.labels_set",
+      "task.depends_on_set",
+      "task.created",
+      "task.reordered",
+    ];
+    const oddDetails: unknown[] = [
+      null,
+      {},
+      5,
+      "scalar",
+      true,
+      [],
+      [1],
+      { changes: null },
+      { changes: [] },
+      { changes: { title: { from: "a", to: "b" } } },
+      { changes: { position: { from: 1, to: 2 } } },
+      { properties: null },
+      { properties: [] },
+      { properties: {} },
+      { properties: { Area: "x" } },
+      { from: 1, to: "1" },
+      { from: [1], to: [1] },
+      { from: "a", to: "b" },
+    ];
+    const cases = actions.flatMap((action) => oddDetails.map((details) => ({ action, details })));
+    const tasks = [];
+    for (let index = 0; index < cases.length; index++) {
+      tasks.push(await createTask(ctx, { boardId: board.id, title: `Case ${index}` }));
+    }
+    now = new Date(now.getTime() + 60_000);
+    await markAgentChangesSeen(ctx, { at: now.toISOString() });
+    now = new Date(now.getTime() + 60_000);
+    const rows: { id: string; taskId: string; action: string; details: unknown }[] = [];
+    for (const [index, item] of cases.entries()) {
+      const task = tasks[index];
+      if (!task) throw new Error("missing task");
+      const id = `odd-${index}`;
+      rows.push({ id, taskId: task.id, action: item.action, details: item.details });
+      await ctx.db.insert(schema.taskActivity).values({
+        id,
+        taskId: task.id,
+        boardId: board.id,
+        action: item.action,
+        actor: "token:agent",
+        details: item.details as never,
+        at: now.toISOString(),
+      });
+    }
+    const expected = new Set(
+      rows
+        .filter((row) => isEffectiveAgentActivity(row.action, row.details as Record<string, unknown> | null))
+        .map((row) => row.taskId),
+    );
+    const jsRows = new Set((await listUnseenAgentActivity(ctx)).map((row) => row.taskId));
+    const sqlRows = await loadAgentChangedTaskIds(ctx);
+    expect(jsRows).toEqual(expected);
+    expect(sqlRows).toEqual(expected);
+  });
+
+  it("creates the seen marker row before locking when none exists", async () => {
+    const now = new Date("2026-12-22T10:00:00.000Z");
+    const ctx = await createTestCtx({ now: () => now });
+    await ctx.db.delete(schema.settings);
+    const marked = await markAgentChangesSeen(ctx, { at: now.toISOString() });
+    expect(marked.agentSeenAt).toBe(now.toISOString());
+    const settingsRows = await ctx.db.select().from(schema.settings);
+    expect(settingsRows.find((row) => row.key === "agentSeenAt")?.value).toBe(
+      JSON.stringify(now.toISOString()),
+    );
+  });
+
+  it("rejects a seen marker in year zero", async () => {
+    const ctx = await createTestCtx();
+    await expect(markAgentChangesSeen(ctx, { at: "0000-01-01T00:00:00.000Z" })).rejects.toMatchObject({
+      code: "invalid",
     });
   });
 });

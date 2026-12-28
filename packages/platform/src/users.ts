@@ -84,7 +84,7 @@ function assertPasswordBytes(password: string): void {
   }
 }
 
-async function hashPassword(password: string, cost?: number): Promise<string> {
+export async function hashPassword(password: string, cost?: number): Promise<string> {
   if (password.length < MIN_PASSWORD_LENGTH) {
     throw new ServiceError("invalid", `password must be at least ${MIN_PASSWORD_LENGTH} characters`);
   }
@@ -139,9 +139,13 @@ async function dummyVerify(password: string, cost?: number): Promise<false> {
   return false;
 }
 
+const BOOTSTRAP_LOCK_A = 0x626f6f74;
+const BOOTSTRAP_LOCK_B = 0x75736572;
+
 /** Whether the single account exists yet. */
-export function hasUser(db: Db): boolean {
-  return db.select({ id: users.id }).from(users).limit(1).get() !== undefined;
+export async function hasUser(db: Db): Promise<boolean> {
+  const [row] = await db.select({ id: users.id }).from(users).limit(1);
+  return row !== undefined;
 }
 
 /** Creates the single account only when no user exists yet. Returns it, or null when one exists. */
@@ -150,15 +154,17 @@ export async function bootstrapUser(
   input: BootstrapUserInput,
   opts: ScryptOptions = {},
 ): Promise<User | null> {
-  if (hasUser(db)) return null;
+  if (await hasUser(db)) return null;
 
   const username = requireUsername(input.username);
   const passwordHash = await hashPassword(input.password, opts.cost);
 
-  return db.transaction((tx) => {
-    if (tx.select({ id: users.id }).from(users).limit(1).get()) return null;
-    const row = tx.insert(users).values({ id: randomUUID(), username, passwordHash }).returning().get();
-    return toUser(row);
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(${BOOTSTRAP_LOCK_A}::int4, ${BOOTSTRAP_LOCK_B}::int4)`);
+    const [existing] = await tx.select({ id: users.id }).from(users).limit(1);
+    if (existing) return null;
+    const [row] = await tx.insert(users).values({ id: randomUUID(), username, passwordHash }).returning();
+    return toUser(row as UserRow);
   });
 }
 
@@ -168,7 +174,7 @@ export async function setUserCredentials(
   patch: CredentialUpdate,
   opts: ScryptOptions = {},
 ): Promise<User> {
-  const row = db.select().from(users).limit(1).get();
+  const [row] = await db.select().from(users).limit(1);
   if (!row) throw new ServiceError("not_found", "user not found");
 
   const update: { username?: string; passwordHash?: string } = {};
@@ -176,10 +182,10 @@ export async function setUserCredentials(
   if (patch.password !== undefined) update.passwordHash = await hashPassword(patch.password, opts.cost);
   if (update.username === undefined && update.passwordHash === undefined) return toUser(row);
 
-  db.transaction((tx) => {
-    tx.update(users).set(update).where(eq(users.id, row.id)).run();
+  await db.transaction(async (tx) => {
+    await tx.update(users).set(update).where(eq(users.id, row.id));
     if (update.passwordHash !== undefined) {
-      tx.delete(sessions).where(eq(sessions.userId, row.id)).run();
+      await tx.delete(sessions).where(eq(sessions.userId, row.id));
     }
   });
   return toUser({
@@ -189,16 +195,18 @@ export async function setUserCredentials(
   });
 }
 
-/** Checks credentials. Unknown usernames still run scrypt so response time does not reveal accounts. */
-export async function verifyLogin(
+export type VerifiedLogin = { user: User; passwordHash: string };
+
+/** Checks credentials and also returns the password hash that was verified. */
+export async function verifyLoginWithHash(
   db: Db,
   username: string,
   password: string,
   opts: ScryptOptions = {},
-): Promise<User | null> {
+): Promise<VerifiedLogin | null> {
   assertPasswordBytes(password);
   const normalized = username.trim().toLowerCase();
-  const row = db.select().from(users).where(sql`lower(${users.username}) = ${normalized}`).get();
+  const [row] = await db.select().from(users).where(sql`lower(${users.username}) = ${normalized}`).limit(1);
   if (!row) {
     await dummyVerify(password, opts.cost);
     return null;
@@ -210,10 +218,20 @@ export async function verifyLogin(
   }
   const ok = await verifyPassword(password, row.passwordHash);
   if (!ok) return null;
-  return toUser(row);
+  return { user: toUser(row), passwordHash: row.passwordHash };
 }
 
-export function getUser(db: Db, id: string): User | null {
-  const row = db.select().from(users).where(eq(users.id, id)).get();
+/** Checks credentials. Unknown usernames still run scrypt so response time does not reveal accounts. */
+export async function verifyLogin(
+  db: Db,
+  username: string,
+  password: string,
+  opts: ScryptOptions = {},
+): Promise<User | null> {
+  return (await verifyLoginWithHash(db, username, password, opts))?.user ?? null;
+}
+
+export async function getUser(db: Db, id: string): Promise<User | null> {
+  const [row] = await db.select().from(users).where(eq(users.id, id)).limit(1);
   return row ? toUser(row) : null;
 }

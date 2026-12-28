@@ -1,7 +1,7 @@
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { and, asc, desc, eq, isNull, type SQL, sql } from "drizzle-orm";
-import type { Ctx } from "../ctx";
+import { and, asc, eq, getTableColumns, isNull, type SQL, sql } from "drizzle-orm";
+import { type Ctx, snapshot } from "../ctx";
 import { parseTaskIdentifier } from "../identifiers";
 import { addDays, isDateString, zonedTimeToUtc } from "../time";
 import { requireBoard, resolveBoardId } from "./boards";
@@ -14,6 +14,7 @@ import { resolveTaskId } from "./taskRows";
 const A = schema.tasks;
 const S = schema.boardStages;
 const BP = schema.boardProperties;
+const TPV = schema.taskPropertyValues;
 const liveTask = isNull(A.deletedAt);
 
 export type TaskQueryStatus = "open" | "done" | "all";
@@ -48,13 +49,13 @@ export type TaskFilters = {
   answered?: boolean;
 };
 
-function resolveQueryProperty(
+async function resolveQueryProperty(
   ctx: Ctx,
   boardId: string | undefined,
   ref: string,
   field: "property" | "sortByProperty" = "property",
-): BoardProperty {
-  const byId = ctx.db.select().from(BP).where(eq(BP.id, ref)).get();
+): Promise<BoardProperty> {
+  const [byId] = await ctx.db.select().from(BP).where(eq(BP.id, ref)).limit(1);
   if (byId) {
     if (boardId && byId.boardId !== boardId) {
       throw new ServiceError("invalid", `${field}: that property is not on this board`);
@@ -64,8 +65,8 @@ function resolveQueryProperty(
   const lower = ref.trim().toLowerCase();
   const query = ctx.db.select().from(BP);
   const matches = boardId
-    ? query.where(and(eq(BP.boardId, boardId), sql`lower(${BP.name}) = ${lower}`)).all()
-    : query.where(sql`lower(${BP.name}) = ${lower}`).all();
+    ? await query.where(and(eq(BP.boardId, boardId), sql`lower(${BP.name}) = ${lower}`))
+    : await query.where(sql`lower(${BP.name}) = ${lower}`);
   const only = matches[0];
   if (!only) {
     throw new ServiceError(
@@ -79,14 +80,14 @@ function resolveQueryProperty(
   return only;
 }
 
-function propertyFilterWhere(ctx: Ctx, filters: TaskFilters): SQL | undefined {
+async function propertyFilterWhere(ctx: Ctx, filters: TaskFilters): Promise<SQL | undefined> {
   if (!filters.property) {
     if (filters.propertyOp || filters.propertyValue !== undefined) {
       throw new ServiceError("invalid", "property: required for propertyOp/propertyValue");
     }
     return undefined;
   }
-  const def = resolveQueryProperty(ctx, filters.boardId, filters.property);
+  const def = await resolveQueryProperty(ctx, filters.boardId, filters.property);
   const op = filters.propertyOp ?? "equals";
   const exists = sql`exists (select 1 from task_property_values tpv where tpv.task_id = ${A.id} and tpv.property_id = ${def.id})`;
   if (op === "is_empty") return sql`not ${exists}`;
@@ -104,22 +105,36 @@ function propertyFilterWhere(ctx: Ctx, filters: TaskFilters): SQL | undefined {
     throw err;
   }
   if (def.type === "multi_select") {
-    return sql`exists (select 1 from task_property_values tpv, json_each(tpv.value) je where tpv.task_id = ${A.id} and tpv.property_id = ${def.id} and je.value = ${stored})`;
+    return sql`exists (select 1 from task_property_values tpv where tpv.task_id = ${A.id} and tpv.property_id = ${def.id} and exists (select 1 from jsonb_array_elements_text(tpv.value) as je(value) where je.value = ${String(stored)}))`;
   }
-  const param = typeof stored === "boolean" ? (stored ? 1 : 0) : stored;
-  return sql`exists (select 1 from task_property_values tpv where tpv.task_id = ${A.id} and tpv.property_id = ${def.id} and json_extract(tpv.value, '$') = ${param})`;
+  return sql`exists (select 1 from task_property_values tpv where tpv.task_id = ${A.id} and tpv.property_id = ${def.id} and tpv.value = ${JSON.stringify(stored)}::jsonb)`;
 }
 
-function propertySortExpr(ctx: Ctx, filters: TaskFilters): SQL | undefined {
+type PropertySort = { expr: SQL; propertyId: string };
+
+async function propertySortExpr(ctx: Ctx, filters: TaskFilters): Promise<PropertySort | undefined> {
   if (!filters.sortByProperty) return undefined;
-  const def = resolveQueryProperty(ctx, filters.boardId, filters.sortByProperty, "sortByProperty");
+  const def = await resolveQueryProperty(ctx, filters.boardId, filters.sortByProperty, "sortByProperty");
+  const options = JSON.stringify(def.options);
   if (def.type === "select") {
-    return sql`(select (select json_extract(opt.value, '$.name') from json_each(bp.options) opt where json_extract(opt.value, '$.id') = json_extract(tpv.value, '$')) from task_property_values tpv join board_properties bp on bp.id = tpv.property_id where tpv.task_id = ${A.id} and tpv.property_id = ${def.id})`;
+    return {
+      propertyId: def.id,
+      expr: sql`((select opt.value->>'name' from jsonb_array_elements(${options}::jsonb) as opt(value) where opt.value->>'id' = ${TPV.value} #>> '{}') collate "C")`,
+    };
   }
   if (def.type === "multi_select") {
-    return sql`(select (select group_concat(json_extract(opt.value, '$.name'), ', ') from json_each(bp.options) opt where json_extract(opt.value, '$.id') in (select value from json_each(tpv.value))) from task_property_values tpv join board_properties bp on bp.id = tpv.property_id where tpv.task_id = ${A.id} and tpv.property_id = ${def.id})`;
+    return {
+      propertyId: def.id,
+      expr: sql`((select string_agg(opt.value->>'name', ', ' order by opt.ord) from jsonb_array_elements(${options}::jsonb) with ordinality as opt(value, ord) where opt.value->>'id' in (select jsonb_array_elements_text(${TPV.value}))) collate "C")`,
+    };
   }
-  return sql`(select json_extract(tpv.value, '$') from task_property_values tpv where tpv.task_id = ${A.id} and tpv.property_id = ${def.id})`;
+  if (def.type === "number") {
+    return { propertyId: def.id, expr: sql`(${TPV.value} #>> '{}')::numeric` };
+  }
+  if (def.type === "checkbox") {
+    return { propertyId: def.id, expr: sql`(${TPV.value} #>> '{}')::boolean` };
+  }
+  return { propertyId: def.id, expr: sql`(${TPV.value} #>> '{}') collate "C"` };
 }
 
 export type ListTasksOptions = { limit?: number; offset?: number };
@@ -139,7 +154,7 @@ function labelIdsOf(value: string | string[] | undefined): string[] {
 }
 
 /** Builds the shared task-list WHERE clauses from filters; reused by listTasks and boardCards. */
-export function taskQueryWhere(ctx: Ctx, filters: TaskFilters): SQL[] {
+export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQL[]> {
   const where: SQL[] = [liveTask];
   if (filters.boardId) where.push(eq(A.boardId, filters.boardId));
   else
@@ -165,7 +180,7 @@ export function taskQueryWhere(ctx: Ctx, filters: TaskFilters): SQL[] {
     }
     const start = zonedTimeToUtc(filters.dueFrom, "00:00", ctx.tz).toISOString();
     where.push(
-      sql`(${A.dueAt} is not null and ((length(${A.dueAt}) = 10 and ${A.dueAt} >= ${filters.dueFrom}) or (length(${A.dueAt}) > 10 and ${A.dueAt} >= ${start})))`,
+      sql`((${A.dueDate} is not null and ${A.dueDate} >= ${filters.dueFrom}::date) or (${A.dueAt} is not null and ${A.dueAt} >= ${start}::timestamptz))`,
     );
   }
   if (filters.dueTo !== undefined) {
@@ -174,7 +189,7 @@ export function taskQueryWhere(ctx: Ctx, filters: TaskFilters): SQL[] {
     }
     const end = zonedTimeToUtc(addDays(filters.dueTo, 1), "00:00", ctx.tz).toISOString();
     where.push(
-      sql`(${A.dueAt} is not null and ((length(${A.dueAt}) = 10 and ${A.dueAt} <= ${filters.dueTo}) or (length(${A.dueAt}) > 10 and ${A.dueAt} < ${end})))`,
+      sql`((${A.dueDate} is not null and ${A.dueDate} <= ${filters.dueTo}::date) or (${A.dueAt} is not null and ${A.dueAt} < ${end}::timestamptz))`,
     );
   }
   if (filters.parentTaskId !== undefined) {
@@ -185,9 +200,9 @@ export function taskQueryWhere(ctx: Ctx, filters: TaskFilters): SQL[] {
   if (q) {
     const escaped = q.replace(/[\\%_]/g, "\\$&");
     const like = `%${escaped}%`;
-    const textMatch = sql`(coalesce(${A.title}, '') like ${like} escape '\\' or coalesce(${A.notes}, '') like ${like} escape '\\')`;
+    const textMatch = sql`(coalesce(${A.title}, '') ilike ${like} escape '\\' or coalesce(${A.notes}, '') ilike ${like} escape '\\')`;
     const parsed = parseTaskIdentifier(q);
-    const identifierBoardId = parsed ? resolveBoardIdForKey(ctx, parsed.key) : null;
+    const identifierBoardId = parsed ? await resolveBoardIdForKey(ctx, parsed.key) : null;
     if (parsed && identifierBoardId) {
       const identifierMatch = sql`(${A.boardId} = ${identifierBoardId} and ${A.number} = ${parsed.number})`;
       where.push(sql`(${textMatch} or ${identifierMatch})`);
@@ -207,51 +222,72 @@ export function taskQueryWhere(ctx: Ctx, filters: TaskFilters): SQL[] {
     const answeredExpr = answeredQuestionSql(A.id, ctx.actor);
     where.push(filters.answered ? answeredExpr : sql`not (${answeredExpr})`);
   }
-  const propertyWhere = propertyFilterWhere(ctx, filters);
+  const propertyWhere = await propertyFilterWhere(ctx, filters);
   if (propertyWhere) where.push(propertyWhere);
   return where;
 }
 
 /** Filtered task list with total count and offset paging. */
-export function listTasks(ctx: Ctx, filters: TaskFilters = {}, opts: ListTasksOptions = {}): TaskListResult {
+export async function listTasks(
+  ctx: Ctx,
+  filters: TaskFilters = {},
+  opts: ListTasksOptions = {},
+): Promise<TaskListResult> {
+  return await snapshot(ctx, (ctx) => readTasks(ctx, filters, opts));
+}
+
+async function readTasks(ctx: Ctx, filters: TaskFilters, opts: ListTasksOptions): Promise<TaskListResult> {
   const resolvedFilters =
     filters.parentTaskId !== undefined && filters.parentTaskId !== null
-      ? { ...filters, parentTaskId: resolveTaskId(ctx, filters.parentTaskId) }
+      ? { ...filters, parentTaskId: await resolveTaskId(ctx, filters.parentTaskId) }
       : { ...filters };
   if (resolvedFilters.boardId) {
-    resolvedFilters.boardId = resolveBoardId(ctx, resolvedFilters.boardId) ?? resolvedFilters.boardId;
+    resolvedFilters.boardId = (await resolveBoardId(ctx, resolvedFilters.boardId)) ?? resolvedFilters.boardId;
   }
-  const where = taskQueryWhere(ctx, resolvedFilters);
+  const where = await taskQueryWhere(ctx, resolvedFilters);
   const limit = Math.max(1, Math.floor(opts.limit ?? 50));
   const offset = Math.max(0, Math.floor(opts.offset ?? 0));
-  const sortExpr = propertySortExpr(ctx, resolvedFilters);
-  const order = sortExpr
+  const sort = await propertySortExpr(ctx, resolvedFilters);
+  const dueSort = sql`(coalesce(${A.dueDate}::text, to_char(${A.dueAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) collate "C")`;
+  const order = sort
     ? [
-        sql`${sortExpr} is null`,
-        resolvedFilters.sortDir === "desc" ? desc(sortExpr) : asc(sortExpr),
-        sql`${A.dueAt} is null`,
-        asc(A.dueAt),
+        sql`${sort.expr} ${resolvedFilters.sortDir === "desc" ? sql`desc` : sql`asc`} nulls last`,
+        sql`(${A.dueDate} is null and ${A.dueAt} is null)`,
+        sql`${dueSort} asc nulls last`,
         asc(A.createdAt),
-        asc(A.id),
+        sql`${A.id} collate "C" asc`,
       ]
-    : [sql`${A.dueAt} is null`, asc(A.dueAt), asc(A.createdAt), asc(A.id)];
-  const rows = ctx.db
-    .select()
-    .from(A)
-    .where(and(...where))
-    .orderBy(...order)
-    .limit(limit)
-    .offset(offset)
-    .all();
-  const rc = loadReadContext(ctx, rows);
+    : [
+        sql`(${A.dueDate} is null and ${A.dueAt} is null)`,
+        sql`${dueSort} asc nulls last`,
+        asc(A.createdAt),
+        sql`${A.id} collate "C" asc`,
+      ];
+  const selection = getTableColumns(A);
+  const whereAll = and(...where);
+  const rows = sort
+    ? await ctx.db
+        .select(selection)
+        .from(A)
+        .leftJoin(TPV, and(eq(TPV.taskId, A.id), eq(TPV.propertyId, sort.propertyId)))
+        .where(whereAll)
+        .orderBy(...order)
+        .limit(limit)
+        .offset(offset)
+    : await ctx.db
+        .select(selection)
+        .from(A)
+        .where(whereAll)
+        .orderBy(...order)
+        .limit(limit)
+        .offset(offset);
+  const rc = await loadReadContext(ctx, rows);
   const tasks = rows.map((row) => toTask(ctx, row, rc));
-  const total =
-    ctx.db
-      .select({ n: sql<number>`count(*)` })
-      .from(A)
-      .where(and(...where))
-      .get()?.n ?? 0;
-  return { tasks, total: Number(total) };
+  const [count] = await ctx.db
+    .select({ n: sql<number>`count(*)` })
+    .from(A)
+    .where(and(...where));
+  return { tasks, total: Number(count?.n ?? 0) };
 }
 
 export type BoardCardColumn = {
@@ -291,16 +327,23 @@ export type BoardCardsOptions = {
 };
 
 /** Tasks of a board grouped by stage column in position order, with counts per stage. */
-export function boardCards(ctx: Ctx, boardId: string, opts: BoardCardsOptions = {}): BoardCards {
-  const board = requireBoard(ctx, boardId);
+export async function boardCards(
+  ctx: Ctx,
+  boardId: string,
+  opts: BoardCardsOptions = {},
+): Promise<BoardCards> {
+  return await snapshot(ctx, (ctx) => readBoardCards(ctx, boardId, opts));
+}
+
+async function readBoardCards(ctx: Ctx, boardId: string, opts: BoardCardsOptions): Promise<BoardCards> {
+  const board = await requireBoard(ctx, boardId);
   const resolvedBoardId = board.id;
-  const stages = ctx.db
+  const stages = await ctx.db
     .select()
     .from(S)
     .where(and(eq(S.boardId, resolvedBoardId), isNull(S.deletedAt)))
-    .orderBy(asc(S.position), asc(S.createdAt))
-    .all();
-  const where = taskQueryWhere(ctx, {
+    .orderBy(asc(S.position), asc(S.createdAt));
+  const where = await taskQueryWhere(ctx, {
     boardId: resolvedBoardId,
     status: opts.status,
     q: opts.q,
@@ -316,26 +359,33 @@ export function boardCards(ctx: Ctx, boardId: string, opts: BoardCardsOptions = 
     answered: opts.answered,
     parentTaskId: opts.includeSubtasks ? undefined : null,
   });
-  const sortExpr = propertySortExpr(ctx, {
+  const sort = await propertySortExpr(ctx, {
     boardId: resolvedBoardId,
     sortByProperty: opts.sortByProperty,
     sortDir: opts.sortDir,
   });
-  const order = sortExpr
+  const order = sort
     ? [
-        sql`${sortExpr} is null`,
-        opts.sortDir === "desc" ? desc(sortExpr) : asc(sortExpr),
+        sql`${sort.expr} ${opts.sortDir === "desc" ? sql`desc` : sql`asc`} nulls last`,
         asc(A.position),
         asc(A.createdAt),
-        asc(A.id),
+        sql`${A.id} collate "C" asc`,
       ]
-    : [asc(A.position), asc(A.createdAt), asc(A.id)];
-  const rows = ctx.db
-    .select()
-    .from(A)
-    .where(and(...where))
-    .orderBy(...order)
-    .all();
+    : [asc(A.position), asc(A.createdAt), sql`${A.id} collate "C" asc`];
+  const selection = getTableColumns(A);
+  const whereAll = and(...where);
+  const rows = sort
+    ? await ctx.db
+        .select(selection)
+        .from(A)
+        .leftJoin(TPV, and(eq(TPV.taskId, A.id), eq(TPV.propertyId, sort.propertyId)))
+        .where(whereAll)
+        .orderBy(...order)
+    : await ctx.db
+        .select(selection)
+        .from(A)
+        .where(whereAll)
+        .orderBy(...order);
 
   const byStage = new Map<string | null, (typeof rows)[number][]>();
   for (const row of rows) {
@@ -370,7 +420,7 @@ export function boardCards(ctx: Ctx, boardId: string, opts: BoardCardsOptions = 
   }
 
   const pageRows = definitions.flatMap((def) => slice(byStage.get(def.stageId) ?? []));
-  const rc = loadReadContext(ctx, pageRows);
+  const rc = await loadReadContext(ctx, pageRows);
   const columns = definitions.map((def) => {
     const full = byStage.get(def.stageId) ?? [];
     const page = slice(full);

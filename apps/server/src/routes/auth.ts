@@ -1,15 +1,17 @@
 import type { Db } from "@taskboard/core";
 import {
   bootstrapUser,
+  changePasswordAndCreateSession,
   createSession,
   deleteSession,
   hasUser,
   type LoginThrottle,
   type LoginThrottleStatus,
+  loginWithSession,
   sessionIdOf,
   setUserCredentials,
   setupCodesMatch,
-  verifyLogin,
+  verifyLoginWithHash,
 } from "@taskboard/platform";
 import type { Context } from "hono";
 import { Hono } from "hono";
@@ -98,43 +100,55 @@ export function authRoutes({
     );
   }
 
+  type CurrentPasswordResult = { ok: true; passwordHash: string } | { ok: false; response: Response };
+
   /** Verifies a signed-in user's current password with the shared login throttle. */
   async function verifyCurrentPassword(
     c: Context<AppEnv>,
     username: string,
     current: string,
     at: Date,
-  ): Promise<Response | null> {
+  ): Promise<CurrentPasswordResult> {
     const ip = clientIp(c, trustProxy);
     const userKey = `user:${username.trim().toLowerCase()}`;
     const ipNow = throttle.check(ip, at);
-    if (!ipNow.allowed) return throttleReply(c, ipNow);
+    if (!ipNow.allowed) return { ok: false, response: throttleReply(c, ipNow) };
     const userNow = usernameThrottle.check(userKey, at);
-    if (!userNow.allowed) return throttleReply(c, userNow);
+    if (!userNow.allowed) return { ok: false, response: throttleReply(c, userNow) };
 
     throttle.reserve(ip, at);
     usernameThrottle.reserve(userKey, at);
 
-    const verified = await verifyLogin(db, username, current);
+    let verified: Awaited<ReturnType<typeof verifyLoginWithHash>>;
+    try {
+      verified = await verifyLoginWithHash(db, username, current);
+    } catch (err) {
+      throttle.release(ip, at);
+      usernameThrottle.release(userKey, at);
+      throw err;
+    }
     if (!verified) {
       log.warn({ component: "auth", ip, reason: "current_password" }, "sign-in failed");
-      return c.json(
-        errorBody({
-          status: 401,
-          code: "invalid_credentials",
-          message: "Current password is incorrect",
-        }),
-        401,
-      );
+      return {
+        ok: false,
+        response: c.json(
+          errorBody({
+            status: 401,
+            code: "invalid_credentials",
+            message: "Current password is incorrect",
+          }),
+          401,
+        ),
+      };
     }
     throttle.succeed(ip);
     usernameThrottle.succeed(userKey);
-    return null;
+    return { ok: true, passwordHash: verified.passwordHash };
   }
 
-  app.get("/auth/setup", (c) => {
+  app.get("/auth/setup", async (c) => {
     c.header("Cache-Control", "no-store");
-    return c.json({ needed: !hasUser(db) });
+    return c.json({ needed: !(await hasUser(db)) });
   });
 
   app.post("/auth/setup", async (c) => {
@@ -144,7 +158,7 @@ export function authRoutes({
         403,
       );
     }
-    if (hasUser(db)) return setupDone(c);
+    if (await hasUser(db)) return setupDone(c);
 
     const ip = clientIp(c, trustProxy);
     const at = now();
@@ -179,7 +193,7 @@ export function authRoutes({
     if (!user) return setupDone(c);
     activeSetupCode = null;
 
-    const sessionToken = createSession(db, user.id, { now: at });
+    const sessionToken = await createSession(db, user.id, { now: at });
     setSessionCookie(c, sessionToken, { secureCookies, trustProxy });
     setActor(user.username);
     log.info({ component: "auth", ip }, "signed in");
@@ -212,8 +226,15 @@ export function authRoutes({
     throttle.reserve(ip, at);
     usernameThrottle.reserve(userKey, at);
 
-    const user = await verifyLogin(db, username, password);
-    if (!user) {
+    let signedIn: Awaited<ReturnType<typeof loginWithSession>>;
+    try {
+      signedIn = await loginWithSession(db, username, password, at);
+    } catch (err) {
+      throttle.release(ip, at);
+      usernameThrottle.release(userKey, at);
+      throw err;
+    }
+    if (!signedIn) {
       log.warn({ component: "auth", ip, reason: "credentials" }, "sign-in failed");
       return c.json(
         errorBody({ status: 401, code: "invalid_credentials", message: "Invalid username or password" }),
@@ -223,11 +244,10 @@ export function authRoutes({
     throttle.succeed(ip);
     usernameThrottle.succeed(userKey);
 
-    const sessionToken = createSession(db, user.id, { now: at });
-    setSessionCookie(c, sessionToken, { secureCookies, trustProxy });
-    setActor(user.username);
+    setSessionCookie(c, signedIn.sessionToken, { secureCookies, trustProxy });
+    setActor(signedIn.user.username);
     log.info({ component: "auth", ip }, "signed in");
-    return c.json({ user });
+    return c.json({ user: signedIn.user });
   });
 
   app.post("/auth/password", async (c) => {
@@ -238,15 +258,29 @@ export function authRoutes({
     if (!ipStatus.allowed) return throttleReply(c, ipStatus);
 
     const { current, next } = await parseBody(c, passwordSchema);
-    const failed = await verifyCurrentPassword(c, auth.user.username, current, at);
-    if (failed) return failed;
+    const check = await verifyCurrentPassword(c, auth.user.username, current, at);
+    if (!check.ok) return check.response;
 
-    await setUserCredentials(db, { password: next });
-    const sessionToken = createSession(db, auth.user.id, { now: at });
-    setSessionCookie(c, sessionToken, { secureCookies, trustProxy });
+    const changed = await changePasswordAndCreateSession(db, {
+      userId: auth.user.id,
+      currentPasswordHash: check.passwordHash,
+      nextPassword: next,
+      now: at,
+    });
+    if (!changed) {
+      return c.json(
+        errorBody({
+          status: 401,
+          code: "invalid_credentials",
+          message: "Current password is incorrect",
+        }),
+        401,
+      );
+    }
+    setSessionCookie(c, changed.sessionToken, { secureCookies, trustProxy });
     // Every old session is gone; close their open streams too. API tokens stay valid.
     events.invalidateSessions();
-    return c.json({ user: auth.user });
+    return c.json({ user: changed.user });
   });
 
   app.post("/auth/username", async (c) => {
@@ -257,17 +291,17 @@ export function authRoutes({
     if (!ipStatus.allowed) return throttleReply(c, ipStatus);
 
     const { current, username } = await parseBody(c, usernameSchema);
-    const failed = await verifyCurrentPassword(c, auth.user.username, current, at);
-    if (failed) return failed;
+    const check = await verifyCurrentPassword(c, auth.user.username, current, at);
+    if (!check.ok) return check.response;
 
     const user = await setUserCredentials(db, { username });
     return c.json({ user });
   });
 
-  app.post("/auth/logout", (c) => {
+  app.post("/auth/logout", async (c) => {
     const auth = c.get("auth");
     if (auth.kind === "session") {
-      deleteSession(db, auth.sessionToken);
+      await deleteSession(db, auth.sessionToken);
       events.invalidate({ kind: "session", sessionId: sessionIdOf(auth.sessionToken) });
     }
     clearSessionCookie(c, { secureCookies, trustProxy });

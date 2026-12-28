@@ -1,8 +1,7 @@
 import { randomUUID } from "node:crypto";
-import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import { type Ctx, emitChange, tx } from "../ctx";
+import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { type Ctx, emitChange } from "../ctx";
 import { parseTaskIdentifier, taskIdentifierOf } from "../identifiers";
 import { findMentions, type MentionMatch } from "../mentions";
 import { logActivity } from "./activity";
@@ -56,7 +55,11 @@ function canonicalId(text: string): string {
 
 type MentionRow = typeof M.$inferSelect;
 
-function sourceRows(ctx: Ctx, sourceTaskId: string, sourceCommentId: string | null): MentionRow[] {
+async function sourceRows(
+  ctx: Ctx,
+  sourceTaskId: string,
+  sourceCommentId: string | null,
+): Promise<MentionRow[]> {
   return ctx.db
     .select()
     .from(M)
@@ -66,18 +69,17 @@ function sourceRows(ctx: Ctx, sourceTaskId: string, sourceCommentId: string | nu
         sourceCommentId === null ? isNull(M.sourceCommentId) : eq(M.sourceCommentId, sourceCommentId),
       ),
     )
-    .orderBy(asc(M.createdAt), sql`task_mentions.rowid asc`)
-    .all();
+    .orderBy(asc(M.createdAt), asc(M.seq));
 }
 
 type ResolvedTarget = { id: string; boardId: string };
 
 /** Resolves new identifiers to live tasks in batches, excluding the source task itself. */
-function resolveTargets(
+async function resolveTargets(
   ctx: Ctx,
   sourceTaskId: string,
   matches: MentionMatch[],
-): Map<string, ResolvedTarget> {
+): Promise<Map<string, ResolvedTarget>> {
   const out = new Map<string, ResolvedTarget>();
   const wanted = new Map<string, { key: string; number: number }>();
   for (const match of matches) {
@@ -86,31 +88,29 @@ function resolveTargets(
     }
   }
   if (!wanted.size) return out;
-  const keys = [...new Set([...wanted.values()].map((item) => item.key))];
+  const keys = [...new Set([...wanted.values()].map((item) => item.key.toUpperCase()))];
   const keyBoard = new Map<string, string>();
   for (const chunk of chunks(keys)) {
-    for (const board of ctx.db
+    for (const board of await ctx.db
       .select({ id: B.id, key: B.key })
       .from(B)
       .where(
-        sql`upper(${B.key}) in (${sql.join(
-          chunk.map((key) => sql`${key}`),
+        sql`lower(${B.key}) in (${sql.join(
+          chunk.map((key) => sql`${key.toLowerCase()}`),
           sql`, `,
         )})`,
-      )
-      .all()) {
+      )) {
       keyBoard.set(board.key.toUpperCase(), board.id);
     }
-    for (const retired of ctx.db
+    for (const retired of await ctx.db
       .select({ key: schema.retiredBoardKeys.key, boardId: schema.retiredBoardKeys.boardId })
       .from(schema.retiredBoardKeys)
       .where(
-        sql`upper(${schema.retiredBoardKeys.key}) in (${sql.join(
-          chunk.map((key) => sql`${key}`),
+        sql`${schema.retiredBoardKeys.key} in (${sql.join(
+          chunk.map((key) => sql`${key.toUpperCase()}`),
           sql`, `,
         )})`,
-      )
-      .all()) {
+      )) {
       const key = retired.key.toUpperCase();
       if (!keyBoard.has(key)) keyBoard.set(key, retired.boardId);
     }
@@ -125,11 +125,10 @@ function resolveTargets(
   const numbers = [...new Set(pairs.map((pair) => pair.number))];
   const tasksByPair = new Map<string, ResolvedTarget>();
   for (const chunk of chunks(boardIds)) {
-    for (const row of ctx.db
+    for (const row of await ctx.db
       .select({ id: A.id, boardId: A.boardId, number: A.number })
       .from(A)
-      .where(and(isNull(A.deletedAt), inArray(A.boardId, chunk), inArray(A.number, numbers)))
-      .all()) {
+      .where(and(isNull(A.deletedAt), inArray(A.boardId, chunk), inArray(A.number, numbers)))) {
       tasksByPair.set(`${row.boardId}:${row.number}`, { id: row.id, boardId: row.boardId });
     }
   }
@@ -138,7 +137,7 @@ function resolveTargets(
   if (missing.length) {
     const O = schema.taskOldIdentifiers;
     for (const chunk of chunks(boardIds)) {
-      for (const row of ctx.db
+      for (const row of await ctx.db
         .select({
           boardId: O.boardId,
           number: O.number,
@@ -147,8 +146,7 @@ function resolveTargets(
         })
         .from(O)
         .innerJoin(A, eq(A.id, O.taskId))
-        .where(and(isNull(A.deletedAt), inArray(O.boardId, chunk), inArray(O.number, numbers)))
-        .all()) {
+        .where(and(isNull(A.deletedAt), inArray(O.boardId, chunk), inArray(O.number, numbers)))) {
         oldByPair.set(`${row.boardId}:${row.number}`, { id: row.id, boardId: row.taskBoardId });
       }
     }
@@ -170,16 +168,16 @@ type MentionActivity = {
   details: Record<string, unknown> | null;
 };
 
-function loadMentionActivities(
+async function loadMentionActivities(
   ctx: Ctx,
   sourceTaskId: string,
   sourceCommentId: string | null,
   targetIds: string[],
-): Map<string, MentionActivity> {
+): Promise<Map<string, MentionActivity>> {
   const out = new Map<string, MentionActivity>();
   if (!targetIds.length) return out;
   for (const chunk of chunks([...new Set(targetIds)])) {
-    const rows = ctx.db
+    const rows = await ctx.db
       .select({
         id: ACT.id,
         taskId: ACT.taskId,
@@ -189,8 +187,7 @@ function loadMentionActivities(
         details: ACT.details,
       })
       .from(ACT)
-      .where(and(inArray(ACT.taskId, chunk), eq(ACT.action, "task.mentioned")))
-      .all();
+      .where(and(inArray(ACT.taskId, chunk), eq(ACT.action, "task.mentioned")));
     for (const row of rows) {
       if (!row.taskId || !row.details) continue;
       if (row.details.sourceTaskId !== sourceTaskId) continue;
@@ -203,7 +200,7 @@ function loadMentionActivities(
 }
 
 export type SyncMentionOptions = {
-  /** False for the one-time index of existing texts, which writes no timeline entries. */
+  /** False to skip timeline entries. */
   timeline?: boolean;
   actor?: string | null;
   createdAt?: string;
@@ -214,15 +211,15 @@ export type SyncMentionOptions = {
  * caller's transaction. Existing id texts keep their target even after the target moved away; only
  * the first `MAX_MENTIONS_PER_TEXT` distinct targets stay linked.
  */
-export function syncMentions(
+export async function syncMentions(
   ctx: Ctx,
   sourceTaskId: string,
   sourceCommentId: string | null,
   text: string | null,
   opts: SyncMentionOptions = {},
-): void {
+): Promise<void> {
   const timeline = opts.timeline !== false;
-  const existing = sourceRows(ctx, sourceTaskId, sourceCommentId);
+  const existing = await sourceRows(ctx, sourceTaskId, sourceCommentId);
   const existingByTarget = new Map<string, MentionRow>();
   const existingByCanonical = new Map<string, string>();
   for (const row of existing) {
@@ -236,7 +233,7 @@ export function syncMentions(
   for (const match of matches) {
     if (!existingByCanonical.has(match.identifier)) unresolved.push(match);
   }
-  const resolved = resolveTargets(ctx, sourceTaskId, unresolved);
+  const resolved = await resolveTargets(ctx, sourceTaskId, unresolved);
 
   const desired = new Map<string, { text: string }>();
   for (const match of matches) {
@@ -258,7 +255,7 @@ export function syncMentions(
     const row = existingByTarget.get(targetId);
     if (row) {
       if (row.text !== item.text) {
-        ctx.db.update(M).set({ text: item.text }).where(eq(M.id, row.id)).run();
+        await ctx.db.update(M).set({ text: item.text }).where(eq(M.id, row.id));
       }
       existingByTarget.delete(targetId);
     } else {
@@ -276,19 +273,16 @@ export function syncMentions(
   }
   for (const row of existingByTarget.values()) removed.push(row);
   if (removed.length) {
-    ctx.db
-      .delete(M)
-      .where(
-        inArray(
-          M.id,
-          removed.map((row) => row.id),
-        ),
-      )
-      .run();
+    await ctx.db.delete(M).where(
+      inArray(
+        M.id,
+        removed.map((row) => row.id),
+      ),
+    );
   }
   if (toInsert.length) {
     for (const chunk of chunks(toInsert)) {
-      ctx.db.insert(M).values(chunk).run();
+      await ctx.db.insert(M).values(chunk);
     }
   }
 
@@ -302,13 +296,17 @@ export function syncMentions(
       ...removed.map((row) => row.targetTaskId),
     ]),
   ];
-  const activities = loadMentionActivities(ctx, sourceTaskId, sourceCommentId, unionTargets);
+  const activities = await loadMentionActivities(ctx, sourceTaskId, sourceCommentId, unionTargets);
 
   for (const row of removed) {
     const activity = activities.get(row.targetTaskId);
     if (!activity) continue;
-    const boardId =
-      ctx.db.select({ boardId: A.boardId }).from(A).where(eq(A.id, row.targetTaskId)).get()?.boardId ?? null;
+    const [targetRow] = await ctx.db
+      .select({ boardId: A.boardId })
+      .from(A)
+      .where(eq(A.id, row.targetTaskId))
+      .limit(1);
+    const boardId = targetRow?.boardId ?? null;
     emitChange(ctx, {
       entity: "task",
       id: row.targetTaskId,
@@ -318,7 +316,7 @@ export function syncMentions(
   }
 
   if (added.length) {
-    const source = ctx.db
+    const [source] = await ctx.db
       .select({
         id: A.id,
         title: A.title,
@@ -329,15 +327,14 @@ export function syncMentions(
       .from(A)
       .innerJoin(B, eq(B.id, A.boardId))
       .where(eq(A.id, sourceTaskId))
-      .get();
+      .limit(1);
     const sourceIdentifier = source ? taskIdentifierOf(source.key, source.number) : null;
     const targets = new Map<string, { boardId: string; title: string | null }>();
     for (const chunk of chunks(added)) {
-      for (const row of ctx.db
+      for (const row of await ctx.db
         .select({ id: A.id, boardId: A.boardId, title: A.title })
         .from(A)
-        .where(inArray(A.id, chunk))
-        .all()) {
+        .where(inArray(A.id, chunk))) {
         targets.set(row.id, row);
       }
     }
@@ -348,7 +345,7 @@ export function syncMentions(
       const target = targets.get(targetId);
       if (!target) continue;
       const written = textByTarget.get(targetId) ?? targetId;
-      logActivity(ctx, {
+      await logActivity(ctx, {
         taskId: targetId,
         boardId: target.boardId,
         action: "task.mentioned",
@@ -399,11 +396,15 @@ function toMentionRef(row: MentionRefRow): TaskMentionRef {
   };
 }
 
-function loadMentionRefs(ctx: Ctx, column: "task" | "comment", ids: string[]): Map<string, TaskMentionRef[]> {
+async function loadMentionRefs(
+  ctx: Ctx,
+  column: "task" | "comment",
+  ids: string[],
+): Promise<Map<string, TaskMentionRef[]>> {
   const out = new Map<string, TaskMentionRef[]>();
   for (const chunk of chunks([...new Set(ids)])) {
     if (!chunk.length) continue;
-    const rows = ctx.db
+    const rows = await ctx.db
       .select({
         sourceTaskId: M.sourceTaskId,
         sourceCommentId: M.sourceCommentId,
@@ -426,8 +427,7 @@ function loadMentionRefs(ctx: Ctx, column: "task" | "comment", ids: string[]): M
           column === "task" ? isNull(M.sourceCommentId) : sql`${M.sourceCommentId} is not null`,
         ),
       )
-      .orderBy(asc(M.createdAt), sql`task_mentions.rowid asc`)
-      .all();
+      .orderBy(asc(M.createdAt), asc(M.seq));
     for (const row of rows) {
       const key = column === "task" ? row.sourceTaskId : (row.sourceCommentId ?? "");
       if (!key) continue;
@@ -440,51 +440,51 @@ function loadMentionRefs(ctx: Ctx, column: "task" | "comment", ids: string[]): M
 }
 
 /** Mentions in live or trashed task notes, keyed by source task id (description mentions only). */
-export function loadTaskMentions(ctx: Ctx, taskIds: string[]): Map<string, TaskMentionRef[]> {
+export async function loadTaskMentions(ctx: Ctx, taskIds: string[]): Promise<Map<string, TaskMentionRef[]>> {
   return loadMentionRefs(ctx, "task", taskIds);
 }
 
 /** Mentions in comments, keyed by comment id. */
-export function loadCommentMentions(ctx: Ctx, commentIds: string[]): Map<string, TaskMentionRef[]> {
+export async function loadCommentMentions(
+  ctx: Ctx,
+  commentIds: string[],
+): Promise<Map<string, TaskMentionRef[]>> {
   return loadMentionRefs(ctx, "comment", commentIds);
 }
 
 /** Copy a task's description mentions to its duplicate without writing timeline entries. */
-export function copyTaskMentions(
+export async function copyTaskMentions(
   ctx: Ctx,
   fromTaskId: string,
   toTaskId: string,
   actor: string | null,
   createdAt: string,
-): void {
-  const rows = ctx.db
+): Promise<void> {
+  const rows = await ctx.db
     .select()
     .from(M)
     .where(and(eq(M.sourceTaskId, fromTaskId), isNull(M.sourceCommentId)))
-    .all();
+    .orderBy(asc(M.createdAt), asc(M.seq));
   if (!rows.length) return;
-  ctx.db
-    .insert(M)
-    .values(
-      rows.slice(0, MAX_MENTIONS_PER_TEXT).map((row) => ({
-        id: randomUUID(),
-        sourceTaskId: toTaskId,
-        sourceCommentId: null,
-        targetTaskId: row.targetTaskId,
-        text: row.text,
-        actor,
-        createdAt,
-      })),
-    )
-    .run();
+  await ctx.db.insert(M).values(
+    rows.slice(0, MAX_MENTIONS_PER_TEXT).map((row) => ({
+      id: randomUUID(),
+      sourceTaskId: toTaskId,
+      sourceCommentId: null,
+      targetTaskId: row.targetTaskId,
+      text: row.text,
+      actor,
+      createdAt,
+    })),
+  );
 }
 
 /** Task references mentioning `targetTaskId`, newest first, optionally capped; see countMentionedIn. */
-export function listMentionedIn(
+export async function listMentionedIn(
   ctx: Ctx,
   targetTaskId: string,
   opts: { limit?: number } = {},
-): MentionedInRef[] {
+): Promise<MentionedInRef[]> {
   const query = ctx.db
     .select({
       sourceTaskId: M.sourceTaskId,
@@ -507,9 +507,9 @@ export function listMentionedIn(
     .innerJoin(B, eq(B.id, A.boardId))
     .leftJoin(C, eq(C.id, M.sourceCommentId))
     .where(eq(M.targetTaskId, targetTaskId))
-    .orderBy(sql`task_mentions.rowid desc`);
+    .orderBy(desc(M.seq));
   const rows =
-    opts.limit === undefined ? query.all() : query.limit(Math.max(0, Math.floor(opts.limit))).all();
+    opts.limit === undefined ? await query : await query.limit(Math.max(0, Math.floor(opts.limit)));
   return rows.map((row) => {
     const isComment = row.sourceCommentId !== null;
     const commentDeleted = isComment && (!row.commentId || Boolean(row.commentDeletedAt));
@@ -533,190 +533,10 @@ export function listMentionedIn(
 }
 
 /** Total number of task references mentioning `targetTaskId`, including trashed sources. */
-export function countMentionedIn(ctx: Ctx, targetTaskId: string): number {
-  return (
-    ctx.db.select({ n: sql<number>`count(*)` }).from(M).where(eq(M.targetTaskId, targetTaskId)).get()?.n ?? 0
-  );
-}
-
-type IndexState = typeof schema.mentionIndexState.$inferSelect;
-
-function ensureStateRow(ctx: Ctx): IndexState {
-  const existing = ctx.db
-    .select()
-    .from(schema.mentionIndexState)
-    .where(eq(schema.mentionIndexState.id, 1))
-    .get();
-  if (existing) return existing;
-  ctx.db.insert(schema.mentionIndexState).values({ id: 1 }).run();
-  const inserted = ctx.db
-    .select()
-    .from(schema.mentionIndexState)
-    .where(eq(schema.mentionIndexState.id, 1))
-    .get();
-  if (!inserted) throw new Error("mention index state missing");
-  return inserted;
-}
-
-function maxRowid(ctx: Ctx, table: "tasks" | "task_comments"): number {
-  const row =
-    table === "tasks"
-      ? ctx.db.get<{ n: number }>(sql`select coalesce(max(rowid), 0) as n from tasks`)
-      : ctx.db.get<{ n: number }>(sql`select coalesce(max(rowid), 0) as n from task_comments`);
+export async function countMentionedIn(ctx: Ctx, targetTaskId: string): Promise<number> {
+  const [row] = await ctx.db
+    .select({ n: sql<number>`count(*)` })
+    .from(M)
+    .where(eq(M.targetTaskId, targetTaskId));
   return Number(row?.n ?? 0);
-}
-
-function isIndexDone(ctx: Ctx): boolean {
-  return Boolean(
-    ctx.db
-      .select({ done: schema.mentionIndexState.done })
-      .from(schema.mentionIndexState)
-      .where(eq(schema.mentionIndexState.id, 1))
-      .get()?.done,
-  );
-}
-
-/**
- * One bounded synchronous chunk of the one-time index of existing notes and comments. Returns true
- * when there is still more work. Writes no timeline entries.
- */
-export function indexExistingMentionsBatch(
-  ctx: Ctx,
-  opts: { batchSize?: number } = {},
-): { more: boolean; done: boolean; tasks: number; comments: number } {
-  const batchSize = Math.max(1, Math.floor(opts.batchSize ?? 100));
-  return tx(ctx, () => {
-    if (isIndexDone(ctx)) return { more: false, done: true, tasks: 0, comments: 0 };
-    let state = ensureStateRow(ctx);
-    if (state.maxTaskRowid === null || state.maxCommentRowid === null) {
-      state = {
-        ...state,
-        maxTaskRowid: maxRowid(ctx, "tasks"),
-        maxCommentRowid: maxRowid(ctx, "task_comments"),
-      };
-      ctx.db
-        .update(schema.mentionIndexState)
-        .set({ maxTaskRowid: state.maxTaskRowid, maxCommentRowid: state.maxCommentRowid })
-        .where(eq(schema.mentionIndexState.id, 1))
-        .run();
-    }
-    let tasks = 0;
-    let comments = 0;
-    const taskRows = ctx.db
-      .select({
-        id: A.id,
-        notes: A.notes,
-        createdBy: A.createdBy,
-        createdAt: A.createdAt,
-      })
-      .from(A)
-      .where(
-        and(
-          sql`rowid <= ${state.maxTaskRowid ?? 0}`,
-          sql`${A.id} > ${state.taskCursor}`,
-          sql`${A.notes} is not null`,
-          sql`${A.notes} like '%@%'`,
-        ),
-      )
-      .orderBy(asc(A.id))
-      .limit(batchSize)
-      .all();
-    for (const row of taskRows) {
-      syncMentions(ctx, row.id, null, row.notes, {
-        timeline: false,
-        actor: row.createdBy ?? null,
-        createdAt: row.createdAt,
-      });
-      tasks += 1;
-    }
-    let taskCursor = state.taskCursor;
-    const lastTask = taskRows[taskRows.length - 1];
-    if (lastTask) taskCursor = lastTask.id;
-    const tasksComplete = taskRows.length < batchSize;
-
-    let commentCursor = state.commentCursor;
-    if (tasksComplete) {
-      const commentRows = ctx.db
-        .select({
-          id: C.id,
-          taskId: C.taskId,
-          body: C.body,
-          authorLabel: C.authorLabel,
-          createdAt: C.createdAt,
-        })
-        .from(C)
-        .where(
-          and(
-            sql`rowid <= ${state.maxCommentRowid ?? 0}`,
-            sql`${C.id} > ${state.commentCursor}`,
-            sql`${C.body} like '%@%'`,
-          ),
-        )
-        .orderBy(asc(C.id))
-        .limit(batchSize)
-        .all();
-      for (const row of commentRows) {
-        syncMentions(ctx, row.taskId, row.id, row.body, {
-          timeline: false,
-          actor: row.authorLabel ?? null,
-          createdAt: row.createdAt,
-        });
-        comments += 1;
-      }
-      const lastComment = commentRows[commentRows.length - 1];
-      if (lastComment) commentCursor = lastComment.id;
-      const commentsComplete = commentRows.length < batchSize;
-      const done = tasksComplete && commentsComplete;
-      ctx.db
-        .update(schema.mentionIndexState)
-        .set({ taskCursor, commentCursor, done })
-        .where(eq(schema.mentionIndexState.id, 1))
-        .run();
-      return { more: !done, done, tasks, comments };
-    }
-    ctx.db
-      .update(schema.mentionIndexState)
-      .set({ taskCursor, commentCursor })
-      .where(eq(schema.mentionIndexState.id, 1))
-      .run();
-    return { more: true, done: false, tasks, comments };
-  });
-}
-
-/** Runs the existing-text index in batches, yielding between them; returns total rows indexed. */
-export async function indexExistingMentions(
-  ctx: Ctx,
-  opts: { batchSize?: number; yieldFn?: () => Promise<void> } = {},
-): Promise<{ tasks: number; comments: number }> {
-  if (isIndexDone(ctx)) return { tasks: 0, comments: 0 };
-  let tasks = 0;
-  let comments = 0;
-  while (true) {
-    const step = indexExistingMentionsBatch(ctx, opts);
-    tasks += step.tasks;
-    comments += step.comments;
-    if (!step.more) break;
-    if (opts.yieldFn) await opts.yieldFn();
-    else await new Promise<void>((resolve) => setImmediate(resolve));
-  }
-  return { tasks, comments };
-}
-
-/** Starts the one-time existing-text index in the background, yielding between batches. */
-export function startMentionIndexing(
-  db: Db,
-  opts: { batchSize?: number; onError?: (message: string, err: unknown) => void } = {},
-): Promise<void> {
-  const ctx: Ctx = { db, actor: "system", now: () => new Date(), tz: "UTC" };
-  return new Promise<void>((resolve) => {
-    setImmediate(() => {
-      void indexExistingMentions(ctx, opts)
-        .then(() => resolve())
-        .catch((err) => {
-          if (opts.onError) opts.onError("[mentions] existing text index failed", err);
-          else console.error("[mentions] existing text index failed", err);
-          resolve();
-        });
-    });
-  });
 }

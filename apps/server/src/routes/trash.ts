@@ -4,11 +4,11 @@ import { type AppEnv, parseQuery } from "../http";
 
 export const trashRoutes = new Hono<AppEnv>();
 
-trashRoutes.get("/trash", (c) => {
+trashRoutes.get("/trash", async (c) => {
   const query = parseQuery(c, trashQuerySchema);
-  return c.json(listTrash(c.get("ctx"), query));
+  return c.json(await listTrash(c.get("ctx"), query));
 });
 
-trashRoutes.post("/trash/:batchId/restore", (c) => {
-  return c.json(restoreBatch(c.get("ctx"), c.req.param("batchId")));
+trashRoutes.post("/trash/:batchId/restore", async (c) => {
+  return c.json(await restoreBatch(c.get("ctx"), c.req.param("batchId")));
 });

@@ -1,5 +1,6 @@
-import { index, sqliteTable as t, text } from "drizzle-orm/sqlite-core";
-import { isoNow } from "./columns";
+import { sql } from "drizzle-orm";
+import { index, pgTable as t, text } from "drizzle-orm/pg-core";
+import { timestamp } from "./columns";
 
 /**
  * Board keys a board has moved away from. A key is never given to a different board afterwards (a
@@ -11,7 +12,7 @@ export const retiredBoardKeys = t(
     key: text("key").primaryKey(),
     /** No foreign key: the key stays retired even if the board is later purged for good. */
     boardId: text("board_id").notNull(),
-    retiredAt: text("retired_at").notNull().default(isoNow),
+    retiredAt: timestamp("retired_at").notNull().default(sql`now()`),
   },
   (tbl) => [index("retired_board_keys_board_idx").on(tbl.boardId)],
 );

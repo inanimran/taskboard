@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { sqliteTable as t, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
 import { createdAt } from "./columns";
 
 export const users = t(

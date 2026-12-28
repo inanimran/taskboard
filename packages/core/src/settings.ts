@@ -1,7 +1,7 @@
 import type { Db } from "@taskboard/database";
-import { settings } from "@taskboard/database/schema";
+import { settings, taskActivity } from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { eq, sql } from "drizzle-orm";
+import { desc, eq, inArray, lte } from "drizzle-orm";
 import { z } from "zod";
 import { BUILT_IN_DEFAULT_STAGES, DEFAULT_STAGES_MAX, type DefaultStage, STAGE_NAME_MAX } from "./constants";
 import { canonicalTimezone, isValidTimezone, TIME_FORMATS, type TimeFormat } from "./time";
@@ -33,7 +33,12 @@ const defaultStagesField = z
   .array(
     z
       .object({
-        name: z.string().trim().min(1, "A stage needs a name").max(STAGE_NAME_MAX, "Stage name is too long"),
+        name: z
+          .string()
+          .trim()
+          .min(1, "A stage needs a name")
+          .max(STAGE_NAME_MAX, "Stage name is too long")
+          .refine((value) => !value.includes("\u0000"), "Text must not contain NUL characters"),
         color: z
           .string()
           .max(32)
@@ -65,9 +70,11 @@ const settingsPatchSchema = z
 export type Settings = z.infer<typeof settingsSchema>;
 export type SettingsPatch = z.input<typeof settingsPatchSchema>;
 
-function readStored(db: Db): Map<string, unknown> {
+async function readStored(db: Db, keys?: string[]): Promise<Map<string, unknown>> {
   const stored = new Map<string, unknown>();
-  for (const row of db.select().from(settings).all()) {
+  const query = db.select().from(settings);
+  const rows = keys ? await query.where(inArray(settings.key, keys)) : await query;
+  for (const row of rows) {
     try {
       stored.set(row.key, JSON.parse(row.value) as unknown);
     } catch {
@@ -78,8 +85,8 @@ function readStored(db: Db): Map<string, unknown> {
 }
 
 /** All settings with defaults for keys that are missing or no longer valid. */
-export function getSettings(db: Db): Settings {
-  const stored = readStored(db);
+export async function getSettings(db: Db): Promise<Settings> {
+  const stored = await readStored(db);
   const timezone = timezoneField.safeParse(stored.get("timezone"));
   const timeFormat = timeFormatField.safeParse(stored.get("timeFormat"));
   const agentSeenAt = timestampField.safeParse(stored.get("agentSeenAt"));
@@ -92,15 +99,15 @@ export function getSettings(db: Db): Settings {
   };
 }
 
-const AGENT_SEEN_AT_KEY = "agentSeenAt";
+export const AGENT_SEEN_AT_KEY = "agentSeenAt";
 const AGENT_SEEN_EVENT_KEY = "agentSeenEventId";
 const AGENT_SEEN_ROW_KEY = "agentSeenRowId";
 
 export type AgentSeenCursor = { at: string; eventId: string | null; rowId: number | null };
 
 /** The stored agent seen cursor, or null when it has not been initialised yet. */
-export function getAgentSeenCursor(db: Db): AgentSeenCursor | null {
-  const stored = readStored(db);
+export async function getAgentSeenCursor(db: Db): Promise<AgentSeenCursor | null> {
+  const stored = await readStored(db, [AGENT_SEEN_AT_KEY, AGENT_SEEN_EVENT_KEY, AGENT_SEEN_ROW_KEY]);
   const at = timestampField.safeParse(stored.get(AGENT_SEEN_AT_KEY));
   if (!at.success) return null;
   const rawEvent = stored.get(AGENT_SEEN_EVENT_KEY);
@@ -111,58 +118,79 @@ export function getAgentSeenCursor(db: Db): AgentSeenCursor | null {
   return { at: at.data, eventId, rowId };
 }
 
-function writeSettingRaw(db: Db, key: string, encoded: string, updatedAt: string): void {
-  db.insert(settings)
+async function writeSettingRaw(db: Db, key: string, encoded: string, updatedAt: string): Promise<void> {
+  await db
+    .insert(settings)
     .values({ key, value: encoded, updatedAt })
-    .onConflictDoUpdate({ target: settings.key, set: { value: encoded, updatedAt } })
-    .run();
+    .onConflictDoUpdate({ target: settings.key, set: { value: encoded, updatedAt } });
 }
 
 /**
  * Initialises the agent seen marker on a first start or after upgrading an existing database, so
  * activity already in the log counts as seen. Does nothing when a valid marker is stored.
  */
-export function ensureAgentSeenAt(db: Db, nowIso: string): string {
-  const existing = getAgentSeenCursor(db);
-  if (existing) return existing.at;
+export async function ensureAgentSeenAt(db: Db, nowIso: string): Promise<string> {
   const at = timestampField.parse(nowIso);
-  const rowId = Number(
-    db.get<{ n: number }>(sql`select coalesce(max(rowid), 0) as n from task_activity`)?.n ?? 0,
-  );
-  db.transaction((txDb) => {
+  return await db.transaction(async (txDb) => {
     const target = txDb as unknown as Db;
-    writeSettingRaw(target, AGENT_SEEN_AT_KEY, JSON.stringify(at), at);
-    writeSettingRaw(target, AGENT_SEEN_ROW_KEY, JSON.stringify(rowId), at);
-    txDb.delete(settings).where(eq(settings.key, AGENT_SEEN_EVENT_KEY)).run();
+    const existing = await getAgentSeenCursor(target);
+    if (existing) return existing.at;
+    const [latest] = await target
+      .select({ seq: taskActivity.seq })
+      .from(taskActivity)
+      .where(lte(taskActivity.at, at))
+      .orderBy(desc(taskActivity.at), desc(taskActivity.seq))
+      .limit(1);
+    const rowId = Number(latest?.seq ?? 0);
+    const inserted = await txDb
+      .insert(settings)
+      .values({ key: AGENT_SEEN_AT_KEY, value: JSON.stringify(at), updatedAt: at })
+      .onConflictDoNothing()
+      .returning({ key: settings.key });
+    if (!inserted.length) {
+      const raced = await getAgentSeenCursor(target);
+      if (raced) return raced.at;
+      // The stored value was corrupt; replace it so the marker is valid again.
+      await txDb
+        .update(settings)
+        .set({ value: JSON.stringify(at), updatedAt: at })
+        .where(eq(settings.key, AGENT_SEEN_AT_KEY));
+    }
+    await writeSettingRaw(target, AGENT_SEEN_ROW_KEY, JSON.stringify(rowId), at);
+    await txDb.delete(settings).where(eq(settings.key, AGENT_SEEN_EVENT_KEY));
+    return at;
   });
-  return at;
 }
 
 /** Stores the agent seen marker; eventId is the optional tie-breaker for same-millisecond events. */
-export function storeAgentSeenCursor(db: Db, cursor: AgentSeenCursor, updatedAtIso: string): void {
+export async function storeAgentSeenCursor(
+  db: Db,
+  cursor: AgentSeenCursor,
+  updatedAtIso: string,
+): Promise<void> {
   const at = timestampField.parse(cursor.at);
-  db.transaction((txDb) => {
+  await db.transaction(async (txDb) => {
     const target = txDb as unknown as Db;
-    writeSettingRaw(target, AGENT_SEEN_AT_KEY, JSON.stringify(at), updatedAtIso);
+    await writeSettingRaw(target, AGENT_SEEN_AT_KEY, JSON.stringify(at), updatedAtIso);
     if (cursor.eventId) {
-      writeSettingRaw(target, AGENT_SEEN_EVENT_KEY, JSON.stringify(cursor.eventId), updatedAtIso);
+      await writeSettingRaw(target, AGENT_SEEN_EVENT_KEY, JSON.stringify(cursor.eventId), updatedAtIso);
     } else {
-      txDb.delete(settings).where(eq(settings.key, AGENT_SEEN_EVENT_KEY)).run();
+      await txDb.delete(settings).where(eq(settings.key, AGENT_SEEN_EVENT_KEY));
     }
     if (cursor.rowId !== null) {
-      writeSettingRaw(target, AGENT_SEEN_ROW_KEY, JSON.stringify(cursor.rowId), updatedAtIso);
+      await writeSettingRaw(target, AGENT_SEEN_ROW_KEY, JSON.stringify(cursor.rowId), updatedAtIso);
     } else {
-      txDb.delete(settings).where(eq(settings.key, AGENT_SEEN_ROW_KEY)).run();
+      await txDb.delete(settings).where(eq(settings.key, AGENT_SEEN_ROW_KEY));
     }
   });
 }
 
 /** Validates a patch and stores each provided value as JSON. Returns the resulting settings. */
-export function updateSettings(
+export async function updateSettings(
   db: Db,
   patch: SettingsPatch,
   now: Date | (() => Date) = new Date(),
-): Settings {
+): Promise<Settings> {
   const parsed = settingsPatchSchema.safeParse(patch);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -174,18 +202,19 @@ export function updateSettings(
   for (const [key, value] of Object.entries(parsed.data)) {
     if (value !== undefined) entries.push([key, value]);
   }
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
   const nowIso = (typeof now === "function" ? now() : now).toISOString();
   if (entries.length > 0) {
-    db.transaction((tx) => {
+    await db.transaction(async (tx) => {
       for (const [key, value] of entries) {
         const encoded = JSON.stringify(value);
-        tx.insert(settings)
+        await tx
+          .insert(settings)
           .values({ key, value: encoded, updatedAt: nowIso })
           .onConflictDoUpdate({
             target: settings.key,
             set: { value: encoded, updatedAt: nowIso },
-          })
-          .run();
+          });
       }
     });
   }

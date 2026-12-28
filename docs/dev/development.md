@@ -1,15 +1,22 @@
 # Development
 
-You need Node 26 and pnpm.
+You need Node 26, pnpm and Docker.
 
 ```bash
 pnpm install
-pnpm --filter @taskboard/server dev     # API on 4820
-pnpm --filter @taskboard/frontend dev   # web app on 4830
+docker compose -f compose.dev.yaml up -d
+DATABASE_URL=postgres://taskboard:taskboard@127.0.0.1:5440/taskboard pnpm --filter @taskboard/server dev
+```
+
+The server listens on 4820. Run the web app on 4830 in another terminal:
+
+```bash
+pnpm --filter @taskboard/frontend dev
 ```
 
 The server prints a setup code for your first account. To skip that, set `TASKBOARD_USERNAME` and
-`TASKBOARD_PASSWORD` before the command. The database is in `apps/server/data`; set `DATA_DIR` to use another folder.
+`TASKBOARD_PASSWORD` before the command. The server reads `DATABASE_URL`; the command above uses the Postgres from
+`compose.dev.yaml`.
 
 ## Folders
 
@@ -31,6 +38,9 @@ The server prints a setup code for your first account. To skip that, set `TASKBO
 ```bash
 pnpm typecheck && pnpm lint && pnpm test
 ```
+
+Tests use the Postgres from `compose.dev.yaml`, or `TEST_DATABASE_URL` if set. Start it first. Each test creates its
+own `tb_test_` database and removes it afterwards.
 
 ## Logging
 

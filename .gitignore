@@ -3,6 +3,6 @@ dist/
 *.db
 *.db-*
 data/
-backups/
+/postgres/
 .env*
 !.env.example

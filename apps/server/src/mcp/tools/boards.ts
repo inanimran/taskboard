@@ -34,8 +34,8 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
-        const boards = listBoards(ctx, { includeArchived: args.include_archived });
+      runTool(async () => {
+        const boards = await listBoards(ctx, { includeArchived: args.include_archived });
         return {
           boards: boards.map((board) => renderBoard(board, board)),
           today: dayKey(ctx.now(), ctx.tz),
@@ -53,14 +53,16 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
-        const counts = listBoards(ctx, { includeArchived: true }).find((item) => item.id === board.id);
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
+        const counts = (await listBoards(ctx, { includeArchived: true })).find(
+          (item) => item.id === board.id,
+        );
         return {
           board: renderBoard(board, counts),
-          stages: listStages(ctx, board.id).map(renderStage),
-          labels: listLabels(ctx, board.id).map(renderLabel),
-          properties: listProperties(ctx, board.id).map(renderProperty),
+          stages: (await listStages(ctx, board.id)).map(renderStage),
+          labels: (await listLabels(ctx, board.id)).map(renderLabel),
+          properties: (await listProperties(ctx, board.id)).map(renderProperty),
         };
       }),
   );
@@ -85,8 +87,8 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = createBoard(ctx, boardCreateSchema.parse(args));
+      runTool(async () => {
+        const board = await createBoard(ctx, boardCreateSchema.parse(args));
         return { board: renderBoard(board), stages: board.stages.map(renderStage) };
       }),
   );
@@ -107,15 +109,15 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
         const patch = boardUpdateSchema.parse({
           name: args.name,
           description: args.description,
           key: args.key,
           starred: args.starred,
         });
-        return { board: renderBoard(updateBoard(ctx, board.id, patch)) };
+        return { board: renderBoard(await updateBoard(ctx, board.id, patch)) };
       }),
   );
 
@@ -128,9 +130,9 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
       inputSchema: z.object({ board: boardRef }).strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
-        return { board: renderBoard(archiveBoard(ctx, board.id, true)) };
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
+        return { board: renderBoard(await archiveBoard(ctx, board.id, true)) };
       }),
   );
 
@@ -142,9 +144,9 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
       inputSchema: z.object({ board: boardRef }).strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
-        return { board: renderBoard(archiveBoard(ctx, board.id, false)) };
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
+        return { board: renderBoard(await archiveBoard(ctx, board.id, false)) };
       }),
   );
 
@@ -157,9 +159,9 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
       annotations: { destructiveHint: true },
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
-        const deleted = deleteBoard(ctx, board.id);
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
+        const deleted = await deleteBoard(ctx, board.id);
         return { deleted, board: renderBoard(board) };
       }),
   );
@@ -173,9 +175,9 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
       inputSchema: z.object({ board: boardRef }).strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
-        return { board: renderBoard(setDefaultBoard(ctx, board.id)) };
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
+        return { board: renderBoard(await setDefaultBoard(ctx, board.id)) };
       }),
   );
 }

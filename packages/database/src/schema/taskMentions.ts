@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { index, sqliteTable as t, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { bigint, index, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
 import { createdAt } from "./columns";
 import { taskComments } from "./taskComments";
 import { tasks } from "./tasks";
@@ -13,6 +13,8 @@ export const taskMentions = t(
   "task_mentions",
   {
     id: text("id").primaryKey(),
+    /** Internal insertion order. */
+    seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
     sourceTaskId: text("source_task_id")
       .notNull()
       .references(() => tasks.id, { onDelete: "cascade" }),

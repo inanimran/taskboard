@@ -13,7 +13,7 @@ in order. If something is not as described, stop and tell the user instead of wo
 
 ## Rules
 
-- Never delete or overwrite an existing `data` folder, `.env` or database.
+- Never delete or overwrite an existing `postgres` folder, `.env` or database.
 - The user chooses the username and password in the browser. Don't ask for the password or create the account yourself.
 - Don't open taskboard to the internet: no router, firewall, tunnel or public proxy changes.
 - Don't repeat the API token in your messages, and don't write it to a file that is committed to git.
@@ -34,22 +34,23 @@ which one you use.
 
 Check that `docker compose version` works. If not, tell the user how to install Docker for their system.
 
-If the folder already has a `compose.yaml`, `.env` or `data`, stop and ask. Otherwise:
+The compose file runs Postgres 18, which is the version tested. If the user has their own Postgres 18, set
+`DATABASE_URL` in `.env` and remove the `postgres` service and the `depends_on` block from `compose.yaml` instead.
+
+If the folder already has a `compose.yaml`, `.env` or `postgres`, stop and ask. Otherwise:
 
 ```bash
-mkdir -p ~/taskboard/data && cd ~/taskboard
+mkdir -p ~/taskboard && cd ~/taskboard
 curl -fsSLO https://raw.githubusercontent.com/inanimran/taskboard/main/compose.yaml
 curl -fsSL -o .env https://raw.githubusercontent.com/inanimran/taskboard/main/.env.example
 ```
 
-In `.env`, set `TZ` to the time zone, for example `TZ=Europe/London`. If port 4820 is in use, set `TASKBOARD_PORT` to a
-free one, and use that port in every address below.
+In `.env`, set `TZ` to the time zone, for example `TZ=Europe/London`. With the included Postgres, also set
+`POSTGRES_PASSWORD` to a random password of letters and digits, for example from `openssl rand -hex 24`. If port 4820
+is in use, set `TASKBOARD_PORT` to a free one, and use that port in every address below.
 
 Other devices on the user's network can reach taskboard, which is usually wanted. If only this machine should, set
 `TASKBOARD_PORT=127.0.0.1:4820`.
-
-`data` must be writable by user id 1000: check with `ls -ldn data`, and if the owner is another user, ask to run
-`sudo chown 1000:1000 data`.
 
 ```bash
 docker compose up -d
@@ -97,7 +98,8 @@ Tell the user:
 
 - the address, the folder and the time zone you set
 - to update: `docker compose pull && docker compose up -d` in that folder
-- that a backup is made every day in `data/backups`, and that a copy on another machine is a good idea
+- that all data is in Postgres and to back it up before updating (see [install.md](install.md#update))
+- that versions up to 0.0.7 used SQLite and cannot be upgraded in place
 
 ## Working with taskboard later
 

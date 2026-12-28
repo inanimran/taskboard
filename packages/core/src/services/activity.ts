@@ -2,13 +2,13 @@ import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { and, desc, eq, sql } from "drizzle-orm";
-import type { Ctx } from "../ctx";
+import { type Ctx, snapshot } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
 import { resolveBoardId } from "./boards";
 import { resolveTaskId } from "./taskRows";
-import { isDict } from "./util";
+import { insertMany, isDict } from "./util";
 
-export type TaskActivityEntry = typeof schema.taskActivity.$inferSelect;
+export type TaskActivityEntry = Omit<typeof schema.taskActivity.$inferSelect, "seq">;
 
 export type ActivityInput = {
   taskId?: string | null;
@@ -19,49 +19,55 @@ export type ActivityInput = {
   batchId?: string | null;
 };
 
+export type PendingActivity = ActivityInput & { id?: string };
+
 type Dict = Record<string, unknown>;
 
 type ActivityTaskRef = { id: string; identifier: string; title: string | null };
 type ActivityLabelRef = { id: string; name: string };
 
-function stageNameOf(ctx: Ctx, raw: unknown): string | null {
+async function stageNameOf(ctx: Ctx, raw: unknown): Promise<string | null> {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== "string") return String(raw);
-  const row = ctx.db
+  const [row] = await ctx.db
     .select({ name: schema.boardStages.name })
     .from(schema.boardStages)
     .where(eq(schema.boardStages.id, raw))
-    .get();
+    .limit(1);
   return row?.name ?? raw;
 }
 
-function labelRefOf(ctx: Ctx, id: string): ActivityLabelRef {
-  const row = ctx.db
+async function labelRefOf(ctx: Ctx, id: string): Promise<ActivityLabelRef> {
+  const [row] = await ctx.db
     .select({ name: schema.labels.name })
     .from(schema.labels)
     .where(eq(schema.labels.id, id))
-    .get();
+    .limit(1);
   return { id, name: row?.name ?? id };
 }
 
-function labelRefsOf(ctx: Ctx, raw: unknown): ActivityLabelRef[] {
+async function labelRefsOf(ctx: Ctx, raw: unknown): Promise<ActivityLabelRef[]> {
   if (!Array.isArray(raw)) return [];
-  return raw.filter((id): id is string => typeof id === "string").map((id) => labelRefOf(ctx, id));
+  const out: ActivityLabelRef[] = [];
+  for (const id of raw) {
+    if (typeof id === "string") out.push(await labelRefOf(ctx, id));
+  }
+  return out;
 }
 
-function boardRefOf(ctx: Ctx, raw: unknown): { id: string; name: string } | null {
+async function boardRefOf(ctx: Ctx, raw: unknown): Promise<{ id: string; name: string } | null> {
   if (typeof raw !== "string" || !raw) return null;
-  const row = ctx.db
+  const [row] = await ctx.db
     .select({ name: schema.boards.name })
     .from(schema.boards)
     .where(eq(schema.boards.id, raw))
-    .get();
+    .limit(1);
   return { id: raw, name: row?.name ?? raw };
 }
 
-function taskRefOf(ctx: Ctx, raw: unknown): ActivityTaskRef | null {
+async function taskRefOf(ctx: Ctx, raw: unknown): Promise<ActivityTaskRef | null> {
   if (typeof raw !== "string" || !raw) return null;
-  const row = ctx.db
+  const [row] = await ctx.db
     .select({
       id: schema.tasks.id,
       title: schema.tasks.title,
@@ -70,13 +76,13 @@ function taskRefOf(ctx: Ctx, raw: unknown): ActivityTaskRef | null {
     })
     .from(schema.tasks)
     .where(eq(schema.tasks.id, raw))
-    .get();
+    .limit(1);
   if (!row) return { id: raw, identifier: raw, title: null };
-  const board = ctx.db
+  const [board] = await ctx.db
     .select({ key: schema.boards.key })
     .from(schema.boards)
     .where(eq(schema.boards.id, row.boardId))
-    .get();
+    .limit(1);
   return {
     id: row.id,
     identifier: taskIdentifierOf(board?.key ?? "TSK", row.number),
@@ -84,38 +90,40 @@ function taskRefOf(ctx: Ctx, raw: unknown): ActivityTaskRef | null {
   };
 }
 
-function enrichChanges(ctx: Ctx, changes: Dict): Dict {
+async function enrichChanges(ctx: Ctx, changes: Dict): Promise<Dict> {
   const next: Dict = { ...changes };
   const stage = changes.stageId;
   if (isDict(stage) && (!Object.hasOwn(stage, "fromName") || !Object.hasOwn(stage, "toName"))) {
     next.stageId = {
       ...stage,
-      fromName: Object.hasOwn(stage, "fromName") ? stage.fromName : stageNameOf(ctx, stage.from),
-      toName: Object.hasOwn(stage, "toName") ? stage.toName : stageNameOf(ctx, stage.to),
+      fromName: Object.hasOwn(stage, "fromName") ? stage.fromName : await stageNameOf(ctx, stage.from),
+      toName: Object.hasOwn(stage, "toName") ? stage.toName : await stageNameOf(ctx, stage.to),
     };
   }
   const board = changes.boardId;
   if (isDict(board) && (!Object.hasOwn(board, "fromBoard") || !Object.hasOwn(board, "toBoard"))) {
     next.boardId = {
       ...board,
-      fromBoard: Object.hasOwn(board, "fromBoard") ? board.fromBoard : boardRefOf(ctx, board.from),
-      toBoard: Object.hasOwn(board, "toBoard") ? board.toBoard : boardRefOf(ctx, board.to),
+      fromBoard: Object.hasOwn(board, "fromBoard") ? board.fromBoard : await boardRefOf(ctx, board.from),
+      toBoard: Object.hasOwn(board, "toBoard") ? board.toBoard : await boardRefOf(ctx, board.to),
     };
   }
   const parent = changes.parentTaskId;
   if (isDict(parent) && (!Object.hasOwn(parent, "fromTask") || !Object.hasOwn(parent, "toTask"))) {
     next.parentTaskId = {
       ...parent,
-      fromTask: Object.hasOwn(parent, "fromTask") ? parent.fromTask : taskRefOf(ctx, parent.from),
-      toTask: Object.hasOwn(parent, "toTask") ? parent.toTask : taskRefOf(ctx, parent.to),
+      fromTask: Object.hasOwn(parent, "fromTask") ? parent.fromTask : await taskRefOf(ctx, parent.from),
+      toTask: Object.hasOwn(parent, "toTask") ? parent.toTask : await taskRefOf(ctx, parent.to),
     };
   }
   const labels = changes.labels;
   if (isDict(labels) && (!Object.hasOwn(labels, "fromLabels") || !Object.hasOwn(labels, "toLabels"))) {
     next.labels = {
       ...labels,
-      fromLabels: Object.hasOwn(labels, "fromLabels") ? labels.fromLabels : labelRefsOf(ctx, labels.from),
-      toLabels: Object.hasOwn(labels, "toLabels") ? labels.toLabels : labelRefsOf(ctx, labels.to),
+      fromLabels: Object.hasOwn(labels, "fromLabels")
+        ? labels.fromLabels
+        : await labelRefsOf(ctx, labels.from),
+      toLabels: Object.hasOwn(labels, "toLabels") ? labels.toLabels : await labelRefsOf(ctx, labels.to),
     };
   }
   return next;
@@ -125,52 +133,55 @@ function enrichChanges(ctx: Ctx, changes: Dict): Dict {
  * Adds resolved names/identifiers for the ids an activity entry refers to. New entries store the
  * snapshot in `details`, so later renames and deletes keep the names as they were at the change.
  */
-export function enrichActivityDetails(
+export async function enrichActivityDetails(
   ctx: Ctx,
   action: string,
   details: Record<string, unknown> | null | undefined,
-): Record<string, unknown> | null {
+): Promise<Record<string, unknown> | null> {
   if (!details) return null;
   const out: Record<string, unknown> = { ...details };
-  if (isDict(details.changes)) out.changes = enrichChanges(ctx, details.changes);
+  if (isDict(details.changes)) out.changes = await enrichChanges(ctx, details.changes);
   if (
     action === "task.labels_set" &&
     (!Object.hasOwn(out, "fromLabels") || !Object.hasOwn(out, "toLabels"))
   ) {
-    out.fromLabels = Object.hasOwn(out, "fromLabels") ? out.fromLabels : labelRefsOf(ctx, out.from);
-    out.toLabels = Object.hasOwn(out, "toLabels") ? out.toLabels : labelRefsOf(ctx, out.to);
+    out.fromLabels = Object.hasOwn(out, "fromLabels") ? out.fromLabels : await labelRefsOf(ctx, out.from);
+    out.toLabels = Object.hasOwn(out, "toLabels") ? out.toLabels : await labelRefsOf(ctx, out.to);
   }
   if (
     action === "task.depends_on_set" &&
     (!Object.hasOwn(out, "fromTasks") || !Object.hasOwn(out, "toTasks"))
   ) {
-    const refs = (raw: unknown): ActivityTaskRef[] =>
-      Array.isArray(raw)
-        ? raw
-            .filter((id): id is string => typeof id === "string")
-            .map((id) => taskRefOf(ctx, id))
-            .filter((ref): ref is ActivityTaskRef => ref !== null)
-        : [];
-    out.fromTasks = Object.hasOwn(out, "fromTasks") ? out.fromTasks : refs(out.from);
-    out.toTasks = Object.hasOwn(out, "toTasks") ? out.toTasks : refs(out.to);
+    const refs = async (raw: unknown): Promise<ActivityTaskRef[]> => {
+      if (!Array.isArray(raw)) return [];
+      const result: ActivityTaskRef[] = [];
+      for (const id of raw) {
+        if (typeof id !== "string") continue;
+        const ref = await taskRefOf(ctx, id);
+        if (ref) result.push(ref);
+      }
+      return result;
+    };
+    out.fromTasks = Object.hasOwn(out, "fromTasks") ? out.fromTasks : await refs(out.from);
+    out.toTasks = Object.hasOwn(out, "toTasks") ? out.toTasks : await refs(out.to);
   }
   if (Array.isArray(details.droppedLabelIds) && !Object.hasOwn(out, "droppedLabels")) {
-    out.droppedLabels = labelRefsOf(ctx, details.droppedLabelIds);
+    out.droppedLabels = await labelRefsOf(ctx, details.droppedLabelIds);
   }
   if (
     action.startsWith("task_comment.") &&
     !Object.hasOwn(out, "body") &&
     typeof details.commentId === "string"
   ) {
-    const comment = ctx.db
+    const [comment] = await ctx.db
       .select({ body: schema.taskComments.body })
       .from(schema.taskComments)
       .where(eq(schema.taskComments.id, details.commentId))
-      .get();
+      .limit(1);
     if (comment) out.body = comment.body;
   }
   if (action === "task.mentioned" && typeof details.sourceTaskId === "string") {
-    const source = ctx.db
+    const [source] = await ctx.db
       .select({
         id: schema.tasks.id,
         number: schema.tasks.number,
@@ -184,16 +195,17 @@ export function enrichActivityDetails(
       .from(schema.tasks)
       .innerJoin(schema.boards, eq(schema.boards.id, schema.tasks.boardId))
       .where(eq(schema.tasks.id, details.sourceTaskId))
-      .get();
+      .limit(1);
     const commentId = typeof details.commentId === "string" ? details.commentId : null;
-    const comment =
-      commentId === null
-        ? null
-        : (ctx.db
-            .select({ id: schema.taskComments.id, deletedAt: schema.taskComments.deletedAt })
-            .from(schema.taskComments)
-            .where(eq(schema.taskComments.id, commentId))
-            .get() ?? null);
+    let comment: { id: string; deletedAt: string | null } | undefined;
+    if (commentId !== null) {
+      const rows = await ctx.db
+        .select({ id: schema.taskComments.id, deletedAt: schema.taskComments.deletedAt })
+        .from(schema.taskComments)
+        .where(eq(schema.taskComments.id, commentId))
+        .limit(1);
+      comment = rows[0];
+    }
     const sourceDeleted =
       !source ||
       Boolean(source.deletedAt) ||
@@ -217,22 +229,41 @@ export function enrichActivityDetails(
 }
 
 /** Appends one row to the immutable task/board log. Names and values are stored as written. */
-export function logActivity(ctx: Ctx, entry: ActivityInput): string {
+export async function logActivity(ctx: Ctx, entry: ActivityInput): Promise<string> {
   const id = randomUUID();
-  ctx.db
-    .insert(schema.taskActivity)
-    .values({
+  await ctx.db.insert(schema.taskActivity).values({
+    id,
+    taskId: entry.taskId ?? null,
+    boardId: entry.boardId ?? null,
+    action: entry.action,
+    actor: entry.actor ?? ctx.actor,
+    details: await enrichActivityDetails(ctx, entry.action, entry.details),
+    batchId: entry.batchId ?? null,
+    at: ctx.now().toISOString(),
+  });
+  return id;
+}
+
+/** Inserts several activity entries in multi-row chunks, keeping their order and enrichment. */
+export async function logActivities(ctx: Ctx, entries: PendingActivity[]): Promise<string[]> {
+  const rows: (typeof schema.taskActivity.$inferInsert)[] = [];
+  const ids: string[] = [];
+  for (const entry of entries) {
+    const id = entry.id ?? randomUUID();
+    ids.push(id);
+    rows.push({
       id,
       taskId: entry.taskId ?? null,
       boardId: entry.boardId ?? null,
       action: entry.action,
       actor: entry.actor ?? ctx.actor,
-      details: enrichActivityDetails(ctx, entry.action, entry.details),
+      details: await enrichActivityDetails(ctx, entry.action, entry.details),
       batchId: entry.batchId ?? null,
       at: ctx.now().toISOString(),
-    })
-    .run();
-  return id;
+    });
+  }
+  await insertMany(ctx.db, schema.taskActivity, rows);
+  return ids;
 }
 
 const NOTES_MERGE_WINDOW_MS = 10 * 60_000;
@@ -242,21 +273,20 @@ const NOTES_MERGE_WINDOW_MS = 10 * 60_000;
  * notes-only save less than ten minutes old, its `to` grows instead of adding a row; the first `from`
  * stays. Agent rows and batch rows are never merged. `at` is left unchanged so cursor paging stays stable.
  */
-export function logNotesSaveActivity(
+export async function logNotesSaveActivity(
   ctx: Ctx,
   taskId: string,
   boardId: string | null,
   from: string | null,
   to: string | null,
-): void {
+): Promise<void> {
   if (!ctx.actor.startsWith("token:")) {
-    const latest = ctx.db
+    const [latest] = await ctx.db
       .select()
       .from(schema.taskActivity)
       .where(eq(schema.taskActivity.taskId, taskId))
-      .orderBy(desc(schema.taskActivity.at), sql`rowid desc`)
-      .limit(1)
-      .get();
+      .orderBy(desc(schema.taskActivity.at), desc(schema.taskActivity.seq))
+      .limit(1);
     if (
       latest &&
       latest.action === "task.updated" &&
@@ -269,16 +299,15 @@ export function logNotesSaveActivity(
       const age = ctx.now().getTime() - Date.parse(latest.at);
       if (isDict(notes) && age >= 0 && age < NOTES_MERGE_WINDOW_MS) {
         const firstFrom = typeof notes.from === "string" ? notes.from : null;
-        ctx.db
+        await ctx.db
           .update(schema.taskActivity)
           .set({ details: { ...latest.details, changes: { notes: { from: firstFrom, to } } } })
-          .where(eq(schema.taskActivity.id, latest.id))
-          .run();
+          .where(eq(schema.taskActivity.id, latest.id));
         return;
       }
     }
   }
-  logActivity(ctx, {
+  await logActivity(ctx, {
     taskId,
     boardId,
     action: "task.updated",
@@ -299,10 +328,10 @@ function visibleActivitySql() {
       join tasks src on src.id = m.source_task_id
       left join task_comments c on c.id = m.source_comment_id
       where m.target_task_id = ${A.taskId}
-        and m.source_task_id = json_extract(${A.details}, '$.sourceTaskId')
+        and m.source_task_id = ${A.details}->>'sourceTaskId'
         and (
-          (json_extract(${A.details}, '$.commentId') is null and m.source_comment_id is null)
-          or m.source_comment_id = json_extract(${A.details}, '$.commentId')
+          (${A.details}->>'commentId' is null and m.source_comment_id is null)
+          or m.source_comment_id = ${A.details}->>'commentId'
         )
         and (
           m.source_comment_id is null
@@ -314,43 +343,49 @@ function visibleActivitySql() {
 }
 
 /** Newest-first activity log, either for one task or for one board. */
-export function listActivity(ctx: Ctx, opts: ActivityQuery): TaskActivityEntry[] {
-  if (!opts.taskId && !opts.boardId) throw new ServiceError("invalid", "Pass taskId or boardId");
-  const taskId = opts.taskId ? resolveTaskId(ctx, opts.taskId) : undefined;
-  const boardId = opts.boardId ? (resolveBoardId(ctx, opts.boardId) ?? opts.boardId) : undefined;
-  const where = [
-    ...(taskId ? [eq(schema.taskActivity.taskId, taskId)] : []),
-    ...(boardId ? [eq(schema.taskActivity.boardId, boardId)] : []),
-    visibleActivitySql(),
-  ];
-  return ctx.db
-    .select()
-    .from(schema.taskActivity)
-    .where(and(...where))
-    .orderBy(desc(schema.taskActivity.at), sql`rowid desc`)
-    .limit(opts.limit)
-    .offset(opts.offset ?? 0)
-    .all()
-    .map((row) => ({
-      ...row,
-      details: enrichActivityDetails(ctx, row.action, row.details),
-    }));
-}
-
-export function countActivity(ctx: Ctx, opts: { taskId?: string; boardId?: string }): number {
-  if (!opts.taskId && !opts.boardId) throw new ServiceError("invalid", "Pass taskId or boardId");
-  const taskId = opts.taskId ? resolveTaskId(ctx, opts.taskId) : undefined;
-  const boardId = opts.boardId ? (resolveBoardId(ctx, opts.boardId) ?? opts.boardId) : undefined;
-  const where = [
-    ...(taskId ? [eq(schema.taskActivity.taskId, taskId)] : []),
-    ...(boardId ? [eq(schema.taskActivity.boardId, boardId)] : []),
-    visibleActivitySql(),
-  ];
-  return (
-    ctx.db
-      .select({ n: sql<number>`count(*)` })
+export async function listActivity(ctx: Ctx, opts: ActivityQuery): Promise<TaskActivityEntry[]> {
+  return await snapshot(ctx, async (ctx) => {
+    if (!opts.taskId && !opts.boardId) throw new ServiceError("invalid", "Pass taskId or boardId");
+    const taskId = opts.taskId ? await resolveTaskId(ctx, opts.taskId) : undefined;
+    const boardId = opts.boardId ? ((await resolveBoardId(ctx, opts.boardId)) ?? opts.boardId) : undefined;
+    const where = [
+      ...(taskId ? [eq(schema.taskActivity.taskId, taskId)] : []),
+      ...(boardId ? [eq(schema.taskActivity.boardId, boardId)] : []),
+      visibleActivitySql(),
+    ];
+    const rows = await ctx.db
+      .select()
       .from(schema.taskActivity)
       .where(and(...where))
-      .get()?.n ?? 0
-  );
+      .orderBy(desc(schema.taskActivity.at), desc(schema.taskActivity.seq))
+      .limit(opts.limit)
+      .offset(opts.offset ?? 0);
+    const out: TaskActivityEntry[] = [];
+    for (const row of rows) {
+      const { seq: _seq, ...entry } = row;
+      out.push({
+        ...entry,
+        details: await enrichActivityDetails(ctx, row.action, row.details),
+      });
+    }
+    return out;
+  });
+}
+
+export async function countActivity(ctx: Ctx, opts: { taskId?: string; boardId?: string }): Promise<number> {
+  return await snapshot(ctx, async (ctx) => {
+    if (!opts.taskId && !opts.boardId) throw new ServiceError("invalid", "Pass taskId or boardId");
+    const taskId = opts.taskId ? await resolveTaskId(ctx, opts.taskId) : undefined;
+    const boardId = opts.boardId ? ((await resolveBoardId(ctx, opts.boardId)) ?? opts.boardId) : undefined;
+    const where = [
+      ...(taskId ? [eq(schema.taskActivity.taskId, taskId)] : []),
+      ...(boardId ? [eq(schema.taskActivity.boardId, boardId)] : []),
+      visibleActivitySql(),
+    ];
+    const [row] = await ctx.db
+      .select({ n: sql<number>`count(*)` })
+      .from(schema.taskActivity)
+      .where(and(...where));
+    return Number(row?.n ?? 0);
+  });
 }

@@ -1,4 +1,4 @@
-import { type Ctx, ServiceError } from "@taskboard/core";
+import { type Ctx, dbErrorCode, ServiceError } from "@taskboard/core";
 import type { ApiTokenRecord, User } from "@taskboard/platform";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -33,6 +33,71 @@ export type ErrorMapping = {
   details?: unknown;
 };
 
+const USER_INPUT_DATABASE_ERRORS: Record<string, string> = {
+  "22021": "Text must not contain NUL characters",
+  "22P05": "Text must not contain NUL characters",
+  "22003": "Number is out of range",
+  "22007": "Invalid date or time",
+  "22008": "Invalid date or time",
+};
+
+/** Failures that pass: the connection is gone, or `tx` gave up on a change others kept blocking. */
+const TEMPORARY_ERROR_CODES = new Set([
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "ECONNABORTED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "57P01",
+  "57P02",
+  "57P03",
+  "25P03",
+  "53300",
+  "40001",
+  "40P01",
+  "55P03",
+]);
+
+function databaseErrorDetails(err: unknown): { codes: Set<string>; messages: string[] } {
+  const codes = new Set<string>();
+  const messages: string[] = [];
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+    const record = value as { code?: unknown; message?: unknown; cause?: unknown; errors?: unknown };
+    if (typeof record.code === "string") codes.add(record.code);
+    if (typeof record.message === "string") messages.push(record.message);
+    if (record.cause !== undefined) visit(record.cause);
+    if (Array.isArray(record.errors)) {
+      for (const item of record.errors) visit(item);
+    }
+  };
+  visit(err);
+  const primary = dbErrorCode(err);
+  if (primary) codes.add(primary);
+  return { codes, messages };
+}
+
+export function databaseErrorInfo(err: unknown): { status: 400 | 503; code: string; message: string } | null {
+  const { codes, messages } = databaseErrorDetails(err);
+  for (const code of codes) {
+    const invalidMessage = USER_INPUT_DATABASE_ERRORS[code];
+    if (invalidMessage) return { status: 400, code: "invalid", message: invalidMessage };
+  }
+  if (
+    [...codes].some((code) => code.startsWith("08") || TEMPORARY_ERROR_CODES.has(code)) ||
+    messages.some((message) => /connection terminated|timeout exceeded when trying to connect/i.test(message))
+  ) {
+    return { status: 503, code: "unavailable", message: "Database is not available right now" };
+  }
+  return null;
+}
+
 export function mapError(err: unknown): ErrorMapping {
   if (err instanceof ServiceError) {
     const status: ContentfulStatusCode =
@@ -65,6 +130,8 @@ export function mapError(err: unknown): ErrorMapping {
       },
     };
   }
+  const databaseError = databaseErrorInfo(err);
+  if (databaseError) return databaseError;
   return { status: 500, code: "internal_error", message: "Internal server error" };
 }
 

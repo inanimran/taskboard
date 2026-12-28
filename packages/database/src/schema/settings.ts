@@ -1,4 +1,4 @@
-import { sqliteTable as t, text } from "drizzle-orm/sqlite-core";
+import { pgTable as t, text } from "drizzle-orm/pg-core";
 import { updatedAt } from "./columns";
 
 /** App-level settings, e.g. timezone. `value` is JSON-encoded. */

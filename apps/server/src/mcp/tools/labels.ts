@@ -27,10 +27,10 @@ export function registerLabelTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
         const input = labelCreateSchema.parse({ name: args.name, color: args.color });
-        return { label: renderLabel(createLabel(ctx, board.id, input)) };
+        return { label: renderLabel(await createLabel(ctx, board.id, input)) };
       }),
   );
 
@@ -49,11 +49,11 @@ export function registerLabelTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = args.board !== undefined ? resolveBoard(ctx, args.board) : undefined;
-        const label = resolveLabel(ctx, board?.id, args.label);
+      runTool(async () => {
+        const board = args.board !== undefined ? await resolveBoard(ctx, args.board) : undefined;
+        const label = await resolveLabel(ctx, board?.id, args.label);
         const patch = labelUpdateSchema.parse({ name: args.name, color: args.color });
-        return { label: renderLabel(updateLabel(ctx, label.id, patch)) };
+        return { label: renderLabel(await updateLabel(ctx, label.id, patch)) };
       }),
   );
 
@@ -71,10 +71,10 @@ export function registerLabelTools(server: McpServer, ctx: Ctx): void {
       annotations: { destructiveHint: true },
     },
     (args) =>
-      runTool(() => {
-        const board = args.board !== undefined ? resolveBoard(ctx, args.board) : undefined;
-        const label = resolveLabel(ctx, board?.id, args.label);
-        deleteLabel(ctx, label.id);
+      runTool(async () => {
+        const board = args.board !== undefined ? await resolveBoard(ctx, args.board) : undefined;
+        const label = await resolveLabel(ctx, board?.id, args.label);
+        await deleteLabel(ctx, label.id);
         return { deleted: true, id: label.id, name: label.name };
       }),
   );

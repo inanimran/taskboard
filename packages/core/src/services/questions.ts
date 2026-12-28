@@ -1,6 +1,6 @@
 import * as schema from "@taskboard/database/schema";
 import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
-import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { type Ctx, emitChange } from "../ctx";
 import { chunks } from "./util";
 
@@ -18,36 +18,45 @@ export function openQuestionWhere() {
 }
 
 /** Correlated predicate for a task having at least one open question. */
-export function hasOpenQuestionSql(taskId: SQL | AnySQLiteColumn): SQL {
-  return sql`exists (select 1 from task_comments qc join tasks t on t.id = qc.task_id join boards b on b.id = t.board_id where qc.task_id = ${taskId} and qc.needs_answer = 1 and qc.answered_at is null and qc.dismissed_at is null and qc.deleted_at is null and t.deleted_at is null and b.archived_at is null)`;
+export function hasOpenQuestionSql(taskId: SQL | AnyPgColumn): SQL {
+  return sql`exists (select 1 from task_comments qc join tasks t on t.id = qc.task_id join boards b on b.id = t.board_id where qc.task_id = ${taskId} and qc.needs_answer and qc.answered_at is null and qc.dismissed_at is null and qc.deleted_at is null and t.deleted_at is null and b.archived_at is null)`;
 }
 
-export type QuestionRow = typeof C.$inferSelect;
+type QuestionCommentRow = typeof C.$inferSelect;
+export type QuestionRow = Omit<QuestionCommentRow, "seq">;
+
+function questionFields(row: QuestionCommentRow): QuestionRow {
+  const { seq: _seq, ...comment } = row;
+  return comment;
+}
 
 /** All open question comments, oldest first, optionally limited to a set of tasks. */
-export function listOpenQuestions(ctx: Ctx, taskIds?: string[]): QuestionRow[] {
+export async function listOpenQuestions(ctx: Ctx, taskIds?: string[]): Promise<QuestionRow[]> {
   if (taskIds) {
     const unique = [...new Set(taskIds)];
     if (!unique.length) return [];
     const out: QuestionRow[] = [];
     for (const chunk of chunks(unique)) {
       out.push(
-        ...ctx.db
-          .select()
-          .from(C)
-          .where(and(openQuestionWhere(), inArray(C.taskId, chunk)))
-          .orderBy(asc(C.createdAt), sql`rowid asc`)
-          .all(),
+        ...(
+          await ctx.db
+            .select()
+            .from(C)
+            .where(and(openQuestionWhere(), inArray(C.taskId, chunk)))
+            .orderBy(asc(C.createdAt), asc(C.seq))
+        ).map(questionFields),
       );
     }
     return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
-  return ctx.db.select().from(C).where(openQuestionWhere()).orderBy(asc(C.createdAt), sql`rowid asc`).all();
+  return (await ctx.db.select().from(C).where(openQuestionWhere()).orderBy(asc(C.createdAt), asc(C.seq))).map(
+    questionFields,
+  );
 }
 
 /** Task ids that have at least one open question. */
-export function openQuestionTaskIds(ctx: Ctx, taskIds?: string[]): Set<string> {
-  const rows = listOpenQuestions(ctx, taskIds);
+export async function openQuestionTaskIds(ctx: Ctx, taskIds?: string[]): Promise<Set<string>> {
+  const rows = await listOpenQuestions(ctx, taskIds);
   return new Set(rows.map((row) => row.taskId));
 }
 
@@ -59,18 +68,18 @@ function questionActorFilterSql(alias: string, actor: string): SQL {
   const q = sql.raw(alias);
   return actor.startsWith("token:")
     ? sql`${q}.author_label = ${actor}`
-    : sql`substr(${q}.author_label, 1, 6) = 'token:'`;
+    : sql`left(${q}.author_label, 6) = 'token:'`;
 }
 
 function openQuestionCommentSql(alias: string): SQL {
   const c = sql.raw(alias);
-  return sql`${c}.needs_answer = 1 and ${c}.answered_at is null and ${c}.dismissed_at is null and ${c}.deleted_at is null`;
+  return sql`${c}.needs_answer and ${c}.answered_at is null and ${c}.dismissed_at is null and ${c}.deleted_at is null`;
 }
 
 function newerCommentSql(later: string, earlier: string): SQL {
   const l = sql.raw(later);
   const e = sql.raw(earlier);
-  return sql`(${l}.created_at > ${e}.created_at or (${l}.created_at = ${e}.created_at and ${l}.rowid > ${e}.rowid))`;
+  return sql`(${l}.created_at > ${e}.created_at or (${l}.created_at = ${e}.created_at and ${l}.seq > ${e}.seq))`;
 }
 
 /**
@@ -80,12 +89,12 @@ function newerCommentSql(later: string, earlier: string): SQL {
 function answerCommentSql(replyAlias: string, actor: string): SQL {
   const r = sql.raw(replyAlias);
   return sql`${r}.deleted_at is null
-    and coalesce(substr(${r}.author_label, 1, 6), '') <> 'token:'
+    and coalesce(left(${r}.author_label, 6), '') <> 'token:'
     and not (${openQuestionCommentSql(replyAlias)})
     and exists (select 1 from task_comments q
       where q.task_id = ${r}.task_id
         and ${questionActorFilterSql("q", actor)}
-        and q.needs_answer = 1
+        and q.needs_answer
         and q.deleted_at is null
         and q.dismissed_at is null
         and ${newerCommentSql(replyAlias, "q")}
@@ -105,11 +114,11 @@ export type AgentQuestionDigest = {
  * For agent output: every still-open question on the tasks, plus owner replies that satisfy the
  * same rule as the `answered` filter.
  */
-export function agentQuestionDigests(
+export async function agentQuestionDigests(
   ctx: Ctx,
   taskIds: string[],
   actor: string,
-): Map<string, AgentQuestionDigest> {
+): Promise<Map<string, AgentQuestionDigest>> {
   const unique = [...new Set(taskIds)];
   const out = new Map<string, AgentQuestionDigest>();
   for (const id of unique) out.set(id, { openQuestions: [], answers: [] });
@@ -118,20 +127,22 @@ export function agentQuestionDigests(
   const answers: QuestionRow[] = [];
   for (const chunk of chunks(unique)) {
     liveComments.push(
-      ...ctx.db
-        .select()
-        .from(C)
-        .where(and(inArray(C.taskId, chunk), isNull(C.deletedAt)))
-        .orderBy(asc(C.createdAt), sql`rowid asc`)
-        .all(),
+      ...(
+        await ctx.db
+          .select()
+          .from(C)
+          .where(and(inArray(C.taskId, chunk), isNull(C.deletedAt)))
+          .orderBy(asc(C.createdAt), asc(C.seq))
+      ).map(questionFields),
     );
     answers.push(
-      ...ctx.db
-        .select()
-        .from(C)
-        .where(and(inArray(C.taskId, chunk), sql`${answerCommentSql("task_comments", actor)}`))
-        .orderBy(asc(C.createdAt), sql`rowid asc`)
-        .all(),
+      ...(
+        await ctx.db
+          .select()
+          .from(C)
+          .where(and(inArray(C.taskId, chunk), sql`${answerCommentSql("task_comments", actor)}`))
+          .orderBy(asc(C.createdAt), asc(C.seq))
+      ).map(questionFields),
     );
   }
   for (const comment of liveComments) {
@@ -145,7 +156,7 @@ export function agentQuestionDigests(
 }
 
 /** True when this actor asked a question and there is an owner reply satisfying the shared rule. */
-export function answeredQuestionSql(taskId: SQL | AnySQLiteColumn, actor: string): SQL {
+export function answeredQuestionSql(taskId: SQL | AnyPgColumn, actor: string): SQL {
   return sql`exists (select 1 from tasks t join boards b on b.id = t.board_id
     where t.id = ${taskId} and t.deleted_at is null and b.archived_at is null
       and exists (select 1 from task_comments r
@@ -154,40 +165,50 @@ export function answeredQuestionSql(taskId: SQL | AnySQLiteColumn, actor: string
 }
 
 /** Closes every open question on a task, except an optional comment id (the new comment itself). */
-export function answerOpenQuestions(ctx: Ctx, taskId: string, at: string, exceptId?: string): number {
+export async function answerOpenQuestions(
+  ctx: Ctx,
+  taskId: string,
+  at: string,
+  exceptId?: string,
+): Promise<number> {
   const where = exceptId
     ? and(openQuestionWhere(), eq(C.taskId, taskId), sql`${C.id} <> ${exceptId}`)
     : and(openQuestionWhere(), eq(C.taskId, taskId));
-  return ctx.db.update(C).set({ answeredAt: at }).where(where).run().changes;
+  const result = await ctx.db.update(C).set({ answeredAt: at }).where(where);
+  return result.rowCount ?? 0;
 }
 
 /** The first live owner reply after a question that is not itself an open question. */
-function ownerReplyAfter(ctx: Ctx, question: QuestionRow): QuestionRow | undefined {
-  return ctx.db
+async function ownerReplyAfter(ctx: Ctx, question: QuestionRow): Promise<QuestionRow | undefined> {
+  const [row] = await ctx.db
     .select()
     .from(C)
     .where(
       and(
         eq(C.taskId, question.taskId),
         isNull(C.deletedAt),
-        sql`coalesce(substr(${C.authorLabel}, 1, 6), '') <> 'token:'`,
-        sql`not (${C.needsAnswer} = 1 and ${C.answeredAt} is null and ${C.dismissedAt} is null)`,
-        sql`(${C.createdAt} > ${question.createdAt} or (${C.createdAt} = ${question.createdAt} and rowid > (select rowid from task_comments where id = ${question.id})))`,
+        sql`coalesce(left(${C.authorLabel}, 6), '') <> 'token:'`,
+        sql`not (${C.needsAnswer} and ${C.answeredAt} is null and ${C.dismissedAt} is null)`,
+        sql`(${C.createdAt} > ${question.createdAt}::timestamptz or (${C.createdAt} = ${question.createdAt}::timestamptz and ${C.seq} > (select tc.seq from task_comments tc where tc.id = ${question.id})))`,
       ),
     )
-    .orderBy(asc(C.createdAt), sql`rowid asc`)
-    .limit(1)
-    .get();
+    .orderBy(asc(C.createdAt), asc(C.seq))
+    .limit(1);
+  return row ? questionFields(row) : undefined;
 }
 
-function setQuestionAnsweredAt(ctx: Ctx, question: QuestionRow, answeredAt: string | null): boolean {
+async function setQuestionAnsweredAt(
+  ctx: Ctx,
+  question: QuestionRow,
+  answeredAt: string | null,
+): Promise<boolean> {
   if (question.answeredAt === answeredAt) return false;
-  ctx.db.update(C).set({ answeredAt }).where(eq(C.id, question.id)).run();
-  const task = ctx.db
+  await ctx.db.update(C).set({ answeredAt }).where(eq(C.id, question.id));
+  const [task] = await ctx.db
     .select({ boardId: schema.tasks.boardId })
     .from(schema.tasks)
     .where(eq(schema.tasks.id, question.taskId))
-    .get();
+    .limit(1);
   emitChange(ctx, {
     entity: "comment",
     id: question.id,
@@ -201,12 +222,12 @@ function setQuestionAnsweredAt(ctx: Ctx, question: QuestionRow, answeredAt: stri
  * Reopens questions an owner comment answered when that comment is deleted. A later live owner
  * comment keeps them answered, with its own time.
  */
-export function reopenQuestionsAnsweredBy(
+export async function reopenQuestionsAnsweredBy(
   ctx: Ctx,
   comment: Pick<QuestionRow, "taskId" | "createdAt" | "authorLabel">,
-): number {
+): Promise<number> {
   if (!isOwnerActor(comment.authorLabel ?? "")) return 0;
-  const questions = ctx.db
+  const questions = await ctx.db
     .select()
     .from(C)
     .where(
@@ -217,23 +238,22 @@ export function reopenQuestionsAnsweredBy(
         isNull(C.dismissedAt),
         isNull(C.deletedAt),
       ),
-    )
-    .all();
+    );
   let changed = 0;
   for (const question of questions) {
-    const reply = ownerReplyAfter(ctx, question);
-    if (setQuestionAnsweredAt(ctx, question, reply?.createdAt ?? null)) changed += 1;
+    const reply = await ownerReplyAfter(ctx, question);
+    if (await setQuestionAnsweredAt(ctx, question, reply?.createdAt ?? null)) changed += 1;
   }
   return changed;
 }
 
 /** Closes older open questions again when an owner comment that answered them is restored. */
-export function closeQuestionsAnsweredBy(
+export async function closeQuestionsAnsweredBy(
   ctx: Ctx,
   comment: Pick<QuestionRow, "id" | "taskId" | "createdAt" | "authorLabel" | "needsAnswer">,
-): number {
+): Promise<number> {
   if (!isOwnerActor(comment.authorLabel ?? "") || comment.needsAnswer) return 0;
-  const questions = ctx.db
+  const questions = await ctx.db
     .select()
     .from(C)
     .where(
@@ -243,35 +263,33 @@ export function closeQuestionsAnsweredBy(
         isNull(C.answeredAt),
         isNull(C.dismissedAt),
         isNull(C.deletedAt),
-        sql`(${C.createdAt} < ${comment.createdAt} or (${C.createdAt} = ${comment.createdAt} and rowid < (select rowid from task_comments where id = ${comment.id})))`,
+        sql`(${C.createdAt} < ${comment.createdAt}::timestamptz or (${C.createdAt} = ${comment.createdAt}::timestamptz and ${C.seq} < (select tc.seq from task_comments tc where tc.id = ${comment.id})))`,
       ),
-    )
-    .all();
+    );
   let changed = 0;
   for (const question of questions) {
-    const reply = ownerReplyAfter(ctx, question);
-    if (reply && setQuestionAnsweredAt(ctx, question, reply.createdAt)) changed += 1;
+    const reply = await ownerReplyAfter(ctx, question);
+    if (reply && (await setQuestionAnsweredAt(ctx, question, reply.createdAt))) changed += 1;
   }
   return changed;
 }
 
 /** Newest open question per task, newest question first, with its task row. */
-export function newestOpenQuestionsByTask(
+export async function newestOpenQuestionsByTask(
   ctx: Ctx,
-): { comment: QuestionRow; task: typeof schema.tasks.$inferSelect }[] {
-  const rows = ctx.db
+): Promise<{ comment: QuestionRow; task: typeof schema.tasks.$inferSelect }[]> {
+  const rows = await ctx.db
     .select({ comment: C, task: schema.tasks })
     .from(C)
     .innerJoin(schema.tasks, eq(schema.tasks.id, C.taskId))
     .where(openQuestionWhere())
-    .orderBy(desc(C.createdAt), sql`task_comments.rowid desc`)
-    .all();
+    .orderBy(desc(C.createdAt), desc(C.seq));
   const seen = new Set<string>();
   const out: { comment: QuestionRow; task: typeof schema.tasks.$inferSelect }[] = [];
   for (const row of rows) {
     if (seen.has(row.task.id)) continue;
     seen.add(row.task.id);
-    out.push(row);
+    out.push({ ...row, comment: questionFields(row.comment) });
   }
   return out;
 }

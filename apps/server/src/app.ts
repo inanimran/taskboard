@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { type Db, ensureAgentSeenAt, startMentionIndexing } from "@taskboard/core";
+import { type Db, ensureAgentSeenAt } from "@taskboard/core";
 import { LoginThrottle } from "@taskboard/platform";
 import { Hono, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
@@ -53,14 +53,10 @@ export type CreateAppDeps = {
   setupCodeThrottle?: LoginThrottle;
 };
 
-export function createApp(deps: CreateAppDeps) {
+export async function createApp(deps: CreateAppDeps) {
   const { db, events } = deps;
   const now = deps.now ?? (() => new Date());
-  ensureAgentSeenAt(db, now().toISOString());
-  // Index existing notes/comments once after the upgrade without holding up startup.
-  void startMentionIndexing(db, {
-    onError: (message, err) => log.error({ component: "server", err }, message),
-  });
+  await ensureAgentSeenAt(db, now().toISOString());
   const throttle = deps.throttle ?? new LoginThrottle();
   const usernameThrottle =
     deps.usernameThrottle ?? new LoginThrottle({ maxAttempts: 20, windowMs: 15 * 60_000 });

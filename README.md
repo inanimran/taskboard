@@ -29,8 +29,8 @@ tasks over MCP, and ask you when they need a decision.
   properties.
 - **Fast, and made for the keyboard.** `Ctrl+K` finds and does everything, `?` shows all shortcuts.
 - **Hard to lose anything.** `Ctrl+Z` undoes, every change is in the history, and deleted tasks wait in the trash.
-- **Safe when the power goes.** Every change is on disk before it is confirmed, and a backup is made every day.
-- **Small.** One container and one SQLite file. Nothing else to run.
+- **Safe when the power goes.** Every change is saved before it is confirmed.
+- **Small.** taskboard runs in one container, with Postgres for the data.
 
 | Home: your day, reminders and questions from agents | List: subtasks and your own columns |
 | --------------------------------------------------- | ----------------------------------- |
@@ -44,15 +44,17 @@ tasks over MCP, and ask you when they need a decision.
 Read https://raw.githubusercontent.com/inanimran/taskboard/main/docs/user/agents.md and set up taskboard for me.
 ```
 
-**Or do it yourself.** You need Docker with Compose, and two small files:
+**Or do it yourself.** You need Docker with Compose. Postgres 18 comes with the compose file; that is the version
+tested.
 
 ```bash
-mkdir -p taskboard/data && cd taskboard
+mkdir -p taskboard && cd taskboard
 curl -fsSLO https://raw.githubusercontent.com/inanimran/taskboard/main/compose.yaml
 curl -fsSL -o .env https://raw.githubusercontent.com/inanimran/taskboard/main/.env.example
 ```
 
-Set your time zone (`TZ`) in `.env`, then start it:
+Set your time zone (`TZ`) and `POSTGRES_PASSWORD` (letters and digits, for example from `openssl rand -hex 24`) in
+`.env`, then start it:
 
 ```bash
 docker compose up -d
@@ -61,8 +63,11 @@ docker compose logs taskboard     # shows your setup code
 
 Open `http://<your-server>:4820`, enter the setup code and choose your username and password.
 
+All data is in Postgres; back it up before updating (see [Install and settings](docs/user/install.md#update)). Versions
+up to 0.0.7 used SQLite and cannot be upgraded in place.
+
 To update, run `docker compose pull && docker compose up -d`. [Install and settings](docs/user/install.md) covers
-another port, HTTPS and a forgotten password.
+your own Postgres, another port, HTTPS and a forgotten password.
 
 taskboard is made for a home network or a VPN such as Tailscale. Don't put it on the internet without HTTPS.
 
@@ -82,7 +87,6 @@ claude mcp add --scope user --transport http taskboard http://<your-server>:4820
 - [Install and settings](docs/user/install.md)
 - [Connect an agent (MCP)](docs/user/mcp.md)
 - [Set up taskboard with an agent](docs/user/agents.md)
-- [Backup and restore](docs/user/backups.md)
 - [Command line](docs/user/cli.md)
 
 [All docs](docs/README.md) also has the pages for working on the code.

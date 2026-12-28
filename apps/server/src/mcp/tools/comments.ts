@@ -8,6 +8,7 @@ import {
   deleteComment,
   listComments,
   paginationSchema,
+  snapshot,
   updateComment,
 } from "@taskboard/core";
 import { z } from "zod";
@@ -36,9 +37,9 @@ export function registerCommentTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => ({
+      runTool(async () => ({
         comment: renderComment(
-          createComment(ctx, args.task, args.body, {
+          await createComment(ctx, args.task, args.body, {
             needsAnswer: args.needs_answer,
             suggestedAnswers: args.suggested_answers,
           }),
@@ -62,10 +63,14 @@ export function registerCommentTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
-        const task = requireTask(ctx, args.task);
-        const comments = listComments(ctx, task.id, { limit: args.limit, offset: args.offset });
-        const total = countComments(ctx, task.id);
+      runTool(async () => {
+        const { comments, total } = await snapshot(ctx, async (ctx) => {
+          const task = await requireTask(ctx, args.task);
+          return {
+            comments: await listComments(ctx, task.id, { limit: args.limit, offset: args.offset }),
+            total: await countComments(ctx, task.id),
+          };
+        });
         return {
           comments: comments.map(renderComment),
           total,
@@ -88,9 +93,9 @@ export function registerCommentTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
+      runTool(async () => {
         const { body } = commentUpdateSchema.parse({ body: args.body });
-        return { comment: renderComment(updateComment(ctx, args.comment, body)) };
+        return { comment: renderComment(await updateComment(ctx, args.comment, body)) };
       }),
   );
 
@@ -103,8 +108,8 @@ export function registerCommentTools(server: McpServer, ctx: Ctx): void {
       annotations: { destructiveHint: true },
     },
     (args) =>
-      runTool(() => {
-        const deleted = deleteComment(ctx, args.comment);
+      runTool(async () => {
+        const deleted = await deleteComment(ctx, args.comment);
         return { deleted, id: args.comment };
       }),
   );

@@ -10,7 +10,6 @@ import {
   createComment,
   createProperty,
   createTask,
-  createTestCtx,
   deleteComment,
   deleteTask,
   dismissQuestion,
@@ -26,19 +25,20 @@ import {
   undoDismissQuestion,
   updateTask,
 } from "../index";
+import { createTestCtx } from "../testing";
 
 describe("missed reminders", () => {
-  it("stays unconfirmed until confirmed and clears on completion, due change and trash", () => {
+  it("stays unconfirmed until confirmed and clears on completion, due change and trash", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const events: string[] = [];
-    const ctx = createTestCtx({
+    const ctx = await createTestCtx({
       tz: "UTC",
       now: () => now,
       onChange: (event) => events.push(`${event.entity}.${event.action}`),
     });
-    const board = createBoard(ctx, { name: "Home" });
-    const make = (title: string, extra: Record<string, unknown> = {}) =>
-      createTask(ctx, {
+    const board = await createBoard(ctx, { name: "Home" });
+    const make = async (title: string, extra: Record<string, unknown> = {}) =>
+      await createTask(ctx, {
         boardId: board.id,
         title,
         dueAt: now.toISOString(),
@@ -46,228 +46,240 @@ describe("missed reminders", () => {
         ...extra,
       });
 
-    const confirmed = make("Confirm me");
-    expect(fireDueReminders(ctx, now).map((t) => t.id)).toEqual([confirmed.id]);
-    expect(homeTaskGroups(ctx, now).reminders.map((t) => t.id)).toEqual([confirmed.id]);
-    expect(getTask(ctx, confirmed.id)?.remindedAt).toBe(now.toISOString());
-    expect(getTask(ctx, confirmed.id)?.reminderSeenAt).toBeNull();
-    expect(confirmReminders(ctx, [confirmed.id])).toEqual([confirmed.id]);
-    expect(confirmReminders(ctx, [confirmed.id])).toEqual([]);
-    expect(homeTaskGroups(ctx, now).reminders).toEqual([]);
-    expect(getTask(ctx, confirmed.id)?.reminderSeenAt).toBe(now.toISOString());
+    const confirmed = await make("Confirm me");
+    expect((await fireDueReminders(ctx, now)).map((t) => t.id)).toEqual([confirmed.id]);
+    expect((await homeTaskGroups(ctx, now)).reminders.map((t) => t.id)).toEqual([confirmed.id]);
+    expect((await getTask(ctx, confirmed.id))?.remindedAt).toBe(now.toISOString());
+    expect((await getTask(ctx, confirmed.id))?.reminderSeenAt).toBeNull();
+    expect(await confirmReminders(ctx, [confirmed.id])).toEqual([confirmed.id]);
+    expect(await confirmReminders(ctx, [confirmed.id])).toEqual([]);
+    expect((await homeTaskGroups(ctx, now)).reminders).toEqual([]);
+    expect((await getTask(ctx, confirmed.id))?.reminderSeenAt).toBe(now.toISOString());
     expect(events).toContain("task.reminder_confirmed");
 
-    const completed = make("Complete me");
-    fireDueReminders(ctx, now);
-    completeTask(ctx, completed.id, { at: now.toISOString() });
-    expect(homeTaskGroups(ctx, now).reminders).toEqual([]);
-    reopenTask(ctx, completed.id);
-    expect(homeTaskGroups(ctx, now).reminders).toEqual([]);
+    const completed = await make("Complete me");
+    await fireDueReminders(ctx, now);
+    await completeTask(ctx, completed.id, { at: now.toISOString() });
+    expect((await homeTaskGroups(ctx, now)).reminders).toEqual([]);
+    await reopenTask(ctx, completed.id);
+    expect((await homeTaskGroups(ctx, now)).reminders).toEqual([]);
 
-    const moved = make("Move me");
-    fireDueReminders(ctx, now);
-    expect(homeTaskGroups(ctx, now).reminders.map((t) => t.id)).toEqual([moved.id]);
-    updateTask(ctx, moved.id, { dueAt: "2026-12-22T11:00:00.000Z" });
-    expect(homeTaskGroups(ctx, now).reminders).toEqual([]);
-    expect(getTask(ctx, moved.id)?.remindedAt).toBeNull();
+    const moved = await make("Move me");
+    await fireDueReminders(ctx, now);
+    expect((await homeTaskGroups(ctx, now)).reminders.map((t) => t.id)).toEqual([moved.id]);
+    await updateTask(ctx, moved.id, { dueAt: "2026-12-22T11:00:00.000Z" });
+    expect((await homeTaskGroups(ctx, now)).reminders).toEqual([]);
+    expect((await getTask(ctx, moved.id))?.remindedAt).toBeNull();
     now = new Date("2026-12-22T11:00:00.000Z");
-    fireDueReminders(ctx, now);
-    expect(homeTaskGroups(ctx, now).reminders.map((t) => t.id)).toEqual([moved.id]);
-    confirmReminders(ctx, [moved.id]);
+    await fireDueReminders(ctx, now);
+    expect((await homeTaskGroups(ctx, now)).reminders.map((t) => t.id)).toEqual([moved.id]);
+    await confirmReminders(ctx, [moved.id]);
 
-    const trashed = make("Trash me");
-    fireDueReminders(ctx, now);
-    deleteTask(ctx, trashed.id);
-    expect(homeTaskGroups(ctx, now).reminders).toEqual([]);
-    restoreTask(ctx, trashed.id);
-    expect(homeTaskGroups(ctx, now).reminders).toEqual([]);
+    const trashed = await make("Trash me");
+    await fireDueReminders(ctx, now);
+    await deleteTask(ctx, trashed.id);
+    expect((await homeTaskGroups(ctx, now)).reminders).toEqual([]);
+    await restoreTask(ctx, trashed.id);
+    expect((await homeTaskGroups(ctx, now)).reminders).toEqual([]);
 
-    const repeating = make("Repeat me", { recurrence: "daily" });
-    fireDueReminders(ctx, now);
-    const result = completeTask(ctx, repeating.id, { at: now.toISOString() });
+    const repeating = await make("Repeat me", { recurrence: "daily" });
+    await fireDueReminders(ctx, now);
+    const result = await completeTask(ctx, repeating.id, { at: now.toISOString() });
     expect(result.spawned?.remindedAt).toBeNull();
     expect(result.spawned?.reminderSeenAt).toBeNull();
   });
 });
 
 describe("needs you", () => {
-  it("shows a question asked on a completed task everywhere and excludes archived boards", () => {
-    const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+  it("shows a question asked on a completed task everywhere and excludes archived boards", async () => {
+    const ctx = await createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
     const agent = { ...ctx, actor: "token:helper" };
-    const board = createBoard(ctx, { name: "Done questions" });
-    const task = createTask(ctx, { boardId: board.id, title: "Finished" });
-    completeTask(ctx, task.id);
-    const question = createComment(agent, task.id, "Which report?", { needsAnswer: true });
+    const board = await createBoard(ctx, { name: "Done questions" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Finished" });
+    await completeTask(ctx, task.id);
+    const question = await createComment(agent, task.id, "Which report?", { needsAnswer: true });
 
-    expect(getTask(ctx, task.id)?.status).toBe("done");
-    expect(getTask(ctx, task.id)?.needsYou).toBe(true);
-    expect(listOpenQuestions(ctx, [task.id]).map((comment) => comment.id)).toEqual([question.id]);
-    expect(listTasks(ctx, { needsYou: true }).tasks.map((item) => item.id)).toContain(task.id);
-    expect(homeTaskGroups(ctx).needsYou.map((item) => item.comment.id)).toEqual([question.id]);
-    expect(homeTaskGroups(ctx).needsYou[0]?.task.id).toBe(task.id);
-    expect(activityUnseenCounts(ctx).questions).toBe(1);
+    expect((await getTask(ctx, task.id))?.status).toBe("done");
+    expect((await getTask(ctx, task.id))?.needsYou).toBe(true);
+    expect((await listOpenQuestions(ctx, [task.id])).map((comment) => comment.id)).toEqual([question.id]);
+    expect((await listTasks(ctx, { needsYou: true })).tasks.map((item) => item.id)).toContain(task.id);
+    expect((await homeTaskGroups(ctx)).needsYou.map((item) => item.comment.id)).toEqual([question.id]);
+    expect((await homeTaskGroups(ctx)).needsYou[0]?.task.id).toBe(task.id);
+    expect((await activityUnseenCounts(ctx)).questions).toBe(1);
 
-    const archived = createBoard(ctx, { name: "Archived questions" });
-    const archivedTask = createTask(ctx, { boardId: archived.id, title: "Archived" });
-    createComment(agent, archivedTask.id, "Old question?", { needsAnswer: true });
-    archiveBoard(ctx, archived.id, true);
+    const archived = await createBoard(ctx, { name: "Archived questions" });
+    const archivedTask = await createTask(ctx, { boardId: archived.id, title: "Archived" });
+    await createComment(agent, archivedTask.id, "Old question?", { needsAnswer: true });
+    await archiveBoard(ctx, archived.id, true);
 
-    expect(getTask(ctx, archivedTask.id)?.needsYou).toBe(false);
-    expect(listOpenQuestions(ctx).map((comment) => comment.id)).toEqual([question.id]);
-    expect(listTasks(ctx, { boardId: archived.id, needsYou: true }).tasks).toEqual([]);
-    expect(homeTaskGroups(ctx).needsYou.map((item) => item.comment.id)).toEqual([question.id]);
-    expect(activityUnseenCounts(ctx).questions).toBe(1);
+    expect((await getTask(ctx, archivedTask.id))?.needsYou).toBe(false);
+    expect((await listOpenQuestions(ctx)).map((comment) => comment.id)).toEqual([question.id]);
+    expect((await listTasks(ctx, { boardId: archived.id, needsYou: true })).tasks).toEqual([]);
+    expect((await homeTaskGroups(ctx)).needsYou.map((item) => item.comment.id)).toEqual([question.id]);
+    expect((await activityUnseenCounts(ctx)).questions).toBe(1);
   });
 
-  it("opens on a question and closes on owner reply, dismiss, complete, trash and delete", () => {
-    const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+  it("opens on a question and closes on owner reply, dismiss, complete, trash and delete", async () => {
+    const ctx = await createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
     const agent = { ...ctx, actor: "token:helper" };
-    const board = createBoard(ctx, { name: "Questions" });
-    const task = createTask(ctx, { boardId: board.id, title: "Ask" });
+    const board = await createBoard(ctx, { name: "Questions" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Ask" });
 
-    const q1 = createComment(agent, task.id, "Which colour?", { needsAnswer: true });
+    const q1 = await createComment(agent, task.id, "Which colour?", { needsAnswer: true });
     expect(q1.needsAnswer).toBe(true);
-    expect(getTask(ctx, task.id)?.needsYou).toBe(true);
-    expect(listTasks(ctx, { boardId: board.id, needsYou: true }).tasks.map((t) => t.id)).toEqual([task.id]);
-    expect(homeTaskGroups(ctx).needsYou.map((item) => item.comment.id)).toEqual([q1.id]);
+    expect((await getTask(ctx, task.id))?.needsYou).toBe(true);
+    expect((await listTasks(ctx, { boardId: board.id, needsYou: true })).tasks.map((t) => t.id)).toEqual([
+      task.id,
+    ]);
+    expect((await homeTaskGroups(ctx)).needsYou.map((item) => item.comment.id)).toEqual([q1.id]);
 
-    const q2 = createComment(agent, task.id, "And which size?", { needsAnswer: true });
-    expect(listOpenQuestions(ctx, [task.id]).map((c) => c.id)).toEqual([q1.id, q2.id]);
-    expect(homeTaskGroups(ctx).needsYou).toHaveLength(1);
-    expect(homeTaskGroups(ctx).needsYou[0]?.comment.id).toBe(q2.id);
+    const q2 = await createComment(agent, task.id, "And which size?", { needsAnswer: true });
+    expect((await listOpenQuestions(ctx, [task.id])).map((c) => c.id)).toEqual([q1.id, q2.id]);
+    expect((await homeTaskGroups(ctx)).needsYou).toHaveLength(1);
+    expect((await homeTaskGroups(ctx)).needsYou[0]?.comment.id).toBe(q2.id);
 
-    createComment(ctx, task.id, "Blue, medium.");
-    expect(listOpenQuestions(ctx, [task.id])).toEqual([]);
-    expect(getTask(ctx, task.id)?.needsYou).toBe(false);
-    expect(homeTaskGroups(ctx).needsYou).toEqual([]);
+    await createComment(ctx, task.id, "Blue, medium.");
+    expect(await listOpenQuestions(ctx, [task.id])).toEqual([]);
+    expect((await getTask(ctx, task.id))?.needsYou).toBe(false);
+    expect((await homeTaskGroups(ctx)).needsYou).toEqual([]);
     expect(
-      listComments(ctx, task.id)
-        .filter((c) => c.needsAnswer)
-        .every((c) => c.answeredAt !== null),
+      (await listComments(ctx, task.id)).filter((c) => c.needsAnswer).every((c) => c.answeredAt !== null),
     ).toBe(true);
 
-    const q3 = createComment(agent, task.id, "Dismiss me?", { needsAnswer: true });
-    dismissQuestion(ctx, q3.id);
-    expect(listOpenQuestions(ctx, [task.id])).toEqual([]);
-    undoDismissQuestion(ctx, q3.id);
-    expect(listOpenQuestions(ctx, [task.id]).map((c) => c.id)).toEqual([q3.id]);
+    const q3 = await createComment(agent, task.id, "Dismiss me?", { needsAnswer: true });
+    await dismissQuestion(ctx, q3.id);
+    expect(await listOpenQuestions(ctx, [task.id])).toEqual([]);
+    await undoDismissQuestion(ctx, q3.id);
+    expect((await listOpenQuestions(ctx, [task.id])).map((c) => c.id)).toEqual([q3.id]);
 
-    createComment(agent, task.id, "Complete me?", { needsAnswer: true });
-    completeTask(ctx, task.id);
-    reopenTask(ctx, task.id);
-    expect(listOpenQuestions(ctx, [task.id])).toEqual([]);
-    expect(getTask(ctx, task.id)?.needsYou).toBe(false);
+    await createComment(agent, task.id, "Complete me?", { needsAnswer: true });
+    await completeTask(ctx, task.id);
+    await reopenTask(ctx, task.id);
+    expect(await listOpenQuestions(ctx, [task.id])).toEqual([]);
+    expect((await getTask(ctx, task.id))?.needsYou).toBe(false);
 
-    const q4 = createComment(agent, task.id, "Delete me?", { needsAnswer: true });
-    deleteComment(ctx, q4.id);
-    expect(listOpenQuestions(ctx, [task.id])).toEqual([]);
+    const q4 = await createComment(agent, task.id, "Delete me?", { needsAnswer: true });
+    await deleteComment(ctx, q4.id);
+    expect(await listOpenQuestions(ctx, [task.id])).toEqual([]);
 
-    createComment(agent, task.id, "Trash me?", { needsAnswer: true });
-    deleteTask(ctx, task.id);
-    restoreTask(ctx, task.id);
-    expect(listOpenQuestions(ctx, [task.id])).toEqual([]);
+    await createComment(agent, task.id, "Trash me?", { needsAnswer: true });
+    await deleteTask(ctx, task.id);
+    await restoreTask(ctx, task.id);
+    expect(await listOpenQuestions(ctx, [task.id])).toEqual([]);
   });
 });
 
 describe("agent answers", () => {
-  it("keeps only owner replies after this agent asked, and drops dismissed questions", () => {
-    const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+  it("keeps only owner replies after this agent asked, and drops dismissed questions", async () => {
+    const ctx = await createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
     const agent = { ...ctx, actor: "token:helper" };
-    const board = createBoard(ctx, { name: "Answers" });
-    const neverAsked = createTask(ctx, { boardId: board.id, title: "Never asked" });
-    createComment(ctx, neverAsked.id, "Plain owner comment");
-    expect(agentQuestionDigests(agent, [neverAsked.id], agent.actor).get(neverAsked.id)?.answers).toEqual([]);
-    expect(listTasks(agent, { answered: true }).tasks.map((task) => task.id)).not.toContain(neverAsked.id);
-
-    const asked = createTask(ctx, { boardId: board.id, title: "Asked" });
-    const question = createComment(agent, asked.id, "Which size?", { needsAnswer: true });
-    expect(listTasks(agent, { answered: true }).tasks).toEqual([]);
-    const reply = createComment(ctx, asked.id, "Medium");
+    const board = await createBoard(ctx, { name: "Answers" });
+    const neverAsked = await createTask(ctx, { boardId: board.id, title: "Never asked" });
+    await createComment(ctx, neverAsked.id, "Plain owner comment");
     expect(
-      agentQuestionDigests(agent, [asked.id], agent.actor)
+      (await agentQuestionDigests(agent, [neverAsked.id], agent.actor)).get(neverAsked.id)?.answers,
+    ).toEqual([]);
+    expect((await listTasks(agent, { answered: true })).tasks.map((task) => task.id)).not.toContain(
+      neverAsked.id,
+    );
+
+    const asked = await createTask(ctx, { boardId: board.id, title: "Asked" });
+    const question = await createComment(agent, asked.id, "Which size?", { needsAnswer: true });
+    expect((await listTasks(agent, { answered: true })).tasks).toEqual([]);
+    const reply = await createComment(ctx, asked.id, "Medium");
+    expect(
+      (await agentQuestionDigests(agent, [asked.id], agent.actor))
         .get(asked.id)
         ?.answers.map((comment) => comment.id),
     ).toEqual([reply.id]);
-    expect(listTasks(agent, { answered: true }).tasks.map((task) => task.id)).toEqual([asked.id]);
-    createComment(agent, asked.id, "Working on it");
-    expect(listTasks(agent, { answered: true }).tasks).toEqual([]);
+    expect((await listTasks(agent, { answered: true })).tasks.map((task) => task.id)).toEqual([asked.id]);
+    await createComment(agent, asked.id, "Working on it");
+    expect((await listTasks(agent, { answered: true })).tasks).toEqual([]);
     expect(question.id).toBeTruthy();
 
-    const dismissed = createTask(ctx, { boardId: board.id, title: "Dismissed" });
-    const dismissedQuestion = createComment(agent, dismissed.id, "Maybe?", { needsAnswer: true });
-    dismissQuestion(ctx, dismissedQuestion.id);
-    createComment(ctx, dismissed.id, "Later");
-    expect(agentQuestionDigests(agent, [dismissed.id], agent.actor).get(dismissed.id)?.answers).toEqual([]);
-    expect(listTasks(agent, { answered: true }).tasks.map((task) => task.id)).not.toContain(dismissed.id);
+    const dismissed = await createTask(ctx, { boardId: board.id, title: "Dismissed" });
+    const dismissedQuestion = await createComment(agent, dismissed.id, "Maybe?", { needsAnswer: true });
+    await dismissQuestion(ctx, dismissedQuestion.id);
+    await createComment(ctx, dismissed.id, "Later");
+    expect(
+      (await agentQuestionDigests(agent, [dismissed.id], agent.actor)).get(dismissed.id)?.answers,
+    ).toEqual([]);
+    expect((await listTasks(agent, { answered: true })).tasks.map((task) => task.id)).not.toContain(
+      dismissed.id,
+    );
 
-    const done = createTask(ctx, { boardId: board.id, title: "Done" });
-    createComment(agent, done.id, "Finished?", { needsAnswer: true });
-    createComment(ctx, done.id, "Yes");
-    completeTask(ctx, done.id);
-    expect(listTasks(agent, { answered: true }).tasks.map((task) => task.id)).toEqual([done.id]);
-    expect(listTasks(agent, { answered: true, status: "open" }).tasks).toEqual([]);
+    const done = await createTask(ctx, { boardId: board.id, title: "Done" });
+    await createComment(agent, done.id, "Finished?", { needsAnswer: true });
+    await createComment(ctx, done.id, "Yes");
+    await completeTask(ctx, done.id);
+    expect((await listTasks(agent, { answered: true })).tasks.map((task) => task.id)).toEqual([done.id]);
+    expect((await listTasks(agent, { answered: true, status: "open" })).tasks).toEqual([]);
   });
 
-  it("counts only the agent that asked for each token, and any agent for the owner", () => {
-    const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+  it("counts only the agent that asked for each token, and any agent for the owner", async () => {
+    const ctx = await createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
     const one = { ...ctx, actor: "token:one" };
     const two = { ...ctx, actor: "token:two" };
-    const board = createBoard(ctx, { name: "Two agents" });
-    const task = createTask(ctx, { boardId: board.id, title: "Shared" });
-    createComment(one, task.id, "For me?", { needsAnswer: true });
-    const reply = createComment(ctx, task.id, "Here you go");
+    const board = await createBoard(ctx, { name: "Two agents" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Shared" });
+    await createComment(one, task.id, "For me?", { needsAnswer: true });
+    const reply = await createComment(ctx, task.id, "Here you go");
     expect(
-      agentQuestionDigests(one, [task.id], one.actor)
+      (await agentQuestionDigests(one, [task.id], one.actor))
         .get(task.id)
         ?.answers.map((comment) => comment.id),
     ).toEqual([reply.id]);
-    expect(agentQuestionDigests(two, [task.id], two.actor).get(task.id)?.answers).toEqual([]);
-    expect(listTasks(one, { answered: true }).tasks.map((item) => item.id)).toEqual([task.id]);
-    expect(listTasks(two, { answered: true }).tasks).toEqual([]);
-    expect(listTasks(ctx, { answered: true }).tasks.map((item) => item.id)).toEqual([task.id]);
+    expect((await agentQuestionDigests(two, [task.id], two.actor)).get(task.id)?.answers).toEqual([]);
+    expect((await listTasks(one, { answered: true })).tasks.map((item) => item.id)).toEqual([task.id]);
+    expect((await listTasks(two, { answered: true })).tasks).toEqual([]);
+    expect((await listTasks(ctx, { answered: true })).tasks.map((item) => item.id)).toEqual([task.id]);
   });
 
-  it("ignores an open owner question as a reply and clears answers after the agent comments", () => {
-    const ctx = createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+  it("ignores an open owner question as a reply and clears answers after the agent comments", async () => {
+    const ctx = await createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
     const agent = { ...ctx, actor: "token:helper" };
-    const board = createBoard(ctx, { name: "Reply rule" });
-    const replied = createTask(ctx, { boardId: board.id, title: "Replied" });
-    createComment(agent, replied.id, "Which size?", { needsAnswer: true });
-    const reply = createComment(ctx, replied.id, "Medium");
+    const board = await createBoard(ctx, { name: "Reply rule" });
+    const replied = await createTask(ctx, { boardId: board.id, title: "Replied" });
+    await createComment(agent, replied.id, "Which size?", { needsAnswer: true });
+    const reply = await createComment(ctx, replied.id, "Medium");
     expect(
-      agentQuestionDigests(agent, [replied.id], agent.actor)
+      (await agentQuestionDigests(agent, [replied.id], agent.actor))
         .get(replied.id)
         ?.answers.map((comment) => comment.id),
     ).toEqual([reply.id]);
-    expect(listTasks(agent, { answered: true }).tasks.map((item) => item.id)).toEqual([replied.id]);
-    createComment(agent, replied.id, "Working on it");
-    expect(agentQuestionDigests(agent, [replied.id], agent.actor).get(replied.id)?.answers).toEqual([]);
-    expect(listTasks(agent, { answered: true }).tasks).toEqual([]);
+    expect((await listTasks(agent, { answered: true })).tasks.map((item) => item.id)).toEqual([replied.id]);
+    await createComment(agent, replied.id, "Working on it");
+    expect((await agentQuestionDigests(agent, [replied.id], agent.actor)).get(replied.id)?.answers).toEqual(
+      [],
+    );
+    expect((await listTasks(agent, { answered: true })).tasks).toEqual([]);
 
-    const askedBack = createTask(ctx, { boardId: board.id, title: "Asked back" });
-    createComment(agent, askedBack.id, "Which colour?", { needsAnswer: true });
-    createComment(ctx, askedBack.id, "What size?", { needsAnswer: true });
-    expect(agentQuestionDigests(agent, [askedBack.id], agent.actor).get(askedBack.id)?.answers).toEqual([]);
-    expect(listTasks(agent, { answered: true }).tasks).toEqual([]);
+    const askedBack = await createTask(ctx, { boardId: board.id, title: "Asked back" });
+    await createComment(agent, askedBack.id, "Which colour?", { needsAnswer: true });
+    await createComment(ctx, askedBack.id, "What size?", { needsAnswer: true });
+    expect(
+      (await agentQuestionDigests(agent, [askedBack.id], agent.actor)).get(askedBack.id)?.answers,
+    ).toEqual([]);
+    expect((await listTasks(agent, { answered: true })).tasks).toEqual([]);
   });
 });
 
 describe("activity feed", () => {
-  it("groups one task and actor within a few minutes without splitting across pages", () => {
+  it("groups one task and actor within a few minutes without splitting across pages", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
-    const ctx = createTestCtx({ actor: "alex", now: () => now });
-    const board = createBoard(ctx, { name: "Feed" });
-    const third = createTask(ctx, { boardId: board.id, title: "Third" });
+    const ctx = await createTestCtx({ actor: "alex", now: () => now });
+    const board = await createBoard(ctx, { name: "Feed" });
+    const third = await createTask(ctx, { boardId: board.id, title: "Third" });
     now = new Date(now.getTime() + 10 * 60_000);
-    const second = createTask(ctx, { boardId: board.id, title: "Second" });
+    const second = await createTask(ctx, { boardId: board.id, title: "Second" });
     now = new Date(now.getTime() + 10 * 60_000);
-    const first = createTask(ctx, { boardId: board.id, title: "First" });
+    const first = await createTask(ctx, { boardId: board.id, title: "First" });
     now = new Date(now.getTime() + 10_000);
-    updateTask(ctx, first.id, { title: "First edited" });
+    await updateTask(ctx, first.id, { title: "First edited" });
     now = new Date(now.getTime() + 10_000);
-    updateTask(ctx, first.id, { priority: "high" });
+    await updateTask(ctx, first.id, { priority: "high" });
 
-    const page1 = getActivityFeed(ctx, { limit: 1 });
+    const page1 = await getActivityFeed(ctx, { limit: 1 });
     expect(page1.entries).toHaveLength(1);
     expect(page1.entries[0]?.task.id).toBe(first.id);
     expect(page1.entries[0]?.events).toHaveLength(3);
@@ -275,11 +287,11 @@ describe("activity feed", () => {
     expect(page1.nextCursor).toBeTruthy();
 
     now = new Date(now.getTime() + 10_000);
-    createTask(ctx, { boardId: board.id, title: "Arrived later" });
+    await createTask(ctx, { boardId: board.id, title: "Arrived later" });
 
-    const page2 = getActivityFeed(ctx, { limit: 1, cursor: page1.nextCursor ?? undefined });
+    const page2 = await getActivityFeed(ctx, { limit: 1, cursor: page1.nextCursor ?? undefined });
     expect(page2.entries.map((entry) => entry.task.id)).toEqual([second.id]);
-    const page3 = getActivityFeed(ctx, { limit: 1, cursor: page2.nextCursor ?? undefined });
+    const page3 = await getActivityFeed(ctx, { limit: 1, cursor: page2.nextCursor ?? undefined });
     expect(page3.entries.map((entry) => entry.task.id)).toEqual([third.id]);
     expect(page3.hasMore).toBe(false);
     const seen = [...page1.entries, ...page2.entries, ...page3.entries].flatMap((entry) =>
@@ -287,9 +299,9 @@ describe("activity feed", () => {
     );
     expect(new Set(seen).size).toBe(seen.length);
 
-    createComment(ctx, first.id, "Comment text");
-    deleteTask(ctx, second.id);
-    const after = getActivityFeed(ctx, { limit: 10 });
+    await createComment(ctx, first.id, "Comment text");
+    await deleteTask(ctx, second.id);
+    const after = await getActivityFeed(ctx, { limit: 10 });
     const commentEvent = after.entries
       .flatMap((entry) => entry.events)
       .find((event) => event.action === "task_comment.created");
@@ -300,20 +312,38 @@ describe("activity feed", () => {
   });
 });
 
+describe("activity feed cursor validation", () => {
+  it("rejects malformed cursors and treats a huge row id as an empty page", async () => {
+    const ctx = await createTestCtx();
+    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    await expect(getActivityFeed(ctx, { cursor: encode({ at: "garbage", rowId: 1 }) })).rejects.toMatchObject(
+      { code: "invalid" },
+    );
+    await expect(
+      getActivityFeed(ctx, { cursor: encode({ at: "0000-01-01T00:00:00.000Z", rowId: 1 }) }),
+    ).rejects.toMatchObject({ code: "invalid" });
+    const huge = await getActivityFeed(ctx, {
+      cursor: encode({ at: "2026-12-27T10:00:00.000Z", rowId: 1e20 }),
+    });
+    expect(huge.entries).toEqual([]);
+    expect(huge.hasMore).toBe(false);
+  });
+});
+
 describe("agent prompt", () => {
-  it("builds full and minimal prompt text without the product name", () => {
+  it("builds full and minimal prompt text without the product name", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
-    const ctx = createTestCtx({
+    const ctx = await createTestCtx({
       actor: "alex",
       now: () => now,
       baseUrl: "https://tasks.example",
     });
-    const board = createBoard(ctx, { name: "Website", key: "WEB" });
-    const dependency = createTask(ctx, { boardId: board.id, title: "Contract", status: "done" });
-    const openDependency = createTask(ctx, { boardId: board.id, title: "API" });
-    createProperty(ctx, board.id, { name: "Effort", type: "number" });
+    const board = await createBoard(ctx, { name: "Website", key: "WEB" });
+    const dependency = await createTask(ctx, { boardId: board.id, title: "Contract", status: "done" });
+    const openDependency = await createTask(ctx, { boardId: board.id, title: "API" });
+    await createProperty(ctx, board.id, { name: "Effort", type: "number" });
     const longNotes = `${"Long note line. ".repeat(400)}END OF NOTES`;
-    const task = createTask(ctx, {
+    const task = await createTask(ctx, {
       boardId: board.id,
       title: "Build page",
       notes: longNotes,
@@ -322,14 +352,14 @@ describe("agent prompt", () => {
       dependsOn: [dependency.id, openDependency.id],
       properties: { Effort: 8 },
     });
-    createTask(ctx, { boardId: board.id, title: "Done child", status: "done", parentTaskId: task.id });
-    createTask(ctx, { boardId: board.id, title: "Open child", parentTaskId: task.id });
+    await createTask(ctx, { boardId: board.id, title: "Done child", status: "done", parentTaskId: task.id });
+    await createTask(ctx, { boardId: board.id, title: "Open child", parentTaskId: task.id });
     for (let i = 1; i <= 6; i++) {
       now = new Date(now.getTime() + 1000);
-      createComment(ctx, task.id, `Comment ${i}`);
+      await createComment(ctx, task.id, `Comment ${i}`);
     }
 
-    const full = buildAgentPrompt(ctx, task.identifier);
+    const full = await buildAgentPrompt(ctx, task.identifier);
     expect(full).toContain("Start work on this task.");
     expect(full).toContain(`Task: ${task.identifier} — Build page`);
     expect(full).toContain("Board: Website (WEB)");
@@ -347,8 +377,8 @@ describe("agent prompt", () => {
     expect(full).toContain(`https://tasks.example/boards/${task.boardId}?task=${task.identifier}`);
     expect(full.toLowerCase()).not.toContain("taskboard");
 
-    const minimal = createTask(ctx, { boardId: board.id, title: "Small" });
-    const short = buildAgentPrompt(ctx, minimal.identifier);
+    const minimal = await createTask(ctx, { boardId: board.id, title: "Small" });
+    const short = await buildAgentPrompt(ctx, minimal.identifier);
     expect(short).toContain(`Task: ${minimal.identifier} — Small`);
     expect(short).toContain("How to report back:");
     expect(short).toContain("Task link:");
@@ -366,15 +396,17 @@ describe("agent prompt", () => {
     expect(short.toLowerCase()).not.toContain("taskboard");
   });
 
-  it("shows comment times in the owner's local time", () => {
-    const ctx = createTestCtx({
+  it("shows comment times in the owner's local time", async () => {
+    const ctx = await createTestCtx({
       actor: "alex",
       tz: "America/New_York",
       now: () => new Date("2026-12-22T10:00:00.000Z"),
     });
-    const board = createBoard(ctx, { name: "Local time" });
-    const task = createTask(ctx, { boardId: board.id, title: "Timed" });
-    createComment(ctx, task.id, "Hello");
-    expect(buildAgentPrompt(ctx, task.identifier)).toContain("- alex (2026-12-22 05:00 America/New_York):");
+    const board = await createBoard(ctx, { name: "Local time" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Timed" });
+    await createComment(ctx, task.id, "Hello");
+    expect(await buildAgentPrompt(ctx, task.identifier)).toContain(
+      "- alex (2026-12-22 05:00 America/New_York):",
+    );
   });
 });

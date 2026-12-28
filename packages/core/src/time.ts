@@ -2,7 +2,7 @@ export const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 /** A real calendar day, as an ISO date string (YYYY-MM-DD). */
 export function isDateString(s: unknown): s is string {
-  if (typeof s !== "string" || !DATE_RE.test(s)) return false;
+  if (typeof s !== "string" || !DATE_RE.test(s) || s.startsWith("0000-")) return false;
   const date = new Date(`${s}T00:00:00Z`);
   return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(s);
 }

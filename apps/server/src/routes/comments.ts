@@ -10,6 +10,7 @@ import {
   paginationSchema,
   resolveTaskId,
   restoreComment,
+  snapshot,
   undoDismissQuestion,
   updateComment,
   withIdempotency,
@@ -19,11 +20,14 @@ import { type AppEnv, parseBody, parseIdempotencyKey, parseQuery, requireSession
 
 export const commentRoutes = new Hono<AppEnv>();
 
-commentRoutes.get("/tasks/:idOrKey/comments", (c) => {
+commentRoutes.get("/tasks/:idOrKey/comments", async (c) => {
   const page = parseQuery(c, paginationSchema);
   const idOrKey = c.req.param("idOrKey");
-  const comments = listComments(c.get("ctx"), idOrKey, page);
-  const total = countComments(c.get("ctx"), idOrKey);
+  const ctx = c.get("ctx");
+  const { comments, total } = await snapshot(ctx, async (ctx) => ({
+    comments: await listComments(ctx, idOrKey, page),
+    total: await countComments(ctx, idOrKey),
+  }));
   return c.json({ comments, total });
 });
 
@@ -33,22 +37,23 @@ commentRoutes.post("/tasks/:idOrKey/comments", async (c) => {
   const { body, needsAnswer, suggestedAnswers } = input;
   const ctx = c.get("ctx");
   const taskRef = c.req.param("idOrKey");
-  const create = () => createComment(ctx, taskRef, body, { needsAnswer, suggestedAnswers });
-  if (idempotencyKey === undefined) return c.json(create(), 201);
-  const created = withIdempotency(
+  if (idempotencyKey === undefined) {
+    return c.json(await createComment(ctx, taskRef, body, { needsAnswer, suggestedAnswers }), 201);
+  }
+  const created = await withIdempotency(
     ctx,
     {
       key: idempotencyKey,
       kind: "comment",
       request: {
-        taskId: resolveTaskId(ctx, taskRef),
+        taskId: await resolveTaskId(ctx, taskRef),
         body,
         needsAnswer: Boolean(needsAnswer),
         suggestedAnswers: suggestedAnswers ?? null,
       },
     },
-    create,
-    (id) => getComment(ctx, id),
+    (ctx) => createComment(ctx, taskRef, body, { needsAnswer, suggestedAnswers }),
+    (ctx, id) => getComment(ctx, id),
   );
   return c.json(created, 201);
 });
@@ -56,28 +61,28 @@ commentRoutes.post("/tasks/:idOrKey/comments", async (c) => {
 commentRoutes.patch("/comments/:id", async (c) => {
   const { body, expected } = await parseBody(c, commentUpdateSchema);
   return c.json(
-    updateComment(c.get("ctx"), c.req.param("id"), {
+    await updateComment(c.get("ctx"), c.req.param("id"), {
       body,
       ...(expected !== undefined ? { expected } : {}),
     }),
   );
 });
 
-commentRoutes.delete("/comments/:id", (c) => {
-  deleteComment(c.get("ctx"), c.req.param("id"));
+commentRoutes.delete("/comments/:id", async (c) => {
+  await deleteComment(c.get("ctx"), c.req.param("id"));
   return c.body(null, 204);
 });
 
-commentRoutes.post("/comments/:id/restore", (c) => {
-  return c.json(restoreComment(c.get("ctx"), c.req.param("id")));
+commentRoutes.post("/comments/:id/restore", async (c) => {
+  return c.json(await restoreComment(c.get("ctx"), c.req.param("id")));
 });
 
-commentRoutes.post("/comments/:id/dismiss", (c) => {
+commentRoutes.post("/comments/:id/dismiss", async (c) => {
   requireSession(c);
-  return c.json(dismissQuestion(c.get("ctx"), c.req.param("id")));
+  return c.json(await dismissQuestion(c.get("ctx"), c.req.param("id")));
 });
 
-commentRoutes.post("/comments/:id/undismiss", (c) => {
+commentRoutes.post("/comments/:id/undismiss", async (c) => {
   requireSession(c);
-  return c.json(undoDismissQuestion(c.get("ctx"), c.req.param("id")));
+  return c.json(await undoDismissQuestion(c.get("ctx"), c.req.param("id")));
 });

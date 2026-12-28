@@ -158,6 +158,9 @@ describe("normalizeTaskDue", () => {
     expect(() => normalizeTaskDue("2027-02-31", KHI)).toThrow(/valid due date/i);
     expect(() => normalizeTaskDue("2026-10-16T25:00", KHI)).toThrow(/valid due date/i);
     expect(() => normalizeTaskDue("soon", KHI)).toThrow(/valid due date/i);
+    expect(() => normalizeTaskDue("0000-01-01", KHI)).toThrow(/valid due date/i);
+    expect(() => normalizeTaskDue("0000-01-01T00:00:00Z", KHI)).toThrow(/valid due date/i);
+    expect(() => normalizeTaskDue("0001-01-01T00:00:00+05:00", "UTC")).toThrow(/valid due date/i);
   });
 });
 

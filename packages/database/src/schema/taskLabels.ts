@@ -1,4 +1,4 @@
-import { index, primaryKey, sqliteTable as t, text } from "drizzle-orm/sqlite-core";
+import { index, primaryKey, pgTable as t, text } from "drizzle-orm/pg-core";
 import { labels } from "./labels";
 import { tasks } from "./tasks";
 

@@ -261,6 +261,50 @@ describe("auth", () => {
       expect(/; Secure/.test(setCookie), JSON.stringify({ opts, headers })).toBe(secure);
     }
   });
+
+  it("gives back a reserved login attempt when the database fails during verification", async () => {
+    const throttle = new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 });
+    const { app, login, db } = await setupApp({ throttle });
+    const target = db as unknown as { select: (...args: unknown[]) => unknown };
+    const realSelect = target.select.bind(db);
+    let failNext = true;
+    target.select = (...args: unknown[]) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error("database unavailable");
+      }
+      return realSelect(...args);
+    };
+
+    const failed = await app.request("/api/v1/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
+      body: JSON.stringify(TEST_USER),
+    });
+    expect(failed.status).toBe(500);
+    expect((await login()).res.status).toBe(200);
+  });
+
+  it("keeps earlier failed attempts when a later verification fails on the database", async () => {
+    const throttle = new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 });
+    const { login, db } = await setupApp({ throttle });
+    expect((await login(TEST_USER.username, "wrong password")).res.status).toBe(401);
+
+    const target = db as unknown as { select: (...args: unknown[]) => unknown };
+    const realSelect = target.select.bind(db);
+    let failNext = true;
+    target.select = (...args: unknown[]) => {
+      if (failNext) {
+        failNext = false;
+        throw new Error("database unavailable");
+      }
+      return realSelect(...args);
+    };
+
+    expect((await login()).res.status).toBe(500);
+    expect((await login(TEST_USER.username, "wrong password")).res.status).toBe(401);
+    expect((await login()).res.status).toBe(429);
+  });
 });
 
 type SetupApp = Awaited<ReturnType<typeof setupSetupApp>>["app"];

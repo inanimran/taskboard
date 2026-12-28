@@ -1,193 +1,631 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { type AddressInfo, connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
-import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
-import { checkDbFile, closeDb, openDb } from "./db";
+import { join } from "node:path";
+import { eq, sql } from "drizzle-orm";
+import pg from "pg";
+import { describe, expect, it, vi } from "vitest";
+import { acquireServerLock, closeDb, dbErrorCode, dbErrorConstraint, openDb } from "./db";
 import * as schema from "./schema";
+import { createTestDb, testDatabaseUrl, useTestDb } from "./testing";
 
-const DRIZZLE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
+let freshCounter = 0;
 
-type Journal = {
-  entries: { idx: number; version: string; when: number; tag: string; breakpoints: boolean }[];
-};
-
-function writeMigrationFolder(folder: string, entries: { tag: string; when: number; sql?: string }[]): void {
-  mkdirSync(join(folder, "meta"), { recursive: true });
-  for (const entry of entries) {
-    const sql = entry.sql ?? readFileSync(join(DRIZZLE_DIR, `${entry.tag}.sql`), "utf8");
-    writeFileSync(join(folder, `${entry.tag}.sql`), sql);
-  }
-  const journal: Journal = {
-    entries: entries.map((entry, idx) => ({
-      idx,
-      version: "6",
-      when: entry.when,
-      tag: entry.tag,
-      breakpoints: true,
-    })),
+async function createFreshDatabase(): Promise<{ url: string; drop: () => Promise<void> }> {
+  const name = `tb_test_fresh_${process.pid}_${++freshCounter}_${Date.now()}`;
+  const admin = new pg.Client({
+    connectionString: testDatabaseUrl(),
+    options: "-c TimeZone=UTC",
+  });
+  await admin.connect();
+  await admin.query(`create database "${name}"`);
+  const url = new URL(testDatabaseUrl());
+  url.pathname = `/${name}`;
+  return {
+    url: url.toString(),
+    async drop() {
+      await admin.query(`drop database if exists "${name}" with (force)`).catch(() => {});
+      await admin.end().catch(() => {});
+    },
   };
+}
+
+async function withTestDb<T>(fn: (url: string, db: Awaited<ReturnType<typeof openDb>>) => Promise<T>) {
+  const testDb = await createTestDb();
+  try {
+    return await fn(testDb.url, testDb.db);
+  } finally {
+    await testDb.cleanup();
+  }
+}
+
+async function caught(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (err) {
+    return err;
+  }
+  throw new Error("expected the query to fail");
+}
+
+function writeMigrationFolder(folder: string, tag: string, migrationSql: string): void {
+  mkdirSync(join(folder, "meta"), { recursive: true });
+  writeFileSync(join(folder, `${tag}.sql`), migrationSql);
   writeFileSync(
     join(folder, "meta", "_journal.json"),
-    JSON.stringify({ version: "7", dialect: "sqlite", entries: journal.entries }),
+    JSON.stringify({
+      version: "7",
+      dialect: "postgresql",
+      entries: [{ idx: 0, version: "7", when: Date.now(), tag, breakpoints: true }],
+    }),
   );
 }
 
 describe("openDb", () => {
-  it("migrates an in-memory database and enforces foreign keys", () => {
-    const db = openDb(":memory:");
-
-    expect(db.select().from(schema.boards).all()).toEqual([]);
-    db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" }).run();
-    const board = db.select().from(schema.boards).where(eq(schema.boards.id, "b1")).get();
-    expect(board).toMatchObject({ id: "b1", key: "WRK", nextTaskNumber: 1, archivedAt: null });
-
-    expect(() =>
-      db.insert(schema.boardStages).values({ id: "s-bad", boardId: "missing", name: "Backlog" }).run(),
-    ).toThrow(/FOREIGN KEY/i);
-    db.insert(schema.boardStages).values({ id: "s1", boardId: "b1", name: "Backlog" }).run();
-    expect(db.select().from(schema.boardStages).all()).toHaveLength(1);
-  });
-
-  it("sets synchronous=FULL on a file database so committed writes survive power loss", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "taskboard-sync-"));
+  it("migrates a fresh database", async () => {
+    const fresh = await createFreshDatabase();
     try {
-      const db = openDb(join(tempDir, "full.db"));
-      db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" }).run();
-      expect(db.$client.pragma("synchronous", { simple: true })).toBe(2);
-      closeDb(db);
+      const db = await openDb(fresh.url);
+      try {
+        const tables = await db.execute<{ n: number }>(
+          sql`select count(*)::int as n from information_schema.tables where table_schema = 'public'`,
+        );
+        expect(tables.rows[0]?.n).toBe(19);
+        const migrations = await db.execute<{ n: number }>(
+          sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
+        );
+        expect(migrations.rows[0]?.n).toBe(1);
+        expect(await db.select().from(schema.boards)).toEqual([]);
+      } finally {
+        await closeDb(db);
+      }
     } finally {
-      rmSync(tempDir, { recursive: true, force: true });
+      await fresh.drop();
     }
   });
 
-  it("reopens a file database without losing rows or re-running migrations", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "taskboard-reopen-"));
+  it("reopening a database does not apply migrations twice", async () => {
+    const fresh = await createFreshDatabase();
     try {
-      const dbPath = join(tempDir, "reopen.db");
-      const first = openDb(dbPath);
-      first.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" }).run();
-      first.insert(schema.tasks).values({ id: "t1", boardId: "b1", number: 1, title: "Parent" }).run();
-      const migrationsAfterFirst = first.$client
-        .prepare("select count(*) as n from __drizzle_migrations")
-        .get() as { n: number };
-      closeDb(first);
+      const first = await openDb(fresh.url);
+      await first.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
+      const before = await first.execute<{ n: number }>(
+        sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
+      );
+      await closeDb(first);
 
-      const second = openDb(dbPath);
-      expect(second.select().from(schema.boards).all()).toHaveLength(1);
-      expect(
-        second
-          .select()
-          .from(schema.tasks)
-          .all()
-          .map((task) => task.id),
-      ).toEqual(["t1"]);
-      const migrationsAfterSecond = second.$client
-        .prepare("select count(*) as n from __drizzle_migrations")
-        .get() as { n: number };
-      expect(migrationsAfterSecond.n).toBe(migrationsAfterFirst.n);
-      closeDb(second);
+      const second = await openDb(fresh.url);
+      try {
+        expect(await second.select().from(schema.boards)).toHaveLength(1);
+        const after = await second.execute<{ n: number }>(
+          sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
+        );
+        expect(after.rows[0]?.n).toBe(before.rows[0]?.n);
+      } finally {
+        await closeDb(second);
+      }
     } finally {
-      rmSync(tempDir, { recursive: true, force: true });
+      await fresh.drop();
     }
   });
 
-  it("opens a database from migration 0006 with its leftover columns and still writes and reads rows", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "taskboard-leftover-"));
+  it("lets four callers open the same empty database together", async () => {
+    const fresh = await createFreshDatabase();
+    const dbs: Awaited<ReturnType<typeof openDb>>[] = [];
     try {
-      const dbPath = join(tempDir, "old.db");
-      const first = openDb(dbPath);
-      // The squashed schema dropped these two columns, but databases that ran 0006 still have them.
-      first.$client.exec(`
-        ALTER TABLE users ADD COLUMN display_name text;
-        ALTER TABLE task_comments ADD COLUMN author_id text;
-        INSERT INTO users (id, username, password_hash, display_name) VALUES ('u1', 'alex', 'hash', 'Alex');
-        INSERT INTO boards (id, name, key) VALUES ('b1', 'Work', 'WRK');
-        INSERT INTO tasks (id, board_id, number, title) VALUES ('t1', 'b1', 1, 'Parent');
-        INSERT INTO task_comments (id, task_id, body, author_id, author_label)
-          VALUES ('c1', 't1', 'Keep me', 'u1', 'alex');
-      `);
-      closeDb(first);
-
-      const db = openDb(dbPath);
-      db.insert(schema.users).values({ id: "u2", username: "second", passwordHash: "hash" }).run();
-      db.insert(schema.taskComments)
-        .values({ id: "c2", taskId: "t1", body: "New comment", authorLabel: "alex" })
-        .run();
-      expect(
-        db
-          .select()
-          .from(schema.users)
-          .all()
-          .map((user) => user.username)
-          .sort(),
-      ).toEqual(["alex", "second"]);
-      expect(
-        db
-          .select()
-          .from(schema.taskComments)
-          .all()
-          .map((comment) => comment.body),
-      ).toEqual(["Keep me", "New comment"]);
-      closeDb(db);
-    } finally {
-      rmSync(tempDir, { recursive: true, force: true });
-    }
-  });
-
-  it("applies the next migration on top of the squashed one without losing rows", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "taskboard-upgrade-"));
-    try {
-      const journal = JSON.parse(readFileSync(join(DRIZZLE_DIR, "meta", "_journal.json"), "utf8")) as Journal;
-      const init = journal.entries[0];
-      if (!init) throw new Error("missing init migration");
-      const folder = join(tempDir, "drizzle");
-      writeMigrationFolder(folder, [{ tag: init.tag, when: init.when }]);
-
-      const dbPath = join(tempDir, "upgrade.db");
-      const before = openDb(dbPath, { migrationsFolder: folder });
-      before.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" }).run();
-      before.insert(schema.tasks).values({ id: "t1", boardId: "b1", number: 1, title: "Keep" }).run();
-      closeDb(before);
-
-      const nextWhen = init.when + 60_000;
-      writeMigrationFolder(folder, [
-        { tag: init.tag, when: init.when },
-        { tag: "next", when: nextWhen, sql: "ALTER TABLE `boards` ADD `color` text;" },
+      const results = await Promise.allSettled([
+        openDb(fresh.url),
+        openDb(fresh.url),
+        openDb(fresh.url),
+        openDb(fresh.url),
       ]);
-
-      const after = openDb(dbPath, { migrationsFolder: folder });
-      expect(after.select().from(schema.boards).where(eq(schema.boards.id, "b1")).get()?.name).toBe("Work");
-      expect(after.select().from(schema.tasks).where(eq(schema.tasks.id, "t1")).get()?.title).toBe("Keep");
-      const columns = after.$client.prepare("PRAGMA table_info(boards)").all() as { name: string }[];
-      expect(columns.map((column) => column.name)).toContain("color");
-      closeDb(after);
+      for (const result of results) {
+        if (result.status === "fulfilled") dbs.push(result.value);
+      }
+      expect(results.map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+        "fulfilled",
+        "fulfilled",
+      ]);
+      const first = dbs[0];
+      if (!first) throw new Error("missing database handle");
+      const migrations = await first.execute<{ n: number }>(
+        sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
+      );
+      expect(migrations.rows[0]?.n).toBe(1);
+      expect(await first.select().from(schema.boards)).toEqual([]);
     } finally {
+      await Promise.all(dbs.map((db) => closeDb(db)));
+      await fresh.drop();
+    }
+  });
+
+  it("rolls back the whole migration when a statement fails", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "taskboard-migrate-"));
+    const fresh = await createFreshDatabase();
+    try {
+      writeMigrationFolder(
+        tempDir,
+        "9999_fail",
+        "create table good (id text);\n--> statement-breakpoint\ncreate table bad (;",
+      );
+      const err = await caught(openDb(fresh.url, { migrationsFolder: tempDir }));
+      expect(err).toBeInstanceOf(Error);
+
+      const client = new pg.Client({ connectionString: fresh.url, options: "-c TimeZone=UTC" });
+      await client.connect();
+      try {
+        const result = await client.query<{ tables: number; migrations: string | null }>(
+          `select
+             (select count(*)::int from information_schema.tables where table_schema = 'public') as tables,
+             to_regclass('drizzle.__drizzle_migrations')::text as migrations`,
+        );
+        expect(result.rows[0]?.tables).toBe(0);
+        expect(result.rows[0]?.migrations).toBeNull();
+      } finally {
+        await client.end();
+      }
+    } finally {
+      await fresh.drop();
       rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces foreign keys, checks and the due date rule", async () => {
+    await withTestDb(async (_url, db) => {
+      await db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
+
+      const fkError = await caught(
+        db.insert(schema.boardStages).values({ id: "s-bad", boardId: "missing", name: "Backlog" }),
+      );
+      expect(dbErrorCode(fkError)).toBe("23503");
+      expect(dbErrorConstraint(fkError)).toBe("board_stages_board_id_boards_id_fk");
+
+      await db.insert(schema.boardStages).values({ id: "s1", boardId: "b1", name: "Backlog" });
+      expect(await db.select().from(schema.boardStages)).toHaveLength(1);
+
+      const statusError = await caught(
+        db.insert(schema.tasks).values({
+          id: "t-bad-status",
+          boardId: "b1",
+          number: 1,
+          title: "Bad",
+          status: "nope",
+        }),
+      );
+      expect(dbErrorCode(statusError)).toBe("23514");
+      expect(dbErrorConstraint(statusError)).toBe("tasks_status_check");
+
+      const priorityError = await caught(
+        db.insert(schema.tasks).values({
+          id: "t-bad-priority",
+          boardId: "b1",
+          number: 2,
+          title: "Bad",
+          priority: "urgent",
+        }),
+      );
+      expect(dbErrorCode(priorityError)).toBe("23514");
+      expect(dbErrorConstraint(priorityError)).toBe("tasks_priority_check");
+
+      const dueError = await caught(
+        db.insert(schema.tasks).values({
+          id: "t-bad-due",
+          boardId: "b1",
+          number: 3,
+          title: "Both",
+          dueDate: "2026-12-27",
+          dueAt: "2026-12-27T16:00:00.000Z",
+        }),
+      );
+      expect(dbErrorCode(dueError)).toBe("23514");
+      expect(dbErrorConstraint(dueError)).toBe("tasks_due_check");
+
+      await db.insert(schema.tasks).values({
+        id: "t-date",
+        boardId: "b1",
+        number: 4,
+        title: "All day",
+        dueDate: "2026-12-27",
+      });
+      await db.insert(schema.tasks).values({
+        id: "t-time",
+        boardId: "b1",
+        number: 5,
+        title: "Timed",
+        dueAt: "2026-12-27T16:00:00.000Z",
+      });
+      const rows = await db.select().from(schema.tasks).where(eq(schema.tasks.boardId, "b1"));
+      const byId = new Map(rows.map((row) => [row.id, row]));
+      expect(byId.get("t-date")?.dueDate).toBe("2026-12-27");
+      const indexes = await db.execute<{ indexname: string; indexdef: string }>(
+        sql`select indexname, indexdef from pg_indexes where schemaname = 'public'`,
+      );
+      const defOf = (name: string) => indexes.rows.find((row) => row.indexname === name)?.indexdef;
+      const agentIndex = defOf("task_activity_agent_idx");
+      expect(agentIndex).toMatch(/left"?\(actor, 6\)/);
+      expect(agentIndex).not.toContain("substr");
+      expect(agentIndex).toContain("(at, seq, task_id)");
+      expect(defOf("task_activity_at_idx")).toContain("(at, seq)");
+      expect(defOf("task_activity_task_idx")).toContain("(task_id, at, seq)");
+      expect(defOf("task_activity_board_idx")).toContain("(board_id, at, seq)");
+      const remindIndex = defOf("tasks_remind_idx") ?? "";
+      expect(remindIndex).toContain("status");
+      expect(remindIndex).toContain("deleted_at");
+      const unconfirmedIndex = defOf("tasks_unconfirmed_reminder_idx") ?? "";
+      expect(unconfirmedIndex).toContain("status");
+      expect(unconfirmedIndex).toContain("deleted_at");
+      expect(byId.get("t-date")?.dueAt).toBeNull();
+      expect(byId.get("t-time")?.dueDate).toBeNull();
+      expect(byId.get("t-time")?.dueAt).toBe("2026-12-27T16:00:00.000Z");
+    });
+  });
+
+  it("stores timestamps as ISO strings with milliseconds", async () => {
+    await withTestDb(async (_url, db) => {
+      const fixed = "2026-12-27T16:00:00.123Z";
+      await db.insert(schema.boards).values({
+        id: "b1",
+        name: "Work",
+        key: "WRK",
+        createdAt: fixed,
+        updatedAt: fixed,
+      });
+      const board = (await db.select().from(schema.boards).where(eq(schema.boards.id, "b1")))[0];
+      expect(board?.createdAt).toBe(fixed);
+      expect(board?.updatedAt).toBe(fixed);
+
+      const inserted = await db
+        .insert(schema.tasks)
+        .values({
+          id: "t1",
+          boardId: "b1",
+          number: 1,
+          title: "Timed",
+          dueAt: fixed,
+          completedAt: fixed,
+        })
+        .returning();
+      const task = inserted[0];
+      expect(task?.dueAt).toBe(fixed);
+      expect(task?.completedAt).toBe(fixed);
+      expect(task?.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+      expect(new Date(task?.createdAt ?? "").toISOString()).toBe(task?.createdAt);
+
+      const comment = await db
+        .insert(schema.taskComments)
+        .values({ id: "c1", taskId: "t1", body: "Hello", createdAt: fixed })
+        .returning();
+      expect(comment[0]?.createdAt).toBe(fixed);
+      expect(typeof comment[0]?.seq).toBe("number");
+
+      const early = "0001-01-01T00:00:00.123Z";
+      const oldBoard = await db
+        .insert(schema.boards)
+        .values({ id: "b-old", name: "Old", key: "OLD", createdAt: early })
+        .returning();
+      expect(oldBoard[0]?.createdAt).toBe(early);
+    });
+  });
+
+  it("rejects invalid timestamp strings", async () => {
+    await withTestDb(async (_url, db) => {
+      await db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
+      for (const bad of [
+        "infinity",
+        "-infinity",
+        "now",
+        "2026-12-27",
+        "2026-12-27T16:00:00.000",
+        "2026-02-30T00:00:00.000Z",
+        "2026-12-27T16:00:00.000+25:00",
+      ]) {
+        const err = await caught(
+          Promise.resolve().then(() =>
+            db.insert(schema.tasks).values({
+              id: `bad-${bad}`,
+              boardId: "b1",
+              number: 1,
+              title: "Bad",
+              dueAt: bad,
+            }),
+          ),
+        );
+        expect(String(err)).toMatch(/Invalid timestamp/);
+      }
+      expect(await db.select().from(schema.tasks)).toEqual([]);
+    });
+  });
+
+  it("returns count and sum as numbers", async () => {
+    await withTestDb(async (_url, db) => {
+      await db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
+      const count = await db.execute<{ n: number }>(sql`select count(*) as n from boards`);
+      expect(count.rows[0]?.n).toBe(1);
+      expect(typeof count.rows[0]?.n).toBe("number");
+
+      const sum = await db.execute<{ s: number }>(sql`select sum(next_task_number) as s from boards`);
+      expect(sum.rows[0]?.s).toBe(1);
+      expect(typeof sum.rows[0]?.s).toBe("number");
+
+      const numeric = await db.execute<{ s: number }>(sql`select sum(1.5::numeric) as s`);
+      expect(numeric.rows[0]?.s).toBe(1.5);
+      expect(typeof numeric.rows[0]?.s).toBe("number");
+    });
+  });
+
+  it("survives a backend termination in a transaction and reports the drop once", async () => {
+    const testDb = await createTestDb();
+    const errors: Error[] = [];
+    const db = await openDb(testDb.url, {
+      skipMigrations: true,
+      max: 2,
+      onPoolError: (err) => errors.push(err),
+    });
+    const watch = new pg.Client({ connectionString: testDb.url, options: "-c TimeZone=UTC" });
+    await watch.connect();
+    try {
+      const failing = db.transaction(async (tx) => {
+        const result = await tx.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+        const pid = result.rows[0]?.pid;
+        if (typeof pid !== "number") throw new Error("missing backend pid");
+        await watch.query("select pg_terminate_backend($1)", [pid]);
+        await tx.execute(sql`select 1`);
+      });
+      await expect(failing).rejects.toThrow();
+      const deadline = Date.now() + 2_000;
+      while (errors.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(errors).toHaveLength(1);
+      const after = await db.execute<{ n: number }>(sql`select count(*)::int as n from boards`);
+      expect(after.rows[0]?.n).toBe(0);
+    } finally {
+      await watch.end().catch(() => {});
+      await closeDb(db).catch(() => {});
+      await testDb.cleanup();
     }
   });
 });
 
-describe("checkDbFile", () => {
-  it("notices a damaged database file and passes a healthy one", () => {
-    const tempDir = mkdtempSync(join(tmpdir(), "taskboard-damaged-"));
-    try {
-      const dbPath = join(tempDir, "taskboard.db");
-      closeDb(openDb(dbPath));
-      expect(checkDbFile(dbPath)).toEqual({ ok: true, messages: [] });
+describe("acquireServerLock", () => {
+  it("blocks a second holder and releases the lock", async () => {
+    await withTestDb(async (url) => {
+      const first = await acquireServerLock(url, { timeoutMs: 1_000 });
+      try {
+        const started = Date.now();
+        await expect(acquireServerLock(url, { timeoutMs: 150 })).rejects.toThrow(
+          "another taskboard server is already using this database",
+        );
+        expect(Date.now() - started).toBeGreaterThanOrEqual(100);
+      } finally {
+        await first.release();
+      }
 
-      // The file still opens with its last page overwritten; only the full check finds it.
-      const bytes = readFileSync(dbPath);
-      bytes.fill(0xff, bytes.length - 4096);
-      writeFileSync(dbPath, bytes);
-      const damaged = checkDbFile(dbPath);
-      expect(damaged.ok).toBe(false);
-      // The server starts anyway on "io_error", which means the check itself could not run.
-      expect(damaged.kind).not.toBe("io_error");
-      expect(damaged.messages).not.toEqual([]);
+      const second = await acquireServerLock(url, { timeoutMs: 1_000 });
+      await second.release();
+      await second.release();
+    });
+  });
+
+  it("takes the lock again when its connection drops", async () => {
+    await withTestDb(async (url) => {
+      let lost = 0;
+      const lock = await acquireServerLock(url, {
+        timeoutMs: 1_000,
+        onLost: () => {
+          lost += 1;
+        },
+      });
+      const watch = new pg.Client({ connectionString: url, options: "-c TimeZone=UTC" });
+      await watch.connect();
+      try {
+        const before = await watch.query<{ pid: number }>(
+          "select pid from pg_stat_activity where application_name like 'taskboard-lock-%' and datname = current_database()",
+        );
+        const oldPid = before.rows[0]?.pid;
+        expect(typeof oldPid).toBe("number");
+        await watch.query("select pg_terminate_backend($1)", [oldPid]);
+
+        const deadline = Date.now() + 3_000;
+        let reacquired = false;
+        while (Date.now() < deadline) {
+          const result = await watch.query<{ n: number }>(
+            `select count(*)::int as n
+             from pg_locks l
+             join pg_stat_activity a on a.pid = l.pid
+             where l.locktype = 'advisory'
+               and l.database = (select oid from pg_database where datname = current_database())
+               and a.application_name like 'taskboard-lock-%'
+               and l.pid <> $1`,
+            [oldPid],
+          );
+          if ((result.rows[0]?.n ?? 0) > 0) {
+            reacquired = true;
+            break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        expect(reacquired).toBe(true);
+        expect(lost).toBe(0);
+        await expect(acquireServerLock(url, { timeoutMs: 150 })).rejects.toThrow(
+          "another taskboard server is already using this database",
+        );
+      } finally {
+        await watch.end().catch(() => {});
+        await lock.release();
+      }
+    });
+  });
+
+  /** Forwards to Postgres until `silence`, after which open connections neither move nor close. */
+  async function startProxy(url: string) {
+    const { hostname, port } = new URL(url);
+    const sockets = new Set<Socket>();
+    const silent = new WeakSet<Socket>();
+    const server = createServer((near) => {
+      const far = connect(Number(port), hostname);
+      for (const [from, to] of [
+        [near, far],
+        [far, near],
+      ] as const) {
+        sockets.add(from);
+        from.on("data", (data) => {
+          if (!silent.has(from)) to.write(data);
+        });
+        from.on("close", () => {
+          if (!silent.has(from)) to.destroy();
+        });
+        from.on("error", () => {});
+      }
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const target = new URL(url);
+    target.hostname = "127.0.0.1";
+    target.port = String((server.address() as AddressInfo).port);
+    return {
+      url: target.toString(),
+      silence: () => {
+        for (const socket of sockets) silent.add(socket);
+      },
+      close: () => {
+        for (const socket of sockets) socket.destroy();
+        server.close();
+      },
+    };
+  }
+
+  async function watchLock(url: string) {
+    const client = new pg.Client({ connectionString: url });
+    await client.connect();
+    const holder = async (): Promise<number | undefined> => {
+      const { rows } = await client.query<{ pid: number }>(
+        `select l.pid from pg_locks l
+         where l.locktype = 'advisory' and l.granted
+           and l.database = (select oid from pg_database where datname = current_database())`,
+      );
+      return rows[0]?.pid;
+    };
+    return {
+      client,
+      holder,
+      untilHeldByOtherThan: async (pid: number | undefined) => {
+        await vi.waitFor(async () => {
+          const now = await holder();
+          expect(now).toBeDefined();
+          expect(now).not.toBe(pid);
+        }, 12_000);
+      },
+    };
+  }
+
+  it("takes the lock back from its own session when the connection goes silent", async () => {
+    await withTestDb(async (url) => {
+      const proxy = await startProxy(url);
+      const watch = await watchLock(url);
+      const onLost = vi.fn();
+      const lock = await acquireServerLock(proxy.url, { onLost, checkMs: 50 });
+      try {
+        const before = await watch.holder();
+        // Postgres sees nothing wrong with the old session, which keeps the lock.
+        proxy.silence();
+        await watch.untilHeldByOtherThan(before);
+        expect(onLost).not.toHaveBeenCalled();
+      } finally {
+        await lock.release();
+        expect(await watch.holder()).toBeUndefined();
+        await watch.client.end();
+        proxy.close();
+      }
+    });
+  }, 20_000);
+
+  it("reconnects each time, also when the new connection drops at once", async () => {
+    await withTestDb(async (url) => {
+      const watch = await watchLock(url);
+      const onLost = vi.fn();
+      const lock = await acquireServerLock(url, { onLost });
+      try {
+        for (let i = 0; i < 20; i++) {
+          let pid = await watch.holder();
+          while (pid === undefined) pid = await watch.holder();
+          await watch.client.query("select pg_terminate_backend($1)", [pid]);
+          await watch.untilHeldByOtherThan(pid);
+        }
+        expect(onLost).not.toHaveBeenCalled();
+      } finally {
+        await lock.release();
+        await watch.client.end();
+      }
+    });
+  }, 20_000);
+
+  it("gives up soon after another server took the lock", async () => {
+    await withTestDb(async (url) => {
+      const watch = await watchLock(url);
+      const onLost = vi.fn();
+      const lock = await acquireServerLock(url, { onLost });
+      // The other server is already waiting when the connection drops.
+      const other = acquireServerLock(url);
+      let taken = false;
+      while (!taken) {
+        await watch.client.query("select pg_terminate_backend($1)", [await watch.holder()]);
+        taken = await Promise.race([
+          other.then(() => true),
+          new Promise<false>((resolve) => setTimeout(() => resolve(false), 300)),
+        ]);
+      }
+      await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1), 5_000);
+      await lock.release();
+      await (await other).release();
+      await watch.client.end();
+    });
+  }, 20_000);
+});
+
+describe("useTestDb", () => {
+  let usedName: string | undefined;
+
+  it("creates a fresh database", async () => {
+    const testDb = await useTestDb();
+    const result = await testDb.db.execute<{ name: string }>(sql`select current_database() as name`);
+    usedName = result.rows[0]?.name;
+    expect(usedName).toMatch(/^tb_test_/);
+  });
+
+  it("drops the database after the test finishes", async () => {
+    expect(usedName).toBeDefined();
+    const admin = new pg.Client({
+      connectionString: testDatabaseUrl(),
+      options: "-c TimeZone=UTC",
+    });
+    await admin.connect();
+    try {
+      const rows = await admin.query("select 1 from pg_database where datname = $1", [usedName]);
+      expect(rows.rows).toHaveLength(0);
     } finally {
-      rmSync(tempDir, { recursive: true, force: true });
+      await admin.end();
+    }
+  });
+});
+
+describe("createTestDb", () => {
+  it("gives two parallel calls separate databases", async () => {
+    const [a, b] = await Promise.all([createTestDb(), createTestDb()]);
+    try {
+      expect(a.url).not.toBe(b.url);
+      const nameA = await a.db.execute<{ name: string }>(sql`select current_database() as name`);
+      const nameB = await b.db.execute<{ name: string }>(sql`select current_database() as name`);
+      expect(nameA.rows[0]?.name).toMatch(/^tb_test_/);
+      expect(nameB.rows[0]?.name).toMatch(/^tb_test_/);
+      expect(nameA.rows[0]?.name).not.toBe(nameB.rows[0]?.name);
+
+      await a.db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
+      expect(await a.db.select().from(schema.boards)).toHaveLength(1);
+      expect(await b.db.select().from(schema.boards)).toHaveLength(0);
+    } finally {
+      await Promise.all([a.cleanup(), b.cleanup()]);
     }
   });
 });

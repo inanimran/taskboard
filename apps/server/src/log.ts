@@ -7,7 +7,14 @@ import pino, { type Logger } from "pino";
 // search text, task titles or notes.
 
 type RequestLog = { requestId: string; actor?: string };
-type ErrorValue = { type: string; message: string; code?: unknown; stack?: string; cause?: unknown };
+type ErrorValue = {
+  type: string;
+  message: string;
+  code?: unknown;
+  stack?: string;
+  cause?: unknown;
+  errors?: ErrorValue[];
+};
 type LogOutput = (line: string) => void;
 
 const requestLog = new AsyncLocalStorage<RequestLog>();
@@ -70,41 +77,64 @@ function formatFieldValue(value: unknown): string {
   }
 }
 
+const CONNECTION_STRING_RE = /postgres(?:ql)?:\/\/[^\s"'`]+/gi;
+const KEYWORD_PASSWORD_RE = /(\bpassword\s*=\s*)(?:'(?:[^'\\]|\\.)*'|\S+)/gi;
+const PARAMS_TAIL_RE = /\nparams:[\s\S]*$/;
+
+/** Removes a database address or keyword password from text before it reaches a log line. */
+function scrubSecrets(text: string): string {
+  return text.replace(CONNECTION_STRING_RE, "[database url]").replace(KEYWORD_PASSWORD_RE, "$1[redacted]");
+}
+
+function scrubMessage(text: string): string {
+  return scrubSecrets(text.replace(PARAMS_TAIL_RE, ""));
+}
+
 /** Async drivers wrap failed queries with query and params; log only the query, never the params. */
 function sanitizedError(err: Error): { message: string; stack?: string } {
   const candidate = err as Error & { query?: unknown; params?: unknown };
-  if (typeof candidate.query !== "string" || !("params" in candidate)) {
-    return { message: err.message, ...(err.stack ? { stack: err.stack } : {}) };
+  if (typeof candidate.query === "string" && "params" in candidate) {
+    const atLines = (err.stack ?? "").split(/\r?\n/).filter((line) => line.startsWith("    at "));
+    return {
+      message: scrubSecrets(`Failed query: ${candidate.query}`),
+      ...(atLines.length > 0 ? { stack: scrubSecrets(atLines.join("\n")) } : {}),
+    };
   }
-  const atLines = (err.stack ?? "").split(/\r?\n/).filter((line) => line.startsWith("    at "));
   return {
-    message: `Failed query: ${candidate.query}`,
-    ...(atLines.length > 0 ? { stack: atLines.join("\n") } : {}),
+    message: scrubMessage(err.message),
+    ...(err.stack ? { stack: scrubSecrets(err.stack.replace(PARAMS_TAIL_RE, "")) } : {}),
   };
 }
 
 function serializeError(value: unknown, seen = new WeakSet<object>()): ErrorValue {
   if (!(value instanceof Error)) {
-    if (typeof value === "string") return { type: "Error", message: value };
+    if (typeof value === "string") return { type: "Error", message: scrubSecrets(value) };
     if (value === null || value === undefined) return { type: String(value), message: String(value) };
-    const type = typeof value === "object" ? value.constructor?.name || "Object" : typeof value;
-    try {
-      return { type, message: JSON.stringify(value) ?? String(value) };
-    } catch {
-      return { type, message: String(value) };
-    }
+    if (typeof value !== "object") return { type: typeof value, message: String(value) };
+    const record = value as Record<string, unknown>;
+    const type = value.constructor?.name || "Object";
+    const code = record.code;
+    const message = typeof record.message === "string" ? scrubMessage(record.message) : type;
+    return {
+      type,
+      message,
+      ...(code !== undefined ? { code } : {}),
+    };
   }
   const type = value.name && value.name !== "Error" ? value.name : value.constructor?.name || "Error";
   if (seen.has(value)) return { type, message: "[circular]" };
   seen.add(value);
   const { message, stack } = sanitizedError(value);
   const code = (value as { code?: unknown }).code;
+  const aggregate = (value as { errors?: unknown }).errors;
+  const errors = Array.isArray(aggregate) ? aggregate.map((inner) => serializeError(inner, seen)) : undefined;
   return {
     type,
     message,
     ...(code !== undefined ? { code } : {}),
     ...(stack !== undefined ? { stack } : {}),
     ...(value.cause !== undefined ? { cause: serializeError(value.cause, seen) } : {}),
+    ...(errors && errors.length > 0 ? { errors } : {}),
   };
 }
 
@@ -128,6 +158,12 @@ function appendStackLines(err: unknown, lines: string[]): void {
   if (value.cause !== undefined) {
     lines.push(`caused by ${errorSummary(value.cause)}`);
     appendStackLines(value.cause, lines);
+  }
+  if (Array.isArray(value.errors)) {
+    for (const inner of value.errors) {
+      lines.push(`inner error: ${errorSummary(inner)}`);
+      appendStackLines(inner, lines);
+    }
   }
 }
 
@@ -186,6 +222,10 @@ export function configureLogging(opts: {
 
 export function runWithRequest<T>(requestId: string, fn: () => T): T {
   return requestLog.run({ requestId }, fn);
+}
+
+export function withoutRequest<T>(fn: () => T): T {
+  return requestLog.exit(fn);
 }
 
 export function setActor(actor: string): void {

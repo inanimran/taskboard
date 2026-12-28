@@ -29,14 +29,14 @@ export function registerStageTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
         const input = stageCreateSchema.parse({
           name: args.name,
           color: args.color,
           position: args.position,
         });
-        return { stage: renderStage(createStage(ctx, board.id, input)) };
+        return { stage: renderStage(await createStage(ctx, board.id, input)) };
       }),
   );
 
@@ -55,11 +55,11 @@ export function registerStageTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = args.board !== undefined ? resolveBoard(ctx, args.board) : undefined;
-        const stage = resolveStage(ctx, board?.id, args.stage);
+      runTool(async () => {
+        const board = args.board !== undefined ? await resolveBoard(ctx, args.board) : undefined;
+        const stage = await resolveStage(ctx, board?.id, args.stage);
         const patch = stageUpdateSchema.parse({ name: args.name, color: args.color });
-        return { stage: renderStage(updateStage(ctx, stage.id, patch)) };
+        return { stage: renderStage(await updateStage(ctx, stage.id, patch)) };
       }),
   );
 
@@ -83,12 +83,12 @@ export function registerStageTools(server: McpServer, ctx: Ctx): void {
       annotations: { destructiveHint: true },
     },
     (args) =>
-      runTool(() => {
-        const board = args.board !== undefined ? resolveBoard(ctx, args.board) : undefined;
-        const stage = resolveStage(ctx, board?.id, args.stage);
+      runTool(async () => {
+        const board = args.board !== undefined ? await resolveBoard(ctx, args.board) : undefined;
+        const stage = await resolveStage(ctx, board?.id, args.stage);
         const moveTo =
-          args.move_to !== undefined ? resolveStage(ctx, stage.boardId, args.move_to).id : undefined;
-        const result = deleteStage(ctx, stage.id, { moveTo });
+          args.move_to !== undefined ? (await resolveStage(ctx, stage.boardId, args.move_to)).id : undefined;
+        const result = await deleteStage(ctx, stage.id, { moveTo });
         return {
           deleted: result.deleted,
           moved_tasks: result.movedTasks,
@@ -116,10 +116,11 @@ export function registerStageTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const board = resolveBoard(ctx, args.board);
-        const ids = args.stages.map((ref) => resolveStage(ctx, board.id, ref).id);
-        return { stages: reorderStages(ctx, board.id, ids).map(renderStage) };
+      runTool(async () => {
+        const board = await resolveBoard(ctx, args.board);
+        const ids: string[] = [];
+        for (const ref of args.stages) ids.push((await resolveStage(ctx, board.id, ref)).id);
+        return { stages: (await reorderStages(ctx, board.id, ids)).map(renderStage) };
       }),
   );
 }

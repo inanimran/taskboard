@@ -1,5 +1,5 @@
 import { ServiceError } from "@taskboard/platform/errors";
-import type { Ctx } from "../ctx";
+import { type Ctx, snapshot } from "../ctx";
 import { clockOf, dayKey, isDateOnly } from "../time";
 import { agentDisplayName } from "./agentActivity";
 import { getBoard } from "./boards";
@@ -40,18 +40,22 @@ function renderSubtasks(nodes: TaskTreeNode[], depth = 0): string[] {
  * Copy-for-agent prompt text. Same text for the API, MCP and CLI; no product name, empty sections
  * left out, notes kept complete and the latest five comments.
  */
-export function buildAgentPrompt(ctx: Ctx, idOrIdentifier: string): string {
-  const task = getTask(ctx, idOrIdentifier);
+export async function buildAgentPrompt(ctx: Ctx, idOrIdentifier: string): Promise<string> {
+  return await snapshot(ctx, (ctx) => writeAgentPrompt(ctx, idOrIdentifier));
+}
+
+async function writeAgentPrompt(ctx: Ctx, idOrIdentifier: string): Promise<string> {
+  const task = await getTask(ctx, idOrIdentifier);
   if (!task) throw new ServiceError("not_found", "Task not found");
-  const board = getBoard(ctx, task.boardId);
-  const stage = task.stageId ? getStage(ctx, task.stageId) : null;
-  const subtasks = taskTree(ctx, task.id);
-  const defs = listProperties(ctx, task.boardId);
-  const properties = readableTaskProperties(ctx, task.boardId, task.properties ?? {}, defs);
-  const totalComments = countComments(ctx, task.id);
+  const board = await getBoard(ctx, task.boardId);
+  const stage = task.stageId ? await getStage(ctx, task.stageId) : null;
+  const subtasks = await taskTree(ctx, task.id);
+  const defs = await listProperties(ctx, task.boardId);
+  const properties = await readableTaskProperties(ctx, task.boardId, task.properties ?? {}, defs);
+  const totalComments = await countComments(ctx, task.id);
   const comments =
     totalComments > 0
-      ? listComments(ctx, task.id, {
+      ? await listComments(ctx, task.id, {
           limit: COMMENT_LIMIT,
           offset: Math.max(0, totalComments - COMMENT_LIMIT),
         })

@@ -205,7 +205,9 @@ export function normalizeTaskDue(
   } else {
     throw new ServiceError("invalid", "Enter a due date (YYYY-MM-DD) or a date and time with an offset");
   }
-  if (Number.isNaN(at.getTime())) throw new ServiceError("invalid", "Enter a valid due date");
+  if (Number.isNaN(at.getTime()) || at.getUTCFullYear() < 1) {
+    throw new ServiceError("invalid", "Enter a valid due date");
+  }
   return { dueAt: at.toISOString(), dueHasTime: true };
 }
 

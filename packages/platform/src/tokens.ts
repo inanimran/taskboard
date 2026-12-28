@@ -1,12 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import type { Db } from "@taskboard/database";
+import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
 import { apiTokens } from "@taskboard/database/schema";
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { ServiceError } from "./errors";
 
 const TOKEN_PREFIX = "tb_";
 const PREFIX_LENGTH = 8;
-/** lastUsedAt is a display hint; writing it on every request contends with SQLite's single writer. */
+/** lastUsedAt is a display hint; writing it on every request would be wasted work. */
 const LAST_USED_THROTTLE_MS = 60_000;
 
 export type ApiTokenRecord = Omit<typeof apiTokens.$inferSelect, "tokenHash">;
@@ -17,14 +17,18 @@ function hashToken(raw: string): string {
 }
 
 /** Mints an API token. The raw token is returned once; only its SHA-256 hash is stored. */
-export function createApiToken(db: Db, name: string, now: Date): { token: string; record: ApiTokenRecord } {
+export async function createApiToken(
+  db: Db,
+  name: string,
+  now: Date,
+): Promise<{ token: string; record: ApiTokenRecord }> {
   const trimmed = name.trim();
   if (!trimmed) throw new ServiceError("invalid", "token name is required");
-  const duplicate = db
+  const [duplicate] = await db
     .select({ id: apiTokens.id })
     .from(apiTokens)
     .where(and(eq(apiTokens.name, trimmed), isNull(apiTokens.revokedAt)))
-    .get();
+    .limit(1);
   if (duplicate) {
     throw new ServiceError("conflict", `A token named "${trimmed}" already exists`);
   }
@@ -34,15 +38,20 @@ export function createApiToken(db: Db, name: string, now: Date): { token: string
   const prefix = token.slice(TOKEN_PREFIX.length, TOKEN_PREFIX.length + PREFIX_LENGTH);
   const createdAt = now.toISOString();
 
-  db.insert(apiTokens)
-    .values({
+  try {
+    await db.insert(apiTokens).values({
       id,
       name: trimmed,
       tokenHash: hashToken(token),
       prefix,
       createdAt,
-    })
-    .run();
+    });
+  } catch (err) {
+    if (dbErrorCode(err) === "23505" && dbErrorConstraint(err) === "api_tokens_active_name_unique") {
+      throw new ServiceError("conflict", `A token named "${trimmed}" already exists`);
+    }
+    throw err;
+  }
 
   return {
     token,
@@ -51,7 +60,10 @@ export function createApiToken(db: Db, name: string, now: Date): { token: string
 }
 
 /** Lists tokens newest first, without their hashes; revoked tokens only when asked. */
-export function listApiTokens(db: Db, opts: { includeRevoked?: boolean } = {}): ApiTokenRecord[] {
+export async function listApiTokens(
+  db: Db,
+  opts: { includeRevoked?: boolean } = {},
+): Promise<ApiTokenRecord[]> {
   const query = db
     .select({
       id: apiTokens.id,
@@ -62,37 +74,40 @@ export function listApiTokens(db: Db, opts: { includeRevoked?: boolean } = {}): 
       revokedAt: apiTokens.revokedAt,
     })
     .from(apiTokens);
-  return (opts.includeRevoked ? query : query.where(isNull(apiTokens.revokedAt)))
-    .orderBy(desc(apiTokens.createdAt))
-    .all();
+  return await (opts.includeRevoked ? query : query.where(isNull(apiTokens.revokedAt))).orderBy(
+    desc(apiTokens.createdAt),
+  );
 }
 
 /** Whether a token row is still active (exists and is not revoked). */
-export function isApiTokenActive(db: Db, id: string): boolean {
-  const row = db.select({ revokedAt: apiTokens.revokedAt }).from(apiTokens).where(eq(apiTokens.id, id)).get();
+export async function isApiTokenActive(db: Db, id: string): Promise<boolean> {
+  const [row] = await db
+    .select({ revokedAt: apiTokens.revokedAt })
+    .from(apiTokens)
+    .where(eq(apiTokens.id, id))
+    .limit(1);
   return Boolean(row) && row?.revokedAt === null;
 }
 
 /** Revokes an active token. Revoking twice is a no-op and keeps the first revocation timestamp. */
-export function revokeApiToken(db: Db, id: string, now: Date): boolean {
-  const result = db
+export async function revokeApiToken(db: Db, id: string, now: Date): Promise<boolean> {
+  const result = await db
     .update(apiTokens)
     .set({ revokedAt: now.toISOString() })
-    .where(and(eq(apiTokens.id, id), isNull(apiTokens.revokedAt)))
-    .run();
-  return result.changes > 0;
+    .where(and(eq(apiTokens.id, id), isNull(apiTokens.revokedAt)));
+  return (result.rowCount ?? 0) > 0;
 }
 
 /**
  * Looks a raw token up by hash through the unique index and rejects revoked tokens. Touches
  * lastUsedAt at most once a minute.
  */
-export function verifyApiToken(db: Db, raw: string, now: Date): ApiTokenRecord | null {
-  const row = db
+export async function verifyApiToken(db: Db, raw: string, now: Date): Promise<ApiTokenRecord | null> {
+  const [row] = await db
     .select()
     .from(apiTokens)
     .where(eq(apiTokens.tokenHash, hashToken(raw)))
-    .get();
+    .limit(1);
   if (!row || row.revokedAt !== null) return null;
 
   const nowMs = now.getTime();
@@ -100,7 +115,7 @@ export function verifyApiToken(db: Db, raw: string, now: Date): ApiTokenRecord |
   let lastUsedAt = row.lastUsedAt;
   if (Number.isNaN(lastUsedMs) || nowMs - lastUsedMs >= LAST_USED_THROTTLE_MS) {
     lastUsedAt = now.toISOString();
-    db.update(apiTokens).set({ lastUsedAt }).where(eq(apiTokens.id, row.id)).run();
+    await db.update(apiTokens).set({ lastUsedAt }).where(eq(apiTokens.id, row.id));
   }
 
   return {

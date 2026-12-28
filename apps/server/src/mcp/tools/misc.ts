@@ -15,6 +15,7 @@ import {
   paginationSchema,
   restoreBatch,
   ServiceError,
+  snapshot,
   trashQuerySchema,
   undoBatch,
 } from "@taskboard/core";
@@ -41,24 +42,26 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
-        const task = args.task !== undefined ? requireTask(ctx, args.task) : undefined;
-        const board = args.board !== undefined ? resolveBoard(ctx, args.board) : undefined;
+      runTool(async () => {
+        const task = args.task !== undefined ? await requireTask(ctx, args.task) : undefined;
+        const board = args.board !== undefined ? await resolveBoard(ctx, args.board) : undefined;
         if ((task && board) || (!task && !board)) {
           throw new ServiceError("invalid", "Pass exactly one of task or board");
         }
         const scope = { ...(task ? { taskId: task.id } : {}), ...(board ? { boardId: board.id } : {}) };
-        const entries = listActivity(ctx, {
-          ...scope,
-          limit: args.limit,
-          offset: args.offset,
-        });
-        const total = countActivity(ctx, scope);
+        const { entries, total } = await snapshot(ctx, async (ctx) => ({
+          entries: await listActivity(ctx, {
+            ...scope,
+            limit: args.limit,
+            offset: args.offset,
+          }),
+          total: await countActivity(ctx, scope),
+        }));
         const identifiers = new Map<string, string>();
         for (const id of new Set(
           entries.map((entry) => entry.taskId).filter((id): id is string => Boolean(id)),
         )) {
-          const found = getTask(ctx, id, { includeTrashed: true });
+          const found = await getTask(ctx, id, { includeTrashed: true });
           if (found) identifiers.set(id, found.identifier);
         }
         return {
@@ -115,13 +118,16 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
       annotations: { destructiveHint: true },
     },
     (args) =>
-      runTool(() => {
-        const board = args.board !== undefined ? resolveBoard(ctx, args.board) : undefined;
-        const stageId = args.stage !== undefined ? resolveStage(ctx, board?.id, args.stage).id : undefined;
+      runTool(async () => {
+        const board = args.board !== undefined ? await resolveBoard(ctx, args.board) : undefined;
+        const stageId =
+          args.stage !== undefined ? (await resolveStage(ctx, board?.id, args.stage)).id : undefined;
         const addLabelIds =
-          args.add_labels !== undefined ? resolveLabelIds(ctx, board?.id, args.add_labels) : undefined;
+          args.add_labels !== undefined ? await resolveLabelIds(ctx, board?.id, args.add_labels) : undefined;
         const removeLabelIds =
-          args.remove_labels !== undefined ? resolveLabelIds(ctx, board?.id, args.remove_labels) : undefined;
+          args.remove_labels !== undefined
+            ? await resolveLabelIds(ctx, board?.id, args.remove_labels)
+            : undefined;
         const parsed = bulkUpdateSchema.parse({
           ids: args.tasks,
           complete: args.complete,
@@ -141,7 +147,7 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
           dryRun: args.dry_run,
         });
         const { ids, dryRun, ...patch } = parsed;
-        return bulkUpdateTasks(ctx, ids, patch, { dryRun });
+        return await bulkUpdateTasks(ctx, ids, patch, { dryRun });
       }),
   );
 
@@ -176,9 +182,9 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
+      runTool(async () => {
         const asOf = args.as_of ? new Date(args.as_of) : ctx.now();
-        const groups = homeTaskGroups(ctx, asOf);
+        const groups = await homeTaskGroups(ctx, asOf);
         const all = [
           ...groups.overdue,
           ...groups.today,
@@ -186,19 +192,19 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
           ...groups.noDate,
           ...groups.doneToday,
         ];
-        const stages = stageNamesFor(ctx, all);
-        const propertyDefs = propertyDefsFor(ctx, all);
-        const render = (task: (typeof all)[number]) => ({
-          ...renderTask(ctx, task, stages, propertyDefs),
+        const stages = await stageNamesFor(ctx, all);
+        const propertyDefs = await propertyDefsFor(ctx, all);
+        const render = async (task: (typeof all)[number]) => ({
+          ...(await renderTask(ctx, task, stages, propertyDefs)),
           board: task.boardName,
           ...(task.parentTitle ? { parent: task.parentTitle } : {}),
         });
         return {
-          overdue: groups.overdue.map(render),
-          due_today: groups.today.map(render),
-          upcoming: groups.upcoming.map(render),
-          no_date: groups.noDate.map(render),
-          done_today: groups.doneToday.map(render),
+          overdue: await Promise.all(groups.overdue.map(render)),
+          due_today: await Promise.all(groups.today.map(render)),
+          upcoming: await Promise.all(groups.upcoming.map(render)),
+          no_date: await Promise.all(groups.noDate.map(render)),
+          done_today: await Promise.all(groups.doneToday.map(render)),
           counts: {
             overdue: groups.counts.overdue,
             today: groups.counts.today,
@@ -227,19 +233,19 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
-        const tasks = calendarTasks(ctx, args.from, args.to);
-        const stages = stageNamesFor(ctx, tasks);
-        const propertyDefs = propertyDefsFor(ctx, tasks);
-        return {
-          from: args.from,
-          to: args.to,
-          tasks: tasks.map((task) => ({
-            ...renderTask(ctx, task, stages, propertyDefs),
+      runTool(async () => {
+        const tasks = await calendarTasks(ctx, args.from, args.to);
+        const stages = await stageNamesFor(ctx, tasks);
+        const propertyDefs = await propertyDefsFor(ctx, tasks);
+        const rendered = [];
+        for (const task of tasks) {
+          rendered.push({
+            ...(await renderTask(ctx, task, stages, propertyDefs)),
             day: task.day,
             at: task.at,
-          })),
-        };
+          });
+        }
+        return { from: args.from, to: args.to, tasks: rendered };
       }),
   );
 
@@ -261,13 +267,13 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
+      runTool(async () => {
         const query = trashQuerySchema.parse({
           type: args.type,
           limit: args.limit,
           offset: args.offset,
         });
-        const result = listTrash(ctx, query);
+        const result = await listTrash(ctx, query);
         return {
           items: result.items.map(renderTrashItem),
           total: result.total,

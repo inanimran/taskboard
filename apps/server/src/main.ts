@@ -1,24 +1,15 @@
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { loadConfig } from "@taskboard/config";
-import { acquireServerLock, checkDbFile, closeDb, isValidTimezone, openDb, users } from "@taskboard/core";
+import { acquireServerLock, closeDb, type Db, isValidTimezone, openDb, users } from "@taskboard/core";
 import { bootstrapUser, generateSetupCode, resolveScryptCost } from "@taskboard/platform";
 import { createApp } from "./app";
-import {
-  newestBackupPath,
-  preparePreMigrationBackup,
-  pruneOldPreMigrationBackups,
-  startBackupLoop,
-} from "./backups";
 import { EventHub } from "./events";
-import { configureLogging, log } from "./log";
+import { configureLogging, log, withoutRequest } from "./log";
 import { startReminderLoop } from "./reminders";
 import { planStartupAccount } from "./startupAccount";
-
-// Files created beside the database (WAL, lock, backups) must never be readable by other users.
-process.umask(0o077);
 
 /** Keeps a restart policy from looping fast on a broken database. Only tests set the variable. */
 function pauseBeforeExit(): Promise<void> {
@@ -26,8 +17,140 @@ function pauseBeforeExit(): Promise<void> {
   return new Promise((done) => setTimeout(done, ms));
 }
 
+const DATABASE_WAIT_MS = 60_000;
+const DATABASE_RETRY_MS = 500;
+
+/** Only tests set the variable, so a connection timeout test does not take a minute. */
+function databaseWaitMs(): number {
+  const raw = Number(process.env.TASKBOARD_TEST_DATABASE_WAIT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : DATABASE_WAIT_MS;
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+function errorCodes(err: unknown): string[] {
+  const codes: string[] = [];
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+    const record = value as { code?: unknown; cause?: unknown; errors?: unknown };
+    if (typeof record.code === "string") codes.push(record.code);
+    if (record.cause !== undefined) visit(record.cause);
+    if (Array.isArray(record.errors)) {
+      for (const item of record.errors) visit(item);
+    }
+  };
+  visit(err);
+  return codes;
+}
+
+function errorMessages(err: unknown): string[] {
+  const messages: string[] = [];
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): void => {
+    if (!value || typeof value !== "object" || seen.has(value)) return;
+    seen.add(value);
+    const record = value as { message?: unknown; cause?: unknown; errors?: unknown };
+    if (typeof record.message === "string") messages.push(record.message);
+    if (record.cause !== undefined) visit(record.cause);
+    if (Array.isArray(record.errors)) {
+      for (const item of record.errors) visit(item);
+    }
+  };
+  visit(err);
+  return messages;
+}
+
+const TRANSIENT_DATABASE_CODES = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "57P03"]);
+
+function isTransientDatabaseError(err: unknown): boolean {
+  if (errorCodes(err).some((code) => TRANSIENT_DATABASE_CODES.has(code))) return true;
+  return errorMessages(err).some((message) =>
+    /database system is (still )?starting up|starting up|connection refused/i.test(message),
+  );
+}
+
+function redactDatabaseUrl(text: string, databaseUrl: string): string {
+  let out = text
+    .replace(/\nparams:[\s\S]*$/, "")
+    .replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, "[database url]")
+    .replace(/(\bpassword\s*=\s*)(?:'(?:[^'\\]|\\.)*'|\S+)/gi, "$1[redacted]");
+  try {
+    const parsed = new URL(databaseUrl);
+    const password = decodeURIComponent(parsed.password);
+    if (password) out = out.split(password).join("[redacted]");
+  } catch {
+    // A malformed URL is refused earlier and never logged.
+  }
+  return out;
+}
+
+const databaseName = (databaseUrl: string): string => {
+  try {
+    return decodeURIComponent(new URL(databaseUrl).pathname.replace(/^\//, ""));
+  } catch {
+    return "";
+  }
+};
+
+class DatabaseWaitTimeoutError extends Error {
+  constructor() {
+    super("timed out waiting for the database to accept connections");
+    this.name = "DatabaseWaitTimeoutError";
+  }
+}
+
+function describeDatabaseError(err: unknown, databaseUrl: string): string {
+  if (err instanceof DatabaseWaitTimeoutError) {
+    return "cannot reach the database: timed out waiting for it to accept connections (check DATABASE_URL)";
+  }
+  const codes = errorCodes(err);
+  const messages = errorMessages(err);
+  const text = messages.join("\n");
+  if (text.includes("another taskboard server is already using this database")) {
+    return "another taskboard server is already using this database";
+  }
+  if (codes.includes("28P01") || codes.includes("28000")) {
+    return "cannot connect to the database: password authentication failed (check DATABASE_URL)";
+  }
+  if (codes.includes("3D000")) {
+    const name = databaseName(databaseUrl);
+    return `cannot connect to the database: database${name ? ` "${name}"` : ""} does not exist; create it first`;
+  }
+  if (codes.includes("42501")) {
+    return "cannot connect to the database: the database user has no permission for it";
+  }
+  const detail = messages[0] ?? errorMessage(err);
+  return `cannot connect to the database: ${redactDatabaseUrl(detail, databaseUrl)}`;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((done) => setTimeout(done, ms));
+}
+
+async function acquireLockWithPatience(
+  databaseUrl: string,
+  onLost: () => void,
+): Promise<Awaited<ReturnType<typeof acquireServerLock>>> {
+  const deadline = Date.now() + databaseWaitMs();
+  let waitingLogged = false;
+  for (;;) {
+    try {
+      return await acquireServerLock(databaseUrl, { onLost });
+    } catch (err) {
+      if (!isTransientDatabaseError(err)) throw err;
+      if (!waitingLogged) {
+        log.warn({ component: "server" }, "waiting for the database to accept connections...");
+        waitingLogged = true;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new DatabaseWaitTimeoutError();
+      await delay(Math.min(DATABASE_RETRY_MS, remaining));
+    }
+  }
 }
 
 let config: ReturnType<typeof loadConfig>;
@@ -59,115 +182,60 @@ if (config.tz) {
   }
 }
 
-const dbPath = resolve(config.dataDir, "taskboard.db");
-const backupsDir = resolve(config.dataDir, "backups");
-mkdirSync(config.dataDir, { recursive: true });
-
-let serverLock: ReturnType<typeof acquireServerLock>;
+let shutdown: ((signal: string, exitCode: number) => Promise<void>) | undefined;
+let serverLock: Awaited<ReturnType<typeof acquireServerLock>>;
 try {
-  serverLock = acquireServerLock(config.dataDir);
-} catch (err) {
-  log.error({ component: "server" }, errorMessage(err));
-  process.exit(1);
-}
-
-// Fix modes of files left by older versions and make the backups folder private.
-for (const file of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`, `${dbPath}-journal`]) {
-  if (!existsSync(file)) continue;
-  try {
-    chmodSync(file, 0o600);
-  } catch (err) {
-    log.warn({ component: "server", err }, `could not set mode 0600 on ${file}`);
-  }
-}
-mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
-try {
-  chmodSync(backupsDir, 0o700);
-} catch (err) {
-  log.warn({ component: "server", err }, `could not set mode 0700 on ${backupsDir}`);
-}
-
-if (existsSync(dbPath)) {
-  const integrity = checkDbFile(dbPath, { tempRoot: config.dataDir });
-  if (!integrity.ok) {
-    if (integrity.kind === "io_error") {
-      log.warn(
-        { component: "server" },
-        `could not check database integrity for ${dbPath}: ${integrity.messages.join("; ")}; continuing without the check`,
-      );
-    } else {
-      const newest = newestBackupPath(backupsDir);
-      const restoreTarget = newest ?? join(backupsDir, "taskboard-YYYYmmdd-HHMMSS.db.gz");
+  serverLock = await acquireLockWithPatience(config.databaseUrl, () => {
+    withoutRequest(() => {
       log.error(
         { component: "server" },
-        `database integrity check failed for ${dbPath}: ${integrity.messages.join("; ")}\n` +
-          `backups directory: ${backupsDir} (newest backup: ${newest ?? "none"})\n` +
-          `restore with: scripts/restore.sh ${restoreTarget}\n` +
-          `refusing to start without modifying anything; waiting 30s before exiting`,
+        "lost the server lock on the database; another server may be using it, shutting down",
       );
-      await pauseBeforeExit();
-      process.exit(1);
-    }
-  }
-}
-
-const migrationsFolder = config.migrationsDir;
-let preMigrationBackup: string | null = null;
-try {
-  preMigrationBackup = await preparePreMigrationBackup({
-    dataDir: config.dataDir,
-    dbPath,
-    ...(migrationsFolder ? { migrationsFolder } : {}),
+      if (shutdown) void shutdown("database lock lost", 1);
+      else process.exit(1);
+    });
   });
 } catch (err) {
-  log.error({ component: "server", err }, "could not prepare the pre-migration backup, refusing to migrate");
-  serverLock.release();
+  log.error({ component: "server" }, describeDatabaseError(err, config.databaseUrl));
   process.exit(1);
 }
-if (preMigrationBackup) {
-  log.info({ component: "server" }, `pending migrations: wrote pre-migration backup ${preMigrationBackup}`);
-}
 
-let db: ReturnType<typeof openDb>;
+const onPoolError = (err: Error) => {
+  withoutRequest(() => log.warn({ component: "server", err }, "database pool error"));
+};
+
+let db: Db;
 try {
-  db = openDb(dbPath, migrationsFolder ? { migrationsFolder } : {});
+  db = await openDb(config.databaseUrl, {
+    ...(config.migrationsDir ? { migrationsFolder: config.migrationsDir } : {}),
+    onPoolError,
+  });
 } catch (err) {
-  if (preMigrationBackup) {
-    log.error(
-      { component: "server", err },
-      `database migration failed\n` +
-        `pre-migration backup: ${preMigrationBackup}\n` +
-        `restore with: scripts/restore.sh ${preMigrationBackup}`,
-    );
-    try {
-      const removed = await pruneOldPreMigrationBackups(config.dataDir, preMigrationBackup);
-      if (removed.length > 0) {
-        log.info({ component: "backup" }, `removed ${removed.length} older pre-migration backup(s)`);
-      }
-    } catch (pruneErr) {
-      log.warn({ component: "backup", err: pruneErr }, "could not remove old pre-migration backups");
-    }
-    log.error({ component: "server" }, "waiting 30s before exiting");
-    serverLock.release();
-    await pauseBeforeExit();
-    process.exit(1);
-  }
-  log.error({ component: "server", err }, "database startup failed");
-  serverLock.release();
+  const message = redactDatabaseUrl(errorMessage(err), config.databaseUrl);
+  log.error({ component: "server" }, `database startup failed: ${message}; nothing was changed`);
+  await serverLock.release().catch(() => {});
+  log.error({ component: "server" }, "waiting 30s before exiting");
+  await pauseBeforeExit();
   process.exit(1);
 }
-if (preMigrationBackup) {
-  try {
-    const removed = await pruneOldPreMigrationBackups(config.dataDir, preMigrationBackup);
-    if (removed.length > 0) {
-      log.info({ component: "backup" }, `removed ${removed.length} older pre-migration backup(s)`);
-    }
-  } catch (err) {
-    log.warn({ component: "backup", err }, "could not remove old pre-migration backups");
-  }
+
+async function failStartupAfterOpen(err: unknown): Promise<never> {
+  const message = redactDatabaseUrl(errorMessage(err), config.databaseUrl);
+  log.error({ component: "server" }, `database startup failed: ${message}; nothing was changed`);
+  await closeDb(db).catch(() => {});
+  await serverLock.release().catch(() => {});
+  log.error({ component: "server" }, "waiting 30s before exiting");
+  await pauseBeforeExit();
+  process.exit(1);
 }
 
-const existingUser = db.select({ id: users.id }).from(users).limit(1).get();
+const existingUser = await (async () => {
+  try {
+    return (await db.select({ id: users.id }).from(users).limit(1))[0];
+  } catch (err) {
+    return await failStartupAfterOpen(err);
+  }
+})();
 const accountPlan = planStartupAccount({
   hasUser: Boolean(existingUser),
   username: config.username,
@@ -175,7 +243,8 @@ const accountPlan = planStartupAccount({
 });
 if (accountPlan.kind === "invalid") {
   log.error({ component: "server" }, accountPlan.message);
-  closeDb(db);
+  await closeDb(db).catch(() => {});
+  await serverLock.release().catch(() => {});
   process.exit(1);
 }
 let setupCode: string | undefined;
@@ -185,7 +254,8 @@ if (accountPlan.kind === "bootstrap") {
     log.info({ component: "auth" }, `bootstrapped user ${JSON.stringify(accountPlan.username)}`);
   } catch (err) {
     log.error({ component: "auth" }, `could not bootstrap user: ${errorMessage(err)}`);
-    closeDb(db);
+    await closeDb(db).catch(() => {});
+    await serverLock.release().catch(() => {});
     process.exit(1);
   }
 } else if (accountPlan.kind === "setup") {
@@ -202,69 +272,77 @@ const hasWebUi = existsSync(join(webDist, "index.html"));
 if (!hasWebUi) log.warn({ component: "web" }, `no built web UI at ${webDist}; serving the API only`);
 
 const events = new EventHub();
-const app = createApp({
-  db,
-  events,
-  secureCookies: config.secureCookies,
-  trustProxy: config.trustProxy,
-  corsOrigin: config.corsOrigin,
-  appName: config.appName,
-  ...(setupCode ? { setupCode } : {}),
-  ...(hasWebUi ? { webDist } : {}),
-});
+const app = await (async () => {
+  try {
+    return await createApp({
+      db,
+      events,
+      secureCookies: config.secureCookies,
+      trustProxy: config.trustProxy,
+      corsOrigin: config.corsOrigin,
+      appName: config.appName,
+      ...(setupCode ? { setupCode } : {}),
+      ...(hasWebUi ? { webDist } : {}),
+    });
+  } catch (err) {
+    return await failStartupAfterOpen(err);
+  }
+})();
 
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
   log.info({ component: "server" }, `taskboard listening on http://${config.host}:${info.port}`);
 });
 const stopReminders = startReminderLoop({ db, now: () => new Date(), events });
-const stopBackups = startBackupLoop({
-  dataDir: config.dataDir,
-  intervalHours: config.backupIntervalHours,
-  keep: config.backupKeep,
-});
 
 let shuttingDown = false;
 let dbClosed = false;
-function closeDatabase() {
+async function closeDatabase(): Promise<void> {
   if (dbClosed) return;
   dbClosed = true;
-  closeDb(db);
-  serverLock.release();
+  try {
+    await closeDb(db);
+  } finally {
+    await serverLock.release();
+  }
 }
 
-function shutdown(signal: string) {
+async function shutdownServer(signal: string, exitCode: number): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   log.info({ component: "server" }, `${signal} received, shutting down`);
-  stopReminders();
-  const backupsStopped = stopBackups();
-  server.close(() => {
-    void backupsStopped.finally(() => {
-      closeDatabase();
-      process.exit(0);
-    });
-  });
   events.closeAll();
-  if ("closeAllConnections" in server) server.closeAllConnections();
-  setTimeout(() => {
-    closeDatabase();
-    process.exit(0);
-  }, 5_000).unref();
+  const work = (async () => {
+    await stopReminders();
+    await new Promise<void>((done) => {
+      server.close(() => done());
+      if ("closeAllConnections" in server) server.closeAllConnections();
+    });
+    await closeDatabase();
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      work,
+      new Promise<void>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("shutdown timed out")), 5_000);
+      }),
+    ]);
+  } catch (err) {
+    log.error({ component: "server", err }, "shutdown failed");
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  process.exit(exitCode);
 }
+shutdown = shutdownServer;
 
-process.on("SIGINT", () => shutdown("SIGINT"));
-process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => void shutdownServer("SIGINT", 0));
+process.on("SIGTERM", () => void shutdownServer("SIGTERM", 0));
 process.on("unhandledRejection", (reason) => {
   log.error({ component: "server", err: reason }, "unhandled rejection");
-  stopReminders();
-  void stopBackups();
-  closeDatabase();
-  process.exit(1);
+  void shutdownServer("unhandled rejection", 1);
 });
 process.on("uncaughtException", (err) => {
   log.error({ component: "server", err }, "uncaught exception");
-  stopReminders();
-  void stopBackups();
-  closeDatabase();
-  process.exit(1);
+  void shutdownServer("uncaught exception", 1);
 });

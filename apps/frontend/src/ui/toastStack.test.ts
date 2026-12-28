@@ -39,7 +39,7 @@ it("joins similar toasts in a row and undoes them all, newest first", () => {
     done("b", () => undone.push("b")),
   );
   expect(titles(stack)).toEqual(["Completed 2 tasks"]);
-  toastView(stack[0] as ToastEntry).action?.onClick();
+  void toastView(stack[0] as ToastEntry).action?.onClick();
   expect(undone).toEqual(["b", "a"]);
 });
 

@@ -42,6 +42,35 @@ const optionalDirectoryString = z.preprocess(
   directoryString.optional(),
 );
 
+const DATABASE_URL_EXAMPLE = "postgres://user:password@host:5432/taskboard";
+const DATABASE_URL_MESSAGE = `needs a Postgres address such as ${DATABASE_URL_EXAMPLE}. Versions up to 0.0.7 used SQLite and need a new setup; see the install guide.`;
+const DATABASE_URL_INVALID = `must be a Postgres address such as ${DATABASE_URL_EXAMPLE}`;
+
+function isDatabaseUrl(value: string): boolean {
+  if (!value || /\s/.test(value)) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(value);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "postgres:" && parsed.protocol !== "postgresql:") return false;
+  return parsed.hostname.length > 0;
+}
+
+const databaseUrlSchema = z.string({ error: DATABASE_URL_MESSAGE }).transform((value, ctx) => {
+  const trimmed = value.trim();
+  if (!trimmed) {
+    ctx.addIssue({ code: "custom", message: DATABASE_URL_MESSAGE });
+    return z.NEVER;
+  }
+  if (!isDatabaseUrl(trimmed)) {
+    ctx.addIssue({ code: "custom", message: DATABASE_URL_INVALID });
+    return z.NEVER;
+  }
+  return trimmed;
+});
+
 const CORS_ORIGIN_EXAMPLE = "http://localhost:4830";
 
 function isCorsOrigin(value: string): boolean {
@@ -95,7 +124,7 @@ const appNameEnv = z.preprocess(
 const envSchema = z.object({
   PORT: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).max(65_535).default(4820)),
   HOST: z.string().min(1).default("0.0.0.0"),
-  DATA_DIR: directoryString.default("./data"),
+  DATABASE_URL: databaseUrlSchema,
   APP_NAME: appNameEnv,
   TASKBOARD_USERNAME: optionalString,
   TASKBOARD_PASSWORD: optionalString,
@@ -107,10 +136,6 @@ const envSchema = z.object({
   WEB_DIST: optionalString,
   /** Drizzle migrations directory; unset uses the database package's bundled `drizzle/` folder. */
   MIGRATIONS_DIR: optionalDirectoryString,
-  /** Built-in backup interval in hours; 0 disables them (default 24). */
-  BACKUP_INTERVAL_HOURS: z.preprocess(blankToUndefined, z.coerce.number().min(0).default(24)),
-  /** Built-in backups to keep (default 30). */
-  BACKUP_KEEP: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).default(30)),
   /** Lowest log level to write (default info). */
   LOG_LEVEL: z.preprocess(blankToUndefined, z.enum(["debug", "info", "warn", "error"]).default("info")),
   /** Log format: text for people or json for log collectors (default text). */
@@ -120,7 +145,7 @@ const envSchema = z.object({
 export type Config = {
   port: number;
   host: string;
-  dataDir: string;
+  databaseUrl: string;
   appName: string;
   username?: string;
   password?: string;
@@ -130,8 +155,6 @@ export type Config = {
   tz?: string;
   webDist?: string;
   migrationsDir?: string;
-  backupIntervalHours: number;
-  backupKeep: number;
   logLevel: LogLevel;
   logFormat: LogFormat;
 };
@@ -148,7 +171,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   return {
     port: data.PORT,
     host: data.HOST,
-    dataDir: data.DATA_DIR,
+    databaseUrl: data.DATABASE_URL,
     appName: data.APP_NAME,
     username: data.TASKBOARD_USERNAME,
     password: data.TASKBOARD_PASSWORD,
@@ -158,29 +181,32 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     tz: data.TZ,
     webDist: data.WEB_DIST,
     migrationsDir: data.MIGRATIONS_DIR,
-    backupIntervalHours: data.BACKUP_INTERVAL_HOURS,
-    backupKeep: data.BACKUP_KEEP,
     logLevel: data.LOG_LEVEL,
     logFormat: data.LOG_FORMAT,
   };
 }
 
-// The backup and user commands read only the folders they need, so an unrelated invalid setting
-// cannot stop them. Empty or all-space values use the default. Paths with spaces around them are
-// refused rather than trimmed, so these commands never open a different folder than the server.
+// The user command reads only the settings it needs, so an unrelated invalid setting cannot stop
+// it. Paths with spaces around them are refused rather than trimmed, so it never opens a different
+// folder than the server.
 
-function folderFromEnv(name: "DATA_DIR" | "MIGRATIONS_DIR", value: string | undefined): string | undefined {
+function folderFromEnv(value: string | undefined): string | undefined {
   if (value === undefined || value.trim() === "") return undefined;
-  if (value !== value.trim()) throw new Error(`${name}: must not have spaces around it`);
+  if (value !== value.trim()) throw new Error("MIGRATIONS_DIR: must not have spaces around it");
   return value;
-}
-
-export function dataDirFromEnv(env: Record<string, string | undefined> = process.env): string {
-  return folderFromEnv("DATA_DIR", env.DATA_DIR) ?? "./data";
 }
 
 export function migrationsDirFromEnv(
   env: Record<string, string | undefined> = process.env,
 ): string | undefined {
-  return folderFromEnv("MIGRATIONS_DIR", env.MIGRATIONS_DIR);
+  return folderFromEnv(env.MIGRATIONS_DIR);
+}
+
+export function databaseUrlFromEnv(env: Record<string, string | undefined> = process.env): string {
+  const parsed = databaseUrlSchema.safeParse(env.DATABASE_URL);
+  if (!parsed.success) {
+    const issue = parsed.error.issues[0];
+    throw new Error(`DATABASE_URL: ${issue?.message ?? DATABASE_URL_MESSAGE}`);
+  }
+  return parsed.data;
 }

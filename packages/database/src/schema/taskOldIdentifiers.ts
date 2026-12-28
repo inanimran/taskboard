@@ -1,5 +1,6 @@
-import { index, integer, primaryKey, sqliteTable as t, text } from "drizzle-orm/sqlite-core";
-import { isoNow } from "./columns";
+import { sql } from "drizzle-orm";
+import { index, integer, primaryKey, pgTable as t, text } from "drizzle-orm/pg-core";
+import { timestamp } from "./columns";
 import { tasks } from "./tasks";
 
 /**
@@ -14,7 +15,7 @@ export const taskOldIdentifiers = t(
     taskId: text("task_id")
       .notNull()
       .references(() => tasks.id, { onDelete: "cascade" }),
-    movedAt: text("moved_at").notNull().default(isoNow),
+    movedAt: timestamp("moved_at").notNull().default(sql`now()`),
   },
   (tbl) => [
     primaryKey({ columns: [tbl.boardId, tbl.number] }),

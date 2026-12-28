@@ -78,6 +78,7 @@ describe("due values", () => {
     expect(isDateString("2027-02-29")).toBe(false);
     expect(isDateString("2027-02-31")).toBe(false);
     expect(isDateString("2027-02-01T00:00:00Z")).toBe(false);
+    expect(isDateString("0000-01-01")).toBe(false);
   });
 
   it("reads the clock from its own groups, so a zone offset is not read as seconds", () => {

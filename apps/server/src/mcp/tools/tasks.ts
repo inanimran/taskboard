@@ -28,6 +28,7 @@ import {
   restoreTask,
   ServiceError,
   setTaskLabels,
+  snapshot,
   type Task,
   taskCompleteSchema,
   taskCreateSchema,
@@ -69,11 +70,15 @@ type ResolvedMoveTarget = {
  * override agrees with the parent, rejects a stage on a subtask, and resolves stage names on the
  * target board.
  */
-function resolveMoveTarget(ctx: Ctx, current: Task, input: MoveTargetInput): ResolvedMoveTarget {
-  const board = input.board !== undefined ? resolveBoard(ctx, input.board) : undefined;
+async function resolveMoveTarget(
+  ctx: Ctx,
+  current: Task,
+  input: MoveTargetInput,
+): Promise<ResolvedMoveTarget> {
+  const board = input.board !== undefined ? await resolveBoard(ctx, input.board) : undefined;
   let parentTask: Task | null | undefined;
   if (input.parent !== undefined) {
-    parentTask = input.parent === null ? null : requireTask(ctx, input.parent);
+    parentTask = input.parent === null ? null : await requireTask(ctx, input.parent);
   }
   if (parentTask && board && board.id !== parentTask.boardId) {
     throw new ServiceError("invalid", "board: a subtask follows its parent's board");
@@ -84,7 +89,7 @@ function resolveMoveTarget(ctx: Ctx, current: Task, input: MoveTargetInput): Res
     if (parentTask) {
       throw new ServiceError("invalid", "stage: a subtask has no stage; move the parent instead");
     }
-    stageId = resolveStage(ctx, targetBoardId, input.stage).id;
+    stageId = (await resolveStage(ctx, targetBoardId, input.stage)).id;
   }
   return { board, parentTask, targetBoardId, stageId };
 }
@@ -147,17 +152,17 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
-        const board = args.board !== undefined ? resolveBoard(ctx, args.board) : undefined;
-        const stage = args.stage !== undefined ? resolveStage(ctx, board?.id, args.stage) : undefined;
+      runTool(async () => {
+        const board = args.board !== undefined ? await resolveBoard(ctx, args.board) : undefined;
+        const stage = args.stage !== undefined ? await resolveStage(ctx, board?.id, args.stage) : undefined;
         const labelId =
-          args.label !== undefined ? resolveLabelIds(ctx, board?.id, [args.label])[0] : undefined;
+          args.label !== undefined ? (await resolveLabelIds(ctx, board?.id, [args.label]))[0] : undefined;
         const parentTaskId =
           args.parent === undefined
             ? undefined
             : args.parent === "none"
               ? null
-              : requireTask(ctx, args.parent).id;
+              : (await requireTask(ctx, args.parent)).id;
         const query = taskQuerySchema.parse({
           boardId: board?.id,
           stageId: stage?.id,
@@ -180,10 +185,10 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           offset: args.offset,
         });
         const { limit, offset, ...filters } = query;
-        const result = listTasks(ctx, filters, { limit, offset });
-        const stages = stageNamesFor(ctx, result.tasks);
-        const propertyDefs = propertyDefsFor(ctx, result.tasks);
-        const digests = agentQuestionDigests(
+        const result = await listTasks(ctx, filters, { limit, offset });
+        const stages = await stageNamesFor(ctx, result.tasks);
+        const propertyDefs = await propertyDefsFor(ctx, result.tasks);
+        const digests = await agentQuestionDigests(
           ctx,
           result.tasks.map((task) => task.id),
           ctx.actor,
@@ -192,26 +197,23 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           ...digest.openQuestions.map((comment) => comment.id),
           ...digest.answers.map((comment) => comment.id),
         ]);
-        const digestMentions = loadCommentMentions(ctx, digestIds);
+        const digestMentions = await loadCommentMentions(ctx, digestIds);
         const withMentions = (comment: QuestionRow) => ({
           ...comment,
           mentions: digestMentions.get(comment.id) ?? [],
         });
-        return {
-          tasks: result.tasks.map((task) => {
-            const digest = digests.get(task.id);
-            return {
-              ...renderTask(ctx, task, stages, propertyDefs),
-              open_questions: (digest?.openQuestions ?? []).map((comment) =>
-                renderComment(withMentions(comment)),
-              ),
-              answers: (digest?.answers ?? []).map((comment) => renderComment(withMentions(comment))),
-            };
-          }),
-          total: result.total,
-          limit,
-          offset,
-        };
+        const tasks = [];
+        for (const task of result.tasks) {
+          const digest = digests.get(task.id);
+          tasks.push({
+            ...(await renderTask(ctx, task, stages, propertyDefs)),
+            open_questions: (digest?.openQuestions ?? []).map((comment) =>
+              renderComment(withMentions(comment)),
+            ),
+            answers: (digest?.answers ?? []).map((comment) => renderComment(withMentions(comment))),
+          });
+        }
+        return { tasks, total: result.total, limit, offset };
       }),
   );
 
@@ -225,39 +227,48 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
-        const task = requireTask(ctx, args.task);
-        const stages = stageNamesFor(ctx, [task]);
-        const subtasks = listSubtasks(ctx, task.id);
-        const totalComments = countComments(ctx, task.id);
+      runTool(async () => {
+        const task = await requireTask(ctx, args.task);
+        const stages = await stageNamesFor(ctx, [task]);
+        const subtasks = await listSubtasks(ctx, task.id);
         const commentLimit = 5;
-        const comments = listComments(ctx, task.id, {
-          limit: commentLimit,
-          offset: Math.max(0, totalComments - commentLimit),
+        const comments = await snapshot(ctx, async (ctx) => {
+          const totalComments = await countComments(ctx, task.id);
+          return await listComments(ctx, task.id, {
+            limit: commentLimit,
+            offset: Math.max(0, totalComments - commentLimit),
+          });
         });
-        const activity = listActivity(ctx, { taskId: task.id, limit: 10 });
-        const propertyDefs = propertyDefsFor(ctx, [task, ...subtasks]);
-        const digest = agentQuestionDigests(ctx, [task.id], ctx.actor).get(task.id);
+        const activity = await listActivity(ctx, { taskId: task.id, limit: 10 });
+        const propertyDefs = await propertyDefsFor(ctx, [task, ...subtasks]);
+        const digest = (await agentQuestionDigests(ctx, [task.id], ctx.actor)).get(task.id);
         const digestIds = [
           ...(digest?.openQuestions ?? []).map((comment) => comment.id),
           ...(digest?.answers ?? []).map((comment) => comment.id),
         ];
-        const digestMentions = loadCommentMentions(ctx, digestIds);
+        const digestMentions = await loadCommentMentions(ctx, digestIds);
         const withMentions = (comment: QuestionRow) => ({
           ...comment,
           mentions: digestMentions.get(comment.id) ?? [],
         });
+        const mentionedIn = await listMentionedIn(ctx, task.id, { limit: 20 });
+        const mentionedInTotal = await countMentionedIn(ctx, task.id);
+        const detail = await renderTaskDetail(ctx, task, propertyDefs);
+        const renderedSubtasks = [];
+        for (const subtask of subtasks) {
+          renderedSubtasks.push(await renderTask(ctx, subtask, stages, propertyDefs));
+        }
         return {
           task: {
-            ...renderTaskDetail(ctx, task, propertyDefs),
-            mentionedIn: renderMentionedIn(listMentionedIn(ctx, task.id, { limit: 20 })),
-            mentionedInTotal: countMentionedIn(ctx, task.id),
+            ...detail,
+            mentionedIn: renderMentionedIn(mentionedIn),
+            mentionedInTotal,
             open_questions: (digest?.openQuestions ?? []).map((comment) =>
               renderComment(withMentions(comment)),
             ),
             answers: (digest?.answers ?? []).map((comment) => renderComment(withMentions(comment))),
           },
-          subtasks: subtasks.map((subtask) => renderTask(ctx, subtask, stages, propertyDefs)),
+          subtasks: renderedSubtasks,
           comments: comments.map(renderComment),
           activity: activity.map((entry) => renderActivity(entry)),
         };
@@ -274,9 +285,9 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
       annotations: { readOnlyHint: true },
     },
     (args) =>
-      runTool(() => {
-        const task = requireTask(ctx, args.task);
-        return { prompt: buildAgentPrompt(ctx, task.identifier) };
+      runTool(async () => {
+        const task = await requireTask(ctx, args.task);
+        return { prompt: await buildAgentPrompt(ctx, task.identifier) };
       }),
   );
 
@@ -328,38 +339,38 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const parentTask = args.parent !== undefined ? requireTask(ctx, args.parent) : undefined;
-        let board = args.board !== undefined ? resolveBoard(ctx, args.board) : undefined;
+      runTool(async () => {
+        const parentTask = args.parent !== undefined ? await requireTask(ctx, args.parent) : undefined;
+        let board = args.board !== undefined ? await resolveBoard(ctx, args.board) : undefined;
         if (parentTask) {
           if (board && board.id !== parentTask.boardId) {
             throw new ServiceError("invalid", "board: a subtask follows its parent's board");
           }
-          board = requireBoard(ctx, parentTask.boardId);
+          board = await requireBoard(ctx, parentTask.boardId);
         }
         let stageId: string | undefined;
         if (args.stage !== undefined) {
           if (parentTask) {
             throw new ServiceError("invalid", "stage: a subtask has no stage; move the parent instead");
           }
-          const stage = resolveStage(ctx, board?.id, args.stage);
+          const stage = await resolveStage(ctx, board?.id, args.stage);
           if (board && board.id !== stage.boardId) {
             throw new ServiceError("invalid", `stage: "${args.stage}" is not on that board`);
           }
-          board = requireBoard(ctx, stage.boardId);
+          board = await requireBoard(ctx, stage.boardId);
           stageId = stage.id;
         }
         let labelIds: string[] | undefined;
         if (args.labels !== undefined) {
           if (!board) {
-            const defaultId = getDefaultBoardId(ctx);
-            if (defaultId) board = requireBoard(ctx, defaultId);
+            const defaultId = await getDefaultBoardId(ctx);
+            if (defaultId) board = await requireBoard(ctx, defaultId);
           }
           if (!board) {
             if (args.labels.length) throw new ServiceError("not_found", "No board exists yet for labels");
             labelIds = [];
           } else {
-            labelIds = resolveLabelIds(ctx, board.id, args.labels);
+            labelIds = await resolveLabelIds(ctx, board.id, args.labels);
           }
         }
         const input = taskCreateSchema.parse({
@@ -378,7 +389,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           properties: args.properties,
           dependsOn: args.depends_on,
         });
-        return { task: renderTaskDetail(ctx, createTask(ctx, input)) };
+        return { task: await renderTaskDetail(ctx, await createTask(ctx, input)) };
       }),
   );
 
@@ -447,15 +458,17 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const current = requireTask(ctx, args.task);
-        const target = resolveMoveTarget(ctx, current, {
+      runTool(async () => {
+        const current = await requireTask(ctx, args.task);
+        const target = await resolveMoveTarget(ctx, current, {
           board: args.board,
           stage: args.stage,
           parent: args.parent,
         });
         const labelIds =
-          args.labels !== undefined ? resolveLabelIds(ctx, target.targetBoardId, args.labels) : undefined;
+          args.labels !== undefined
+            ? await resolveLabelIds(ctx, target.targetBoardId, args.labels)
+            : undefined;
         const patch = taskPatchSchema.parse({
           title: args.title,
           notes: args.notes,
@@ -478,10 +491,10 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           removeDependsOn: args.remove_depends_on,
           expected: args.expected_notes !== undefined ? { notes: args.expected_notes } : undefined,
         });
-        const updated = tx(ctx, () => {
+        const updated = await tx(ctx, async (ctx) => {
           try {
-            const next = updateTask(ctx, current.id, patch);
-            return labelIds !== undefined ? setTaskLabels(ctx, current.id, labelIds) : next;
+            const next = await updateTask(ctx, current.id, patch);
+            return labelIds !== undefined ? await setTaskLabels(ctx, current.id, labelIds) : next;
           } catch (err) {
             if (err instanceof ServiceError && err.code === "stale_write") {
               const task = err.details?.task as { notes?: string | null } | undefined;
@@ -495,7 +508,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
             throw err;
           }
         });
-        return { task: renderTaskDetail(ctx, updated) };
+        return { task: await renderTaskDetail(ctx, updated) };
       }),
   );
 
@@ -531,9 +544,9 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const current = requireTask(ctx, args.task);
-        const target = resolveMoveTarget(ctx, current, {
+      runTool(async () => {
+        const current = await requireTask(ctx, args.task);
+        const target = await resolveMoveTarget(ctx, current, {
           board: args.board,
           stage: args.stage,
           parent: args.parent,
@@ -551,7 +564,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           beforeId: args.before,
           afterId: args.after,
         });
-        return { task: renderTaskDetail(ctx, moveTask(ctx, current.id, move)) };
+        return { task: await renderTaskDetail(ctx, await moveTask(ctx, current.id, move)) };
       }),
   );
 
@@ -572,13 +585,16 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const task = requireTask(ctx, args.task);
-        const result = completeTask(ctx, task.id, { cascade: args.cascade, at: args.at });
-        const completed = result.completedIds.map((id) => getTask(ctx, id)?.identifier ?? id);
+      runTool(async () => {
+        const task = await requireTask(ctx, args.task);
+        const result = await completeTask(ctx, task.id, { cascade: args.cascade, at: args.at });
+        const completed: string[] = [];
+        for (const id of result.completedIds) {
+          completed.push((await getTask(ctx, id))?.identifier ?? id);
+        }
         return {
           completed,
-          spawned: result.spawned ? renderTaskDetail(ctx, result.spawned) : null,
+          spawned: result.spawned ? await renderTaskDetail(ctx, result.spawned) : null,
         };
       }),
   );
@@ -602,14 +618,18 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const task = requireTask(ctx, args.task);
-        const reopened = reopenTask(ctx, task.id, args.ids, {
+      runTool(async () => {
+        const task = await requireTask(ctx, args.task);
+        const reopened = await reopenTask(ctx, task.id, args.ids, {
           undoCompletion: args.undo_completion,
         });
-        const stages = stageNamesFor(ctx, reopened);
-        const propertyDefs = propertyDefsFor(ctx, reopened);
-        return { reopened: reopened.map((item) => renderTask(ctx, item, stages, propertyDefs)) };
+        const stages = await stageNamesFor(ctx, reopened);
+        const propertyDefs = await propertyDefsFor(ctx, reopened);
+        const items = [];
+        for (const item of reopened) {
+          items.push(await renderTask(ctx, item, stages, propertyDefs));
+        }
+        return { reopened: items };
       }),
   );
 
@@ -623,9 +643,9 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
       annotations: { destructiveHint: true },
     },
     (args) =>
-      runTool(() => {
-        const task = requireTask(ctx, args.task);
-        deleteTask(ctx, task.id);
+      runTool(async () => {
+        const task = await requireTask(ctx, args.task);
+        await deleteTask(ctx, task.id);
         return { deleted: true, identifier: task.identifier };
       }),
   );
@@ -642,10 +662,13 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const result = restoreTask(ctx, args.task);
-        const restored = getTask(ctx, args.task);
-        return { restored: result.restored, task: restored ? renderTaskDetail(ctx, restored) : null };
+      runTool(async () => {
+        const result = await restoreTask(ctx, args.task);
+        const restored = await getTask(ctx, args.task);
+        return {
+          restored: result.restored,
+          task: restored ? await renderTaskDetail(ctx, restored) : null,
+        };
       }),
   );
 
@@ -658,10 +681,10 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
       inputSchema: z.object({ task: taskRef }).strict(),
     },
     (args) =>
-      runTool(() => {
-        const task = requireTask(ctx, args.task);
-        const result = duplicateTask(ctx, task.id);
-        return { task: renderTaskDetail(ctx, result.task), subtasks: result.subtasks };
+      runTool(async () => {
+        const task = await requireTask(ctx, args.task);
+        const result = await duplicateTask(ctx, task.id);
+        return { task: await renderTaskDetail(ctx, result.task), subtasks: result.subtasks };
       }),
   );
 
@@ -679,9 +702,9 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
         .strict(),
     },
     (args) =>
-      runTool(() => {
-        const task = requireTask(ctx, args.task);
-        return { task: renderTaskDetail(ctx, moveTaskToDay(ctx, task.id, args.day)) };
+      runTool(async () => {
+        const task = await requireTask(ctx, args.task);
+        return { task: await renderTaskDetail(ctx, await moveTaskToDay(ctx, task.id, args.day)) };
       }),
   );
 }

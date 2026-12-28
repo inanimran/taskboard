@@ -6,6 +6,7 @@ import type { Db } from "@taskboard/core";
 import { verifyApiToken } from "@taskboard/platform";
 import { bearerToken, createRequestCtx, requestOrigin } from "../auth";
 import type { EventHub } from "../events";
+import { databaseErrorInfo } from "../http";
 import { log, setActor, withRequestId } from "../log";
 import { registerTools } from "./tools";
 
@@ -69,9 +70,24 @@ const rpcError = (status: number, code: number, message: string, headers: Record
  * no session state. Auth is bearer API token only (no cookies); each call builds the same per-request
  * Ctx as REST so change events reach the live UI.
  */
+function setupFailure(err: unknown): Response {
+  const databaseError = databaseErrorInfo(err);
+  if (databaseError?.status === 503) {
+    log.warn({ component: "mcp", err }, "database unavailable");
+    return rpcError(503, ErrorCode.InternalError, withRequestId(databaseError.message));
+  }
+  log.error({ component: "mcp", err }, "request failed");
+  return rpcError(500, ErrorCode.InternalError, withRequestId("internal error"));
+}
+
 export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Response> {
   const raw = bearerToken(req.headers.get("authorization"));
-  const token = raw ? verifyApiToken(deps.db, raw, deps.now()) : null;
+  let token: Awaited<ReturnType<typeof verifyApiToken>>;
+  try {
+    token = raw ? await verifyApiToken(deps.db, raw, deps.now()) : null;
+  } catch (err) {
+    return setupFailure(err);
+  }
   if (!token) {
     return rpcError(401, ErrorCode.InvalidRequest, "unauthorized: invalid or revoked API token", {
       "www-authenticate": 'Bearer realm="taskboard"',
@@ -90,12 +106,17 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
     );
   }
 
-  const ctx = createRequestCtx(
-    deps,
-    `token:${token.name}`,
-    undefined,
-    requestOrigin(req.url, req.headers, deps.trustProxy),
-  );
+  let ctx: Awaited<ReturnType<typeof createRequestCtx>>;
+  try {
+    ctx = await createRequestCtx(
+      deps,
+      `token:${token.name}`,
+      undefined,
+      requestOrigin(req.url, req.headers, deps.trustProxy),
+    );
+  } catch (err) {
+    return setupFailure(err);
+  }
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
   registerTools(server, ctx);
   // Stateless endpoint: tools never change during a session, so do not advertise listChanged.

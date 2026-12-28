@@ -11,9 +11,11 @@ import {
 } from "../constants";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { isDateString } from "../time";
-import { logActivity } from "./activity";
+import { logActivities, logActivity } from "./activity";
 import { requireBoard } from "./boards";
+import { type BoardLock, lockBoard, lockBoards } from "./locks";
 import { diff } from "./shared";
+import { chunks, insertMany } from "./util";
 
 export type PropertyOption = { id: string; name: string; color: string | null };
 export type BoardProperty = typeof schema.boardProperties.$inferSelect;
@@ -44,24 +46,30 @@ const P = schema.boardProperties;
 const V = schema.taskPropertyValues;
 const A = schema.tasks;
 
-export function getProperty(ctx: Ctx, id: string): BoardProperty | null {
-  return ctx.db.select().from(P).where(eq(P.id, id)).get() ?? null;
+export async function getProperty(ctx: Ctx, id: string): Promise<BoardProperty | null> {
+  const [row] = await ctx.db.select().from(P).where(eq(P.id, id)).limit(1);
+  return row ?? null;
 }
 
-export function requireProperty(ctx: Ctx, id: string): BoardProperty {
-  const property = getProperty(ctx, id);
+export async function requireProperty(ctx: Ctx, id: string): Promise<BoardProperty> {
+  const property = await getProperty(ctx, id);
   if (!property) throw new ServiceError("not_found", "Property not found");
   return property;
 }
 
-export function listProperties(ctx: Ctx, idOrKey: string): BoardProperty[] {
-  const board = requireBoard(ctx, idOrKey);
-  return ctx.db
+/** Locks a property's board and returns the property as it is now. */
+async function lockProperty(ctx: Ctx, id: string, lock: BoardLock): Promise<BoardProperty> {
+  await lockBoards(ctx, [(await requireProperty(ctx, id)).boardId], lock);
+  return await requireProperty(ctx, id);
+}
+
+export async function listProperties(ctx: Ctx, idOrKey: string): Promise<BoardProperty[]> {
+  const board = await requireBoard(ctx, idOrKey);
+  return await ctx.db
     .select()
     .from(P)
     .where(eq(P.boardId, board.id))
-    .orderBy(asc(P.position), asc(P.name), asc(P.id))
-    .all();
+    .orderBy(asc(P.position), sql`${P.name} collate "C" asc`, sql`${P.id} collate "C" asc`);
 }
 
 function cleanPropertyName(name: string | null | undefined): string {
@@ -252,47 +260,61 @@ export function readablePropertyValue(def: Pick<BoardProperty, "options">, raw: 
   return raw;
 }
 
-function valuesOfTask(ctx: Ctx, taskId: string): Record<string, PropertyValue> {
+async function valuesOfTask(ctx: Ctx, taskId: string): Promise<Record<string, PropertyValue>> {
   const out: Record<string, PropertyValue> = {};
-  const rows = ctx.db.select().from(V).where(eq(V.taskId, taskId)).orderBy(asc(V.propertyId)).all();
+  const rows = await ctx.db
+    .select()
+    .from(V)
+    .where(eq(V.taskId, taskId))
+    .orderBy(sql`${V.propertyId} collate "C" asc`);
   for (const row of rows) out[row.propertyId] = row.value as PropertyValue;
   return out;
 }
 
-export function taskPropertyValuesRaw(ctx: Ctx, taskId: string): Record<string, PropertyValue> {
-  return valuesOfTask(ctx, taskId);
+export async function taskPropertyValuesRaw(
+  ctx: Ctx,
+  taskId: string,
+): Promise<Record<string, PropertyValue>> {
+  return await valuesOfTask(ctx, taskId);
 }
 
-export function replaceTaskPropertyValues(ctx: Ctx, taskId: string, values: Record<string, unknown>): void {
-  ctx.db.delete(V).where(eq(V.taskId, taskId)).run();
+export async function replaceTaskPropertyValues(
+  ctx: Ctx,
+  taskId: string,
+  values: Record<string, unknown>,
+): Promise<void> {
+  await ctx.db.delete(V).where(eq(V.taskId, taskId));
+  const rows: (typeof V.$inferInsert)[] = [];
   for (const propertyId of Object.keys(values).sort()) {
     const value = values[propertyId];
     if (value === null || value === undefined) continue;
-    ctx.db.insert(V).values({ taskId, propertyId, value }).run();
+    rows.push({ taskId, propertyId, value });
   }
+  await insertMany(ctx.db, V, rows);
 }
 
-export function copyTaskPropertyValues(ctx: Ctx, fromTaskId: string, toTaskId: string): void {
-  const values = valuesOfTask(ctx, fromTaskId);
-  for (const propertyId of Object.keys(values).sort()) {
-    ctx.db.insert(V).values({ taskId: toTaskId, propertyId, value: values[propertyId] }).run();
-  }
+export async function copyTaskPropertyValues(ctx: Ctx, fromTaskId: string, toTaskId: string): Promise<void> {
+  const values = await valuesOfTask(ctx, fromTaskId);
+  const rows = Object.keys(values)
+    .sort()
+    .map((propertyId) => ({ taskId: toTaskId, propertyId, value: values[propertyId] }));
+  await insertMany(ctx.db, V, rows);
 }
 
 /**
  * Applies a partial property map to a task, validating each value against its definition.
  * Returns readable changes keyed by property name; only the keys present in `input` are touched.
  */
-export function applyTaskProperties(
+export async function applyTaskProperties(
   ctx: Ctx,
   boardId: string,
   taskId: string,
   input: Record<string, unknown> | undefined,
-): { changed: boolean; changes: PropertyChangeMap } {
+): Promise<{ changed: boolean; changes: PropertyChangeMap }> {
   const changes: PropertyChangeMap = {};
   if (input === undefined) return { changed: false, changes };
-  const defs = listProperties(ctx, boardId);
-  const current = valuesOfTask(ctx, taskId);
+  const defs = await listProperties(ctx, boardId);
+  const current = await valuesOfTask(ctx, taskId);
   const next: Record<string, PropertyValue> = { ...current };
   const seenDefs = new Set<string>();
   for (const [key, raw] of Object.entries(input)) {
@@ -317,26 +339,19 @@ export function applyTaskProperties(
       });
     }
   }
-  if (Object.keys(changes).length) replaceTaskPropertyValues(ctx, taskId, next);
+  if (Object.keys(changes).length) await replaceTaskPropertyValues(ctx, taskId, next);
   return { changed: Object.keys(changes).length > 0, changes };
 }
 
 /** Readable old/new changes between two raw property maps, resolving definitions by id. */
-export function describeTaskPropertyChanges(
+export async function describeTaskPropertyChanges(
   ctx: Ctx,
   before: Record<string, unknown>,
   after: Record<string, unknown>,
-): PropertyChangeMap {
+): Promise<PropertyChangeMap> {
   const ids = [...new Set([...Object.keys(before), ...Object.keys(after)])];
   if (!ids.length) return {};
-  const defs = new Map(
-    ctx.db
-      .select()
-      .from(P)
-      .where(inArray(P.id, ids))
-      .all()
-      .map((def) => [def.id, def]),
-  );
+  const defs = new Map((await ctx.db.select().from(P).where(inArray(P.id, ids))).map((def) => [def.id, def]));
   const changes: PropertyChangeMap = {};
   const names = new Set<string>();
   for (const id of ids) {
@@ -360,21 +375,20 @@ export function describeTaskPropertyChanges(
  * Rewrites a moved task's values for the target board: keeps a value when a property with the
  * same name and type exists (matching select options by name), drops the rest.
  */
-export function migrateTaskPropertyValues(
+export async function migrateTaskPropertyValues(
   ctx: Ctx,
   taskIds: string[],
   targetBoardId: string,
-): Map<string, PropertyChangeMap> {
+): Promise<Map<string, PropertyChangeMap>> {
   const out = new Map<string, PropertyChangeMap>();
   if (!taskIds.length) return out;
-  const targetDefs = ctx.db
+  const targetDefs = await ctx.db
     .select()
     .from(P)
     .where(eq(P.boardId, targetBoardId))
-    .orderBy(asc(P.position), asc(P.name), asc(P.id))
-    .all();
+    .orderBy(asc(P.position), sql`${P.name} collate "C" asc`, sql`${P.id} collate "C" asc`);
   const targetByName = new Map(targetDefs.map((def) => [def.name.toLowerCase(), def]));
-  const oldRows = ctx.db
+  const oldRows = await ctx.db
     .select({
       taskId: V.taskId,
       propertyId: V.propertyId,
@@ -383,8 +397,7 @@ export function migrateTaskPropertyValues(
     })
     .from(V)
     .innerJoin(P, eq(P.id, V.propertyId))
-    .where(inArray(V.taskId, taskIds))
-    .all();
+    .where(inArray(V.taskId, taskIds));
   const byTask = new Map<string, typeof oldRows>();
   for (const row of oldRows) {
     const list = byTask.get(row.taskId);
@@ -438,55 +451,60 @@ export function migrateTaskPropertyValues(
         if (existing) existing.to = toReadable;
       }
     }
-    replaceTaskPropertyValues(ctx, taskId, next);
+    await replaceTaskPropertyValues(ctx, taskId, next);
     if (Object.keys(changes).length) out.set(taskId, changes);
   }
   return out;
 }
 
-export function createProperty(ctx: Ctx, idOrKey: string, input: NewPropertyInput): BoardProperty {
-  return tx(ctx, () => {
-    const board = requireBoard(ctx, idOrKey);
+export async function createProperty(
+  ctx: Ctx,
+  idOrKey: string,
+  input: NewPropertyInput,
+): Promise<BoardProperty> {
+  return await tx(ctx, async (ctx) => {
+    const board = await lockBoard(ctx, idOrKey, "change");
     const boardId = board.id;
     const name = cleanPropertyName(input.name);
-    const existingCount =
-      ctx.db.select({ n: sql<number>`count(*)` }).from(P).where(eq(P.boardId, boardId)).get()?.n ?? 0;
+    const [countRow] = await ctx.db
+      .select({ n: sql<number>`count(*)` })
+      .from(P)
+      .where(eq(P.boardId, boardId))
+      .limit(1);
+    const existingCount = countRow?.n ?? 0;
     if (Number(existingCount) >= BOARD_PROPERTIES_MAX) {
       throw new ServiceError("conflict", `A board can have at most ${BOARD_PROPERTIES_MAX} properties`);
     }
-    const duplicate = ctx.db
+    const [duplicate] = await ctx.db
       .select({ id: P.id })
       .from(P)
-      .where(and(eq(P.boardId, boardId), sql`lower(${P.name}) = ${name.toLowerCase()}`))
-      .get();
+      .where(and(eq(P.boardId, boardId), sql`lower(${P.name}) = lower(${name})`))
+      .limit(1);
     if (duplicate) {
       throw new ServiceError("conflict", "property: a property with that name already exists on this board");
     }
     const options = normalizeOptions(input.type, input.options);
-    const max = ctx.db
+    const [max] = await ctx.db
       .select({ position: sql<number>`coalesce(max(${P.position}), 0)` })
       .from(P)
       .where(eq(P.boardId, boardId))
-      .get();
+      .limit(1);
     const nowIso = ctx.now().toISOString();
     const id = randomUUID();
-    ctx.db
-      .insert(P)
-      .values({
-        id,
-        boardId,
-        name,
-        type: input.type,
-        options,
-        position: (max?.position ?? 0) + 1000,
-        showInList: input.showInList ?? true,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      })
-      .run();
-    const property = requireProperty(ctx, id);
+    await ctx.db.insert(P).values({
+      id,
+      boardId,
+      name,
+      type: input.type,
+      options,
+      position: Number(max?.position ?? 0) + 1000,
+      showInList: input.showInList ?? true,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const property = await requireProperty(ctx, id);
     emitChange(ctx, { entity: "property", id, boardId, action: "created" });
-    logActivity(ctx, {
+    await logActivity(ctx, {
       boardId,
       action: "property.created",
       details: { name, type: property.type },
@@ -495,36 +513,65 @@ export function createProperty(ctx: Ctx, idOrKey: string, input: NewPropertyInpu
   });
 }
 
-function touchTaskWithPropertyChanges(
+type PropertyTouch = {
+  taskId: string;
+  boardId: string;
+  changes: PropertyChangeMap;
+};
+
+async function loadPropertyTasks(
   ctx: Ctx,
-  task: { id: string; boardId: string; deletedAt: string | null },
-  changes: PropertyChangeMap,
-): void {
-  if (!Object.keys(changes).length || task.deletedAt) return;
-  const nowIso = ctx.now().toISOString();
-  ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, task.id)).run();
-  emitChange(ctx, { entity: "task", id: task.id, boardId: task.boardId, action: "updated" });
-  logActivity(ctx, {
-    taskId: task.id,
-    boardId: task.boardId,
-    action: "task.updated",
-    details: { changes: { properties: changes } },
-  });
+  taskIds: string[],
+): Promise<Map<string, { id: string; boardId: string; deletedAt: string | null }>> {
+  const out = new Map<string, { id: string; boardId: string; deletedAt: string | null }>();
+  for (const chunk of chunks([...new Set(taskIds)])) {
+    if (!chunk.length) continue;
+    for (const row of await ctx.db
+      .select({ id: A.id, boardId: A.boardId, deletedAt: A.deletedAt })
+      .from(A)
+      .where(inArray(A.id, chunk))) {
+      out.set(row.id, row);
+    }
+  }
+  return out;
 }
 
-export function updateProperty(ctx: Ctx, id: string, patch: PropertyPatch): BoardProperty {
-  return tx(ctx, () => {
-    const before = requireProperty(ctx, id);
+/** Updates each live task once and writes the activity rows and events in task order. */
+async function commitPropertyTouches(ctx: Ctx, touches: PropertyTouch[]): Promise<void> {
+  if (!touches.length) return;
+  const nowIso = ctx.now().toISOString();
+  await ctx.db
+    .update(A)
+    .set({ updatedAt: nowIso })
+    .where(sql`${A.id} = any(${sql.param(touches.map((touch) => touch.taskId))}::text[])`);
+  for (const touch of touches) {
+    emitChange(ctx, { entity: "task", id: touch.taskId, boardId: touch.boardId, action: "updated" });
+  }
+  await logActivities(
+    ctx,
+    touches.map((touch) => ({
+      taskId: touch.taskId,
+      boardId: touch.boardId,
+      action: "task.updated",
+      details: { changes: { properties: touch.changes } },
+    })),
+  );
+}
+
+export async function updateProperty(ctx: Ctx, id: string, patch: PropertyPatch): Promise<BoardProperty> {
+  return await tx(ctx, async (ctx) => {
+    // New options can clear the values tasks hold.
+    const before = await lockProperty(ctx, id, patch.options === undefined ? "change" : "exclusive");
     const boardId = before.boardId;
     const values: Partial<typeof P.$inferInsert> = {};
     let nextOptions = before.options;
     if (patch.name !== undefined) {
       const name = cleanPropertyName(patch.name);
-      const duplicate = ctx.db
+      const [duplicate] = await ctx.db
         .select({ id: P.id })
         .from(P)
-        .where(and(eq(P.boardId, boardId), sql`lower(${P.name}) = ${name.toLowerCase()}`, ne(P.id, id)))
-        .get();
+        .where(and(eq(P.boardId, boardId), sql`lower(${P.name}) = lower(${name})`, ne(P.id, id)))
+        .limit(1);
       if (duplicate) {
         throw new ServiceError(
           "conflict",
@@ -541,20 +588,17 @@ export function updateProperty(ctx: Ctx, id: string, patch: PropertyPatch): Boar
     if (patch.position !== undefined) values.position = patch.position;
     if (Object.keys(values).length) {
       values.updatedAt = ctx.now().toISOString();
-      ctx.db.update(P).set(values).where(eq(P.id, id)).run();
+      await ctx.db.update(P).set(values).where(eq(P.id, id));
     }
-    const after = requireProperty(ctx, id);
+    const after = await requireProperty(ctx, id);
 
     if (patch.options !== undefined && isSelectType(before.type)) {
       const kept = new Set(nextOptions.map((option) => option.id));
-      const rows = ctx.db.select().from(V).where(eq(V.propertyId, id)).all();
+      const rows = await ctx.db.select().from(V).where(eq(V.propertyId, id));
+      const deleteIds: string[] = [];
+      const updates: { taskId: string; value: PropertyValue }[] = [];
+      const changed: { taskId: string; from: PropertyValue; to: PropertyValue | null }[] = [];
       for (const row of rows) {
-        const task = ctx.db
-          .select({ id: A.id, boardId: A.boardId, deletedAt: A.deletedAt })
-          .from(A)
-          .where(eq(A.id, row.taskId))
-          .get();
-        if (!task) continue;
         let nextValue: PropertyValue | null = row.value as PropertyValue;
         if (before.type === "select") {
           if (typeof row.value === "string" && !kept.has(row.value)) nextValue = null;
@@ -563,42 +607,67 @@ export function updateProperty(ctx: Ctx, id: string, patch: PropertyPatch): Boar
           nextValue = remaining.length ? remaining : null;
         }
         if (nextValue === null) {
-          ctx.db
-            .delete(V)
-            .where(and(eq(V.taskId, row.taskId), eq(V.propertyId, id)))
-            .run();
+          deleteIds.push(row.taskId);
         } else if (JSON.stringify(nextValue) !== JSON.stringify(row.value)) {
-          ctx.db
-            .update(V)
-            .set({ value: nextValue })
-            .where(and(eq(V.taskId, row.taskId), eq(V.propertyId, id)))
-            .run();
+          updates.push({ taskId: row.taskId, value: nextValue });
         } else {
           continue;
         }
-        touchTaskWithPropertyChanges(ctx, task, {
-          [before.name]: {
-            from: readablePropertyValue(before, row.value),
-            to: readablePropertyValue(after, nextValue),
-          },
-        });
+        changed.push({ taskId: row.taskId, from: row.value as PropertyValue, to: nextValue });
+      }
+      if (deleteIds.length) {
+        await ctx.db
+          .delete(V)
+          .where(and(eq(V.propertyId, id), sql`${V.taskId} = any(${sql.param(deleteIds)}::text[])`));
+      }
+      for (const chunk of chunks(updates, 1000)) {
+        if (!chunk.length) continue;
+        const payload = JSON.stringify(chunk.map((item) => ({ task_id: item.taskId, value: item.value })));
+        await ctx.db.execute(sql`
+          update task_property_values as tpv
+          set value = v.value
+          from jsonb_to_recordset(${payload}::jsonb) as v(task_id text, value jsonb)
+          where tpv.property_id = ${id} and tpv.task_id = v.task_id
+        `);
+      }
+      if (changed.length) {
+        const tasks = await loadPropertyTasks(
+          ctx,
+          changed.map((item) => item.taskId),
+        );
+        const touches: PropertyTouch[] = [];
+        for (const item of changed) {
+          const task = tasks.get(item.taskId);
+          if (!task || task.deletedAt) continue;
+          touches.push({
+            taskId: task.id,
+            boardId: task.boardId,
+            changes: {
+              [before.name]: {
+                from: readablePropertyValue(before, item.from),
+                to: readablePropertyValue(after, item.to),
+              },
+            },
+          });
+        }
+        await commitPropertyTouches(ctx, touches);
       }
     }
 
     const changes = diff(before, after);
     if (Object.keys(changes).length) {
       emitChange(ctx, { entity: "property", id, boardId, action: "updated" });
-      logActivity(ctx, { boardId, action: "property.updated", details: { changes } });
+      await logActivity(ctx, { boardId, action: "property.updated", details: { changes } });
     }
     return after;
   });
 }
 
-export function reorderProperties(ctx: Ctx, idOrKey: string, ids: string[]): BoardProperty[] {
-  return tx(ctx, () => {
-    const board = requireBoard(ctx, idOrKey);
+export async function reorderProperties(ctx: Ctx, idOrKey: string, ids: string[]): Promise<BoardProperty[]> {
+  return await tx(ctx, async (ctx) => {
+    const board = await lockBoard(ctx, idOrKey, "change");
     const boardId = board.id;
-    const live = ctx.db.select({ id: P.id }).from(P).where(eq(P.boardId, boardId)).all();
+    const live = await ctx.db.select({ id: P.id }).from(P).where(eq(P.boardId, boardId));
     const known = new Set(live.map((row) => row.id));
     const wanted = [...new Set(ids)];
     if (wanted.length !== ids.length || wanted.length !== known.size || wanted.some((id) => !known.has(id))) {
@@ -608,68 +677,73 @@ export function reorderProperties(ctx: Ctx, idOrKey: string, ids: string[]): Boa
       );
     }
     const nowIso = ctx.now().toISOString();
-    wanted.forEach((id, i) => {
-      ctx.db
+    for (const [i, id] of wanted.entries()) {
+      await ctx.db
         .update(P)
         .set({ position: (i + 1) * 1000, updatedAt: nowIso })
-        .where(eq(P.id, id))
-        .run();
-    });
+        .where(eq(P.id, id));
+    }
     for (const id of wanted) emitChange(ctx, { entity: "property", id, boardId, action: "reordered" });
-    logActivity(ctx, { boardId, action: "property.reordered", details: { ids: wanted } });
-    return listProperties(ctx, boardId);
+    await logActivity(ctx, { boardId, action: "property.reordered", details: { ids: wanted } });
+    return await listProperties(ctx, boardId);
   });
 }
 
 /** Hard-deletes a property and every task value for it. */
-export function deleteProperty(ctx: Ctx, id: string): boolean {
-  return tx(ctx, () => {
-    const property = requireProperty(ctx, id);
-    const rows = ctx.db.select().from(V).where(eq(V.propertyId, id)).all();
+export async function deleteProperty(ctx: Ctx, id: string): Promise<boolean> {
+  return await tx(ctx, async (ctx) => {
+    const property = await lockProperty(ctx, id, "exclusive");
+    const rows = await ctx.db.select().from(V).where(eq(V.propertyId, id));
     const affected = new Map<string, PropertyValue[]>();
     for (const row of rows) {
       const list = affected.get(row.taskId);
       if (list) list.push(row.value as PropertyValue);
       else affected.set(row.taskId, [row.value as PropertyValue]);
     }
-    ctx.db.delete(V).where(eq(V.propertyId, id)).run();
-    ctx.db.delete(P).where(eq(P.id, id)).run();
+    await ctx.db.delete(V).where(eq(V.propertyId, id));
+    await ctx.db.delete(P).where(eq(P.id, id));
     emitChange(ctx, { entity: "property", id, boardId: property.boardId, action: "deleted" });
-    logActivity(ctx, {
+    await logActivity(ctx, {
       boardId: property.boardId,
       action: "property.deleted",
       details: { name: property.name, type: property.type },
     });
-    for (const [taskId, values] of affected) {
-      const task = ctx.db
-        .select({ id: A.id, boardId: A.boardId, deletedAt: A.deletedAt })
-        .from(A)
-        .where(eq(A.id, taskId))
-        .get();
-      if (!task) continue;
-      touchTaskWithPropertyChanges(ctx, task, {
-        [property.name]: {
-          from:
-            values.length === 1
-              ? readablePropertyValue(property, values[0])
-              : values.map((v) => readablePropertyValue(property, v)),
-          to: null,
-        },
-      });
+    if (affected.size) {
+      const tasks = await loadPropertyTasks(ctx, [...affected.keys()]);
+      const touches: PropertyTouch[] = [];
+      for (const [taskId, values] of affected) {
+        const task = tasks.get(taskId);
+        if (!task || task.deletedAt) continue;
+        touches.push({
+          taskId: task.id,
+          boardId: task.boardId,
+          changes: {
+            [property.name]: {
+              from:
+                values.length === 1
+                  ? readablePropertyValue(property, values[0])
+                  : values.map((v) => readablePropertyValue(property, v)),
+              to: null,
+            },
+          },
+        });
+      }
+      await commitPropertyTouches(ctx, touches);
     }
     return true;
   });
 }
 
 /** Readable property map keyed by property name for a task. */
-export function readableTaskProperties(
+export async function readableTaskProperties(
   ctx: Ctx,
   boardId: string,
   raw: Record<string, unknown>,
-  defs: BoardProperty[] = listProperties(ctx, boardId),
-): Record<string, unknown> {
+  defs?: BoardProperty[],
+): Promise<Record<string, unknown>> {
+  const resolved = defs ?? (await listProperties(ctx, boardId));
   const out: Record<string, unknown> = {};
-  for (const def of defs) {
+  for (const def of resolved) {
     if (raw[def.id] === undefined) continue;
     setOwn(out, def.name, readablePropertyValue(def, raw[def.id]));
   }

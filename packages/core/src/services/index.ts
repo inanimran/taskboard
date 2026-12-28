@@ -26,6 +26,7 @@ export type {
   TaskProgress,
   TaskStatus,
 } from "./shared";
+export { dueColumns, dueFieldsOf } from "./shared";
 export * from "./stages";
 export * from "./taskIdentifiers";
 export { resolveTaskId, taskDescendantIds } from "./taskRows";

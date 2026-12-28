@@ -1,6 +1,6 @@
 import * as schema from "@taskboard/database/schema";
-import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import type { Ctx } from "../ctx";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { type Ctx, snapshot } from "../ctx";
 import { addDays, dayKey, zonedTimeToUtc } from "../time";
 import { loadCommentMentions, type TaskMentionRef } from "./mentions";
 import { newestOpenQuestionsByTask, type QuestionRow } from "./questions";
@@ -42,7 +42,11 @@ export type HomeTaskGroups = {
  * capped at 20 newest first; `counts` carries the true totals. Day boundaries use `ctx.tz` so a
  * task due at 23:30 local lands on that local day rather than the UTC one.
  */
-export function homeTaskGroups(ctx: Ctx, asOf: Date = ctx.now()): HomeTaskGroups {
+export async function homeTaskGroups(ctx: Ctx, asOf: Date = ctx.now()): Promise<HomeTaskGroups> {
+  return await snapshot(ctx, (ctx) => readHome(ctx, asOf));
+}
+
+async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
   const tz = ctx.tz;
   const today = dayKey(asOf, tz);
   const in7 = addDays(today, 7);
@@ -50,67 +54,65 @@ export function homeTaskGroups(ctx: Ctx, asOf: Date = ctx.now()): HomeTaskGroups
   const startToday = zonedTimeToUtc(today, "00:00", tz).toISOString();
   const startTomorrow = zonedTimeToUtc(addDays(today, 1), "00:00", tz).toISOString();
   const startIn8 = zonedTimeToUtc(addDays(today, 8), "00:00", tz).toISOString();
-  const dateOnly = sql`length(${A.dueAt}) = 10`;
-  const timed = sql`length(${A.dueAt}) > 10`;
   const activeBoard = sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`;
 
-  const readOpen = (where: ReturnType<typeof sql>) =>
+  const readOpen = async (where: ReturnType<typeof sql>) =>
     ctx.db
       .select()
       .from(A)
       .where(and(liveTask, activeBoard, eq(A.status, "open"), where))
-      .all();
+      .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
 
-  const overdue = readOpen(
-    sql`${isNotNull(A.dueAt)} and ((${dateOnly} and ${A.dueAt} < ${today}) or (${timed} and ${A.dueAt} < ${nowIso}))`,
+  const overdue = await readOpen(
+    sql`((${A.dueDate} is not null and ${A.dueDate} < ${today}::date) or (${A.dueAt} is not null and ${A.dueAt} < ${nowIso}::timestamptz))`,
   );
-  const todayRows = readOpen(
-    sql`${isNotNull(A.dueAt)} and ((${dateOnly} and ${A.dueAt} = ${today}) or (${timed} and ${A.dueAt} >= ${nowIso} and ${A.dueAt} < ${startTomorrow}))`,
+  const todayRows = await readOpen(
+    sql`((${A.dueDate} is not null and ${A.dueDate} = ${today}::date) or (${A.dueAt} is not null and ${A.dueAt} >= ${nowIso}::timestamptz and ${A.dueAt} < ${startTomorrow}::timestamptz))`,
   );
-  const upcoming = readOpen(
-    sql`${isNotNull(A.dueAt)} and ((${dateOnly} and ${A.dueAt} > ${today} and ${A.dueAt} <= ${in7}) or (${timed} and ${A.dueAt} >= ${startTomorrow} and ${A.dueAt} < ${startIn8}))`,
+  const upcoming = await readOpen(
+    sql`((${A.dueDate} is not null and ${A.dueDate} > ${today}::date and ${A.dueDate} <= ${in7}::date) or (${A.dueAt} is not null and ${A.dueAt} >= ${startTomorrow}::timestamptz and ${A.dueAt} < ${startIn8}::timestamptz))`,
   );
   const noDateWhere = and(
     liveTask,
     activeBoard,
     eq(A.status, "open"),
     isNull(A.dueAt),
+    isNull(A.dueDate),
     isNull(A.parentTaskId),
   );
-  const noDate = ctx.db
+  const noDate = await ctx.db
     .select()
     .from(A)
     .where(noDateWhere)
-    .orderBy(desc(A.createdAt))
-    .limit(CAPPED_GROUP_LIMIT)
-    .all();
-  const noDateTotal = ctx.db.select({ n: sql<number>`count(*)` }).from(A).where(noDateWhere).get()?.n ?? 0;
+    .orderBy(desc(A.createdAt), sql`${A.id} collate "C" desc`)
+    .limit(CAPPED_GROUP_LIMIT);
+  const [noDateCount] = await ctx.db.select({ n: sql<number>`count(*)` }).from(A).where(noDateWhere);
+  const noDateTotal = noDateCount?.n ?? 0;
   const doneTodayWhere = and(
     liveTask,
     activeBoard,
     eq(A.status, "done"),
-    sql`${A.completedAt} >= ${startToday}`,
-    sql`${A.completedAt} < ${startTomorrow}`,
+    sql`${A.completedAt} >= ${startToday}::timestamptz`,
+    sql`${A.completedAt} < ${startTomorrow}::timestamptz`,
   );
-  const doneToday = ctx.db
+  const doneToday = await ctx.db
     .select()
     .from(A)
     .where(doneTodayWhere)
-    .orderBy(desc(A.completedAt))
-    .limit(CAPPED_GROUP_LIMIT)
-    .all();
-  const doneTodayTotal =
-    ctx.db.select({ n: sql<number>`count(*)` }).from(A).where(doneTodayWhere).get()?.n ?? 0;
+    .orderBy(desc(A.completedAt), sql`${A.id} collate "C" desc`)
+    .limit(CAPPED_GROUP_LIMIT);
+  const [doneTodayCount] = await ctx.db.select({ n: sql<number>`count(*)` }).from(A).where(doneTodayWhere);
+  const doneTodayTotal = doneTodayCount?.n ?? 0;
 
-  const reminderRows = ctx.db
+  const reminderRows = await ctx.db
     .select()
     .from(A)
     .where(
       and(liveTask, activeBoard, eq(A.status, "open"), isNotNull(A.remindedAt), isNull(A.reminderSeenAt)),
     )
-    .all();
-  const questionRows = newestOpenQuestionsByTask(ctx);
-  const questionMentions = loadCommentMentions(
+    .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
+  const questionRows = await newestOpenQuestionsByTask(ctx);
+  const questionMentions = await loadCommentMentions(
     ctx,
     questionRows.map((item) => item.comment.id),
   );
@@ -120,13 +122,12 @@ export function homeTaskGroups(ctx: Ctx, asOf: Date = ctx.now()): HomeTaskGroups
     readRows.set(row.id, row);
   }
   const readList = [...readRows.values()];
-  const rc = loadReadContext(ctx, readList);
+  const rc = await loadReadContext(ctx, readList);
   const boardNames = new Map(
-    ctx.db
-      .select({ id: schema.boards.id, name: schema.boards.name })
-      .from(schema.boards)
-      .all()
-      .map((b) => [b.id, b.name]),
+    (await ctx.db.select({ id: schema.boards.id, name: schema.boards.name }).from(schema.boards)).map((b) => [
+      b.id,
+      b.name,
+    ]),
   );
   const parentIds = [
     ...new Set(readList.map((r) => r.parentTaskId).filter((id): id is string => Boolean(id))),
@@ -134,7 +135,7 @@ export function homeTaskGroups(ctx: Ctx, asOf: Date = ctx.now()): HomeTaskGroups
   const parentTitles = new Map<string, string | null>();
   for (let i = 0; i < parentIds.length; i += 500) {
     const chunk = parentIds.slice(i, i + 500);
-    for (const row of ctx.db.select({ id: A.id, title: A.title }).from(A).where(inArray(A.id, chunk)).all()) {
+    for (const row of await ctx.db.select({ id: A.id, title: A.title }).from(A).where(inArray(A.id, chunk))) {
       parentTitles.set(row.id, row.title);
     }
   }

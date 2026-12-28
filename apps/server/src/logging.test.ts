@@ -11,7 +11,7 @@ import { configureLogging, runWithRequest } from "./log";
 import { runTool } from "./mcp/tools/shared";
 import { json, sessionInit, setupApp, setupSetupApp, TEST_USER } from "./test-util";
 
-type App = ReturnType<typeof createApp>;
+type App = Awaited<ReturnType<typeof createApp>>;
 
 function capture(format: "text" | "json" = "json"): {
   lines: string[];
@@ -70,7 +70,7 @@ describe("request logging", () => {
     expect(notFoundId).toMatch(/^[0-9a-f]{32}$/);
     expect(notFoundId).not.toBe(normalId);
 
-    closeDb(db);
+    await closeDb(db);
     const failed = await app.request("/api/v1/boards", { headers: { Cookie: cookie } });
     expect(failed.status).toBe(500);
     const failedId = failed.headers.get("x-request-id");

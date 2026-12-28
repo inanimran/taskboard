@@ -11,47 +11,65 @@ export type ReminderLoopDeps = {
   db: Db;
   now: () => Date;
   events: EventHub;
+  /** Test hook: override timer intervals in milliseconds. */
+  intervals?: { reminders?: number; sessions?: number; trash?: number };
 };
 
-function systemCtx(db: Db, now: () => Date, events: EventHub): Ctx {
+async function systemCtx(db: Db, now: () => Date, events: EventHub): Promise<Ctx> {
+  const settings = await getSettings(db);
   return {
     db,
     actor: "system",
     now,
-    tz: getSettings(db).timezone,
+    tz: settings.timezone,
     onChange: (event) => events.publish(event),
     onError: (message, err) => log.error({ component: "events", err }, message),
   };
 }
 
+type TickName = "reminders" | "sessions" | "trash";
+
 /** Starts the reminder, session-purge and trash-purge timers; returns a stop function. */
-export function startReminderLoop({ db, now, events }: ReminderLoopDeps): () => void {
-  const safeTick = (component: "reminders" | "sessions" | "trash", fn: () => void) => {
-    try {
-      fn();
-    } catch (err) {
-      log.error({ component, err }, "failed");
-    }
+export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDeps): () => Promise<void> {
+  let stopped = false;
+  const inFlight: Record<TickName, boolean> = { reminders: false, sessions: false, trash: false };
+  const running = new Set<Promise<void>>();
+
+  const runTick = (component: TickName, fn: () => Promise<void>): void => {
+    if (stopped || inFlight[component]) return;
+    inFlight[component] = true;
+    const execute = async () => {
+      try {
+        await fn();
+      } catch (err) {
+        log.error({ component, err }, "failed");
+      } finally {
+        inFlight[component] = false;
+      }
+    };
+    const promise = execute();
+    running.add(promise);
+    void promise.finally(() => running.delete(promise));
   };
 
   const reminderTick = () =>
-    safeTick("reminders", () => {
+    runTick("reminders", async () => {
       const at = now();
-      const ctx = systemCtx(db, now, events);
-      const fired = fireDueReminders(ctx, at);
+      const ctx = await systemCtx(db, now, events);
+      const fired = await fireDueReminders(ctx, at);
       for (const task of fired) events.publish({ type: "reminder", task });
       if (fired.length > 0) log.info({ component: "reminders" }, `fired ${fired.length}`);
     });
 
   const sessionTick = () =>
-    safeTick("sessions", () => {
-      const purged = purgeExpiredSessions(db, now());
+    runTick("sessions", async () => {
+      const purged = await purgeExpiredSessions(db, now());
       if (purged > 0) log.info({ component: "sessions" }, `purged ${purged} expired`);
     });
 
   const trashTick = () =>
-    safeTick("trash", () => {
-      const purged = purgeTrash(systemCtx(db, now, events));
+    runTick("trash", async () => {
+      const purged = await purgeTrash(await systemCtx(db, now, events));
       if (purged > 0) log.info({ component: "trash" }, `purged ${purged} rows`);
     });
 
@@ -60,12 +78,14 @@ export function startReminderLoop({ db, now, events }: ReminderLoopDeps): () => 
   trashTick();
 
   const timers = [
-    setInterval(reminderTick, REMINDER_INTERVAL_MS),
-    setInterval(sessionTick, SESSION_PURGE_INTERVAL_MS),
-    setInterval(trashTick, TRASH_PURGE_INTERVAL_MS),
+    setInterval(reminderTick, intervals?.reminders ?? REMINDER_INTERVAL_MS),
+    setInterval(sessionTick, intervals?.sessions ?? SESSION_PURGE_INTERVAL_MS),
+    setInterval(trashTick, intervals?.trash ?? TRASH_PURGE_INTERVAL_MS),
   ];
 
-  return () => {
+  return async () => {
+    stopped = true;
     for (const timer of timers) clearInterval(timer);
+    await Promise.allSettled([...running]);
   };
 }

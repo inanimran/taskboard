@@ -2,10 +2,9 @@
 
 ## Using taskboard
 
-- [Install and settings](user/install.md): setup, updates, port, HTTPS, accounts
+- [Install and settings](user/install.md): setup, updates, Postgres, port, HTTPS, accounts
 - [Connect an agent](user/mcp.md): MCP settings, tokens, and what agents can do
 - [Set up taskboard with an agent](user/agents.md): instructions your agent can follow by itself
-- [Backup and restore](user/backups.md): the daily backups, copies on another machine, restoring
 - [Command line](user/cli.md): the `taskboard` command
 
 ## Working on the code

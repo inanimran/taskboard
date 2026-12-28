@@ -95,18 +95,19 @@ export type RequestCtxDeps = {
 export type AuthMiddlewareDeps = RequestCtxDeps & CookieSecurity;
 
 /** Builds the per-request core context shared by REST and MCP. */
-export function createRequestCtx(
+export async function createRequestCtx(
   deps: RequestCtxDeps,
   actor: string,
   origin?: string,
   baseUrl?: string,
   idempotencyScope?: string,
-): Ctx {
+): Promise<Ctx> {
+  const settings = await getSettings(deps.db);
   return {
     db: deps.db,
     actor,
     now: deps.now,
-    tz: getSettings(deps.db).timezone,
+    tz: settings.timezone,
     ...(origin ? { origin } : {}),
     ...(baseUrl ? { baseUrl } : {}),
     ...(idempotencyScope ? { idempotencyScope } : {}),
@@ -139,14 +140,14 @@ export function createAuthMiddleware({
 
     if (authorization?.toLowerCase().startsWith("bearer")) {
       const raw = bearerToken(authorization);
-      const token = raw ? verifyApiToken(db, raw, now()) : null;
+      const token = raw ? await verifyApiToken(db, raw, now()) : null;
       if (!token) throw new ApiError(401, "unauthorized", "Invalid or revoked API token");
       auth = { kind: "token", token };
       actor = `token:${token.name}`;
       idempotencyScope = `token:${token.id}`;
     } else {
       const sessionToken = getCookie(c, SESSION_COOKIE);
-      const state = sessionToken ? validateSessionState(db, sessionToken, now()) : null;
+      const state = sessionToken ? await validateSessionState(db, sessionToken, now()) : null;
       if (!sessionToken || !state) throw new ApiError(401, "unauthorized", "Authentication required");
 
       const isWrite = !["GET", "HEAD", "OPTIONS"].includes(c.req.method.toUpperCase());
@@ -166,7 +167,7 @@ export function createAuthMiddleware({
     c.set("auth", auth);
     c.set(
       "ctx",
-      createRequestCtx(
+      await createRequestCtx(
         { db, now, events },
         actor,
         parseClientId(c.req.header("x-taskboard-client")),

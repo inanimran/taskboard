@@ -4,6 +4,7 @@ import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
 import { type EventHub, isInvalidation, type ServerEvent } from "../events";
 import type { AppEnv } from "../http";
+import { log } from "../log";
 
 const HEARTBEAT_MS = 25_000;
 
@@ -20,13 +21,14 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
             sessionToken: auth.sessionToken,
           }
         : { kind: "token" as const, tokenId: auth.token.id };
-    const stillValid = () =>
+    const stillValid = async () =>
       streamAuth.kind === "session"
-        ? validateSession(db, streamAuth.sessionToken, now(), { slide: false }) !== null
-        : isApiTokenActive(db, streamAuth.tokenId);
+        ? (await validateSession(db, streamAuth.sessionToken, now(), { slide: false })) !== null
+        : await isApiTokenActive(db, streamAuth.tokenId);
 
     return streamSSE(c, async (stream) => {
       let closed = false;
+      let checking = false;
       let resolveDone: (() => void) | null = null;
       const closeStream = () => {
         if (closed) return;
@@ -64,23 +66,27 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
       });
 
       const heartbeat = setInterval(() => {
-        if (closed) return;
-        let valid = false;
-        try {
-          valid = stillValid();
-        } catch {
-          closeStream();
-          return;
-        }
-        if (!valid) {
-          closeStream();
-          return;
-        }
-        chain = chain
-          .then(() => stream.write(": heartbeat\n\n"))
-          .catch(() => {
-            closeStream();
-          });
+        if (closed || checking) return;
+        checking = true;
+        void (async () => {
+          try {
+            const valid = await stillValid();
+            if (closed) return;
+            if (!valid) {
+              closeStream();
+              return;
+            }
+            chain = chain
+              .then(() => stream.write(": heartbeat\n\n"))
+              .catch(() => {
+                closeStream();
+              });
+          } catch (err) {
+            log.warn({ component: "events", err }, "session check failed");
+          } finally {
+            checking = false;
+          }
+        })();
       }, HEARTBEAT_MS);
       heartbeat.unref?.();
 

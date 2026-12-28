@@ -1,6 +1,5 @@
-import { resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { dataDirFromEnv, migrationsDirFromEnv } from "@taskboard/config";
+import { databaseUrlFromEnv, migrationsDirFromEnv } from "@taskboard/config";
 import { closeDb, openDb } from "@taskboard/core";
 import { bootstrapUser, hasUser, setUserCredentials } from "@taskboard/platform";
 
@@ -86,14 +85,11 @@ async function readPassword(): Promise<string> {
 
 async function runUserSet(argv: string[]): Promise<void> {
   const { username } = parseUserSetArgs(argv);
-  const dataDir = dataDirFromEnv();
+  const databaseUrl = databaseUrlFromEnv();
   const migrationsDir = migrationsDirFromEnv();
-  const db = openDb(
-    resolve(dataDir, "taskboard.db"),
-    migrationsDir ? { migrationsFolder: migrationsDir } : {},
-  );
+  const db = await openDb(databaseUrl, migrationsDir ? { migrationsFolder: migrationsDir } : {});
   try {
-    if (!hasUser(db)) {
+    if (!(await hasUser(db))) {
       if (username === undefined) {
         throw new Error("No account exists yet. Run with --username NAME to create the account.");
       }
@@ -112,8 +108,41 @@ async function runUserSet(argv: string[]): Promise<void> {
     });
     console.log(`Updated credentials for user "${user.username}".`);
   } finally {
-    closeDb(db);
+    await closeDb(db);
   }
+}
+
+const CONNECTION_STRING_RE = /postgres(?:ql)?:\/\/[^\s"'`]+/gi;
+const KEYWORD_PASSWORD_RE = /(\bpassword\s*=\s*)(?:'(?:[^'\\]|\\.)*'|\S+)/gi;
+const PARAMS_TAIL_RE = /\nparams:[\s\S]*$/;
+
+function sanitizeMessage(text: string): string {
+  return text
+    .replace(PARAMS_TAIL_RE, "")
+    .replace(CONNECTION_STRING_RE, "[database url]")
+    .replace(KEYWORD_PASSWORD_RE, "$1[redacted]");
+}
+
+function errorMessage(err: unknown): string {
+  const parts: string[] = [];
+  const seen = new Set<unknown>();
+  const visit = (value: unknown): void => {
+    if (value instanceof Error) {
+      if (seen.has(value)) return;
+      seen.add(value);
+      if (value.message) parts.push(sanitizeMessage(value.message));
+      const errors = (value as unknown as { errors?: unknown }).errors;
+      if (Array.isArray(errors)) {
+        for (const inner of errors) visit(inner);
+      }
+      if (value.cause !== undefined) visit(value.cause);
+    } else if (value !== undefined && value !== null) {
+      parts.push(sanitizeMessage(String(value)));
+    }
+  };
+  visit(err);
+  if (!parts.length && err instanceof Error) return sanitizeMessage(err.name || "Error");
+  return parts.join("; ");
 }
 
 async function main() {
@@ -123,6 +152,6 @@ async function main() {
 }
 
 main().catch((err: unknown) => {
-  console.error(err instanceof Error ? err.message : err);
+  console.error(errorMessage(err));
   process.exit(1);
 });

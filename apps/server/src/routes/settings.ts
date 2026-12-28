@@ -6,16 +6,16 @@ import { type AppEnv, parseJson, requireSession } from "../http";
 export function settingsRoutes({ events }: { events: EventHub }) {
   const app = new Hono<AppEnv>();
 
-  app.get("/settings", (c) => {
-    return c.json(getSettings(c.get("ctx").db));
+  app.get("/settings", async (c) => {
+    return c.json(await getSettings(c.get("ctx").db));
   });
 
   app.patch("/settings", async (c) => {
     requireSession(c);
     const patch = (await parseJson(c)) as SettingsPatch;
     const ctx = c.get("ctx");
-    const before = getSettings(ctx.db);
-    const after = updateSettings(ctx.db, patch, ctx.now());
+    const before = await getSettings(ctx.db);
+    const after = await updateSettings(ctx.db, patch, ctx.now());
     if (JSON.stringify(before) !== JSON.stringify(after)) {
       events.publish({
         entity: "setting",

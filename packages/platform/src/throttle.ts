@@ -66,6 +66,17 @@ export class LoginThrottle {
     this.failures.set(key, failures);
   }
 
+  /** Gives back one attempt reserved at `at`, leaving earlier failures in place. */
+  release(key: string, at: Date): void {
+    const stamps = this.failures.get(key);
+    if (!stamps) return;
+    const index = stamps.lastIndexOf(at.getTime());
+    if (index === -1) return;
+    stamps.splice(index, 1);
+    if (stamps.length === 0) this.failures.delete(key);
+    else this.failures.set(key, stamps);
+  }
+
   /** Clears all recorded failures for `key` after a successful login. */
   succeed(key: string): void {
     this.failures.delete(key);

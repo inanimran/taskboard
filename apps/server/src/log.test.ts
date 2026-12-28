@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { configureLogging, log, runWithRequest, setActor } from "./log";
+import { configureLogging, log, runWithRequest, setActor, withoutRequest } from "./log";
 
 function capture(format: "text" | "json"): string[] {
   const lines: string[] = [];
@@ -172,5 +172,103 @@ describe("log", () => {
     expect(raw).not.toContain("params:");
     expect(raw).toContain('err="DrizzleQueryError: Failed query: select 1 where x = ?"');
     expect(raw.split("\n").some((line) => line.startsWith("    at "))).toBe(true);
+  });
+
+  it("drops pg query detail and connection strings from messages, stacks and causes", () => {
+    const lines = capture("json");
+    const pg = Object.assign(
+      new Error(
+        "duplicate key value violates unique constraint for postgres://taskboard:secret-pass@db:5432/taskboard",
+      ),
+      {
+        code: "23505",
+        detail: "Key (title)=(secret row value) already exists.",
+        where: "SQL function inlining",
+        hint: "secret hint",
+      },
+    );
+    log.error({ component: "server", err: pg }, "failed");
+    const plainCause = new Error("outer failed", {
+      cause: { message: "inner plain", detail: "secret plain row", code: "22021" },
+    });
+    log.error({ component: "server", err: plainCause }, "failed");
+    log.error(
+      { component: "server", err: new Error("password=secret-keyword host=db user=taskboard") },
+      "failed",
+    );
+
+    const raw = lines.join("");
+    for (const secret of [
+      "secret-pass",
+      "secret row value",
+      "secret hint",
+      "secret plain row",
+      "secret-keyword",
+    ]) {
+      expect(raw).not.toContain(secret);
+    }
+    const records = lines.map((line) => JSON.parse(line) as { err: Record<string, unknown> });
+    expect(records[0]?.err).toMatchObject({ type: "Error", code: "23505" });
+    expect(records[0]?.err).not.toHaveProperty("detail");
+    expect(records[0]?.err).not.toHaveProperty("where");
+    expect(records[0]?.err).not.toHaveProperty("hint");
+    expect(String(records[0]?.err.message)).toContain("[database url]");
+    expect(records[1]?.err.cause).toMatchObject({ type: "Object", message: "inner plain", code: "22021" });
+    expect(records[1]?.err.cause).not.toHaveProperty("detail");
+  });
+
+  it("drops a params line from an error message even without a query property", () => {
+    const lines = capture("json");
+    const error = new Error("Failed query: select 1\nparams: secret value");
+    log.error({ component: "server", err: error }, "failed");
+    const raw = lines.join("");
+    expect(raw).not.toContain("secret value");
+    expect(raw).not.toContain("params:");
+    const record = JSON.parse(lines[0] ?? "") as { err: { message: string } };
+    expect(record.err.message).toBe("Failed query: select 1");
+  });
+
+  it("logs the inner errors of an AggregateError in json and text", () => {
+    const jsonLines = capture("json");
+    const aggregate = new AggregateError(
+      [
+        Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:5432"), { code: "ECONNREFUSED" }),
+        new Error("second failure"),
+      ],
+      "",
+    );
+    log.error({ component: "server", err: aggregate }, "failed");
+    const record = JSON.parse(jsonLines[0] ?? "") as {
+      err: { type: string; errors?: { message: string; code?: string }[] };
+    };
+    expect(record.err.type).toBe("AggregateError");
+    expect(record.err.errors).toHaveLength(2);
+    expect(record.err.errors?.[0]).toMatchObject({
+      message: "connect ECONNREFUSED 127.0.0.1:5432",
+      code: "ECONNREFUSED",
+    });
+
+    const textLines = capture("text");
+    log.error({ component: "server", err: aggregate }, "failed");
+    const output = textLines.join("");
+    expect(output).toContain('inner error: "Error: connect ECONNREFUSED 127.0.0.1:5432');
+    expect(output).toContain('inner error: "Error: second failure"');
+  });
+
+  it("logs background errors outside the current request context", () => {
+    const lines = capture("json");
+    const requestId = "0123456789abcdef0123456789abcdef";
+    runWithRequest(requestId, () => {
+      setActor("alex");
+      withoutRequest(() => log.warn({ component: "server" }, "database pool error"));
+      log.info({ component: "server" }, "still in request");
+    });
+    const records = lines.map((line) => JSON.parse(line) as Record<string, unknown>);
+    const background = records.find((record) => record.msg === "database pool error");
+    expect(background).toMatchObject({ level: "warn", component: "server" });
+    expect(background).not.toHaveProperty("requestId");
+    expect(background).not.toHaveProperty("actor");
+    const inRequest = records.find((record) => record.msg === "still in request");
+    expect(inRequest).toMatchObject({ requestId, actor: "alex" });
   });
 });

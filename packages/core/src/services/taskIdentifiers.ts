@@ -4,75 +4,74 @@ import { and, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Ctx } from "../ctx";
 
 /** A suggested key that no board holds and no board ever retired; collisions gain a digit (WEB, WEB2, ...). */
-export function uniqueBoardKey(ctx: Ctx, base: string): string {
-  if (boardKeyAvailable(ctx, base)) return base;
+export async function uniqueBoardKey(ctx: Ctx, base: string): Promise<string> {
+  if (await boardKeyAvailable(ctx, base)) return base;
   for (let n = 2; n < 10_000; n++) {
     const suffix = String(n);
     const candidate = `${base.slice(0, Math.max(1, 5 - suffix.length))}${suffix}`;
-    if (boardKeyAvailable(ctx, candidate)) return candidate;
+    if (await boardKeyAvailable(ctx, candidate)) return candidate;
   }
   throw new ServiceError("conflict", "key: could not derive an unused board key from that name");
 }
 
-function boardKeyAvailable(ctx: Ctx, key: string): boolean {
-  return !boardKeyTaken(ctx, key) && retiredBoardKeyOwner(ctx, key) === null;
+async function boardKeyAvailable(ctx: Ctx, key: string): Promise<boolean> {
+  return !(await boardKeyTaken(ctx, key)) && (await retiredBoardKeyOwner(ctx, key)) === null;
 }
 
 /** Case-insensitive: writers store uppercase, but lookups never trust that. */
-export function boardKeyTaken(ctx: Ctx, key: string, exceptBoardId?: string): boolean {
-  const row = ctx.db
+export async function boardKeyTaken(ctx: Ctx, key: string, exceptBoardId?: string): Promise<boolean> {
+  const [row] = await ctx.db
     .select({ id: schema.boards.id })
     .from(schema.boards)
     .where(
       exceptBoardId
-        ? and(sql`upper(${schema.boards.key}) = ${key.toUpperCase()}`, ne(schema.boards.id, exceptBoardId))
-        : sql`upper(${schema.boards.key}) = ${key.toUpperCase()}`,
+        ? and(sql`lower(${schema.boards.key}) = ${key.toLowerCase()}`, ne(schema.boards.id, exceptBoardId))
+        : sql`lower(${schema.boards.key}) = ${key.toLowerCase()}`,
     )
-    .get();
+    .limit(1);
   return Boolean(row);
 }
 
 /** The board that retired `key` (case-insensitive), or null when no board ever used it. */
-export function retiredBoardKeyOwner(ctx: Ctx, key: string): string | null {
-  const row = ctx.db
+export async function retiredBoardKeyOwner(ctx: Ctx, key: string): Promise<string | null> {
+  const [row] = await ctx.db
     .select({ boardId: schema.retiredBoardKeys.boardId })
     .from(schema.retiredBoardKeys)
-    .where(sql`upper(${schema.retiredBoardKeys.key}) = ${key.toUpperCase()}`)
-    .get();
+    .where(eq(schema.retiredBoardKeys.key, key.toUpperCase()))
+    .limit(1);
   return row?.boardId ?? null;
 }
 
 /** Records that a board used `key`, so no other board can ever be given it. Idempotent. */
-export function retireBoardKey(ctx: Ctx, key: string, boardId: string): void {
-  ctx.db
+export async function retireBoardKey(ctx: Ctx, key: string, boardId: string): Promise<void> {
+  await ctx.db
     .insert(schema.retiredBoardKeys)
     .values({ key: key.toUpperCase(), boardId, retiredAt: ctx.now().toISOString() })
-    .onConflictDoNothing()
-    .run();
+    .onConflictDoNothing();
 }
 
 /**
  * Throws when a board cannot take `key`: another board (live or trashed) holds it, or another board
  * used it before. `boardId` is the board being renamed; a rename back to its own old key is allowed.
  */
-export function assertBoardKeyFree(ctx: Ctx, key: string, boardId?: string): void {
-  if (boardKeyTaken(ctx, key, boardId)) {
+export async function assertBoardKeyFree(ctx: Ctx, key: string, boardId?: string): Promise<void> {
+  if (await boardKeyTaken(ctx, key, boardId)) {
     throw new ServiceError("conflict", `key: another board already uses ${key}`);
   }
-  const owner = retiredBoardKeyOwner(ctx, key);
+  const owner = await retiredBoardKeyOwner(ctx, key);
   if (owner !== null && owner !== boardId) {
     throw new ServiceError("conflict", `key: ${key} was used by another board`);
   }
 }
 
 /** The board a key names today, or the board that retired it. Case-insensitive. */
-export function resolveBoardIdForKey(ctx: Ctx, key: string): string | null {
+export async function resolveBoardIdForKey(ctx: Ctx, key: string): Promise<string | null> {
   const normalized = key.toUpperCase();
-  const board = ctx.db
+  const [board] = await ctx.db
     .select({ id: schema.boards.id })
     .from(schema.boards)
-    .where(sql`upper(${schema.boards.key}) = ${normalized}`)
-    .get();
+    .where(sql`lower(${schema.boards.key}) = ${normalized.toLowerCase()}`)
+    .limit(1);
   if (board) return board.id;
   return retiredBoardKeyOwner(ctx, normalized);
 }
@@ -81,25 +80,32 @@ export function resolveBoardIdForKey(ctx: Ctx, key: string): string | null {
  * Takes the next number on a board. The counter bump and read are one statement, so concurrent
  * creates never receive the same number; a rolled-back transaction leaves the counter untouched.
  */
-export function allocateTaskNumber(ctx: Ctx, boardId: string): number {
-  const row = ctx.db
+export async function allocateTaskNumber(ctx: Ctx, boardId: string): Promise<number> {
+  const [number] = await allocateTaskNumbers(ctx, boardId, 1);
+  if (number === undefined) throw new ServiceError("not_found", "Board not found");
+  return number;
+}
+
+/** Reserves `count` consecutive task numbers in one counter update. */
+export async function allocateTaskNumbers(ctx: Ctx, boardId: string, count: number): Promise<number[]> {
+  if (count <= 0) return [];
+  const [row] = await ctx.db
     .update(schema.boards)
-    .set({ nextTaskNumber: sql`${schema.boards.nextTaskNumber} + 1` })
+    .set({ nextTaskNumber: sql`${schema.boards.nextTaskNumber} + ${count}` })
     .where(eq(schema.boards.id, boardId))
-    .returning({ next: schema.boards.nextTaskNumber })
-    .get();
+    .returning({ next: schema.boards.nextTaskNumber });
   if (!row) throw new ServiceError("not_found", "Board not found");
-  return row.next - 1;
+  const first = row.next - count;
+  return Array.from({ length: count }, (_, index) => first + index);
 }
 
 /** Board keys for a set of task rows, so a list reads every key once instead of per task. */
-export function boardKeysFor(ctx: Ctx, boardIds: string[]): Map<string, string> {
+export async function boardKeysFor(ctx: Ctx, boardIds: string[]): Promise<Map<string, string>> {
   const ids = [...new Set(boardIds)];
   if (!ids.length) return new Map();
-  const rows = ctx.db
+  const rows = await ctx.db
     .select({ id: schema.boards.id, key: schema.boards.key })
     .from(schema.boards)
-    .where(inArray(schema.boards.id, ids))
-    .all();
+    .where(inArray(schema.boards.id, ids));
   return new Map(rows.map((row) => [row.id, row.key]));
 }

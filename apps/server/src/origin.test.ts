@@ -5,7 +5,7 @@ import type { createApp } from "./app";
 import { requestOrigin } from "./auth";
 import { json, sessionInit, setupApp } from "./test-util";
 
-function appFetch(app: ReturnType<typeof createApp>): typeof fetch {
+function appFetch(app: Awaited<ReturnType<typeof createApp>>): typeof fetch {
   return async (input, init) => {
     const url =
       typeof input === "string" ? new URL(input) : input instanceof URL ? input : new URL(input.url);
@@ -13,7 +13,7 @@ function appFetch(app: ReturnType<typeof createApp>): typeof fetch {
   };
 }
 
-async function createTask(app: ReturnType<typeof createApp>, cookie: string) {
+async function createTask(app: Awaited<ReturnType<typeof createApp>>, cookie: string) {
   const board = await json<{ id: string }>(
     await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Board" })),
   );

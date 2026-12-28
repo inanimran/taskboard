@@ -26,9 +26,9 @@ describe("attention api", () => {
       db,
       actor: "system",
       now: () => now,
-      tz: getSettings(db).timezone,
+      tz: (await getSettings(db)).timezone,
     };
-    expect(fireDueReminders(systemCtx, now).map((item) => item.id)).toEqual([task.id]);
+    expect((await fireDueReminders(systemCtx, now)).map((item) => item.id)).toEqual([task.id]);
     const homeWithReminder = await json<{ reminders: { id: string }[] }>(
       await app.request("/api/v1/home", { headers: { Cookie: cookie } }),
     );

@@ -614,7 +614,7 @@ export const ListView = memo(function ListView({
       const passed = siblings?.[at + step];
       if (!siblings || at < 0 || !passed) return null;
       const beyond = siblings[at + 2 * step];
-      moveWith(task, {
+      void moveWith(task, {
         move: direction === "down" ? { afterId: passed.id } : { beforeId: passed.id },
         predictedPosition: beyond ? (passed.position + beyond.position) / 2 : passed.position + step * 1000,
       });
@@ -627,7 +627,7 @@ export const ListView = memo(function ListView({
     setGroupCollapsed(target.key, false);
     // In at the near edge, the top of the next group or the end of the previous one, so it stays in view.
     const first = direction === "right" ? target.tasks[0] : undefined;
-    moveWith(task, {
+    void moveWith(task, {
       move: { stageId: target.stageId, ...(first ? { beforeId: first.id } : {}) },
       ...(first ? { predictedPosition: first.position - 1000 } : {}),
     });

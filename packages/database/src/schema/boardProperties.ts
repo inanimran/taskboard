@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { index, integer, sqliteTable as t, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { boolean, index, integer, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
 import { boards } from "./boards";
 import { createdAt, json, updatedAt } from "./columns";
 
@@ -14,9 +14,11 @@ export const boardProperties = t(
     /** text | number | select | multi_select | date | checkbox | url; immutable after creation. */
     type: text("type").notNull(),
     /** Ordered choices for select and multi_select: [{ id, name, color }]. */
-    options: json<{ id: string; name: string; color: string | null }[]>("options").notNull().default([]),
+    options: json<{ id: string; name: string; color: string | null }[]>("options")
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     position: integer("position").notNull().default(0),
-    showInList: integer("show_in_list", { mode: "boolean" }).notNull().default(true),
+    showInList: boolean("show_in_list").notNull().default(true),
     createdAt: createdAt(),
     updatedAt: updatedAt(),
   },

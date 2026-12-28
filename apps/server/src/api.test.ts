@@ -1,7 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { acquireServerLock } from "@taskboard/core";
+import { useTestDb } from "@taskboard/database/testing";
 import { describe, expect, it } from "vitest";
 import { json, sessionInit, setupApp, TEST_USER } from "./test-util";
 
@@ -657,19 +655,69 @@ describe("api", () => {
     expect((await json<{ error: { code: string } }>(invalid)).error.code).toBe("invalid");
   });
 
-  it("refuses a second server on the same data directory but allows restart after release", () => {
-    const dataDir = mkdtempSync(join(tmpdir(), "taskboard-lock-"));
+  it("refuses a second server on the same database but allows restart after release", async () => {
+    const testDb = await useTestDb();
+    const first = await acquireServerLock(testDb.url);
     try {
-      const first = acquireServerLock(dataDir);
-      try {
-        expect(() => acquireServerLock(dataDir)).toThrow(/already using data directory/i);
-      } finally {
-        first.release();
-      }
-      const restarted = acquireServerLock(dataDir);
-      restarted.release();
+      await expect(acquireServerLock(testDb.url, { timeoutMs: 150 })).rejects.toThrow(
+        /already using this database/i,
+      );
     } finally {
-      rmSync(dataDir, { recursive: true, force: true });
+      await first.release();
+    }
+    const restarted = await acquireServerLock(testDb.url);
+    await restarted.release();
+  });
+
+  it("turns NUL text into a validation error instead of a server error", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "NUL" })),
+    );
+    const res = await app.request(
+      "/api/v1/tasks",
+      sessionInit(cookie, "POST", { title: "Bad\u0000title", boardId: board.id }),
+    );
+    expect(res.status).toBe(400);
+    const body = await json<{ error: { code: string; message: string } }>(res);
+    expect(body.error.code).toBe("invalid");
+    expect(body.error.message).toBe("Text must not contain NUL characters");
+  });
+
+  it("does not expose internal seq fields in task, comment or activity responses", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Seq" })),
+    );
+    const task = await json<{ id: string }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(cookie, "POST", { title: "Seq task", boardId: board.id }),
+      ),
+    );
+    const commented = await app.request(
+      `/api/v1/tasks/${task.id}/comments`,
+      sessionInit(cookie, "POST", { body: "hello" }),
+    );
+    expect(commented.status).toBe(201);
+    const hasSeq = (value: unknown): boolean => {
+      if (Array.isArray(value)) return value.some(hasSeq);
+      if (value && typeof value === "object") {
+        return Object.entries(value).some(([key, item]) => key === "seq" || hasSeq(item));
+      }
+      return false;
+    };
+    for (const url of [
+      `/api/v1/tasks/${task.id}`,
+      `/api/v1/tasks/${task.id}/comments`,
+      `/api/v1/activity?taskId=${task.id}&limit=20`,
+      "/api/v1/activity?limit=20",
+    ]) {
+      const res = await app.request(url, { headers: { Cookie: cookie } });
+      expect(res.status, url).toBe(200);
+      expect(hasSeq(await json<unknown>(res)), url).toBe(false);
     }
   });
 });

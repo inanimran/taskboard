@@ -1,5 +1,7 @@
-import { type Db, openDb } from "@taskboard/database";
-import { ensureAgentSeenAt } from "./settings";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { type Db, dbErrorCode } from "@taskboard/database";
+import { sql } from "drizzle-orm";
+import { WRITE_WAIT_MS, withWriteSlot } from "./writeSlots";
 
 export type ChangeEvent = {
   entity: "board" | "stage" | "label" | "property" | "task" | "comment" | "setting";
@@ -29,63 +31,173 @@ export type Ctx = {
   onError?: (message: string, err: unknown) => void;
 };
 
-/** An in-memory context for tests; callers may override any field, e.g. `tz` or a fixed clock. */
-export function createTestCtx(overrides: Partial<Ctx> = {}): Ctx {
-  const db = overrides.db ?? openDb(":memory:");
-  const ctx: Ctx = { actor: "test", now: () => new Date(), tz: "UTC", ...overrides, db };
-  ensureAgentSeenAt(db, ctx.now().toISOString());
-  return ctx;
+/** What a transaction has locked so far; kept by `services/locks.ts`. */
+export type TxLocks = {
+  boards: boolean;
+  tasks: boolean;
+  /** Tasks an earlier run found too late to lock them in order; the first lock takes them along. */
+  known: ReadonlySet<string>;
+};
+
+type TxState = { pending: ChangeEvent[]; readOnly: boolean; locks: TxLocks };
+const txStates = new WeakMap<Ctx, TxState>();
+const activeTx = new AsyncLocalStorage<TxState>();
+
+const MAX_RETRIES = 3;
+const RETRY_PAUSE_MS = 50;
+/**
+ * Serialization failure, deadlock, and a reference to a row that was deleted for good meanwhile.
+ * None of them wrote anything, and running again sees what the other change left.
+ */
+const RETRY_CODES = new Set(["40001", "40P01", "23503"]);
+
+/** Starting over is cheap and says nothing about the next run, so it may happen more often. */
+const MAX_STARTS_OVER = 30;
+const START_OVER_TOTAL_MS = 8_000;
+const START_OVER_PAUSE_MS = 10;
+const START_OVER_MAX_PAUSE_MS = 250;
+
+/** Makes the outermost `tx` start over: what it chose to lock turned out to be wrong or incomplete. */
+export class StartOver extends Error {
+  readonly code = "40001";
+
+  /** `taskIds` are tasks the next run locks from the start. */
+  constructor(readonly taskIds: string[] = []) {
+    super("The data changed while waiting for it");
+    this.name = "StartOver";
+  }
 }
 
-type TxState = { depth: number; pending: ChangeEvent[] };
-const txStates = new WeakMap<Ctx, TxState>();
+const randomPause = (upToMs: number) => new Promise((resolve) => setTimeout(resolve, Math.random() * upToMs));
+
+function outsideTransactionError(operation: string): Error {
+  return new Error(
+    `${operation} used a ctx from outside the active transaction; use the ctx passed to the callback`,
+  );
+}
+
+/** The write transaction `ctx` belongs to, or undefined when it belongs to none. */
+function writeStateOf(ctx: Ctx, operation: string): TxState | undefined {
+  const state = txStates.get(ctx);
+  if (state?.readOnly) throw new Error(`${operation} cannot run inside a read-only snapshot`);
+  if (!state && activeTx.getStore()) throw outsideTransactionError(operation);
+  return state;
+}
+
+/** The locks of the write transaction `ctx` belongs to; a lock taken outside one is gone at once. */
+export function txLocks(ctx: Ctx, operation: string): TxLocks {
+  const state = writeStateOf(ctx, operation);
+  if (!state) throw new Error(`${operation} needs a transaction`);
+  return state.locks;
+}
 
 function notify(ctx: Ctx, event: ChangeEvent): void {
   const tagged = ctx.origin && event.origin === undefined ? { ...event, origin: ctx.origin } : event;
   try {
     ctx.onChange?.(tagged);
   } catch (err) {
-    if (ctx.onError) ctx.onError("[onChange] listener failed", err);
-    else console.error("[onChange] listener failed", err);
+    try {
+      if (ctx.onError) ctx.onError("[onChange] listener failed", err);
+      else console.error("[onChange] listener failed", err);
+    } catch {
+      // A failing error reporter must not fail the write.
+    }
   }
 }
 
 /** Records a change for the context's listener, deferring delivery until the transaction commits. */
 export function emitChange(ctx: Ctx, event: ChangeEvent): void {
-  const state = txStates.get(ctx);
-  if (state && state.depth > 0) {
-    state.pending.push(event);
-    return;
+  const state = writeStateOf(ctx, "emitChange");
+  if (state) state.pending.push(event);
+  else notify(ctx, event);
+}
+
+async function runBound<T>(ctx: Ctx, txDb: Db, state: TxState, fn: (ctx: Ctx) => Promise<T>): Promise<T> {
+  const inner: Ctx = { ...ctx, db: txDb };
+  txStates.set(inner, state);
+  try {
+    return await fn(inner);
+  } finally {
+    txStates.delete(inner);
   }
-  notify(ctx, event);
 }
 
 /**
- * Runs `fn` inside a better-sqlite3 transaction. Nested calls reuse the outer transaction through
- * savepoints, and queued change events are delivered only after the outermost commit succeeds.
+ * Runs `fn` in a transaction; the callback receives a context bound to that transaction. Nested
+ * calls use savepoints, and change events are delivered only after the outermost commit succeeds.
+ *
+ * Transactions run side by side, so `fn` locks what it decides on before it reads it (see
+ * `services/locks.ts`). When two of them block each other the outermost one runs again from the
+ * start, so `fn` must not keep anything outside itself. A lock that is not granted in time fails the
+ * write at once, since waiting again would hold up everybody else.
  */
-export function tx<T>(ctx: Ctx, fn: () => T): T {
-  let state = txStates.get(ctx);
-  if (!state) {
-    state = { depth: 0, pending: [] };
-    txStates.set(ctx, state);
+export async function tx<T>(ctx: Ctx, fn: (ctx: Ctx) => Promise<T>): Promise<T> {
+  const existing = writeStateOf(ctx, "tx");
+  if (existing) {
+    const checkpoint = existing.pending.length;
+    try {
+      return await ctx.db.transaction((txDb) => runBound(ctx, txDb, existing, fn));
+    } catch (err) {
+      existing.pending.length = checkpoint;
+      throw err;
+    }
   }
-  const outer = state.depth === 0;
-  const checkpoint = state.pending.length;
-  state.depth += 1;
-  let result: T;
-  try {
-    const run = ctx.db.$client.transaction(() => fn());
-    result = outer ? run.immediate() : run();
-  } catch (err) {
-    state.depth -= 1;
-    state.pending.length = checkpoint;
-    throw err;
+
+  const known = new Set<string>();
+  const started = Date.now();
+  let retries = 0;
+  let startsOver = 0;
+  for (;;) {
+    const state: TxState = {
+      pending: [],
+      readOnly: false,
+      locks: { boards: false, tasks: false, known },
+    };
+    const run = async (txDb: Db): Promise<T> => {
+      await txDb.execute(sql.raw(`set local lock_timeout = ${WRITE_WAIT_MS}`));
+      return await runBound(ctx, txDb, state, fn);
+    };
+    let result: T;
+    try {
+      result = await withWriteSlot(ctx.db, () =>
+        activeTx.run(state, () => ctx.db.transaction(run, { isolationLevel: "read committed" })),
+      );
+    } catch (err) {
+      if (err instanceof StartOver) {
+        if (startsOver >= MAX_STARTS_OVER || Date.now() - started >= START_OVER_TOTAL_MS) throw err;
+        for (const id of err.taskIds) known.add(id);
+        await randomPause(Math.min(START_OVER_PAUSE_MS * 2 ** startsOver, START_OVER_MAX_PAUSE_MS));
+        startsOver += 1;
+        continue;
+      }
+      if (retries >= MAX_RETRIES || !RETRY_CODES.has(dbErrorCode(err) ?? "")) throw err;
+      retries += 1;
+      await randomPause(RETRY_PAUSE_MS * retries);
+      continue;
+    }
+    activeTx.exit(() => {
+      for (const event of state.pending) notify(ctx, event);
+    });
+    return result;
   }
-  state.depth -= 1;
-  if (outer) {
-    const events = state.pending.splice(0);
-    for (const event of events) notify(ctx, event);
-  }
-  return result;
+}
+
+/**
+ * Runs the queries of one read against a single moment in time, so a change that commits between
+ * two of them cannot show up in only half the answer. Inside a transaction it just runs `fn`.
+ */
+export async function snapshot<T>(ctx: Ctx, fn: (ctx: Ctx) => Promise<T>): Promise<T> {
+  if (txStates.has(ctx)) return await fn(ctx);
+  if (activeTx.getStore()) throw outsideTransactionError("snapshot");
+  const state: TxState = {
+    pending: [],
+    readOnly: true,
+    locks: { boards: false, tasks: false, known: new Set() },
+  };
+  return await activeTx.run(state, () =>
+    ctx.db.transaction((txDb) => runBound(ctx, txDb, state, fn), {
+      isolationLevel: "repeatable read",
+      accessMode: "read only",
+    }),
+  );
 }
