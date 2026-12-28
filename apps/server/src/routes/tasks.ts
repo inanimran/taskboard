@@ -54,10 +54,14 @@ taskRoutes.post("/tasks", async (c) => {
   if (idempotencyKey === undefined) return c.json(await createTask(ctx, input), 201);
   const boardId = input.boardId ? await resolveBoardId(ctx, input.boardId) : null;
   const stageId = input.stageId ? await getStage(ctx, input.stageId) : null;
-  const parentTaskId = input.parentTaskId ? await resolveTaskId(ctx, input.parentTaskId) : null;
+  const parentTaskId = input.parentTaskId
+    ? await resolveTaskId(ctx, input.parentTaskId, { includeTrashed: true })
+    : null;
   const resolvedDependsOn: string[] = [];
   if (input.dependsOn) {
-    for (const id of input.dependsOn) resolvedDependsOn.push(await resolveTaskId(ctx, id));
+    for (const id of input.dependsOn) {
+      resolvedDependsOn.push(await resolveTaskId(ctx, id, { includeTrashed: true }));
+    }
   }
   const dependsOn = [...new Set(resolvedDependsOn)].sort();
   const request = {
@@ -147,8 +151,33 @@ taskRoutes.post("/tasks/:idOrKey/reopen", async (c) => {
   return c.json(await reopenTask(c.get("ctx"), c.req.param("idOrKey"), ids, { undoCompletion }));
 });
 
+function countTree(nodes: Awaited<ReturnType<typeof taskTree>>): number {
+  return nodes.reduce((sum, node) => sum + 1 + countTree(node.subtasks), 0);
+}
+
 taskRoutes.post("/tasks/:idOrKey/duplicate", async (c) => {
-  return c.json(await duplicateTask(c.get("ctx"), c.req.param("idOrKey")));
+  const idempotencyKey = parseIdempotencyKey(c);
+  const idOrKey = c.req.param("idOrKey");
+  const ctx = c.get("ctx");
+  if (idempotencyKey === undefined) return c.json(await duplicateTask(ctx, idOrKey), 201);
+  const taskId = await resolveTaskId(ctx, idOrKey, { includeTrashed: true });
+  const created = await withIdempotency(
+    ctx,
+    { key: idempotencyKey, kind: "task_duplicate", request: { taskId } },
+    async (ctx) => {
+      const result = await duplicateTask(ctx, taskId);
+      return { id: result.task.id, result };
+    },
+    async (ctx, id) => {
+      const task = await getTask(ctx, id);
+      if (!task) return null;
+      return {
+        id: task.id,
+        result: { task, subtasks: countTree(await taskTree(ctx, task.id)) },
+      };
+    },
+  );
+  return c.json(created.result, 201);
 });
 
 taskRoutes.post("/tasks/:idOrKey/restore", async (c) => {

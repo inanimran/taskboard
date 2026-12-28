@@ -262,6 +262,33 @@ describe("auth", () => {
     }
   });
 
+  it("sets no-store on all auth and token responses", async () => {
+    const { app, login } = await setupApp();
+    const { res: loginRes, cookie } = await login();
+    expect(loginRes.headers.get("cache-control")).toBe("no-store");
+    const failedLogin = await login(TEST_USER.username, "wrong password");
+    expect(failedLogin.res.headers.get("cache-control")).toBe("no-store");
+
+    const requests = [
+      app.request("/api/v1/auth/setup"),
+      app.request("/api/v1/auth/me", { headers: { Cookie: cookie } }),
+      app.request("/api/v1/auth/me"),
+      app.request("/api/v1/tokens", { headers: { Cookie: cookie } }),
+      app.request("/api/v1/tokens"),
+    ];
+    for (const res of await Promise.all(requests)) {
+      expect(res.headers.get("cache-control")).toBe("no-store");
+    }
+
+    const created = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "cache" }));
+    expect(created.status).toBe(201);
+    expect(created.headers.get("cache-control")).toBe("no-store");
+    const { record } = await json<{ record: { id: string } }>(created);
+    const deleted = await app.request(`/api/v1/tokens/${record.id}`, sessionInit(cookie, "DELETE"));
+    expect(deleted.status).toBe(204);
+    expect(deleted.headers.get("cache-control")).toBe("no-store");
+  });
+
   it("gives back a reserved login attempt when the database fails during verification", async () => {
     const throttle = new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 });
     const { app, login, db } = await setupApp({ throttle });

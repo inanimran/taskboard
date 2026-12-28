@@ -199,10 +199,12 @@ export function zonedTimeToUtc(day: string, time: string, tz: string): Date {
   return new Date(wall - before);
 }
 
-/** Whether `tz` is a time zone name the runtime accepts. */
+/** Whether `tz` is a time zone name the runtime accepts; offsets like +05:30 are refused. */
 export function isValidTimezone(tz: string): boolean {
+  const name = tz.trim();
+  if (!name || name.startsWith("+") || name.startsWith("-")) return false;
   try {
-    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    new Intl.DateTimeFormat("en-US", { timeZone: name });
     return true;
   } catch {
     return false;
@@ -211,10 +213,11 @@ export function isValidTimezone(tz: string): boolean {
 
 /** The IANA name `Intl` resolves `tz` to, e.g. `europe/london` -> `Europe/London`; unknown names pass through. */
 export function canonicalTimezone(tz: string): string {
+  const name = tz.trim();
   try {
-    return new Intl.DateTimeFormat("en-US", { timeZone: tz }).resolvedOptions().timeZone || tz;
+    return new Intl.DateTimeFormat("en-US", { timeZone: name }).resolvedOptions().timeZone || name;
   } catch {
-    return tz;
+    return name;
   }
 }
 

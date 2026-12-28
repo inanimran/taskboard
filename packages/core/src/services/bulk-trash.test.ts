@@ -29,6 +29,7 @@ import {
   fireDueReminders,
   getTask,
   listActivity,
+  listComments,
   listStages,
   listSubtasks,
   listTasks,
@@ -77,6 +78,8 @@ async function expectUndoRule(ctx: Awaited<ReturnType<typeof createTestCtx>>): P
     if (!task.deletedAt) {
       expect(boardById.get(task.boardId)?.deletedAt ?? null).toBeNull();
     }
+    if (task.status === "open") expect(task.completedAt).toBeNull();
+    else expect(task.completedAt).not.toBeNull();
     if (task.parentTaskId) {
       expect(taskById.get(task.parentTaskId)?.boardId).toBe(task.boardId);
     }
@@ -266,6 +269,91 @@ describe("bulk updates and undo", () => {
     ]);
   });
 
+  it("keeps an untouched spawned occurrence when the task was reopened and completed again", async () => {
+    let now = new Date("2026-11-01T10:00:00.000Z");
+    const ctx = await createTestCtx({ now: () => now });
+    const board = await createBoard(ctx, { name: "Undo spawn completed again" });
+    const task = await createTask(ctx, {
+      boardId: board.id,
+      title: "Daily",
+      dueAt: "2026-11-01",
+      recurrence: "daily",
+    });
+    const batch = await bulkUpdateTasks(ctx, [task.id], { complete: true });
+    const occurrenceId = must(must(await getTask(ctx, task.id)).nextTaskId);
+
+    now = new Date("2026-11-01T10:05:00.000Z");
+    await reopenTask(ctx, task.id);
+    now = new Date("2026-11-01T10:10:00.000Z");
+    await completeTask(ctx, task.id);
+    const completedAgainAt = must(await getTask(ctx, task.id)).completedAt;
+
+    now = new Date("2026-11-01T10:15:00.000Z");
+    const undone = await undoBatch(ctx, must(batch.batchId));
+    expect(undone.status).toBe("partially_undone");
+    expect(undone.skipped).toEqual(expect.arrayContaining(["nextTaskId", "status", "completedAt"]));
+    expect(await getTask(ctx, task.id)).toMatchObject({
+      status: "done",
+      completedAt: completedAgainAt,
+      nextTaskId: occurrenceId,
+    });
+    expect(await getTask(ctx, occurrenceId)).not.toBeNull();
+    await expectUndoRule(ctx);
+  });
+
+  it("reopens only questions a bulk completion auto-answered on tasks it reopens", async () => {
+    let now = new Date("2026-11-01T10:00:00.000Z");
+    const ctx = await createTestCtx({ now: () => now });
+    const agent = { ...ctx, actor: "token:helper" };
+    const board = await createBoard(ctx, { name: "Undo completion questions" });
+    const keep = await createTask(ctx, { boardId: board.id, title: "Completed again" });
+    const root = await createTask(ctx, { boardId: board.id, title: "Root" });
+    const sub = await createTask(ctx, {
+      boardId: board.id,
+      title: "Sub",
+      parentTaskId: root.id,
+    });
+
+    await createComment(agent, root.id, "Earlier question", { needsAnswer: true });
+    now = new Date("2026-11-01T10:01:00.000Z");
+    await createComment(ctx, root.id, "Earlier answer");
+    await createComment(agent, root.id, "Bulk question", { needsAnswer: true });
+    await createComment(agent, sub.id, "Sub question", { needsAnswer: true });
+    await createComment(agent, keep.id, "Keep question", { needsAnswer: true });
+
+    now = new Date("2026-11-01T10:05:00.000Z");
+    const batch = await bulkUpdateTasks(ctx, [root.id, keep.id], { complete: true });
+    const completedRoot = must(await getTask(ctx, root.id));
+    const completedSub = must(await getTask(ctx, sub.id));
+    expect(completedSub.completedAt).toBe(completedRoot.completedAt);
+    const answeredAtOf = async (taskId: string, body: string) =>
+      (await listComments(ctx, taskId)).find((comment) => comment.body === body)?.answeredAt ?? null;
+    expect(await answeredAtOf(root.id, "Bulk question")).toBe(completedRoot.completedAt);
+    expect(await answeredAtOf(sub.id, "Sub question")).toBe(completedSub.completedAt);
+    expect(await answeredAtOf(keep.id, "Keep question")).toBe(completedRoot.completedAt);
+
+    now = new Date("2026-11-01T10:06:00.000Z");
+    await createComment(agent, root.id, "Later question", { needsAnswer: true });
+    now = new Date("2026-11-01T10:07:00.000Z");
+    await createComment(ctx, root.id, "Later answer");
+    now = new Date("2026-11-01T10:08:00.000Z");
+    await reopenTask(ctx, keep.id);
+    now = new Date("2026-11-01T10:09:00.000Z");
+    await completeTask(ctx, keep.id);
+
+    now = new Date("2026-11-01T10:10:00.000Z");
+    const undone = await undoBatch(ctx, must(batch.batchId));
+    expect(undone.status).toBe("partially_undone");
+    expect(await getTask(ctx, root.id)).toMatchObject({ status: "open", completedAt: null });
+    expect(await getTask(ctx, sub.id)).toMatchObject({ status: "open", completedAt: null });
+    expect(await getTask(ctx, keep.id)).toMatchObject({ status: "done" });
+    expect(await answeredAtOf(root.id, "Earlier question")).toBe("2026-11-01T10:01:00.000Z");
+    expect(await answeredAtOf(root.id, "Bulk question")).toBeNull();
+    expect(await answeredAtOf(sub.id, "Sub question")).toBeNull();
+    expect(await answeredAtOf(root.id, "Later question")).toBe("2026-11-01T10:07:00.000Z");
+    expect(await answeredAtOf(keep.id, "Keep question")).toBe(completedRoot.completedAt);
+  });
+
   it("keeps spawned occurrences that were edited or completed before a bulk undo", async () => {
     const ctx = await createTestCtx({ now: () => new Date("2026-11-01T10:00:00.000Z") });
     const board = await createBoard(ctx, { name: "Bulk edited spawn" });
@@ -438,6 +526,39 @@ describe("bulk updates and undo", () => {
     expect(undone.status).toBe("partially_undone");
     expect(undone.skipped).toEqual(["priority"]);
     expect((await getTask(ctx, task.id))?.priority).toBe("low");
+  });
+
+  it("undoes status and completedAt together, leaving a task completed again alone", async () => {
+    let now = new Date("2026-11-01T10:00:00.000Z");
+    const ctx = await createTestCtx({ now: () => now });
+    const board = await createBoard(ctx, { name: "Undo completion" });
+    const again = await createTask(ctx, { boardId: board.id, title: "Completed again" });
+    const untouched = await createTask(ctx, { boardId: board.id, title: "Untouched" });
+
+    now = new Date("2026-11-01T10:05:00.000Z");
+    const batch = await bulkUpdateTasks(ctx, [again.id, untouched.id], { complete: true });
+    expect(must(await getTask(ctx, again.id)).completedAt).toBe(now.toISOString());
+
+    now = new Date("2026-11-01T10:10:00.000Z");
+    await reopenTask(ctx, again.id);
+    now = new Date("2026-11-01T10:15:00.000Z");
+    await completeTask(ctx, again.id);
+    const completedAgainAt = must(await getTask(ctx, again.id)).completedAt;
+    expect(completedAgainAt).toBe(now.toISOString());
+
+    now = new Date("2026-11-01T10:20:00.000Z");
+    const undone = await undoBatch(ctx, must(batch.batchId));
+    expect(undone.status).toBe("partially_undone");
+    expect(undone.skipped).toEqual(expect.arrayContaining(["status", "completedAt"]));
+    expect(await getTask(ctx, again.id)).toMatchObject({
+      status: "done",
+      completedAt: completedAgainAt,
+    });
+    expect(await getTask(ctx, untouched.id)).toMatchObject({
+      status: "open",
+      completedAt: null,
+    });
+    await expectUndoRule(ctx);
   });
 
   it("bulk deletes and restores through the trash batch", async () => {

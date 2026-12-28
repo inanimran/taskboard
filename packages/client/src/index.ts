@@ -528,8 +528,12 @@ export function createClient(options: ClientOptions) {
 
     stages: {
       list: (boardId: string) => request<BoardStage[]>(`/boards/${enc(boardId)}/stages`),
-      create: (boardId: string, input: NewStageInput) =>
-        request<BoardStage>(`/boards/${enc(boardId)}/stages`, { method: "POST", body: input }),
+      create: (boardId: string, input: NewStageInput, options: CreateRequestOptions = {}) =>
+        request<BoardStage>(`/boards/${enc(boardId)}/stages`, {
+          method: "POST",
+          body: input,
+          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+        }),
       update: (id: string, patch: StagePatch) =>
         request<BoardStage>(`/stages/${enc(id)}`, { method: "PATCH", body: patch }),
       delete: (id: string, input?: StageDeleteInput) =>
@@ -591,8 +595,11 @@ export function createClient(options: ClientOptions) {
         request<CompleteResult>(`/tasks/${enc(idOrKey)}/complete`, { method: "POST", body: opts }),
       reopen: (idOrKey: string, opts: TaskReopenInput = {}) =>
         request<Task[]>(`/tasks/${enc(idOrKey)}/reopen`, { method: "POST", body: opts }),
-      duplicate: (idOrKey: string) =>
-        request<DuplicateTaskResult>(`/tasks/${enc(idOrKey)}/duplicate`, { method: "POST" }),
+      duplicate: (idOrKey: string, options: CreateRequestOptions = {}) =>
+        request<DuplicateTaskResult>(`/tasks/${enc(idOrKey)}/duplicate`, {
+          method: "POST",
+          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+        }),
       restore: (idOrKey: string) =>
         request<RestoreResult>(`/tasks/${enc(idOrKey)}/restore`, { method: "POST" }),
       reorder: (input: TaskReorderInput) => request<void>("/tasks/reorder", { method: "POST", body: input }),

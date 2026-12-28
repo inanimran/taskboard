@@ -8,7 +8,7 @@ import { lockIdempotencyKey } from "./locks";
 const K = schema.idempotencyKeys;
 const DAY_MS = 86_400_000;
 
-export type IdempotencyKind = "board" | "task" | "comment";
+export type IdempotencyKind = "board" | "task" | "comment" | "stage" | "task_duplicate";
 
 export type IdempotencyOptions = {
   key: string;

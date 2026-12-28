@@ -209,6 +209,8 @@ export type AcquireServerLockOptions = {
   onLost?: () => void;
   /** Tests shorten the time between two checks of the held connection. */
   checkMs?: number;
+  /** Tests shorten the grace while an unknown holder keeps the lock. */
+  reconnectGraceMs?: number;
 };
 
 export type ServerLock = {
@@ -228,13 +230,38 @@ async function closeLockSession(session: LockSession): Promise<void> {
   const ended = new Promise<void>((resolve) => {
     offGone = session.onGone(resolve);
   });
-  // A connection that went silent never confirms the goodbye.
-  const timedOut = delay(LOCK_CLOSE_TIMEOUT_MS).then(() => {
-    (client as unknown as { connection: { stream: { destroy(): void } } }).connection.stream.destroy();
+  // A connection that went silent never confirms the goodbye. The timer is cleared when the close
+  // finishes so a finished release leaves no timer behind.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      const stream = (
+        client as unknown as {
+          connection?: {
+            stream?: {
+              destroyed?: boolean;
+              closed?: boolean;
+              readableEnded?: boolean;
+              writableEnded?: boolean;
+              destroy(): void;
+            };
+          };
+        }
+      ).connection?.stream;
+      const alreadyEnded = Boolean(
+        stream &&
+          (stream.destroyed ||
+            stream.closed ||
+            (stream.readableEnded === true && stream.writableEnded === true)),
+      );
+      if (stream && !alreadyEnded) stream.destroy();
+      resolve();
+    }, LOCK_CLOSE_TIMEOUT_MS);
   });
   try {
     await Promise.race([closing, ended, timedOut]);
   } finally {
+    if (timer) clearTimeout(timer);
     offGone?.();
   }
 }
@@ -396,22 +423,44 @@ export async function acquireServerLock(
   const takeBack = async (): Promise<LockSession | null> => {
     let session: LockSession | null = null;
     let blockedSince: number | undefined;
+    const reconnectGrace = opts.reconnectGraceMs ?? LOCK_RECONNECT_GRACE_MS;
     while (!released) {
       try {
         session ??= await openLockSession(url, name);
         if (await tryLock(session)) return session;
-        blockedSince ??= Date.now();
-        const taken = await heldByAnother(session, name);
-        const grace = taken ? LOCK_TAKEN_GRACE_MS : LOCK_RECONNECT_GRACE_MS;
-        if (Date.now() - blockedSince >= grace) {
-          await closeLockSession(session);
-          return null;
-        }
       } catch {
         // Try again with a fresh connection.
         if (session) await closeLockSession(session);
         session = null;
         blockedSince = undefined;
+        await pause(LOCK_RETRY_MS);
+        continue;
+      }
+      blockedSince ??= Date.now();
+      let taken: boolean | undefined;
+      try {
+        taken = await heldByAnother(session, name);
+      } catch {
+        // An error while the connection is still fine leaves the holder unknown: keep blockedSince
+        // and wait out the long grace. A connection that really dropped starts over as before.
+        let alive = true;
+        try {
+          await session.client.query("select 1");
+        } catch {
+          alive = false;
+        }
+        if (!alive) {
+          await closeLockSession(session);
+          session = null;
+          blockedSince = undefined;
+          await pause(LOCK_RETRY_MS);
+          continue;
+        }
+      }
+      const grace = taken === true ? LOCK_TAKEN_GRACE_MS : reconnectGrace;
+      if (Date.now() - blockedSince >= grace) {
+        await closeLockSession(session);
+        return null;
       }
       await pause(LOCK_RETRY_MS);
     }

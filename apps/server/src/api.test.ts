@@ -59,6 +59,45 @@ describe("api", () => {
     expect(cards.columns.flatMap((column) => column.tasks).map((item) => item.id)).toEqual([task.id]);
   });
 
+  it("refuses a null boardId on task patch and bulk updates", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Boards" })),
+    );
+    const task = await json<{ id: string }>(
+      await app.request("/api/v1/tasks", sessionInit(cookie, "POST", { title: "Task", boardId: board.id })),
+    );
+    const patch = await app.request(
+      `/api/v1/tasks/${task.id}`,
+      sessionInit(cookie, "PATCH", { boardId: null }),
+    );
+    expect(patch.status).toBe(400);
+    expect((await json<{ error: { code: string } }>(patch)).error.code).toBe("invalid");
+    const bulk = await app.request(
+      "/api/v1/tasks/bulk",
+      sessionInit(cookie, "POST", { ids: [task.id], boardId: null }),
+    );
+    expect(bulk.status).toBe(400);
+    expect((await json<{ error: { code: string } }>(bulk)).error.code).toBe("invalid");
+  });
+
+  it("answers 201 when duplicating a task without an idempotency key", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Copy" })),
+    );
+    const task = await json<{ id: string }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(cookie, "POST", { title: "Original", boardId: board.id }),
+      ),
+    );
+    const duplicate = await app.request(`/api/v1/tasks/${task.id}/duplicate`, sessionInit(cookie, "POST"));
+    expect(duplicate.status).toBe(201);
+  });
+
   it("maps an unknown task identifier to 404", async () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
@@ -550,6 +589,133 @@ describe("api", () => {
       }),
     );
     expect(parallelList.tasks.map((item) => item.id)).toEqual([firstId]);
+  });
+
+  it("retries task creates after a referenced task is trashed and still refuses trashed references", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string; key: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Retry", key: "RTY" })),
+    );
+    const dep = await json<{ id: string; identifier: string }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(cookie, "POST", { title: "Dependency", boardId: board.id }),
+      ),
+    );
+    const body = { title: "Waiting", boardId: board.id, dependsOn: [dep.identifier] };
+    const post = (key: string, input = body) =>
+      app.request("/api/v1/tasks", {
+        ...sessionInit(cookie, "POST", input),
+        headers: {
+          ...(sessionInit(cookie, "POST", input).headers as Record<string, string>),
+          "Idempotency-Key": key,
+        },
+      });
+
+    const first = await post("waiting-1");
+    expect(first.status).toBe(201);
+    const created = await json<{ id: string }>(first);
+    expect((await app.request(`/api/v1/tasks/${dep.id}`, sessionInit(cookie, "DELETE"))).status).toBe(204);
+
+    const retried = await post("waiting-1");
+    expect(retried.status).toBe(201);
+    expect((await json<{ id: string }>(retried)).id).toBe(created.id);
+
+    const fresh = await post("waiting-2");
+    expect(fresh.status).toBe(404);
+    expect((await json<{ error: { code: string } }>(fresh)).error.code).toBe("not_found");
+  });
+
+  it("does not report an idempotency conflict for a comment retried after its task is trashed", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Comments" })),
+    );
+    const task = await json<{ id: string; identifier: string }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(cookie, "POST", { title: "Commented", boardId: board.id }),
+      ),
+    );
+    const post = (path: string, key: string, input: unknown) =>
+      app.request(path, {
+        ...sessionInit(cookie, "POST", input),
+        headers: {
+          ...(sessionInit(cookie, "POST", input).headers as Record<string, string>),
+          "Idempotency-Key": key,
+        },
+      });
+    const first = await post(`/api/v1/tasks/${task.identifier}/comments`, "comment-1", { body: "Hi" });
+    expect(first.status).toBe(201);
+    expect((await app.request(`/api/v1/tasks/${task.id}`, sessionInit(cookie, "DELETE"))).status).toBe(204);
+
+    const retried = await post(`/api/v1/tasks/${task.identifier}/comments`, "comment-1", { body: "Hi" });
+    expect(retried.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(retried)).error.code).toBe("idempotency_gone");
+
+    const fresh = await post(`/api/v1/tasks/${task.id}/comments`, "comment-2", { body: "Hi" });
+    expect(fresh.status).toBe(404);
+    expect((await json<{ error: { code: string } }>(fresh)).error.code).toBe("not_found");
+  });
+
+  it("supports idempotency keys for stage creates and task duplicates", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const board = await json<{ id: string; key: string }>(
+      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Keys", key: "KEY" })),
+    );
+    const post = (path: string, key: string, input: unknown) =>
+      app.request(path, {
+        ...sessionInit(cookie, "POST", input),
+        headers: {
+          ...(sessionInit(cookie, "POST", input).headers as Record<string, string>),
+          "Idempotency-Key": key,
+        },
+      });
+
+    const stagePost = (ref: string, key: string, input: unknown) =>
+      post(`/api/v1/boards/${ref}/stages`, key, input);
+    const stageInput = { name: "Review", color: "blue" };
+    const stageFirst = await stagePost(board.id, "stage-1", stageInput);
+    expect(stageFirst.status).toBe(201);
+    const stage = await json<{ id: string }>(stageFirst);
+    const stageAgain = await stagePost(board.key, "stage-1", stageInput);
+    expect(stageAgain.status).toBe(201);
+    expect((await json<{ id: string }>(stageAgain)).id).toBe(stage.id);
+    const stageConflict = await stagePost(board.id, "stage-1", { name: "Different" });
+    expect(stageConflict.status).toBe(409);
+    expect((await json<{ error: { code: string } }>(stageConflict)).error.code).toBe("idempotency_conflict");
+    const stages = await json<{ id: string; name: string }[]>(
+      await app.request(`/api/v1/boards/${board.id}/stages`, { headers: { Cookie: cookie } }),
+    );
+    expect(stages.filter((item) => item.name === "Review")).toHaveLength(1);
+
+    const task = await json<{ id: string; identifier: string }>(
+      await app.request(
+        "/api/v1/tasks",
+        sessionInit(cookie, "POST", { title: "Original", boardId: board.id }),
+      ),
+    );
+    await app.request(
+      "/api/v1/tasks",
+      sessionInit(cookie, "POST", { title: "Subtask", boardId: board.id, parentTaskId: task.id }),
+    );
+    const dupFirst = await post(`/api/v1/tasks/${task.identifier}/duplicate`, "dup-1", {});
+    expect(dupFirst.status).toBe(201);
+    const duplicate = await json<{ task: { id: string }; subtasks: number }>(dupFirst);
+    expect(duplicate.subtasks).toBe(1);
+    const dupAgain = await post(`/api/v1/tasks/${task.id}/duplicate`, "dup-1", {});
+    expect(dupAgain.status).toBe(201);
+    expect(await json<{ task: { id: string }; subtasks: number }>(dupAgain)).toMatchObject({
+      task: { id: duplicate.task.id },
+      subtasks: 1,
+    });
+    const listed = await json<{ total: number }>(
+      await app.request(`/api/v1/tasks?boardId=${board.id}`, { headers: { Cookie: cookie } }),
+    );
+    expect(listed.total).toBe(4);
   });
 
   it("scopes idempotency keys by API token instead of token name", async () => {

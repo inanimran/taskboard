@@ -10,6 +10,7 @@ import {
   restoreBatch,
   restoreBoard,
   ServiceError,
+  setDefaultBoard,
   updateBoard,
 } from "../index";
 import { createTestCtx } from "../testing";
@@ -173,6 +174,26 @@ describe("board ordering", () => {
     await expectError(async () => await reorderBoards(ctx, [alpha.id, beta.id, archived.id]), "invalid");
     await expectError(async () => await reorderBoards(ctx, [alpha.id, alpha.id]), "invalid");
     await expectError(async () => await reorderBoards(ctx, [alpha.id, beta.id, beta.id]), "invalid");
+  });
+
+  it("refuses to make an archived board the default while keeping creation and archive rules", async () => {
+    const ctx = await createTestCtx();
+    const alpha = await createBoard(ctx, { name: "Alpha" });
+    expect(alpha.isDefault).toBe(true);
+    const beta = await createBoard(ctx, { name: "Beta" });
+    const archived = await archiveBoard(ctx, beta.id, true);
+
+    const refused = await expectError(async () => await setDefaultBoard(ctx, archived.id), "invalid");
+    expect(refused.message).toContain("archived");
+    expect((await listBoards(ctx)).filter((board) => board.isDefault).map((board) => board.id)).toEqual([
+      alpha.id,
+    ]);
+
+    const defaultArchive = await expectError(async () => await archiveBoard(ctx, alpha.id, true), "invalid");
+    expect(defaultArchive.message).toContain("default board");
+
+    const gamma = await createBoard(ctx, { name: "Gamma" });
+    expect((await setDefaultBoard(ctx, gamma.id)).isDefault).toBe(true);
   });
 
   it("emits a board updated event and logs only the star when starring", async () => {

@@ -22,6 +22,9 @@ describe("settings", () => {
 
       process.env.TZ = "Europe/London";
       expect((await getSettings(db)).timezone).toBe("Europe/London");
+
+      process.env.TZ = "+05:30";
+      expect((await getSettings(db)).timezone).toBe("UTC");
     } finally {
       if (originalTz === undefined) delete process.env.TZ;
       else process.env.TZ = originalTz;
@@ -47,6 +50,7 @@ describe("settings", () => {
     });
 
     await expect(updateSettings(db, { timezone: "Mars/Olympus_Mons" })).rejects.toThrow(/timezone/i);
+    await expect(updateSettings(db, { timezone: "+05:30" })).rejects.toThrow(/timezone/i);
     await expect(updateSettings(db, { timeFormat: "25h" as never })).rejects.toThrow();
     expect(await getSettings(db)).toEqual({
       timezone: "Asia/Tehran",
@@ -54,6 +58,24 @@ describe("settings", () => {
       agentSeenAt: null,
       defaultStages: BUILT_IN_DEFAULT_STAGES,
     });
+  });
+});
+
+describe("stored timezone", () => {
+  it("falls back to the default for an offset stored before offsets were refused", async () => {
+    const { db } = await useTestDb();
+    const originalTz = process.env.TZ;
+    try {
+      delete process.env.TZ;
+      await db
+        .insert(schema.settings)
+        .values({ key: "timezone", value: JSON.stringify("+05:30"), updatedAt: "2026-01-01T00:00:00.000Z" })
+        .onConflictDoUpdate({ target: schema.settings.key, set: { value: JSON.stringify("+05:30") } });
+      expect((await getSettings(db)).timezone).toBe("UTC");
+    } finally {
+      if (originalTz === undefined) delete process.env.TZ;
+      else process.env.TZ = originalTz;
+    }
   });
 });
 
@@ -96,6 +118,7 @@ describe("default stages", () => {
     ["an empty list", []],
     ["an empty name", [{ name: "   ", color: null }]],
     ["a NUL in a name", [{ name: "Todo\u0000x", color: null }]],
+    ["a NUL in a color", [{ name: "Todo", color: "#fff\u0000x" }]],
     ["a long name", [{ name: "x".repeat(101), color: null }]],
     ["a long color", [{ name: "Todo", color: "x".repeat(33) }]],
     ["a color that is not text", [{ name: "Todo", color: 7 as never }]],

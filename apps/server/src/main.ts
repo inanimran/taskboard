@@ -174,8 +174,9 @@ try {
 }
 
 if (config.tz) {
-  if (isValidTimezone(config.tz)) {
-    process.env.TZ = config.tz;
+  const tz = config.tz.trim();
+  if (isValidTimezone(tz)) {
+    process.env.TZ = tz;
   } else {
     process.env.TZ = "UTC";
     log.warn({ component: "server" }, `unknown TZ ${JSON.stringify(config.tz)}; using UTC`);
@@ -289,12 +290,64 @@ const app = await (async () => {
   }
 })();
 
-const server = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, (info) => {
-  log.info({ component: "server" }, `taskboard listening on http://${config.host}:${info.port}`);
+type TrackedConnection = object & {
+  end(): unknown;
+  once(event: "close", listener: () => void): unknown;
+};
+const connections = new Set<TrackedConnection>();
+const activeRequests = new WeakMap<TrackedConnection, number>();
+let shuttingDown = false;
+
+const server = serve(
+  {
+    fetch: (request) => {
+      if (shuttingDown) {
+        return new Response(
+          JSON.stringify({ error: { code: "unavailable", message: "Server is shutting down" } }),
+          {
+            status: 503,
+            headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+          },
+        );
+      }
+      return app.fetch(request);
+    },
+    port: config.port,
+    hostname: config.host,
+  },
+  (info) => {
+    log.info({ component: "server" }, `taskboard listening on http://${config.host}:${info.port}`);
+  },
+);
+server.on("connection", (socket) => {
+  const connection = socket as unknown as TrackedConnection;
+  connections.add(connection);
+  connection.once("close", () => connections.delete(connection));
+});
+// Runs before the adaptor's listener: tracks running requests and closes keep-alive connections
+// once their last request finishes during shutdown.
+server.prependListener("request", (req, res) => {
+  const connection = req.socket as unknown as TrackedConnection;
+  activeRequests.set(connection, (activeRequests.get(connection) ?? 0) + 1);
+  if (shuttingDown) res.setHeader("Connection", "close");
+  let finished = false;
+  const done = () => {
+    if (finished) return;
+    finished = true;
+    const remaining = (activeRequests.get(connection) ?? 1) - 1;
+    if (remaining > 0) {
+      activeRequests.set(connection, remaining);
+      return;
+    }
+    activeRequests.delete(connection);
+    if (shuttingDown) connection.end();
+  };
+  res.once("finish", done);
+  res.once("close", done);
 });
 const stopReminders = startReminderLoop({ db, now: () => new Date(), events });
 
-let shuttingDown = false;
+const SHUTDOWN_FORCE_CLOSE_MS = 4_000;
 let dbClosed = false;
 async function closeDatabase(): Promise<void> {
   if (dbClosed) return;
@@ -306,17 +359,31 @@ async function closeDatabase(): Promise<void> {
   }
 }
 
+function closeIdleConnections(): void {
+  if ("closeIdleConnections" in server) server.closeIdleConnections();
+  for (const connection of connections) {
+    if (!activeRequests.has(connection)) connection.end();
+  }
+}
+
 async function shutdownServer(signal: string, exitCode: number): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   log.info({ component: "server" }, `${signal} received, shutting down`);
+  const serverClosed = new Promise<void>((done) => {
+    server.close(() => done());
+  });
   events.closeAll();
+  closeIdleConnections();
+  const forceTimer = setTimeout(() => {
+    if ("closeAllConnections" in server) server.closeAllConnections();
+  }, SHUTDOWN_FORCE_CLOSE_MS);
+  forceTimer.unref?.();
   const work = (async () => {
     await stopReminders();
-    await new Promise<void>((done) => {
-      server.close(() => done());
-      if ("closeAllConnections" in server) server.closeAllConnections();
-    });
+    await new Promise<void>((done) => setImmediate(done));
+    closeIdleConnections();
+    await serverClosed;
     await closeDatabase();
   })();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -331,6 +398,7 @@ async function shutdownServer(signal: string, exitCode: number): Promise<void> {
     log.error({ component: "server", err }, "shutdown failed");
   } finally {
     if (timer) clearTimeout(timer);
+    clearTimeout(forceTimer);
   }
   process.exit(exitCode);
 }

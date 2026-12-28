@@ -8,6 +8,7 @@ import {
   createLabel,
   createProperty,
   createTask,
+  fireDueReminders,
   getTask,
   listActivity,
   listOpenQuestions,
@@ -122,6 +123,47 @@ describe("completion and recurrence", () => {
     const third = await completeTask(ctx, task.id);
     expect(third.spawned).toBeNull();
     expect((await getTask(ctx, task.id))?.nextTaskId).toBe(spawned.id);
+  });
+
+  it("gives spawned root and subtasks reminder state like newly created tasks", async () => {
+    const now = new Date("2026-11-01T10:00:00.000Z");
+    const ctx = await createTestCtx({ now: () => now });
+    const board = await createBoard(ctx, { name: "Recurring reminders" });
+    const task = await createTask(ctx, {
+      boardId: board.id,
+      title: "Daily",
+      dueAt: "2026-11-01T10:00:00.000Z",
+      recurrence: "daily",
+      remindOffset: 1500,
+    });
+    const pastSub = await createTask(ctx, {
+      boardId: board.id,
+      title: "Past reminder",
+      parentTaskId: task.id,
+      dueAt: "2026-11-01T10:00:00.000Z",
+      remindOffset: 1500,
+    });
+    const futureSub = await createTask(ctx, {
+      boardId: board.id,
+      title: "Future reminder",
+      parentTaskId: task.id,
+      dueAt: "2026-11-01T10:00:00.000Z",
+      remindOffset: 0,
+    });
+
+    const spawned = must((await completeTask(ctx, task.id)).spawned);
+    expect(spawned.remindedAt).toBe(now.toISOString());
+    expect(spawned.reminderSeenAt).toBe(now.toISOString());
+    const copied = await listSubtasks(ctx, spawned.id);
+    const copiedPast = must(copied.find((sub) => sub.title === "Past reminder"));
+    const copiedFuture = must(copied.find((sub) => sub.title === "Future reminder"));
+    expect(copiedPast.id).not.toBe(pastSub.id);
+    expect(copiedPast.remindedAt).toBe(now.toISOString());
+    expect(copiedPast.reminderSeenAt).toBe(now.toISOString());
+    expect(copiedFuture.id).not.toBe(futureSub.id);
+    expect(copiedFuture.remindedAt).toBeNull();
+    expect(copiedFuture.reminderSeenAt).toBeNull();
+    expect(await fireDueReminders(ctx, now)).toEqual([]);
   });
 
   it("keeps mentions on the next occurrence and its subtasks", async () => {

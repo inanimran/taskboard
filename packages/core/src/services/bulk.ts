@@ -5,7 +5,7 @@ import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { logActivities, logActivity, type PendingActivity } from "./activity";
 import { firstStage, requireActiveBoard, resolveBoardId } from "./boards";
-import { completeTask, reopenTask } from "./completion";
+import { completeTask, reopenQuestionsAnsweredByCompletion, reopenTask } from "./completion";
 import {
   dependencyIds,
   dependencyOwnerIdsTouching,
@@ -986,6 +986,19 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         parentId = (await snapshotRow(parentId))?.parentTaskId ?? null;
       }
     }
+    const completionOps = (taskId: string) => ({
+      statusOp: batch.ops.find((item) => item.taskId === taskId && item.field === "status"),
+      completedAtOp: batch.ops.find((item) => item.taskId === taskId && item.field === "completedAt"),
+    });
+    const completionMatches = (snap: TaskRow, taskId: string): boolean => {
+      const { statusOp, completedAtOp } = completionOps(taskId);
+      const statusValid =
+        statusOp === undefined || JSON.stringify(snap.status ?? null) === JSON.stringify(statusOp.to ?? null);
+      const completedAtValid =
+        completedAtOp === undefined ||
+        JSON.stringify(snap.completedAt ?? null) === JSON.stringify(completedAtOp.to ?? null);
+      return statusValid && completedAtValid;
+    };
     const labelSnapshot = new Map<string, string[]>();
     const propertySnapshot = new Map<string, Record<string, unknown>>();
     const dependencySnapshot = new Map<string, string[]>();
@@ -1189,7 +1202,8 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
 
       if (op.field === "__spawned") {
         const row = await anyTaskRow(ctx, op.taskId);
-        if (!row || row.nextTaskId !== op.to) {
+        const snap = await snapshotRow(op.taskId);
+        if (!row || row.nextTaskId !== op.to || !snap || !completionMatches(snap, op.taskId)) {
           skipped.push("nextTaskId");
           continue;
         }
@@ -1396,6 +1410,44 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
             ...restoredReminder,
             updatedAt: nowIso,
           })
+          .where(eq(A.id, op.taskId));
+        emitChange(ctx, { entity: "task", id: op.taskId, boardId: current.boardId, action: "updated" });
+        await logActivity(ctx, {
+          taskId: op.taskId,
+          boardId: current.boardId,
+          action: "task.updated",
+          batchId,
+          details: { changes: { [op.field]: { from: expected, to: op.from } } },
+        });
+        continue;
+      }
+
+      if (op.field === "status" || op.field === "completedAt") {
+        const snap = await snapshotRow(op.taskId);
+        if (!snap) continue;
+        const { statusOp, completedAtOp } = completionOps(op.taskId);
+        if (!completionMatches(snap, op.taskId)) {
+          for (const pairOp of [...batch.ops].reverse()) {
+            if (
+              pairOp.taskId === op.taskId &&
+              (pairOp.field === "status" || pairOp.field === "completedAt")
+            ) {
+              skipOp(pairOp.field, op.taskId);
+            }
+          }
+          continue;
+        }
+        const expected = op.field === "status" ? snap.status : snap.completedAt;
+        const current = await anyTaskRow(ctx, op.taskId);
+        if (!current) continue;
+        const targetStatus = statusOp ? (statusOp.from as "open" | "done") : snap.status;
+        const targetCompletedAt = completedAtOp ? (completedAtOp.from as string | null) : snap.completedAt;
+        if (targetStatus === "open" && snap.status === "done") {
+          await reopenQuestionsAnsweredByCompletion(ctx, [{ id: op.taskId, completedAt: snap.completedAt }]);
+        }
+        await ctx.db
+          .update(A)
+          .set({ status: targetStatus, completedAt: targetCompletedAt, updatedAt: nowIso })
           .where(eq(A.id, op.taskId));
         emitChange(ctx, { entity: "task", id: op.taskId, boardId: current.boardId, action: "updated" });
         await logActivity(ctx, {

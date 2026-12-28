@@ -2,6 +2,7 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type Ctx, tx, updateTask } from "@taskboard/core";
 import { testDatabaseUrl, useTestDb } from "@taskboard/database/testing";
 import { describe, expect, it } from "vitest";
 
@@ -129,6 +130,135 @@ function launch(env: Record<string, string>): RunningServer {
 
   return { child, output: () => output, waitFor, waitForExit, stop };
 }
+
+describe("shutdown", () => {
+  it("finishes a running write after SIGTERM, ends streams and refuses new requests", async () => {
+    const testDb = await useTestDb();
+    const port = await freePort();
+    const server = launch({
+      ...baseEnv(testDb.url, port),
+      TASKBOARD_USERNAME: "alex",
+      TASKBOARD_PASSWORD: "correct horse",
+    });
+    let releaseLock: (() => void) | undefined;
+    let locking: Promise<unknown> | undefined;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      await server.waitFor(/taskboard listening/);
+      const base = `http://127.0.0.1:${port}`;
+      const login = await fetch(`${base}/api/v1/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
+        body: JSON.stringify({ username: "alex", password: "correct horse" }),
+      });
+      expect(login.status).toBe(200);
+      const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const authHeaders = { Cookie: cookie, "X-Taskboard": "1", "Content-Type": "application/json" };
+      const boardRes = await fetch(`${base}/api/v1/boards`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ name: "Shutdown" }),
+      });
+      expect(boardRes.status).toBe(201);
+      const board = (await boardRes.json()) as { id: string };
+      const taskRes = await fetch(`${base}/api/v1/tasks`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({ title: "Slow", boardId: board.id }),
+      });
+      expect(taskRes.status).toBe(201);
+      const task = (await taskRes.json()) as { id: string };
+
+      const stream = await fetch(`${base}/api/v1/events`, {
+        headers: { Cookie: cookie, Accept: "text/event-stream" },
+      });
+      expect(stream.status).toBe(200);
+      reader = stream.body?.getReader();
+      if (!reader) throw new Error("expected an SSE stream body");
+
+      let markLocked!: () => void;
+      const locked = new Promise<void>((resolve) => {
+        markLocked = resolve;
+      });
+      const hold = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+      const lockCtx: Ctx = { db: testDb.db, actor: "test", now: () => new Date(), tz: "UTC" };
+      locking = tx(lockCtx, async (ctx) => {
+        await updateTask(ctx, task.id, { title: "Held" });
+        markLocked();
+        await hold;
+      });
+      await locked;
+
+      const patchPromise = fetch(`${base}/api/v1/tasks/${task.id}`, {
+        method: "PATCH",
+        headers: authHeaders,
+        body: JSON.stringify({ title: "Finished" }),
+      });
+      let settled = false;
+      void patchPromise.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 150));
+      expect(settled).toBe(false);
+
+      server.child.kill("SIGTERM");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      let refused = false;
+      try {
+        const res = await fetch(`${base}/healthz`);
+        refused = res.status === 503;
+      } catch {
+        refused = true;
+      }
+      expect(refused).toBe(true);
+
+      let streamEnded = false;
+      const ended = (async () => {
+        while (!streamEnded) {
+          const chunk = await reader?.read();
+          if (!chunk || chunk.done) streamEnded = true;
+        }
+      })();
+      await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, 1500))]);
+      expect(streamEnded).toBe(true);
+
+      releaseLock?.();
+      await locking;
+      const patchRes = await patchPromise;
+      expect(patchRes.status).toBe(200);
+      expect(await patchRes.json()).toMatchObject({ id: task.id, title: "Finished" });
+      expect(await server.waitForExit(8_000)).toBe(0);
+    } finally {
+      releaseLock?.();
+      if (locking !== undefined) await locking.catch(() => undefined);
+      reader?.cancel().catch(() => undefined);
+      await server.stop();
+    }
+  }, 30_000);
+
+  it("shuts down quickly when no requests are running", async () => {
+    const testDb = await useTestDb();
+    const port = await freePort();
+    const server = launch({ ...baseEnv(testDb.url, port) });
+    try {
+      await server.waitFor(/taskboard listening/);
+      const started = Date.now();
+      server.child.kill("SIGTERM");
+      expect(await server.waitForExit(5_000)).toBe(0);
+      expect(Date.now() - started).toBeLessThan(2_000);
+    } finally {
+      await server.stop();
+    }
+  }, 30_000);
+});
 
 describe("startup settings", () => {
   it("refuses an invalid TASKBOARD_SCRYPT_COST before listening", async () => {

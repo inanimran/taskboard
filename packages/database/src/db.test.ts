@@ -582,6 +582,50 @@ describe("acquireServerLock", () => {
       await watch.client.end();
     });
   }, 20_000);
+
+  it("keeps the long grace while the holder is unknown on a healthy connection", async () => {
+    await withTestDb(async (url) => {
+      const watch = await watchLock(url);
+      const onLost = vi.fn();
+      const lock = await acquireServerLock(url, { onLost, reconnectGraceMs: 300 });
+      const originalQuery = pg.Client.prototype.query;
+      const spy = vi.spyOn(pg.Client.prototype, "query").mockImplementation(function (
+        this: pg.Client,
+        ...args: unknown[]
+      ) {
+        if (typeof args[0] === "string" && args[0].includes("from pg_locks l left join pg_stat_activity")) {
+          return Promise.reject(new Error("permission denied")) as never;
+        }
+        return (originalQuery as (...queryArgs: unknown[]) => unknown).apply(this, args) as never;
+      });
+      const otherPromise = acquireServerLock(url);
+      let other: Awaited<ReturnType<typeof acquireServerLock>> | undefined;
+      try {
+        let taken = false;
+        while (!taken) {
+          await watch.client.query("select pg_terminate_backend($1)", [await watch.holder()]);
+          taken = await Promise.race([
+            otherPromise.then(() => true),
+            new Promise<false>((resolve) => setTimeout(() => resolve(false), 300)),
+          ]);
+        }
+        const started = Date.now();
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(onLost).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(onLost).toHaveBeenCalledTimes(1), 800);
+        const elapsed = Date.now() - started;
+        expect(elapsed).toBeGreaterThanOrEqual(200);
+        other = await otherPromise;
+        await lock.release();
+        await other.release();
+      } finally {
+        spy.mockRestore();
+        await lock.release().catch(() => {});
+        if (other) await other.release().catch(() => {});
+        await watch.client.end().catch(() => {});
+      }
+    });
+  }, 20_000);
 });
 
 describe("useTestDb", () => {

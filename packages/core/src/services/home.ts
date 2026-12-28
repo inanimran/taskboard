@@ -1,7 +1,7 @@
 import * as schema from "@taskboard/database/schema";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { type Ctx, snapshot } from "../ctx";
-import { addDays, dayKey, zonedTimeToUtc } from "../time";
+import { addDays, dayKey, dueDay, zonedTimeToUtc } from "../time";
 import { loadCommentMentions, type TaskMentionRef } from "./mentions";
 import { newestOpenQuestionsByTask, type QuestionRow } from "./questions";
 import { loadReadContext, type TaskCard, type TaskRow, toTaskCard } from "./shared";
@@ -145,8 +145,40 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
     boardName: boardNames.get(row.boardId) ?? "Board",
     parentTitle: row.parentTaskId ? (parentTitles.get(row.parentTaskId) ?? null) : null,
   });
-  const byDue = (a: HomeTask, b: HomeTask) =>
-    (a.dueAt ?? "").localeCompare(b.dueAt ?? "") || (a.title ?? "").localeCompare(b.title ?? "");
+  type DueKey = { day: string; time: number };
+  const dueKeys = new Map<HomeTask, DueKey>();
+  const dueKeyOf = (task: HomeTask): DueKey => {
+    let key = dueKeys.get(task);
+    if (!key) {
+      key = {
+        day: dueDay(task.dueAt, tz) ?? "",
+        time: task.dueHasTime ? Date.parse(task.dueAt ?? "") : Number.NaN,
+      };
+      dueKeys.set(task, key);
+    }
+    return key;
+  };
+  const sortByDue = (tasks: HomeTask[]): void => {
+    if (tasks.length < 2) return;
+    const entries = tasks.map((task) => ({ task, key: dueKeyOf(task) }));
+    entries.sort((a, b) => {
+      if (a.key.day !== b.key.day) return a.key.day.localeCompare(b.key.day);
+      if (a.task.dueHasTime !== b.task.dueHasTime) return a.task.dueHasTime ? 1 : -1;
+      if (
+        a.task.dueHasTime &&
+        !Number.isNaN(a.key.time) &&
+        !Number.isNaN(b.key.time) &&
+        a.key.time !== b.key.time
+      ) {
+        return a.key.time - b.key.time;
+      }
+      return (a.task.title ?? "").localeCompare(b.task.title ?? "");
+    });
+    for (let i = 0; i < tasks.length; i++) {
+      const entry = entries[i];
+      if (entry) tasks[i] = entry.task;
+    }
+  };
   const out: HomeTaskGroups = {
     overdue: overdue.map(home),
     today: todayRows.map(home),
@@ -163,10 +195,10 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
     })),
     counts: { overdue: 0, today: 0, upcoming: 0, noDate: 0, doneToday: 0 },
   };
-  out.reminders.sort(byDue);
+  sortByDue(out.reminders);
   out.needsYou.sort((a, b) => b.comment.createdAt.localeCompare(a.comment.createdAt));
   for (const group of ["overdue", "today", "upcoming"] as const) {
-    out[group].sort(byDue);
+    sortByDue(out[group]);
   }
   out.noDate.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   out.doneToday.sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? ""));

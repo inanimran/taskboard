@@ -46,7 +46,7 @@ commentRoutes.post("/tasks/:idOrKey/comments", async (c) => {
       key: idempotencyKey,
       kind: "comment",
       request: {
-        taskId: await resolveTaskId(ctx, taskRef),
+        taskId: await resolveTaskId(ctx, taskRef, { includeTrashed: true }),
         body,
         needsAnswer: Boolean(needsAnswer),
         suggestedAnswers: suggestedAnswers ?? null,

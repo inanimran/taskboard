@@ -248,21 +248,22 @@ async function readTasks(ctx: Ctx, filters: TaskFilters, opts: ListTasksOptions)
   const limit = Math.max(1, Math.floor(opts.limit ?? 50));
   const offset = Math.max(0, Math.floor(opts.offset ?? 0));
   const sort = await propertySortExpr(ctx, resolvedFilters);
-  const dueSort = sql`(coalesce(${A.dueDate}::text, to_char(${A.dueAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')) collate "C")`;
+  const dueDaySort = sql`(coalesce(${A.dueDate}::text, to_char(${A.dueAt} at time zone ${ctx.tz}, 'YYYY-MM-DD')) collate "C")`;
+  const dueHasTimeSort = sql`(${A.dueAt} is not null)`;
+  const dueOrder = [
+    sql`(${A.dueDate} is null and ${A.dueAt} is null)`,
+    dueDaySort,
+    dueHasTimeSort,
+    sql`${A.dueAt} asc nulls last`,
+  ];
   const order = sort
     ? [
         sql`${sort.expr} ${resolvedFilters.sortDir === "desc" ? sql`desc` : sql`asc`} nulls last`,
-        sql`(${A.dueDate} is null and ${A.dueAt} is null)`,
-        sql`${dueSort} asc nulls last`,
+        ...dueOrder,
         asc(A.createdAt),
         sql`${A.id} collate "C" asc`,
       ]
-    : [
-        sql`(${A.dueDate} is null and ${A.dueAt} is null)`,
-        sql`${dueSort} asc nulls last`,
-        asc(A.createdAt),
-        sql`${A.id} collate "C" asc`,
-      ];
+    : [...dueOrder, asc(A.createdAt), sql`${A.id} collate "C" asc`];
   const selection = getTableColumns(A);
   const whereAll = and(...where);
   const rows = sort

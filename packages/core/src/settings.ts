@@ -4,6 +4,7 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { desc, eq, inArray, lte } from "drizzle-orm";
 import { z } from "zod";
 import { BUILT_IN_DEFAULT_STAGES, DEFAULT_STAGES_MAX, type DefaultStage, STAGE_NAME_MAX } from "./constants";
+import { colorSchema } from "./inputs";
 import { canonicalTimezone, isValidTimezone, TIME_FORMATS, type TimeFormat } from "./time";
 
 function defaultTimezone(): string {
@@ -13,6 +14,7 @@ function defaultTimezone(): string {
 
 const timezoneField = z
   .string()
+  .trim()
   .min(1, "Unknown timezone")
   .max(64, "Unknown timezone")
   .refine(isValidTimezone, "Unknown timezone")
@@ -39,11 +41,7 @@ const defaultStagesField = z
           .min(1, "A stage needs a name")
           .max(STAGE_NAME_MAX, "Stage name is too long")
           .refine((value) => !value.includes("\u0000"), "Text must not contain NUL characters"),
-        color: z
-          .string()
-          .max(32)
-          .nullable()
-          .transform((value) => value?.trim() || null),
+        color: colorSchema.nullable().transform((value) => value?.trim() || null),
       })
       .strict(),
   )

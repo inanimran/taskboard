@@ -11,6 +11,7 @@ export async function setupApp(
   opts: {
     throttle?: LoginThrottle;
     usernameThrottle?: LoginThrottle;
+    accountThrottle?: LoginThrottle;
     trustProxy?: number;
     secureCookies?: boolean;
     corsOrigin?: string;
@@ -25,6 +26,7 @@ export async function setupApp(
     events,
     throttle: opts.throttle,
     usernameThrottle: opts.usernameThrottle,
+    accountThrottle: opts.accountThrottle,
     trustProxy: opts.trustProxy,
     secureCookies: opts.secureCookies,
     corsOrigin: opts.corsOrigin,

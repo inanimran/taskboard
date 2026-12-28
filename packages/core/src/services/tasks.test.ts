@@ -136,6 +136,8 @@ describe("task identifiers and boards", () => {
     expect((await listBoards(ctx)).map((b) => b.id)).toEqual([work.id]);
     expect((await listBoards(ctx, { includeArchived: true })).map((b) => b.id)).toEqual([home.id, work.id]);
 
+    await expectError(async () => await setDefaultBoard(ctx, home.id), "invalid");
+    await archiveBoard(ctx, home.id, false);
     await setDefaultBoard(ctx, home.id);
     const boards = await listBoards(ctx, { includeArchived: true });
     expect(boards.filter((b) => b.isDefault).map((b) => b.id)).toEqual([home.id]);

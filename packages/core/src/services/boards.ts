@@ -310,6 +310,9 @@ export async function setDefaultBoard(ctx: Ctx, idOrKey: string): Promise<Board>
       .where(and(liveBoards, eq(B.isDefault, true)));
     await lockBoards(ctx, [id, ...previous.map((old) => old.id)], "change");
     const board = await requireBoard(ctx, id);
+    if (board.archivedAt) {
+      throw new ServiceError("invalid", "This board is archived; unarchive it first");
+    }
     if (board.isDefault) return board;
     const nowIso = ctx.now().toISOString();
     await ctx.db.update(B).set({ isDefault: false, updatedAt: nowIso }).where(eq(B.isDefault, true));

@@ -27,6 +27,11 @@ import { trashRoutes } from "./routes/trash";
 import { webUiMiddlewares } from "./static";
 
 const AUTH_BODY_LIMIT_BYTES = 1_048_576;
+const isNoStorePath = (path: string): boolean =>
+  path === "/api/v1/auth" ||
+  path.startsWith("/api/v1/auth/") ||
+  path === "/api/v1/tokens" ||
+  path.startsWith("/api/v1/tokens/");
 // A save sends the old and new text together. Each text may be 200,000 characters and each
 // character may take up to 6 bytes in JSON, so two texts need 2.4 MB plus room for the rest.
 const BODY_LIMIT_BYTES = 3 * 1024 * 1024;
@@ -36,6 +41,7 @@ export type CreateAppDeps = {
   now?: () => Date;
   throttle?: LoginThrottle;
   usernameThrottle?: LoginThrottle;
+  accountThrottle?: LoginThrottle;
   events: EventHub;
   /** Cookie Secure flag; set when served over HTTPS. */
   secureCookies?: boolean;
@@ -60,6 +66,7 @@ export async function createApp(deps: CreateAppDeps) {
   const throttle = deps.throttle ?? new LoginThrottle();
   const usernameThrottle =
     deps.usernameThrottle ?? new LoginThrottle({ maxAttempts: 20, windowMs: 15 * 60_000 });
+  const accountThrottle = deps.accountThrottle ?? new LoginThrottle();
   const setupThrottle = deps.setupThrottle ?? new LoginThrottle();
   // All addresses together: generous, so a stranger's wrong guesses can't keep the owner out.
   const setupCodeThrottle =
@@ -98,11 +105,13 @@ export async function createApp(deps: CreateAppDeps) {
     });
   });
 
-  // API responses are private to the browser and must be revalidated; the SSE stream sets its own.
+  // API responses are private to the browser and must be revalidated; auth and token responses
+  // carry credentials and are never stored. The SSE stream sets its own headers.
   app.use("/api/v1/*", async (c, next) => {
     await next();
     if (c.req.path === "/api/v1/events") return;
-    if (!c.res.headers.has("Cache-Control")) c.res.headers.set("Cache-Control", "private, no-cache");
+    if (isNoStorePath(c.req.path)) c.res.headers.set("Cache-Control", "no-store");
+    else if (!c.res.headers.has("Cache-Control")) c.res.headers.set("Cache-Control", "private, no-cache");
   });
 
   if (deps.corsOrigin) {
@@ -168,6 +177,7 @@ export async function createApp(deps: CreateAppDeps) {
       now,
       throttle,
       usernameThrottle,
+      accountThrottle,
       setupThrottle,
       setupCodeThrottle,
       setupCode: deps.setupCode,
@@ -193,15 +203,23 @@ export async function createApp(deps: CreateAppDeps) {
     for (const middleware of webUiMiddlewares(deps.webDist, deps.appName)) app.use("*", middleware);
   }
 
-  app.notFound((c) => c.json(errorBody({ status: 404, code: "not_found", message: "Not found" }), 404));
+  app.notFound((c) => {
+    const res = c.json(errorBody({ status: 404, code: "not_found", message: "Not found" }), 404);
+    if (isNoStorePath(c.req.path)) res.headers.set("Cache-Control", "no-store");
+    return res;
+  });
 
   app.onError((err, c) => {
     const mapping = mapError(err);
+    let res: Response;
     if (mapping.status >= 500) {
       log.error({ component: "server", err }, "request failed");
-      return c.json(errorBody({ ...mapping, message: withRequestId(mapping.message) }), mapping.status);
+      res = c.json(errorBody({ ...mapping, message: withRequestId(mapping.message) }), mapping.status);
+    } else {
+      res = c.json(errorBody(mapping), mapping.status);
     }
-    return c.json(errorBody(mapping), mapping.status);
+    if (isNoStorePath(c.req.path)) res.headers.set("Cache-Control", "no-store");
+    return res;
   });
 
   return app;

@@ -11,6 +11,11 @@ import { REMIND_MAX_MINUTES } from "./recurrence";
 import { isDateString } from "./time";
 
 export const idSchema = z.string().min(1).max(64);
+/** Shared colour rule for stages and settings: at most 32 characters, no NUL characters. */
+export const colorSchema = z
+  .string()
+  .max(32)
+  .refine((value) => !value.includes("\u0000"), "Text must not contain NUL characters");
 const prioritySchema = z.enum(["none", "low", "normal", "high"]);
 const statusSchema = z.enum(["open", "done"]);
 const dateStringSchema = z.string().refine((v) => isDateString(v), {
@@ -63,7 +68,7 @@ export const boardListQuerySchema = z.object({ includeArchived: z.stringbool().o
 export const stageCreateSchema = z
   .object({
     name: z.string().min(1).max(100),
-    color: z.string().max(32).nullish(),
+    color: colorSchema.nullish(),
     position: z.number().int().optional(),
   })
   .strict();
@@ -71,7 +76,7 @@ export const stageCreateSchema = z
 export const stageUpdateSchema = z
   .object({
     name: z.string().max(100).nullish(),
-    color: z.string().max(32).nullish(),
+    color: colorSchema.nullish(),
   })
   .strict();
 
@@ -170,7 +175,7 @@ export const taskPatchSchema = z
     remindOffset: z.number().int().min(0).max(REMIND_MAX_MINUTES).nullish(),
     recurrence: z.string().max(100).nullish(),
     parentTaskId: idSchema.nullish(),
-    boardId: idSchema.nullish(),
+    boardId: idSchema.optional(),
     stageId: idSchema.nullish(),
     position: z.number().int().optional(),
     properties: propertyMapSchema.optional(),
@@ -269,7 +274,7 @@ const bulkPatchShape = {
   complete: z.boolean().optional(),
   reopen: z.boolean().optional(),
   stageId: idSchema.nullish(),
-  boardId: idSchema.nullish(),
+  boardId: idSchema.optional(),
   dueAt: z.string().max(64).nullish(),
   remindOffset: z.number().int().min(0).max(REMIND_MAX_MINUTES).nullish(),
   recurrence: z.string().max(100).nullish(),

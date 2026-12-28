@@ -95,6 +95,53 @@ describe("password change", () => {
   });
 });
 
+describe("signed-in password checks", () => {
+  it("is not blocked by sign-in guesses for the username", async () => {
+    for (const endpoint of ["password", "username"] as const) {
+      const { app, login } = await setupApp({ trustProxy: 1 });
+      const { cookie } = await login();
+      for (let i = 0; i < 20; i++) {
+        const { res } = await login(TEST_USER.username, "wrong password", {
+          "X-Forwarded-For": `203.0.113.${i + 1}`,
+        });
+        expect(res.status).toBe(401);
+      }
+      const locked = await login(TEST_USER.username, TEST_USER.password, {
+        "X-Forwarded-For": "203.0.113.99",
+      });
+      expect(locked.res.status).toBe(429);
+
+      const body =
+        endpoint === "password"
+          ? { current: TEST_USER.password, next: NEW_PASSWORD }
+          : { current: TEST_USER.password, username: "newname" };
+      const res = await app.request(`/api/v1/auth/${endpoint}`, sessionInit(cookie, "POST", body));
+      expect(res.status, endpoint).toBe(200);
+    }
+  });
+
+  it("limits guesses with a stolen session in its own bucket across IPs", async () => {
+    const { app, login } = await setupApp({
+      trustProxy: 1,
+      accountThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+    });
+    const { cookie } = await login();
+    const change = (current: string, ip: string) => {
+      const init = sessionInit(cookie, "POST", { current, next: NEW_PASSWORD });
+      return app.request("/api/v1/auth/password", {
+        ...init,
+        headers: { ...(init.headers as Record<string, string>), "X-Forwarded-For": ip },
+      });
+    };
+
+    expect((await change("wrong password", "198.51.100.1")).status).toBe(401);
+    expect((await change("wrong password", "198.51.100.2")).status).toBe(401);
+    const locked = await change(TEST_USER.password, "198.51.100.3");
+    expect(locked.status).toBe(429);
+    expect((await json<{ error: { code: string } }>(locked)).error.code).toBe("throttled");
+  });
+});
+
 describe("username change", () => {
   it("refuses a wrong current password and changes the name with the right one, keeping sessions", async () => {
     const { app, login } = await setupApp();

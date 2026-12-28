@@ -56,6 +56,7 @@ type AuthRouteDeps = {
   now: () => Date;
   throttle: LoginThrottle;
   usernameThrottle: LoginThrottle;
+  accountThrottle: LoginThrottle;
   setupThrottle: LoginThrottle;
   setupCodeThrottle: LoginThrottle;
   setupCode?: string;
@@ -69,6 +70,7 @@ export function authRoutes({
   now,
   throttle,
   usernameThrottle,
+  accountThrottle,
   setupThrottle,
   setupCodeThrottle,
   setupCode,
@@ -102,29 +104,29 @@ export function authRoutes({
 
   type CurrentPasswordResult = { ok: true; passwordHash: string } | { ok: false; response: Response };
 
-  /** Verifies a signed-in user's current password with the shared login throttle. */
+  /** Verifies a signed-in user's current password with a bucket scoped to that session. */
   async function verifyCurrentPassword(
     c: Context<AppEnv>,
-    username: string,
+    auth: Extract<ReturnType<typeof requireSession>, { kind: "session" }>,
     current: string,
     at: Date,
   ): Promise<CurrentPasswordResult> {
     const ip = clientIp(c, trustProxy);
-    const userKey = `user:${username.trim().toLowerCase()}`;
+    const accountKey = `user:${auth.user.id}:session:${sessionIdOf(auth.sessionToken)}`;
     const ipNow = throttle.check(ip, at);
     if (!ipNow.allowed) return { ok: false, response: throttleReply(c, ipNow) };
-    const userNow = usernameThrottle.check(userKey, at);
-    if (!userNow.allowed) return { ok: false, response: throttleReply(c, userNow) };
+    const accountNow = accountThrottle.check(accountKey, at);
+    if (!accountNow.allowed) return { ok: false, response: throttleReply(c, accountNow) };
 
     throttle.reserve(ip, at);
-    usernameThrottle.reserve(userKey, at);
+    accountThrottle.reserve(accountKey, at);
 
     let verified: Awaited<ReturnType<typeof verifyLoginWithHash>>;
     try {
-      verified = await verifyLoginWithHash(db, username, current);
+      verified = await verifyLoginWithHash(db, auth.user.username, current);
     } catch (err) {
       throttle.release(ip, at);
-      usernameThrottle.release(userKey, at);
+      accountThrottle.release(accountKey, at);
       throw err;
     }
     if (!verified) {
@@ -142,7 +144,7 @@ export function authRoutes({
       };
     }
     throttle.succeed(ip);
-    usernameThrottle.succeed(userKey);
+    accountThrottle.succeed(accountKey);
     return { ok: true, passwordHash: verified.passwordHash };
   }
 
@@ -258,7 +260,7 @@ export function authRoutes({
     if (!ipStatus.allowed) return throttleReply(c, ipStatus);
 
     const { current, next } = await parseBody(c, passwordSchema);
-    const check = await verifyCurrentPassword(c, auth.user.username, current, at);
+    const check = await verifyCurrentPassword(c, auth, current, at);
     if (!check.ok) return check.response;
 
     const changed = await changePasswordAndCreateSession(db, {
@@ -291,7 +293,7 @@ export function authRoutes({
     if (!ipStatus.allowed) return throttleReply(c, ipStatus);
 
     const { current, username } = await parseBody(c, usernameSchema);
-    const check = await verifyCurrentPassword(c, auth.user.username, current, at);
+    const check = await verifyCurrentPassword(c, auth, current, at);
     if (!check.ok) return check.response;
 
     const user = await setUserCredentials(db, { username });

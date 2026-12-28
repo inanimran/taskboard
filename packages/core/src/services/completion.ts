@@ -8,6 +8,7 @@ import { daysBetweenDays, splitDue } from "../time";
 import { firstStage } from "./boards";
 import { emitDependencyNeighborUpdates } from "./dependencies";
 import { lockFound, lockSubtree, lockTask } from "./locks";
+import { reminderStateFor } from "./reminders";
 import { dueColumns, dueFieldsOf, type Task, type TaskPriority, taskDto, tasksDto } from "./shared";
 import { allocateTaskNumbers } from "./taskIdentifiers";
 import {
@@ -238,25 +239,7 @@ export async function reopenTask(
       if (clearReminderSeen.length) {
         await ctx.db.update(A).set({ reminderSeenAt: null }).where(inArray(A.id, clearReminderSeen));
       }
-      const answeredPairs = rows
-        .filter((row) => row.completedAt)
-        .map((row) => ({ taskId: row.id, at: row.completedAt }));
-      for (const chunk of chunks(answeredPairs)) {
-        if (!chunk.length) continue;
-        const values = sql.join(
-          chunk.map((pair) => sql`(${pair.taskId}::text, ${pair.at}::timestamptz)`),
-          sql`, `,
-        );
-        await ctx.db.execute(sql`
-          update task_comments as c
-          set answered_at = null
-          from (values ${values}) as v(task_id, completed_at)
-          where c.task_id = v.task_id
-            and c.needs_answer
-            and c.answered_at = v.completed_at
-            and c.deleted_at is null
-        `);
-      }
+      await reopenQuestionsAnsweredByCompletion(ctx, rows);
     }
     await ctx.db
       .update(A)
@@ -290,6 +273,33 @@ export async function reopenTask(
       .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
     return await tasksDto(ctx, result);
   });
+}
+
+/** Reopens the questions these completions auto-answered, matching each task's completion time. */
+export async function reopenQuestionsAnsweredByCompletion(
+  ctx: Ctx,
+  tasks: Array<{ id: string; completedAt: string | null }>,
+): Promise<void> {
+  const answeredPairs: Array<{ taskId: string; at: string }> = [];
+  for (const task of tasks) {
+    if (task.completedAt) answeredPairs.push({ taskId: task.id, at: task.completedAt });
+  }
+  for (const chunk of chunks(answeredPairs)) {
+    if (!chunk.length) continue;
+    const values = sql.join(
+      chunk.map((pair) => sql`(${pair.taskId}::text, ${pair.at}::timestamptz)`),
+      sql`, `,
+    );
+    await ctx.db.execute(sql`
+      update task_comments as c
+      set answered_at = null
+      from (values ${values}) as v(task_id, completed_at)
+      where c.task_id = v.task_id
+        and c.needs_answer
+        and c.answered_at = v.completed_at
+        and c.deleted_at is null
+    `);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -458,7 +468,9 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
   const oldDay = splitDue(rowDue.dueAt ?? "", tz);
   const newDay = splitDue(newDue, tz);
   const delta = oldDay && newDay ? daysBetweenDays(oldDay.day, newDay.day) : 0;
-  const nowIso = ctx.now().toISOString();
+  const now = ctx.now();
+  const nowIso = now.toISOString();
+  const rootReminder = reminderStateFor(ctx, newDue, row.remindOffset, now);
   const rootNewId = randomUUID();
   const taskRows: (typeof A.$inferInsert)[] = [];
   const labelRows: (typeof schema.taskLabels.$inferInsert)[] = [];
@@ -501,6 +513,8 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     priority: row.priority,
     ...dueColumns(newDue, rowDue.dueHasTime),
     remindOffset: row.remindOffset,
+    remindedAt: rootReminder.remindedAt,
+    reminderSeenAt: rootReminder.reminderSeenAt,
     recurrence: row.recurrence,
     recurrenceDay: row.recurrenceDay,
     recurrenceClock: row.recurrenceClock,
@@ -529,6 +543,8 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     if (!parentTaskId) continue;
     const nodeDue = dueFieldsOf(node);
     const due = nodeDue.dueAt ? shiftDue(nodeDue.dueAt, delta, tz) || null : null;
+    const remindOffset = due ? node.remindOffset : null;
+    const reminder = reminderStateFor(ctx, due, remindOffset, now);
     taskRows.push({
       id,
       number: takeNumber(node.boardId),
@@ -539,7 +555,9 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
       status: "open",
       priority: node.priority,
       ...dueColumns(due, nodeDue.dueHasTime),
-      remindOffset: due ? node.remindOffset : null,
+      remindOffset,
+      remindedAt: reminder.remindedAt,
+      reminderSeenAt: reminder.reminderSeenAt,
       recurrence: node.recurrence,
       recurrenceDay: node.recurrenceDay,
       recurrenceClock: node.recurrenceClock,

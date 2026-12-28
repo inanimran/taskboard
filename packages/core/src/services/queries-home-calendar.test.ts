@@ -212,6 +212,70 @@ describe("unknown property in filters and sorts", () => {
   });
 });
 
+describe("due order across time zones", () => {
+  const cases = [
+    {
+      name: "New York",
+      tz: "America/New_York",
+      asOf: "2026-12-28T12:00:00.000Z",
+      tasks: [
+        { title: "day 29 all-day", dueAt: "2026-12-29" },
+        { title: "day 29 late timed", dueAt: "2026-12-30T02:00:00.000Z" },
+        { title: "day 30 all-day", dueAt: "2026-12-30" },
+      ],
+      expected: ["day 29 all-day", "day 29 late timed", "day 30 all-day"],
+    },
+    {
+      name: "Auckland",
+      tz: "Pacific/Auckland",
+      asOf: "2026-12-27T23:00:00.000Z",
+      tasks: [
+        { title: "day 29 all-day", dueAt: "2026-12-29" },
+        { title: "day 29 early timed", dueAt: "2026-12-28T15:00:00.000Z" },
+        { title: "day 29 late timed", dueAt: "2026-12-29T06:00:00.000Z" },
+        { title: "day 30 all-day", dueAt: "2026-12-30" },
+      ],
+      expected: ["day 29 all-day", "day 29 early timed", "day 29 late timed", "day 30 all-day"],
+    },
+    {
+      name: "UTC",
+      tz: "UTC",
+      asOf: "2026-12-28T12:00:00.000Z",
+      tasks: [
+        { title: "day 30 all-day", dueAt: "2026-12-30" },
+        { title: "day 29 evening", dueAt: "2026-12-29T18:00:00.000Z" },
+        { title: "day 29 all-day", dueAt: "2026-12-29" },
+        { title: "day 29 morning", dueAt: "2026-12-29T02:00:00.000Z" },
+      ],
+      expected: ["day 29 all-day", "day 29 morning", "day 29 evening", "day 30 all-day"],
+    },
+  ];
+
+  for (const item of cases) {
+    it(`orders home, task lists and pages by local day then time in ${item.name}`, async () => {
+      const asOf = new Date(item.asOf);
+      const ctx = await createTestCtx({ tz: item.tz, now: () => asOf });
+      const board = await createBoard(ctx, { name: `Order ${item.name}` });
+      for (const task of item.tasks) {
+        await createTask(ctx, { boardId: board.id, ...task });
+      }
+
+      const groups = await homeTaskGroups(ctx, asOf);
+      expect(groups.upcoming.map((task) => task.title)).toEqual(item.expected);
+
+      const listed = await listTasks(ctx, { boardId: board.id });
+      expect(listed.tasks.map((task) => task.title)).toEqual(item.expected);
+
+      const paged: Array<string | null> = [];
+      for (let offset = 0; offset < item.expected.length; offset++) {
+        const page = await listTasks(ctx, { boardId: board.id }, { limit: 1, offset });
+        paged.push(...page.tasks.map((task) => task.title));
+      }
+      expect(paged).toEqual(item.expected);
+    });
+  }
+});
+
 describe("home and calendar tie order", () => {
   it("breaks equal due and title ties by creation time and id", async () => {
     const now = new Date("2026-10-17T10:00:00.000Z");

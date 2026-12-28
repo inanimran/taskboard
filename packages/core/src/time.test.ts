@@ -8,6 +8,7 @@ import {
   isDateOnly,
   isDateString,
   isTaskDueValue,
+  isValidTimezone,
   zonedParts,
   zonedTimeToUtc,
 } from "./time";
@@ -67,6 +68,19 @@ describe("zoned time", () => {
     expect(dueDay("2026-10-16T22:00:00.000Z", KHI)).toBe("2026-10-17");
     expect(dueDay("2026-10-16T22:00:00.000Z", "UTC")).toBe("2026-10-16");
     expect(dueDay("not-a-date", KHI)).toBeNull();
+  });
+});
+
+describe("timezone names", () => {
+  it("accepts names and refuses numeric offsets", () => {
+    expect(isValidTimezone("UTC")).toBe(true);
+    expect(isValidTimezone("Asia/Karachi")).toBe(true);
+    expect(isValidTimezone("Etc/GMT+5")).toBe(true);
+    expect(isValidTimezone("Etc/GMT-5")).toBe(true);
+    expect(isValidTimezone(" +05:30 ")).toBe(false);
+    expect(isValidTimezone("-05:00")).toBe(false);
+    expect(isValidTimezone("  Asia/Karachi  ")).toBe(true);
+    expect(isValidTimezone("Mars/Olympus_Mons")).toBe(false);
   });
 });
 
