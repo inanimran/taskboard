@@ -5,13 +5,15 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { useTestDb } from "@taskboard/database/testing";
 import { listUsers, verifyLoginWithHash } from "@taskboard/platform";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { errorMessage, runUserSet } from "./cli";
 import { addAccount } from "./test-util";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SERVER_DIR = resolve(ROOT, "apps", "server");
 
-function runUserSet(
+/** Runs the command as its own process, the way people do: about a second of start-up each time. */
+function runAsProcess(
   databaseUrl: string,
   args: string[],
   input: string,
@@ -35,11 +37,24 @@ function runUserSet(
   });
 }
 
+/** Runs the command in this process and answers the password prompt with `input`. */
+async function run(databaseUrl: string, args: string[], input: string) {
+  const printed = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await runUserSet(args, { databaseUrl, readPassword: async () => input.trimEnd() });
+    return { status: 0, stdout: printed.mock.calls.join("\n"), stderr: "" };
+  } catch (err) {
+    return { status: 1, stdout: printed.mock.calls.join("\n"), stderr: errorMessage(err) };
+  } finally {
+    printed.mockRestore();
+  }
+}
+
 describe("user:set", () => {
   it("creates the first owner with an email and then updates its password", async () => {
     const testDb = await useTestDb();
 
-    const created = runUserSet(
+    const created = runAsProcess(
       testDb.url,
       ["--username", "alex", "--email", "alex@example.com"],
       "correct horse\n",
@@ -52,7 +67,7 @@ describe("user:set", () => {
       role: "owner",
     });
 
-    const updated = runUserSet(testDb.url, [], "new correct horse\n");
+    const updated = runAsProcess(testDb.url, [], "new correct horse\n");
     expect(updated.status).toBe(0);
     expect(updated.stdout).toContain('Updated user "alex".');
     expect(await verifyLoginWithHash(testDb.db, "alex", "correct horse")).toBeNull();
@@ -61,12 +76,10 @@ describe("user:set", () => {
 
   it("defaults to the owner, selects accounts by name or email, and enables only with --enable", async () => {
     const testDb = await useTestDb();
-    expect(
-      runUserSet(testDb.url, ["--username", "alex", "--email", "alex@example.com"], "correct horse\n").status,
-    ).toBe(0);
+    await run(testDb.url, ["--username", "alex", "--email", "alex@example.com"], "correct horse");
     await addAccount(testDb.db, "blair", "blair password", { disabled: true });
 
-    const ownerRename = runUserSet(testDb.url, ["--username", "alex2", "--email", "owner2@example.com"], "");
+    const ownerRename = await run(testDb.url, ["--username", "alex2", "--email", "owner2@example.com"], "");
     expect(ownerRename.status).toBe(0);
     expect((await verifyLoginWithHash(testDb.db, "owner2@example.com", "correct horse"))?.user).toMatchObject(
       {
@@ -75,7 +88,7 @@ describe("user:set", () => {
       },
     );
 
-    const renamed = runUserSet(
+    const renamed = await run(
       testDb.url,
       ["--user", "blair@example.com", "--username", "casey", "--email", "b.updated@example.com"],
       "",
@@ -86,14 +99,14 @@ describe("user:set", () => {
     expect(renamedBlair).toMatchObject({ email: "b.updated@example.com", role: "member" });
     expect(renamedBlair?.disabledAt).not.toBeNull();
 
-    const enabled = runUserSet(testDb.url, ["--user", "casey", "--enable"], "");
+    const enabled = await run(testDb.url, ["--user", "casey", "--enable"], "");
     expect(enabled.status).toBe(0);
     const casey = (await listUsers(testDb.db)).find((user) => user.username === "casey");
     expect(casey).toMatchObject({ role: "member", disabledAt: null });
     expect(await verifyLoginWithHash(testDb.db, "casey", "blair password")).not.toBeNull();
 
     await addAccount(testDb.db, "dana", "dana password", { disabled: true });
-    const changedWhileDisabled = runUserSet(
+    const changedWhileDisabled = await run(
       testDb.url,
       ["--user", "dana", "--password"],
       "dana new password\n",
@@ -103,7 +116,7 @@ describe("user:set", () => {
     expect(danaDisabled?.disabledAt).not.toBeNull();
     expect(await verifyLoginWithHash(testDb.db, "dana", "dana new password")).toBeNull();
 
-    const enabledWithPassword = runUserSet(
+    const enabledWithPassword = await run(
       testDb.url,
       ["--user", "dana", "--password", "--enable"],
       "dana enabled password\n",
@@ -113,7 +126,7 @@ describe("user:set", () => {
     expect(dana?.disabledAt).toBeNull();
     expect(await verifyLoginWithHash(testDb.db, "dana", "dana enabled password")).not.toBeNull();
 
-    const oldAdminFlag = runUserSet(testDb.url, ["--admin"], "");
+    const oldAdminFlag = await run(testDb.url, ["--admin"], "");
     expect(oldAdminFlag.status).toBe(1);
     expect(`${oldAdminFlag.stdout}${oldAdminFlag.stderr}`).toContain("Unknown argument");
 
@@ -122,13 +135,13 @@ describe("user:set", () => {
       ["--user", "casey", "--password", "secret-separate"],
       ["--user", "casey", "secret-stray"],
     ]) {
-      const rejected = runUserSet(testDb.url, args, "");
+      const rejected = await run(testDb.url, args, "");
       expect(rejected.status, args.join(" ")).toBe(1);
       const output = `${rejected.stdout}${rejected.stderr}`;
       expect(output).not.toContain("secret-");
     }
     expect(await verifyLoginWithHash(testDb.db, "alex2", "correct horse")).not.toBeNull();
-  }, 30_000);
+  });
 
   it("does not print query params or connection strings on errors", async () => {
     const testDb = await useTestDb();
@@ -156,7 +169,7 @@ describe("user:set", () => {
           ],
         }),
       );
-      const result = runUserSet(testDb.url, [], "password\n", { MIGRATIONS_DIR: migrations });
+      const result = runAsProcess(testDb.url, [], "password\n", { MIGRATIONS_DIR: migrations });
       expect(result.status).toBe(1);
       const output = `${result.stdout}${result.stderr}`;
       expect(output).toContain("[database url]");

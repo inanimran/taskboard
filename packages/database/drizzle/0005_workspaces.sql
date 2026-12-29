@@ -107,23 +107,23 @@ ALTER TABLE "task_batches" DROP CONSTRAINT "task_batches_pkey";--> statement-bre
 ALTER TABLE "task_comments" DROP CONSTRAINT "task_comments_pkey";--> statement-breakpoint
 ALTER TABLE "task_mentions" DROP CONSTRAINT "task_mentions_pkey";--> statement-breakpoint
 ALTER TABLE "tasks" DROP CONSTRAINT "tasks_pkey";--> statement-breakpoint
-ALTER TABLE "api_tokens" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "board_properties" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "board_stages" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "boards" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "idempotency_keys" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "labels" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "retired_board_keys" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "task_activity" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "task_batches" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "task_comments" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "task_dependencies" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "task_labels" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "task_mentions" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "task_old_identifiers" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "task_property_values" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "tasks" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
-ALTER TABLE "user_board_stars" ADD COLUMN "workspace_id" text DEFAULT '00000000-0000-4000-8000-000000000001' NOT NULL;--> statement-breakpoint
+ALTER TABLE "api_tokens" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "board_properties" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "board_stages" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "boards" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "idempotency_keys" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "labels" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "retired_board_keys" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "task_activity" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "task_batches" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "task_comments" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "task_dependencies" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "task_labels" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "task_mentions" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "task_old_identifiers" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "task_property_values" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "tasks" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
+ALTER TABLE "user_board_stars" ADD COLUMN "workspace_id" text NOT NULL;--> statement-breakpoint
 ALTER TABLE "api_tokens" ADD CONSTRAINT "api_tokens_workspace_id_id_pk" PRIMARY KEY("workspace_id","id");--> statement-breakpoint
 ALTER TABLE "board_properties" ADD CONSTRAINT "board_properties_workspace_id_id_pk" PRIMARY KEY("workspace_id","id");--> statement-breakpoint
 ALTER TABLE "board_stages" ADD CONSTRAINT "board_stages_workspace_id_id_pk" PRIMARY KEY("workspace_id","id");--> statement-breakpoint
@@ -200,7 +200,7 @@ CREATE INDEX "task_activity_task_idx" ON "task_activity" USING btree ("workspace
 CREATE INDEX "task_activity_board_idx" ON "task_activity" USING btree ("workspace_id","board_id","at","seq");--> statement-breakpoint
 CREATE INDEX "task_activity_at_idx" ON "task_activity" USING btree ("workspace_id","at","seq");--> statement-breakpoint
 CREATE INDEX "task_activity_batch_idx" ON "task_activity" USING btree ("workspace_id","batch_id") WHERE "task_activity"."batch_id" is not null;--> statement-breakpoint
-CREATE INDEX "task_activity_agent_idx" ON "task_activity" USING btree ("workspace_id","at","seq","task_id") WHERE left("task_activity"."actor", 6) = 'token:';--> statement-breakpoint
+CREATE INDEX "task_activity_agent_idx" ON "task_activity" USING btree ("workspace_id","seq","task_id") WHERE left("task_activity"."actor", 6) = 'token:';--> statement-breakpoint
 CREATE INDEX "task_activity_action_task_idx" ON "task_activity" USING btree ("workspace_id","action","task_id");--> statement-breakpoint
 CREATE INDEX "task_comments_task_idx" ON "task_comments" USING btree ("workspace_id","task_id","created_at");--> statement-breakpoint
 CREATE INDEX "task_comments_open_question_idx" ON "task_comments" USING btree ("workspace_id","task_id") WHERE "task_comments"."needs_answer" and "task_comments"."answered_at" is null and "task_comments"."dismissed_at" is null and "task_comments"."deleted_at" is null;--> statement-breakpoint
@@ -215,7 +215,7 @@ CREATE INDEX "task_mentions_target_idx" ON "task_mentions" USING btree ("workspa
 CREATE INDEX "task_old_identifiers_task_idx" ON "task_old_identifiers" USING btree ("workspace_id","task_id");--> statement-breakpoint
 CREATE INDEX "task_property_values_property_idx" ON "task_property_values" USING btree ("workspace_id","property_id");--> statement-breakpoint
 CREATE INDEX "tasks_board_idx" ON "tasks" USING btree ("workspace_id","board_id","position","created_at","id" collate "C") WHERE "tasks"."deleted_at" is null and "tasks"."parent_task_id" is null;--> statement-breakpoint
-CREATE INDEX "tasks_assignee_open_idx" ON "tasks" USING btree ("workspace_id","assignee_id","created_at") WHERE "tasks"."deleted_at" is null and "tasks"."status" = 'open';--> statement-breakpoint
+CREATE INDEX "tasks_assignee_open_idx" ON "tasks" USING btree ("workspace_id","assignee_id","created_at","board_id") WHERE "tasks"."deleted_at" is null and "tasks"."status" = 'open';--> statement-breakpoint
 CREATE UNIQUE INDEX "tasks_board_number_unique" ON "tasks" USING btree ("workspace_id","board_id","number");--> statement-breakpoint
 CREATE INDEX "tasks_parent_idx" ON "tasks" USING btree ("workspace_id","parent_task_id","position") WHERE "tasks"."parent_task_id" is not null;--> statement-breakpoint
 CREATE INDEX "tasks_remind_idx" ON "tasks" USING btree ("workspace_id","remind_offset") WHERE "tasks"."remind_offset" IS NOT NULL AND "tasks"."reminded_at" IS NULL AND "tasks"."status" = 'open' AND "tasks"."deleted_at" IS NULL;--> statement-breakpoint

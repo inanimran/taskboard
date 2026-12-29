@@ -109,3 +109,21 @@ export async function boardKeysFor(ctx: Ctx, boardIds: string[]): Promise<Map<st
     .where(inArray(schema.boards.id, ids));
   return new Map(rows.map((row) => [row.id, row.key]));
 }
+
+/**
+ * Adds the board key to rows that name a task's board. Joining the boards instead makes Postgres read
+ * every task on them once a workspace is large: it cannot tell how many a board of that workspace has.
+ */
+export async function withBoardKeys<T extends { boardId: string }>(
+  ctx: Ctx,
+  rows: T[],
+): Promise<(T & { key: string })[]> {
+  const keys = await boardKeysFor(
+    ctx,
+    rows.map((row) => row.boardId),
+  );
+  return rows.flatMap((row) => {
+    const key = keys.get(row.boardId);
+    return key === undefined ? [] : [{ ...row, key }];
+  });
+}

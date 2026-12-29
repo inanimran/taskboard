@@ -4,6 +4,7 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { TRASH_TYPES, type TrashType } from "../constants";
 import { type Ctx, emitChange, StartOver, snapshot, tx } from "../ctx";
+import type { NewRow } from "../workspaceDb";
 import { restorableComments } from "./commentAccess";
 import { emitDependencyNeighborUpdates, pruneRestoredDependencyCycles } from "./dependencies";
 import { purgeIdempotencyKeys } from "./idempotency";
@@ -598,7 +599,7 @@ export async function restoreBatch(
       });
     }
 
-    const activityRows: (typeof schema.taskActivity.$inferInsert)[] = [];
+    const activityRows: NewRow<typeof schema.taskActivity>[] = [];
     const addActivity = (entry: {
       taskId?: string | null;
       boardId?: string | null;

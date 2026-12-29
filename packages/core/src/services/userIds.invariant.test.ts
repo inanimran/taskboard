@@ -21,7 +21,7 @@ import {
   undoBatch,
   updateTask,
 } from "../index";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 
 describe("user id invariant", () => {
   it("writes the owner id beside every label across all tables and contexts", async () => {
@@ -30,10 +30,10 @@ describe("user id invariant", () => {
       now = new Date(now.getTime() + ms);
     };
     const alex = await createTestCtx({ actor: "alex", now: () => now });
-    const blair = await createTestCtx({ db: alex.db, actor: "blair", now: () => now });
+    const blair = await createTestCtx({ db: testDb(alex), actor: "blair", now: () => now });
     const agentAlex = { ...alex, actor: "token:alex-agent" };
     const agentBlair = { ...blair, actor: "token:blair-agent" };
-    const system = await createTestCtx({ db: alex.db, actor: "system", userId: null, now: () => now });
+    const system = await createTestCtx({ db: testDb(alex), actor: "system", userId: null, now: () => now });
 
     const board = await createBoard(alex, {
       name: "Invariant",
@@ -188,7 +188,7 @@ describe("user id invariant", () => {
       ["system", null],
     ]);
 
-    const catalog = await alex.db.execute<{ table_name: string; column_name: string }>(sql`
+    const catalog = await testDb(alex).execute<{ table_name: string; column_name: string }>(sql`
       select table_name, column_name
       from information_schema.columns
       where table_schema = 'public'
@@ -217,7 +217,7 @@ describe("user id invariant", () => {
     }
     expect(pairs.length).toBeGreaterThanOrEqual(9);
     for (const [table, labelColumn, idColumn] of pairs) {
-      const result = await alex.db.execute<{ id: string; label: string | null; userId: string | null }>(
+      const result = await testDb(alex).execute<{ id: string; label: string | null; userId: string | null }>(
         sql.raw(`select id, "${labelColumn}" as label, "${idColumn}" as "userId" from "${table}"`),
       );
       expect(result.rows.length, `${table} has rows`).toBeGreaterThan(0);

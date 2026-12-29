@@ -106,7 +106,7 @@ describe("task mentions", () => {
     expect(saved.mentions?.[0]).toMatchObject({ text: "WEB-1", id: target.id, identifier: "OTH-1" });
 
     const replacement = await createTask(ctx, { boardId: board.id, title: "Replacement" });
-    await ctx.db
+    await ctx.ws
       .update(schema.tasks)
       .set({ number: 1 })
       .where(and(eq(schema.tasks.id, replacement.id), eq(schema.tasks.boardId, board.id)));
@@ -194,7 +194,7 @@ describe("task mentions", () => {
     expect(t2.id).toBeTruthy();
     expect(t3.id).toBeTruthy();
     const setCreatedAt = async (text: string, at: string) => {
-      await ctx.db
+      await ctx.ws
         .update(schema.taskMentions)
         .set({ createdAt: at })
         .where(and(eq(schema.taskMentions.sourceTaskId, source.id), eq(schema.taskMentions.text, text)));

@@ -3,6 +3,7 @@ import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
+import type { NewRow } from "../workspaceDb";
 import { logActivities, logActivity } from "./activity";
 import { requireBoard } from "./boards";
 import { type BoardLock, lockBoard, lockBoards, lockTask } from "./locks";
@@ -88,7 +89,7 @@ export type LabelPatch = { name?: string | null; color?: string | null };
 export async function updateLabel(ctx: Ctx, id: string, patch: LabelPatch): Promise<Label> {
   return await tx(ctx, async (ctx) => {
     const before = await lockLabel(ctx, id, "change");
-    const values: Partial<typeof L.$inferInsert> = {};
+    const values: Partial<NewRow<typeof L>> = {};
     if (patch.name !== undefined) {
       const name = cleanName(patch.name);
       const [duplicate] = await ctx.ws

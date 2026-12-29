@@ -1,6 +1,7 @@
 import { getTableColumns } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import type { Ctx } from "../ctx";
+import type { NewRow } from "../workspaceDb";
 
 export const CHUNK_SIZE = 500;
 
@@ -23,7 +24,7 @@ export function shownColumns<T extends PgTable>(table: T): Omit<T["_"]["columns"
 export async function insertMany<T extends PgTable & { workspaceId: PgColumn }>(
   ctx: Ctx,
   table: T,
-  rows: Omit<T["$inferInsert"], "workspaceId">[],
+  rows: NewRow<T>[],
 ): Promise<void> {
   if (!rows.length) return;
   // One more for the workspace, which the guard adds to every row.

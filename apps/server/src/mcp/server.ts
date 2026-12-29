@@ -111,17 +111,17 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
     );
   }
 
-  let ctx: Awaited<ReturnType<typeof createRequestCtx>>;
+  let ctx: ReturnType<typeof createRequestCtx>;
   try {
-    ctx = await createRequestCtx(
+    ctx = createRequestCtx(
       deps,
       `token:${token.name}`,
       token.userId,
       null,
+      { tz: token.tz, workspace: token.workspace },
       undefined,
       requestOrigin(req.url, req.headers, deps.trustProxy),
       `token:${token.id}`,
-      { tz: token.tz, workspace: token.workspace },
     );
   } catch (err) {
     return setupFailure(err);

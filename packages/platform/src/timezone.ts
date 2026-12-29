@@ -21,7 +21,10 @@ export type RequestScope = { tz: string; workspace: RequestWorkspace | null };
 
 export type RequestScopeOptions = {
   /** SQL columns owned by core, added to the one authentication lookup query. */
-  scopeSql?: (userId: SQLWrapper) => {
+  scopeSql?: (
+    userId: SQLWrapper,
+    keyWorkspaceId?: SQLWrapper,
+  ) => {
     personal: SQL<string | null>;
     workspace: SQL<StoredWorkspace | null>;
   };

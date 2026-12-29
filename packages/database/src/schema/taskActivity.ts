@@ -30,7 +30,7 @@ export const taskActivity = t(
     index("task_activity_batch_idx").on(tbl.workspaceId, tbl.batchId).where(sql`${tbl.batchId} is not null`),
     /** Feed and per-card agent flags scan only token (agent) events since the seen marker. */
     index("task_activity_agent_idx")
-      .on(tbl.workspaceId, tbl.at, tbl.seq, tbl.taskId)
+      .on(tbl.workspaceId, tbl.seq, tbl.taskId)
       .where(sql`left(${tbl.actor}, 6) = 'token:'`),
     index("task_activity_action_task_idx").on(tbl.workspaceId, tbl.action, tbl.taskId),
   ],

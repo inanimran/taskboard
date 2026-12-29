@@ -183,7 +183,7 @@ async function readAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
   }
   const taskRows = new Map<string, typeof schema.tasks.$inferSelect>();
   for (const chunk of chunks([...taskIds])) {
-    for (const row of await ctx.db.select().from(schema.tasks).where(inArray(schema.tasks.id, chunk))) {
+    for (const row of await ctx.ws.select().from(schema.tasks).where(inArray(schema.tasks.id, chunk))) {
       taskRows.set(row.id, row);
     }
   }
@@ -193,7 +193,7 @@ async function readAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
   for (const row of rows) if (row.boardId) boardIds.add(row.boardId);
   const boardRows = new Map<string, typeof schema.boards.$inferSelect>();
   for (const chunk of chunks([...boardIds])) {
-    for (const board of await ctx.db.select().from(schema.boards).where(inArray(schema.boards.id, chunk))) {
+    for (const board of await ctx.ws.select().from(schema.boards).where(inArray(schema.boards.id, chunk))) {
       boardRows.set(board.id, board);
     }
   }
@@ -207,7 +207,7 @@ async function readAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
   }
   const commentBodies = new Map<string, string>();
   for (const chunk of chunks([...commentIds])) {
-    for (const comment of await ctx.db
+    for (const comment of await ctx.ws
       .select({ id: schema.taskComments.id, body: schema.taskComments.body })
       .from(schema.taskComments)
       .where(inArray(schema.taskComments.id, chunk))) {
@@ -584,7 +584,7 @@ export async function markAgentChangesSeen(ctx: Ctx, input: AgentSeenInput): Pro
     const A = schema.taskActivity;
     let candidate: { at: string; seq: number };
     if (input.eventId) {
-      const [row] = await ctx.db
+      const [row] = await ctx.ws
         .select({ at: A.at, seq: A.seq, id: A.id })
         .from(A)
         .where(eq(A.id, input.eventId))
@@ -600,7 +600,7 @@ export async function markAgentChangesSeen(ctx: Ctx, input: AgentSeenInput): Pro
       }
       // Never trust a client clock ahead of the server: a future marker would hide later changes.
       const at = new Date(Math.min(parsed, ctx.now().getTime())).toISOString();
-      const [latest] = await ctx.db
+      const [latest] = await ctx.ws
         .select({ seq: A.seq })
         .from(A)
         .where(lte(A.at, at))

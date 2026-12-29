@@ -6,6 +6,7 @@ import { type Ctx, emitChange, StartOver, snapshot, tx } from "../ctx";
 import { parseTaskIdentifier, taskIdentifierOf } from "../identifiers";
 import { normalizeTaskDue, recurrenceDayFor, validateRemindOffset } from "../recurrence";
 import { clockOf, dueDay, instantForClockOnCallerDay, isDateOnly, isDateString } from "../time";
+import type { NewRow } from "../workspaceDb";
 import { logActivity, logNotesSaveActivity, type PendingActivity } from "./activity";
 import {
   ensureDefaultBoard,
@@ -69,7 +70,7 @@ const A = schema.tasks;
 const liveTask = isNull(A.deletedAt);
 
 async function rowById(ctx: Ctx, id: string): Promise<typeof A.$inferSelect> {
-  const [row] = await ctx.db.select().from(A).where(eq(A.id, id)).limit(1);
+  const [row] = await ctx.ws.select().from(A).where(eq(A.id, id)).limit(1);
   if (!row) throw new ServiceError("not_found", "Task not found");
   return row;
 }
@@ -105,7 +106,7 @@ export async function getTask(
 ): Promise<Task | null> {
   return await snapshot(ctx, async (ctx) => {
     const id = await resolveTaskId(ctx, idOrIdentifier, opts);
-    const [row] = await ctx.db
+    const [row] = await ctx.ws
       .select()
       .from(A)
       .where(and(eq(A.id, id), ...(opts.includeTrashed ? [] : [liveTask])))
@@ -173,12 +174,13 @@ export async function validateAssignee(
 ): Promise<string | null> {
   if (assigneeId === null || assigneeId === undefined) return null;
   if (currentAssigneeId !== undefined && assigneeId === currentAssigneeId) return assigneeId;
-  const query = ctx.db
+  const query = ctx.ws
     .select({ id: schema.users.id, username: schema.users.username, disabledAt: schema.users.disabledAt })
-    .from(schema.users)
-    .where(eq(schema.users.id, assigneeId))
+    .from(schema.workspaceMembers)
+    .innerJoin(schema.users, eq(schema.users.id, schema.workspaceMembers.userId))
+    .where(eq(schema.workspaceMembers.userId, assigneeId))
     .limit(1);
-  const [user] = opts.lock === false ? await query : await query.for("share");
+  const [user] = opts.lock === false ? await query : await query.for("share", { of: schema.users });
   if (!user) throw new ServiceError("invalid", "assigneeId: user not found");
   if (user.disabledAt !== null) {
     if (!opts.onDisabledRestored) {
@@ -196,16 +198,17 @@ type AssigneeChange = { from: string | null; to: string | null; undo: boolean | 
  * change it took back, along with any made after that one.
  */
 async function standingAssigneeChanges(ctx: Ctx, taskId: string): Promise<AssigneeChange[]> {
-  const { details, seq } = schema.taskActivity;
-  const { rows } = await ctx.db.execute<AssigneeChange>(sql`
-    select ${details}->'changes'->'assigneeId'->>'from' as "from",
-      ${details}->'changes'->'assigneeId'->>'to' as "to",
-      (${details}->>'undo')::boolean as "undo"
-    from ${schema.taskActivity}
-    where ${schema.taskActivity.taskId} = ${taskId}
-      and json_typeof(${details}->'changes'->'assigneeId') = 'object'
-    order by ${seq}
-  `);
+  const { rows } = await ctx.ws.execute<AssigneeChange>(
+    (workspaceId) => sql`
+    select a.details->'changes'->'assigneeId'->>'from' as "from",
+      a.details->'changes'->'assigneeId'->>'to' as "to",
+      (a.details->>'undo')::boolean as "undo"
+    from task_activity a
+    where a.workspace_id = ${workspaceId} and a.task_id = ${taskId}
+      and json_typeof(a.details->'changes'->'assigneeId') = 'object'
+    order by a.seq
+  `,
+  );
   const standing: AssigneeChange[] = [];
   for (const row of rows) {
     const undone = row.undo
@@ -270,7 +273,7 @@ export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
     const number = await allocateTaskNumber(ctx, boardId);
     const notes = normalizeNotes(input.notes);
     const assignment = assignmentColumnsFor(ctx, assigneeId, nowIso);
-    await ctx.db.insert(A).values({
+    await ctx.ws.insert(A).values({
       id,
       number,
       title,
@@ -298,7 +301,7 @@ export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
     });
     await syncMentions(ctx, id, null, notes);
     for (const labelId of [...labelIds].sort()) {
-      await ctx.db.insert(schema.taskLabels).values({ taskId: id, labelId });
+      await ctx.ws.insert(schema.taskLabels).values({ taskId: id, labelId });
     }
     const applied = await applyTaskProperties(ctx, boardId, id, input.properties);
     const rowBeforeDeps = await rowById(ctx, id);
@@ -450,7 +453,7 @@ export async function updateTaskInTx(
   const nowIso = ctx.now().toISOString();
   const beforeDue = dueFieldsOf(before);
   let dueAfter: string | null = beforeDue.dueAt;
-  const values: Partial<typeof A.$inferInsert> = {};
+  const values: Partial<NewRow<typeof A>> = {};
   if (patch.undo && patch.assigneeId === undefined) {
     throw new ServiceError("invalid", "undo: pass assigneeId with the previous assignee");
   }
@@ -644,7 +647,7 @@ export async function updateTaskInTx(
 
   if (Object.keys(values).length) {
     values.updatedAt = nowIso;
-    await ctx.db.update(A).set(values).where(eq(A.id, id));
+    await ctx.ws.update(A).set(values).where(eq(A.id, id));
   }
 
   let normalizedParent = patch.parentTaskId;
@@ -684,7 +687,7 @@ export async function updateTaskInTx(
     propertyChanges = { ...propertyChanges, ...applied.changes };
     if (applied.changed) {
       const nowIso = ctx.now().toISOString();
-      await ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, id));
+      await ctx.ws.update(A).set({ updatedAt: nowIso }).where(eq(A.id, id));
       after = await rowById(ctx, id);
     }
   }
@@ -788,7 +791,7 @@ async function reassignBoardSubtree(
 ): Promise<{ ids: string[]; moved: BoardMoveRow[] }> {
   const ids = [rootId, ...(await taskDescendantIds(ctx, rootId))];
   const uniqueIds = [...new Set(ids)];
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select({ id: A.id, boardId: A.boardId, number: A.number })
     .from(A)
     .where(inArray(A.id, uniqueIds));
@@ -801,7 +804,7 @@ async function reassignBoardSubtree(
     if (preferred !== undefined) preferredValues.add(preferred);
   }
   if (preferredValues.size) {
-    const existing = await ctx.db
+    const existing = await ctx.ws
       .select({ number: A.number })
       .from(A)
       .where(and(eq(A.boardId, nextBoardId), inArray(A.number, [...preferredValues])));
@@ -828,7 +831,7 @@ async function reassignBoardSubtree(
     movedAt: nowIso,
   }));
   for (const chunk of chunks(oldIdentifierRows, 5000)) {
-    await ctx.db.insert(schema.taskOldIdentifiers).values(chunk).onConflictDoNothing();
+    await ctx.ws.insert(schema.taskOldIdentifiers).values(chunk).onConflictDoNothing();
   }
   for (const chunk of chunks(assignments)) {
     if (!chunk.length) continue;
@@ -836,12 +839,14 @@ async function reassignBoardSubtree(
       chunk.map((item) => sql`(${item.taskId}::text, ${item.nextNumber}::integer)`),
       sql`, `,
     );
-    await ctx.db.execute(sql`
+    await ctx.ws.execute(
+      (workspaceId) => sql`
       update tasks as t
       set board_id = ${nextBoardId}, number = v.number, updated_at = ${nowIso}::timestamptz
       from (values ${values}) as v(id, number)
-      where t.id = v.id
-    `);
+      where t.workspace_id = ${workspaceId} and t.id = v.id
+    `,
+    );
   }
   const moved: BoardMoveRow[] = assignments.map(({ taskId, row, nextNumber: assigned }) => ({
     taskId,
@@ -872,7 +877,7 @@ export async function undoBoardMoveInTx(
   const allIds = [rootId, ...(await taskDescendantIds(ctx, rootId))];
   const unrecorded = [...new Set(allIds)].filter((taskId) => !opts.recordedIds.has(taskId));
   if (unrecorded.length) {
-    await ctx.db.delete(schema.taskLabels).where(inArray(schema.taskLabels.taskId, unrecorded));
+    await ctx.ws.delete(schema.taskLabels).where(inArray(schema.taskLabels.taskId, unrecorded));
   }
   const preferredNumbers = new Map<string, number>();
   for (const taskId of [...new Set(allIds)]) {
@@ -899,7 +904,7 @@ async function moveTaskInTx(
   const before = opts.before ?? (await lockForChange(ctx, idOrIdentifier, move));
   const id = before.id;
   const nowIso = ctx.now().toISOString();
-  const values: Partial<typeof A.$inferInsert> = { updatedAt: nowIso };
+  const values: Partial<NewRow<typeof A>> = { updatedAt: nowIso };
   const moveBoardId =
     move.boardId === undefined || move.boardId === null
       ? move.boardId
@@ -995,14 +1000,14 @@ async function moveTaskInTx(
     droppedLabelIds = [
       ...new Set(
         (
-          await ctx.db
+          await ctx.ws
             .select({ labelId: schema.taskLabels.labelId })
             .from(schema.taskLabels)
             .where(inArray(schema.taskLabels.taskId, ids))
         ).map((row) => row.labelId),
       ),
     ].sort();
-    await ctx.db.delete(schema.taskLabels).where(inArray(schema.taskLabels.taskId, ids));
+    await ctx.ws.delete(schema.taskLabels).where(inArray(schema.taskLabels.taskId, ids));
     const migrated = await migrateTaskPropertyValues(ctx, ids, nextBoard);
     for (const taskId of ids) {
       const changes = migrated.get(taskId);
@@ -1010,7 +1015,7 @@ async function moveTaskInTx(
       if (taskId === id) {
         propertyChanges = changes;
       } else {
-        await ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, taskId));
+        await ctx.ws.update(A).set({ updatedAt: nowIso }).where(eq(A.id, taskId));
         emitChange(ctx, { entity: "task", id: taskId, boardId: nextBoard, action: "updated" });
         await logActivity(ctx, {
           taskId,
@@ -1048,7 +1053,7 @@ async function moveTaskInTx(
   } else {
     values.position = move.position;
   }
-  await ctx.db.update(A).set(values).where(eq(A.id, id));
+  await ctx.ws.update(A).set(values).where(eq(A.id, id));
   const after = await rowById(ctx, id);
   const changes: Record<string, unknown> = diffTaskRows(before, after);
   if (Object.keys(propertyChanges).length) changes.properties = propertyChanges;
@@ -1163,21 +1168,24 @@ type DuplicateNode = {
 };
 
 async function liveSubtreeRows(ctx: Ctx, rootId: string): Promise<DuplicateNode[]> {
-  const result = await ctx.db.execute<Omit<DuplicateNode, "dueAt"> & { dueAt: string | Date | null }>(sql`
+  const result = await ctx.ws.execute<Omit<DuplicateNode, "dueAt"> & { dueAt: string | Date | null }>(
+    (workspaceId) => sql`
     with recursive d(id, depth) as (
-      select id, 0 from tasks where id = ${rootId} and deleted_at is null
+      select id, 0 from tasks where workspace_id = ${workspaceId} and id = ${rootId} and deleted_at is null
       union
       select t.id, d.depth + 1 from tasks t join d on t.parent_task_id = d.id
-      where t.deleted_at is null and d.depth < ${MAX_DUPLICATE_SUBTREE}
+      where t.workspace_id = ${workspaceId} and t.deleted_at is null and d.depth < ${MAX_DUPLICATE_SUBTREE}
     )
     select t.id, t.title, t.notes, t.board_id as "boardId", t.stage_id as "stageId", t.priority,
       t.due_date as "dueDate", t.due_at as "dueAt", t.remind_offset as "remindOffset",
       t.recurrence, t.recurrence_day as "recurrenceDay", t.recurrence_clock as "recurrenceClock",
       t.parent_task_id as "parentTaskId", t.position, t.assignee_id as "assigneeId", d.depth
     from tasks t join d on d.id = t.id
+    where t.workspace_id = ${workspaceId}
     order by d.depth, t.position, t.created_at, t.id collate "C"
     limit ${MAX_DUPLICATE_SUBTREE + 1}
-  `);
+  `,
+  );
   return result.rows.map((row) => ({
     ...row,
     dueAt: row.dueAt == null ? null : new Date(row.dueAt).toISOString(),
@@ -1207,7 +1215,7 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
     const propertiesByTask = new Map<string, Array<{ propertyId: string; value: unknown }>>();
     const mentionsByTask = new Map<string, Array<{ targetTaskId: string; text: string }>>();
     for (const chunk of chunks(nodeIds)) {
-      const labelRows = await ctx.db
+      const labelRows = await ctx.ws
         .select({ taskId: schema.taskLabels.taskId, labelId: schema.taskLabels.labelId })
         .from(schema.taskLabels)
         .where(inArray(schema.taskLabels.taskId, chunk));
@@ -1216,7 +1224,7 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
         if (list) list.push(row.labelId);
         else labelsByTask.set(row.taskId, [row.labelId]);
       }
-      const propertyRows = await ctx.db
+      const propertyRows = await ctx.ws
         .select({
           taskId: schema.taskPropertyValues.taskId,
           propertyId: schema.taskPropertyValues.propertyId,
@@ -1234,7 +1242,7 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
         if (list) list.push(item);
         else propertiesByTask.set(row.taskId, [item]);
       }
-      const mentionRows = await ctx.db
+      const mentionRows = await ctx.ws
         .select({
           sourceTaskId: schema.taskMentions.sourceTaskId,
           targetTaskId: schema.taskMentions.targetTaskId,
@@ -1267,11 +1275,11 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
     const usedByBoard = new Map<string, number>();
 
     const newOf = new Map<string, string>();
-    const taskRows: (typeof A.$inferInsert)[] = [];
-    const labelRows: (typeof schema.taskLabels.$inferInsert)[] = [];
-    const propertyRows: (typeof schema.taskPropertyValues.$inferInsert)[] = [];
-    const mentionRows: (typeof schema.taskMentions.$inferInsert)[] = [];
-    const activityRows: (typeof schema.taskActivity.$inferInsert)[] = [];
+    const taskRows: NewRow<typeof A>[] = [];
+    const labelRows: NewRow<typeof schema.taskLabels>[] = [];
+    const propertyRows: NewRow<typeof schema.taskPropertyValues>[] = [];
+    const mentionRows: NewRow<typeof schema.taskMentions>[] = [];
+    const activityRows: NewRow<typeof schema.taskActivity>[] = [];
     const changes: { id: string; boardId: string }[] = [];
     const now = ctx.now();
     const nowIso = now.toISOString();
@@ -1409,7 +1417,7 @@ export async function markAssignmentsSeen(ctx: Ctx, ids: string[]): Promise<stri
     for (const id of unique) {
       const row = rows.get(id);
       if (!row || row.deletedAt || row.assigneeId !== userId || row.assignmentSeenAt) continue;
-      await ctx.db.update(A).set({ assignmentSeenAt: nowIso }).where(eq(A.id, id));
+      await ctx.ws.update(A).set({ assignmentSeenAt: nowIso }).where(eq(A.id, id));
       emitChange(ctx, {
         entity: "task",
         id: row.id,
@@ -1431,7 +1439,7 @@ export async function markAssignmentsSeen(ctx: Ctx, ids: string[]): Promise<stri
 export async function listSubtasks(ctx: Ctx, taskId: string): Promise<Task[]> {
   return await snapshot(ctx, async (ctx) => {
     const id = await resolveTaskId(ctx, taskId);
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select()
       .from(A)
       .where(and(eq(A.parentTaskId, id), liveTask))
@@ -1450,7 +1458,7 @@ async function readTaskTree(ctx: Ctx, taskId: string, maxDepth: number): Promise
   const id = await resolveTaskId(ctx, taskId);
   const descendants = maxDepth > 0 ? await taskDescendantIds(ctx, id) : [];
   const rows = descendants.length
-    ? await ctx.db
+    ? await ctx.ws
         .select()
         .from(A)
         .where(and(liveTask, inArray(A.id, descendants)))
@@ -1479,22 +1487,25 @@ export type TaskBreadcrumbItem = { id: string; title: string | null; identifier:
 /** Ancestors root first, for the pane's breadcrumb. */
 export async function taskBreadcrumb(ctx: Ctx, idOrIdentifier: string): Promise<TaskBreadcrumbItem[]> {
   const id = await resolveTaskId(ctx, idOrIdentifier);
-  const result = await ctx.db.execute<{
+  const result = await ctx.ws.execute<{
     id: string;
     title: string | null;
     boardId: string;
     number: number;
     depth: number;
-  }>(sql`
+  }>(
+    (workspaceId) => sql`
     with recursive up(start, id, parent, title, board_id, number, depth) as (
       select t.id, t.id, t.parent_task_id, t.title, t.board_id, t.number, 0
-      from tasks t where t.id = ${id}
+      from tasks t where t.workspace_id = ${workspaceId} and t.id = ${id}
       union
       select up.start, p.id, p.parent_task_id, p.title, p.board_id, p.number, up.depth + 1
       from tasks p join up on p.id = up.parent
+      where p.workspace_id = ${workspaceId}
     )
     select id, title, board_id as "boardId", number, depth from up where depth > 0 order by depth desc
-  `);
+  `,
+  );
   const rows = result.rows;
   const keys = await boardKeysFor(
     ctx,

@@ -48,7 +48,7 @@ import {
   updateProperty,
   updateTask,
 } from "../index";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 
 const must = <T>(value: T | null | undefined): T => {
   if (value === null || value === undefined) throw new Error("expected a value");
@@ -113,7 +113,7 @@ describe("task identifiers and boards", () => {
     expect((await updateTask(ctx, oldIdentifier, { title: "Updated via old id" })).id).toBe(task.id);
 
     const current = await createTask(ctx, { boardId: alpha.id, title: "Current" });
-    await ctx.db.update(tasksTable).set({ number: 1 }).where(eq(tasksTable.id, current.id));
+    await ctx.ws.update(tasksTable).set({ number: 1 }).where(eq(tasksTable.id, current.id));
     expect((await getTask(ctx, oldIdentifier))?.id).toBe(current.id);
     expect((await findTaskByIdentifier(ctx, oldIdentifier))?.id).toBe(current.id);
 
@@ -906,7 +906,7 @@ describe("custom properties", () => {
   it("does not merge notes saves by two people", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alex = await createTestCtx({ actor: "alex", now: () => now });
-    const blair = await createTestCtx({ db: alex.db, actor: "blair", now: () => now });
+    const blair = await createTestCtx({ db: testDb(alex), actor: "blair", now: () => now });
     const board = await createBoard(alex, { name: "Notes two people" });
     const task = await createTask(alex, { boardId: board.id, title: "Task", notes: "start" });
     const before = (await listActivity(alex, { taskId: task.id, limit: 50 })).length;
@@ -935,7 +935,7 @@ describe("custom properties", () => {
   it("does not merge notes saves by two people whose labels are equal", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alex = await createTestCtx({ actor: "alex", now: () => now });
-    const blair = await createTestCtx({ db: alex.db, actor: "blair", now: () => now });
+    const blair = await createTestCtx({ db: testDb(alex), actor: "blair", now: () => now });
     const renamedBlair = { ...blair, actor: "alex", now: () => now };
     const board = await createBoard(alex, { name: "Equal labels" });
     const task = await createTask(alex, { boardId: board.id, title: "Task", notes: "start" });

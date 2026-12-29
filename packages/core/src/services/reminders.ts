@@ -21,7 +21,7 @@ export type FiredReminder = { task: Task; recipientId: string | null };
  */
 export async function fireDueReminders(ctx: Ctx, at: Date): Promise<FiredReminder[]> {
   const iso = at.toISOString();
-  const due = await ctx.db
+  const due = await ctx.ws
     .select()
     .from(A)
     .where(
@@ -58,12 +58,12 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<FiredReminde
           ctx.workspace.timezone,
         );
         if (!freshInstant || freshInstant.getTime() > at.getTime()) return null;
-        const result = await ctx.db
+        const result = await ctx.ws
           .update(A)
           .set({ remindedAt: iso })
           .where(and(eq(A.id, row.id), onActiveBoard(ctx, A.boardId)));
         if (!result.rowCount) return null;
-        const [recipientRow] = await ctx.db
+        const [recipientRow] = await ctx.ws
           .select({ recipient: reminderRecipientSql(ctx, A) })
           .from(A)
           .where(eq(A.id, row.id))
@@ -81,7 +81,7 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<FiredReminde
           action: "task.reminded",
           details: { remindedAt: iso },
         });
-        const [updated] = await ctx.db.select().from(A).where(eq(A.id, row.id)).limit(1);
+        const [updated] = await ctx.ws.select().from(A).where(eq(A.id, row.id)).limit(1);
         return updated ? { row: updated, recipient: recipientRow?.recipient ?? null } : null;
       });
     } catch (err) {
@@ -163,7 +163,7 @@ export async function confirmReminders(ctx: Ctx, ids: string[]): Promise<string[
     const rows = await lockTasks(ctx, unique);
     if (!ctx.userId) return [];
     const userId = ctx.userId;
-    const recipientRows = await ctx.db
+    const recipientRows = await ctx.ws
       .select({ id: A.id, recipient: reminderRecipientSql(ctx, A) })
       .from(A)
       .where(inArray(A.id, unique));
@@ -174,7 +174,7 @@ export async function confirmReminders(ctx: Ctx, ids: string[]): Promise<string[
       const row = rows.get(id);
       if (!row || row.deletedAt || !row.remindedAt || row.reminderSeenAt) continue;
       if (recipients.get(id) !== userId) continue;
-      await ctx.db.update(A).set({ reminderSeenAt: nowIso, updatedAt: nowIso }).where(eq(A.id, id));
+      await ctx.ws.update(A).set({ reminderSeenAt: nowIso, updatedAt: nowIso }).where(eq(A.id, id));
       emitChange(ctx, {
         entity: "task",
         id: row.id,

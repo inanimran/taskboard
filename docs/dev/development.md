@@ -46,7 +46,7 @@ own `tb_test_` database and removes it afterwards.
 
 The server logs with `log` from `apps/server/src/log.ts`; that is the only file that imports pino. Use the
 fixed fields (`requestId`, `actor`, `userId`, `method`, `path`, `status`, `ms`, `tool`, `ok`, `ip`, `reason`, `err`,
-`component`). Messages are fixed words and values go in fields; settings paths at startup are the exception.
+`component`, `workspaceId`). Messages are fixed words and values go in fields; settings paths at startup are the exception.
 Never log passwords, tokens, cookies, search text, task titles or notes. Set `LOG_FORMAT=json` to see JSON
 lines.
 

@@ -3,7 +3,7 @@ import { useTestDb } from "@taskboard/database/testing";
 import { sql } from "drizzle-orm";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { emitChange, StartOver, tx } from "./ctx";
-import { createTestCtx } from "./testing";
+import { createTestCtx, testDb } from "./testing";
 
 const change = (id: string) => ({
   entity: "task" as const,
@@ -85,14 +85,14 @@ describe("tx", () => {
       emitChange(ctx, change("outer"));
       try {
         await tx(ctx, async (ctx) => {
-          await ctx.db.execute("select 1");
+          await testDb(ctx).execute("select 1");
           emitChange(ctx, change("inner"));
           throw new Error("inner boom");
         });
       } catch {
         // The outer transaction continues after the savepoint rolls back.
       }
-      const rows = await ctx.db.execute<{ n: number }>("select 1 as n");
+      const rows = await testDb(ctx).execute<{ n: number }>("select 1 as n");
       expect(rows.rows[0]?.n).toBe(1);
       emitChange(ctx, change("after"));
     });
@@ -146,7 +146,7 @@ describe("tx", () => {
     };
     expect(await runsOf("40P01")).toBe(4);
     expect(await runsOf("55P03")).toBe(1);
-    const timeout = await tx(ctx, (ctx) => ctx.db.execute(sql`show lock_timeout`));
+    const timeout = await tx(ctx, (ctx) => testDb(ctx).execute(sql`show lock_timeout`));
     expect(timeout.rows).toEqual([{ lock_timeout: "8s" }]);
   });
 

@@ -352,15 +352,15 @@ describe("completion and recurrence", () => {
     const a = await createTask(ctx, { boardId: board.id, title: "A", parentTaskId: root.id });
     const b = await createTask(ctx, { boardId: board.id, title: "B", parentTaskId: root.id });
     const c = await createTask(ctx, { boardId: board.id, title: "C", parentTaskId: root.id });
-    await ctx.db
+    await ctx.ws
       .update(tasksTable)
       .set({ createdAt: "2026-01-01T00:00:03.000Z" })
       .where(eq(tasksTable.id, a.id));
-    await ctx.db
+    await ctx.ws
       .update(tasksTable)
       .set({ createdAt: "2026-01-01T00:00:01.000Z" })
       .where(eq(tasksTable.id, b.id));
-    await ctx.db
+    await ctx.ws
       .update(tasksTable)
       .set({ createdAt: "2026-01-01T00:00:02.000Z" })
       .where(eq(tasksTable.id, c.id));

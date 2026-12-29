@@ -8,7 +8,7 @@ import { canManageAccount, canManageMember, isDemotion } from "./roles";
 import { createSession } from "./sessions";
 import { normalizeTimezone } from "./timezone";
 import { platformTransaction } from "./transaction";
-import { addWorkspaceMember, createFirstWorkspace, setWorkspaceRole } from "./workspaces";
+import { addWorkspaceMember, createFirstWorkspace, firstWorkspaceOf, setWorkspaceRole } from "./workspaces";
 
 const DEFAULT_SCRYPT_N = 2 ** 15;
 const SCRYPT_R = 8;
@@ -331,8 +331,8 @@ export async function bootstrapUser(
       .returning();
     if (!row) throw new ServiceError("not_found", "user not found");
     const txDb = tx as unknown as Db;
-    await createFirstWorkspace(txDb, row.id, now);
-    await initializePlatformAccount(txDb, row.id, now, {
+    const workspaceId = await createFirstWorkspace(txDb, row.id, now);
+    await initializePlatformAccount(txDb, { userId: row.id, workspaceId }, now, {
       timezone,
       firstShared: timezone !== null,
     });
@@ -361,8 +361,8 @@ export async function bootstrapUserWithSession(
       .returning();
     if (!row) throw new ServiceError("not_found", "user not found");
     const txDb = tx as unknown as Db;
-    await createFirstWorkspace(txDb, row.id, now);
-    await initializePlatformAccount(txDb, row.id, now, {
+    const workspaceId = await createFirstWorkspace(txDb, row.id, now);
+    await initializePlatformAccount(txDb, { userId: row.id, workspaceId }, now, {
       timezone,
       firstShared: timezone !== null,
     });
@@ -389,8 +389,9 @@ export async function createUser(db: Db, input: CreateUserInput, opts: AdminWrit
         .returning();
       if (!row) throw new ServiceError("not_found", "user not found");
       const now = opts.now ?? new Date();
-      await addWorkspaceMember(txDb, row.id, row.role, now);
-      await initializePlatformAccount(txDb, row.id, now, { timezone: null });
+      const workspaceId = await firstWorkspaceOf(txDb, actor.id);
+      await addWorkspaceMember(txDb, { workspaceId, userId: row.id, role: row.role }, now);
+      await initializePlatformAccount(txDb, { userId: row.id, workspaceId }, now, { timezone: null });
       return userFromRow(row);
     });
   } catch (err) {

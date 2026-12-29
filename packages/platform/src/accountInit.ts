@@ -9,7 +9,7 @@ export type AccountInitOptions = {
 
 export type AccountInitializer = (
   db: Db,
-  userId: string,
+  account: { userId: string; workspaceId: string },
   now: Date,
   opts: AccountInitOptions,
 ) => Promise<void>;
@@ -24,9 +24,9 @@ export function configureAccountInit(next: AccountInitializer | null): void {
 /** Runs the configured account initializer, if any, inside the caller's transaction. */
 export async function initializePlatformAccount(
   db: Db,
-  userId: string,
+  account: { userId: string; workspaceId: string },
   now: Date,
   opts: AccountInitOptions,
 ): Promise<void> {
-  if (initializer) await initializer(db, userId, now, opts);
+  if (initializer) await initializer(db, account, now, opts);
 }

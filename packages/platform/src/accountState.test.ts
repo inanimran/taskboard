@@ -26,7 +26,7 @@ describe("account initialization seam", () => {
   it("calls the server hook for bootstrap, admin-created and invited accounts", async () => {
     const db = await newDb();
     const calls: Array<{ userId: string; now: Date; opts: AccountInitOptions }> = [];
-    configureAccountInit(async (_db, userId, now, opts) => {
+    configureAccountInit(async (_db, { userId }, now, opts) => {
       calls.push({ userId, now, opts });
     });
     const owner = await bootstrapUser(
@@ -102,7 +102,7 @@ describe("account initialization seam", () => {
   it("rejects an unknown time zone before creating the account", async () => {
     const db = await newDb();
     const calls: string[] = [];
-    configureAccountInit(async (_db, userId) => {
+    configureAccountInit(async (_db, { userId }) => {
       calls.push(userId);
     });
     await expect(

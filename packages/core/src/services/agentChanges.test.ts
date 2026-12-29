@@ -23,7 +23,7 @@ import {
   updateStage,
   updateTask,
 } from "../index";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 import { isEffectiveAgentActivity, listUnseenAgentActivity, loadAgentChangedTaskIds } from "./agentActivity";
 
 describe("agent changes feed", () => {
@@ -328,7 +328,7 @@ describe("agent changes feed", () => {
       if (!task) throw new Error("missing task");
       const id = `odd-${index}`;
       rows.push({ id, taskId: task.id, action: item.action, details: item.details });
-      await ctx.db.insert(schema.taskActivity).values({
+      await ctx.ws.insert(schema.taskActivity).values({
         id,
         taskId: task.id,
         boardId: board.id,
@@ -354,10 +354,10 @@ describe("agent changes feed", () => {
     const ctx = await createTestCtx({ now: () => now });
     const audience: unknown[] = [];
     const tracked = { ...ctx, onChange: (event: { audience?: unknown }) => audience.push(event.audience) };
-    await ctx.db.update(schema.workspaceMembers).set({ agentSeenAt: null, agentSeenSeq: null });
+    await ctx.ws.update(schema.workspaceMembers).set({ agentSeenAt: null, agentSeenSeq: null });
     const marked = await markAgentChangesSeen(tracked, { at: now.toISOString() });
     expect(marked.personal.agentSeenAt).toBe(now.toISOString());
-    const rows = await tracked.db.select().from(schema.workspaceMembers);
+    const rows = await tracked.ws.select().from(schema.workspaceMembers);
     expect(rows.find((row) => row.userId === tracked.userId)).toMatchObject({
       agentSeenAt: now.toISOString(),
       agentSeenSeq: 0,
@@ -369,7 +369,7 @@ describe("agent changes feed", () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alex = await createTestCtx({ actor: "alex", now: () => now });
     const blair = await createTestCtx({
-      db: alex.db,
+      db: testDb(alex),
       actor: "blair",
       now: () => now,
       onChange: () => undefined,
@@ -398,7 +398,7 @@ describe("agent changes feed", () => {
   it("counts a missing marker from account creation and fills it when setting a default board", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const ctx = await createTestCtx({ actor: "alex", now: () => now });
-    await ctx.db
+    await ctx.server
       .update(schema.users)
       .set({ createdAt: now.toISOString() })
       .where(eq(schema.users.id, ctx.userId as string));
@@ -409,7 +409,7 @@ describe("agent changes feed", () => {
     await updateTask(agent, task.id, { priority: "high" });
 
     const clearMarker = () =>
-      ctx.db
+      ctx.ws
         .update(schema.workspaceMembers)
         .set({ agentSeenAt: null, agentSeenSeq: null })
         .where(eq(schema.workspaceMembers.userId, ctx.userId as string));
@@ -417,7 +417,7 @@ describe("agent changes feed", () => {
     expect((await getAgentChanges(ctx)).total).toBe(1);
 
     await setDefaultBoard(ctx, board.id);
-    const [state] = await ctx.db
+    const [state] = await ctx.ws
       .select()
       .from(schema.workspaceMembers)
       .where(eq(schema.workspaceMembers.userId, ctx.userId as string));
@@ -438,7 +438,7 @@ describe("agent changes feed", () => {
     expect(last.personal.agentSeenAt).toBe(now.toISOString());
 
     const insertAgent = async (id: string, at: string, changes: Record<string, unknown>) => {
-      await ctx.db.insert(schema.taskActivity).values({
+      await ctx.ws.insert(schema.taskActivity).values({
         id,
         taskId: task.id,
         boardId: board.id,
@@ -461,7 +461,7 @@ describe("agent changes feed", () => {
     expect((await getAgentChanges(ctx)).total).toBe(0);
 
     // A marker from the time path picks the highest seq, not the latest at, and never regresses.
-    await ctx.db.delete(schema.taskActivity).where(eq(schema.taskActivity.boardId, board.id));
+    await ctx.ws.delete(schema.taskActivity).where(eq(schema.taskActivity.boardId, board.id));
     await insertAgent("time-row", "2026-12-22T10:02:00.000Z", {
       title: { from: "Task", to: "Time row" },
     });
@@ -474,7 +474,7 @@ describe("agent changes feed", () => {
     expect((await getAgentChanges(ctx)).total).toBe(0);
 
     // Lower seq but later at must not move the marker back.
-    await ctx.db.delete(schema.taskActivity).where(eq(schema.taskActivity.boardId, board.id));
+    await ctx.ws.delete(schema.taskActivity).where(eq(schema.taskActivity.boardId, board.id));
     await insertAgent("low-seq-late-at", "2026-12-22T10:09:00.000Z", {
       title: { from: "Task", to: "Low late" },
     });
@@ -483,7 +483,7 @@ describe("agent changes feed", () => {
     });
     await markAgentChangesSeen(ctx, { eventId: "high-seq-early-at" });
     expect((await getAgentChanges(ctx)).total).toBe(0);
-    const stored = await ctx.db
+    const stored = await ctx.ws
       .select({
         at: schema.workspaceMembers.agentSeenAt,
         seq: schema.workspaceMembers.agentSeenSeq,
@@ -493,7 +493,7 @@ describe("agent changes feed", () => {
     const seqOf = async (id: string) =>
       Number(
         (
-          await ctx.db
+          await ctx.ws
             .select({ seq: schema.taskActivity.seq })
             .from(schema.taskActivity)
             .where(eq(schema.taskActivity.id, id))
@@ -502,7 +502,7 @@ describe("agent changes feed", () => {
     const highSeq = await seqOf("high-seq-early-at");
     expect(stored[0]?.seq).toBe(highSeq);
     await markAgentChangesSeen(ctx, { eventId: "low-seq-late-at" });
-    const storedAfter = await ctx.db
+    const storedAfter = await ctx.ws
       .select({ seq: schema.workspaceMembers.agentSeenSeq })
       .from(schema.workspaceMembers)
       .where(eq(schema.workspaceMembers.userId, ctx.userId as string));

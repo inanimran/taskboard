@@ -3,6 +3,7 @@ import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
+import type { NewRow } from "../workspaceDb";
 import { logActivity } from "./activity";
 import { type BoardStage, requireBoard } from "./boards";
 import { type BoardLock, lockBoard, lockBoards } from "./locks";
@@ -90,7 +91,7 @@ export type StagePatch = { name?: string | null; color?: string | null };
 export async function updateStage(ctx: Ctx, id: string, patch: StagePatch): Promise<BoardStage> {
   return await tx(ctx, async (ctx) => {
     const before = await lockStage(ctx, id, "change");
-    const values: Partial<typeof S.$inferInsert> = {};
+    const values: Partial<NewRow<typeof S>> = {};
     if (patch.name !== undefined) values.name = patch.name?.trim() || "Untitled stage";
     if (patch.color !== undefined) values.color = patch.color?.trim() || null;
     if (Object.keys(values).length) {

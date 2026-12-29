@@ -203,7 +203,7 @@ async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<Act
       ? sql`(${A.at}, ${A.seq}) < (${cursor.at}::timestamptz, ${cursor.rowId}::bigint)`
       : undefined;
     const batch = (
-      await ctx.db
+      await ctx.ws
         .select({
           id: A.id,
           taskId: A.taskId,
@@ -254,7 +254,7 @@ async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<Act
   const taskIds = [...new Set(groups.map((group) => group.taskId))];
   const taskRows = new Map<string, typeof T.$inferSelect>();
   for (const chunk of chunks(taskIds)) {
-    for (const row of await ctx.db.select().from(T).where(inArray(T.id, chunk))) {
+    for (const row of await ctx.ws.select().from(T).where(inArray(T.id, chunk))) {
       taskRows.set(row.id, row);
     }
   }
@@ -265,7 +265,7 @@ async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<Act
   }
   const boardRows = new Map<string, typeof B.$inferSelect>();
   for (const chunk of chunks([...boardIds])) {
-    for (const row of await ctx.db.select().from(B).where(inArray(B.id, chunk))) {
+    for (const row of await ctx.ws.select().from(B).where(inArray(B.id, chunk))) {
       boardRows.set(row.id, row);
     }
   }
@@ -347,7 +347,7 @@ async function readUnseenCounts(ctx: Ctx): Promise<ActivityUnseenCounts> {
   const questionOnlyRoots = await openQuestionOnlyRoots(ctx, rows, agentLineage);
   const agentIds = [...new Set(rows.map((row) => row.taskId))];
   const questionIds = [...(await openQuestionTaskIds(ctx, undefined, { recipientOnly: true }))];
-  const reminderRows = await ctx.db
+  const reminderRows = await ctx.ws
     .select({ id: T.id })
     .from(T)
     .where(
@@ -362,7 +362,7 @@ async function readUnseenCounts(ctx: Ctx): Promise<ActivityUnseenCounts> {
     );
   const reminderIds = reminderRows.map((row) => row.id);
   const assignmentRows = ctx.userId
-    ? await ctx.db
+    ? await ctx.ws
         .select({ id: T.id })
         .from(T)
         .where(

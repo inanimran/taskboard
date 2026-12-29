@@ -5,6 +5,7 @@ import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { type Ctx, emitChange } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
+import type { NewRow } from "../workspaceDb";
 import { logActivity } from "./activity";
 import type { TaskRow } from "./shared";
 import { getTaskRow, inSubtree, requireTaskRow, resolveTaskId } from "./taskRows";
@@ -31,12 +32,12 @@ export type DependencyChange = {
 
 /** Stored dependency target ids of one task (including trashed targets), sorted. */
 export async function dependencyIds(ctx: Ctx, taskId: string): Promise<string[]> {
-  const rows = await ctx.db.select({ id: D.dependsOnId }).from(D).where(eq(D.taskId, taskId));
+  const rows = await ctx.ws.select({ id: D.dependsOnId }).from(D).where(eq(D.taskId, taskId));
   return rows.map((row) => row.id).sort();
 }
 
 async function identifierOfRow(ctx: Ctx, row: Pick<TaskRow, "boardId" | "number">): Promise<string> {
-  const [board] = await ctx.db
+  const [board] = await ctx.ws
     .select({ key: schema.boards.key })
     .from(schema.boards)
     .where(eq(schema.boards.id, row.boardId))
@@ -47,7 +48,7 @@ async function identifierOfRow(ctx: Ctx, row: Pick<TaskRow, "boardId" | "number"
 async function identifiersFor(ctx: Ctx, ids: string[]): Promise<Map<string, string>> {
   const unique = [...new Set(ids)];
   if (!unique.length) return new Map();
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select({ id: A.id, number: A.number, key: schema.boards.key })
     .from(A)
     .innerJoin(schema.boards, eq(schema.boards.id, A.boardId))
@@ -83,7 +84,7 @@ async function findCirclePath(ctx: Ctx, fromId: string, toId: string): Promise<s
   while (frontier.length) {
     const next: string[] = [];
     for (const chunk of chunks(frontier)) {
-      const edges = await ctx.db
+      const edges = await ctx.ws
         .select({ taskId: D.taskId, dependsOnId: D.dependsOnId })
         .from(D)
         .innerJoin(source, and(eq(source.id, D.taskId), isNull(source.deletedAt)))
@@ -180,7 +181,7 @@ async function emitUpdatedTasks(ctx: Ctx, taskIds: string[], skip?: Set<string>)
   const ids = [...new Set(taskIds)].filter((id) => !skip?.has(id));
   if (!ids.length) return;
   for (const chunk of chunks(ids)) {
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({ id: A.id, boardId: A.boardId })
       .from(A)
       .where(and(inArray(A.id, chunk), sql`${A.deletedAt} is null`))
@@ -208,15 +209,15 @@ export async function writeDependencyChange(
   if (!change.changed) return;
   const nowIso = ctx.now().toISOString();
   if (change.removed.length) {
-    await ctx.db.delete(D).where(and(eq(D.taskId, task.id), inArray(D.dependsOnId, change.removed)));
+    await ctx.ws.delete(D).where(and(eq(D.taskId, task.id), inArray(D.dependsOnId, change.removed)));
   }
   for (const depId of change.added) {
-    await ctx.db
+    await ctx.ws
       .insert(D)
       .values({ taskId: task.id, dependsOnId: depId, createdAt: nowIso })
       .onConflictDoNothing();
   }
-  await ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, task.id));
+  await ctx.ws.update(A).set({ updatedAt: nowIso }).where(eq(A.id, task.id));
   if (opts.log !== false) {
     await logActivity(ctx, {
       taskId: task.id,
@@ -250,7 +251,7 @@ export async function restoreDependencyIds(
       dropped.push(id);
       continue;
     }
-    const [targetRow] = await ctx.db.select().from(A).where(eq(A.id, id)).limit(1);
+    const [targetRow] = await ctx.ws.select().from(A).where(eq(A.id, id)).limit(1);
     if (!targetRow || targetRow.boardId !== task.boardId) {
       dropped.push(id);
       continue;
@@ -284,7 +285,7 @@ export async function restoreDependencyIds(
 export async function dependencyOwnerIdsTouching(ctx: Ctx, taskIds: string[]): Promise<string[]> {
   const owners = new Set<string>();
   for (const chunk of chunks([...new Set(taskIds)])) {
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({ id: D.taskId })
       .from(D)
       .where(or(inArray(D.taskId, chunk), inArray(D.dependsOnId, chunk)));
@@ -302,7 +303,7 @@ export async function removeCrossBoardDependencies(
   if (!moved.size) return [];
   const edges = new Map<string, { taskId: string; dependsOnId: string }>();
   for (const chunk of chunks([...moved])) {
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({ taskId: D.taskId, dependsOnId: D.dependsOnId })
       .from(D)
       .where(or(inArray(D.taskId, chunk), inArray(D.dependsOnId, chunk)));
@@ -324,14 +325,14 @@ export async function removeCrossBoardDependencies(
   }
   const nowIso = ctx.now().toISOString();
   for (const [ownerId, depIds] of removedByOwner) {
-    await ctx.db.delete(D).where(and(eq(D.taskId, ownerId), inArray(D.dependsOnId, depIds)));
-    await ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, ownerId));
+    await ctx.ws.delete(D).where(and(eq(D.taskId, ownerId), inArray(D.dependsOnId, depIds)));
+    await ctx.ws.update(A).set({ updatedAt: nowIso }).where(eq(A.id, ownerId));
   }
   const changes: DependencyChange[] = [];
   for (const [ownerId, depIds] of removedByOwner) {
     const before = beforeByOwner.get(ownerId) ?? [];
     const after = before.filter((id) => !depIds.includes(id));
-    const [owner] = await ctx.db.select().from(A).where(eq(A.id, ownerId)).limit(1);
+    const [owner] = await ctx.ws.select().from(A).where(eq(A.id, ownerId)).limit(1);
     if (owner) {
       await logActivity(ctx, {
         taskId: ownerId,
@@ -353,8 +354,8 @@ export async function emitDependencyNeighborUpdates(ctx: Ctx, changedIds: string
   const changed = new Set(unique);
   const neighbors = new Set<string>();
   for (const chunk of chunks(unique)) {
-    const owners = await ctx.db.select({ id: D.taskId }).from(D).where(inArray(D.dependsOnId, chunk));
-    const targets = await ctx.db.select({ id: D.dependsOnId }).from(D).where(inArray(D.taskId, chunk));
+    const owners = await ctx.ws.select({ id: D.taskId }).from(D).where(inArray(D.dependsOnId, chunk));
+    const targets = await ctx.ws.select({ id: D.dependsOnId }).from(D).where(inArray(D.taskId, chunk));
     for (const row of owners) if (!changed.has(row.id)) neighbors.add(row.id);
     for (const row of targets) if (!changed.has(row.id)) neighbors.add(row.id);
   }
@@ -369,7 +370,7 @@ export async function pruneRestoredDependencyCycles(ctx: Ctx, restoredIds: strin
   for (const id of restored) original.set(id, []);
   const edges: { taskId: string; dependsOnId: string }[] = [];
   for (const chunk of chunks(restored)) {
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({ taskId: D.taskId, dependsOnId: D.dependsOnId })
       .from(D)
       .where(inArray(D.taskId, chunk))
@@ -382,7 +383,7 @@ export async function pruneRestoredDependencyCycles(ctx: Ctx, restoredIds: strin
   const targetIds = [...new Set(edges.map((edge) => edge.dependsOnId))];
   const liveTargets = new Set<string>();
   for (const chunk of chunks(targetIds)) {
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({ id: A.id, deletedAt: A.deletedAt })
       .from(A)
       .where(inArray(A.id, chunk));
@@ -395,7 +396,7 @@ export async function pruneRestoredDependencyCycles(ctx: Ctx, restoredIds: strin
   const nowIso = ctx.now().toISOString();
   for (const edge of outgoing) {
     if (!(await findCirclePath(ctx, edge.dependsOnId, edge.taskId))) continue;
-    await ctx.db.delete(D).where(and(eq(D.taskId, edge.taskId), eq(D.dependsOnId, edge.dependsOnId)));
+    await ctx.ws.delete(D).where(and(eq(D.taskId, edge.taskId), eq(D.dependsOnId, edge.dependsOnId)));
     const list = removedByOwner.get(edge.taskId);
     if (list) list.push(edge.dependsOnId);
     else removedByOwner.set(edge.taskId, [edge.dependsOnId]);
@@ -404,12 +405,12 @@ export async function pruneRestoredDependencyCycles(ctx: Ctx, restoredIds: strin
   const ownerIds = [...removedByOwner.keys()];
   const owners = new Map<string, typeof A.$inferSelect>();
   for (const chunk of chunks(ownerIds)) {
-    const rows = await ctx.db.select().from(A).where(inArray(A.id, chunk));
+    const rows = await ctx.ws.select().from(A).where(inArray(A.id, chunk));
     for (const row of rows) owners.set(row.id, row);
   }
   const changedOwners: string[] = [];
   const changedTargets: string[] = [];
-  const activityRows: (typeof schema.taskActivity.$inferInsert)[] = [];
+  const activityRows: NewRow<typeof schema.taskActivity>[] = [];
   for (const [ownerId, removedIds] of removedByOwner) {
     const owner = owners.get(ownerId);
     if (!owner) continue;
@@ -431,7 +432,7 @@ export async function pruneRestoredDependencyCycles(ctx: Ctx, restoredIds: strin
     changedTargets.push(...removedIds);
   }
   if (changedOwners.length) {
-    await ctx.db.update(A).set({ updatedAt: nowIso }).where(inArray(A.id, changedOwners));
+    await ctx.ws.update(A).set({ updatedAt: nowIso }).where(inArray(A.id, changedOwners));
     await insertMany(ctx, schema.taskActivity, activityRows);
   }
   await emitUpdatedTasks(ctx, [...changedOwners, ...changedTargets], new Set(changedOwners));

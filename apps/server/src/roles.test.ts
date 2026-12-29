@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { addWorkspaceMember, createApiToken, createSession, type UserRole } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
-import { addAccount, json, sessionInit, setupApp, setupSetupApp } from "./test-util";
+import { addAccount, json, sessionInit, setupApp, setupSetupApp, workspaceIdOf } from "./test-util";
 
 type App = Awaited<ReturnType<typeof setupApp>>["app"];
 type Db = Awaited<ReturnType<typeof setupApp>>["db"];
@@ -107,6 +107,7 @@ function expectedStatus(actor: Actor, target: Target, action: Action): number {
 
 async function rolesFixture() {
   const { app, db, login, user: owner } = await setupApp();
+  const workspaceId = await workspaceIdOf(db);
   const admin = await addAccount(db, "admin", "admin password", { role: "admin" });
   const otherAdmin = await addAccount(db, "other-admin", "other-admin password", {
     role: "admin",
@@ -127,9 +128,12 @@ async function rolesFixture() {
   );
   expect(demoteRes.status).toBe(200);
   const disabledSession = await createSession(db, disabled.id, { now: new Date() });
-  const ownerKey = (await createApiToken(db, owner.id, "owner-key", new Date())).token;
-  const adminKey = (await createApiToken(db, admin.id, "admin-key", new Date())).token;
-  const memberKey = (await createApiToken(db, member.id, "member-key", new Date())).token;
+  const ownerKey = (await createApiToken(db, { userId: owner.id, workspaceId }, "owner-key", new Date()))
+    .token;
+  const adminKey = (await createApiToken(db, { userId: admin.id, workspaceId }, "admin-key", new Date()))
+    .token;
+  const memberKey = (await createApiToken(db, { userId: member.id, workspaceId }, "member-key", new Date()))
+    .token;
   const actors: Actor[] = [
     { name: "owner", kind: "session", cookie: ownerCookie, userId: owner.id, role: "owner" },
     { name: "admin", kind: "session", cookie: adminCookie, userId: admin.id, role: "admin" },
@@ -163,8 +167,8 @@ async function rolesFixture() {
   ]);
   const boardId = "roles-board";
   const taskId = "roles-task";
-  await db.insert(schema.boards).values({ id: boardId, name: "Roles", key: "RLS" });
-  await db.insert(schema.tasks).values({ id: taskId, number: 1, boardId, title: "Role task" });
+  await db.insert(schema.boards).values({ workspaceId, id: boardId, name: "Roles", key: "RLS" });
+  await db.insert(schema.tasks).values({ workspaceId, id: taskId, number: 1, boardId, title: "Role task" });
   return {
     app,
     db,
@@ -178,6 +182,7 @@ async function rolesFixture() {
     adminCookie,
     memberCookie,
     taskId,
+    workspaceId,
   };
 }
 
@@ -189,7 +194,7 @@ async function rawTarget(db: Db, role: UserRole): Promise<Target> {
   const username = `target-${n}`;
   const email = `target-${n}@example.com`;
   await db.insert(schema.users).values({ id, username, email, passwordHash: "unused", role });
-  await addWorkspaceMember(db, id, role, new Date());
+  await addWorkspaceMember(db, { workspaceId: await workspaceIdOf(db), userId: id, role }, new Date());
   return { id, username, role };
 }
 
@@ -268,6 +273,7 @@ async function actionRequest(
     case "revoke key": {
       const keyId = randomUUID();
       await fixture.db.insert(schema.apiTokens).values({
+        workspaceId: fixture.workspaceId,
         id: keyId,
         userId: target.id,
         name: `key-${n}`,
@@ -285,6 +291,7 @@ async function actionRequest(
     case "delete comment": {
       const commentId = randomUUID();
       await fixture.db.insert(schema.taskComments).values({
+        workspaceId: fixture.workspaceId,
         id: commentId,
         taskId: fixture.taskId,
         body: "role comment",
@@ -405,10 +412,30 @@ describe("role details and races", () => {
 
   it("filters all keys and links to the accounts an owner or admin may manage", async () => {
     const fixture = await rolesFixture();
-    const ownerToken = await createApiToken(fixture.db, fixture.owner.id, "own", new Date());
-    const adminToken = await createApiToken(fixture.db, fixture.admin.id, "own", new Date());
-    const otherAdminToken = await createApiToken(fixture.db, fixture.otherAdmin.id, "own", new Date());
-    const memberToken = await createApiToken(fixture.db, fixture.member.id, "own", new Date());
+    const ownerToken = await createApiToken(
+      fixture.db,
+      { userId: fixture.owner.id, workspaceId: fixture.workspaceId },
+      "own",
+      new Date(),
+    );
+    const adminToken = await createApiToken(
+      fixture.db,
+      { userId: fixture.admin.id, workspaceId: fixture.workspaceId },
+      "own",
+      new Date(),
+    );
+    const otherAdminToken = await createApiToken(
+      fixture.db,
+      { userId: fixture.otherAdmin.id, workspaceId: fixture.workspaceId },
+      "own",
+      new Date(),
+    );
+    const memberToken = await createApiToken(
+      fixture.db,
+      { userId: fixture.member.id, workspaceId: fixture.workspaceId },
+      "own",
+      new Date(),
+    );
     const ownerKeys = await json<Array<{ id: string; username: string }>>(
       await fixture.app.request("/api/v1/tokens?all=true", {
         headers: { Cookie: fixture.ownerCookie },
@@ -560,7 +587,12 @@ describe("role details and races", () => {
         statuses: [204, 403],
         run: async () => {
           const target = await rawTarget(fixture.db, "member");
-          const token = await createApiToken(fixture.db, target.id, `race-key-${++sequence}`, new Date());
+          const token = await createApiToken(
+            fixture.db,
+            { userId: target.id, workspaceId: fixture.workspaceId },
+            `race-key-${++sequence}`,
+            new Date(),
+          );
           return await fixture.app.request(
             `/api/v1/tokens/${token.record.id}`,
             sessionInit(fixture.adminCookie, "DELETE"),
@@ -574,6 +606,7 @@ describe("role details and races", () => {
           const target = await rawTarget(fixture.db, "member");
           const commentId = randomUUID();
           await fixture.db.insert(schema.taskComments).values({
+            workspaceId: fixture.workspaceId,
             id: commentId,
             taskId: fixture.taskId,
             body: "race comment",
@@ -694,6 +727,7 @@ describe("role details and races", () => {
       const target = await rawTarget(fixture.db, "member");
       const commentId = randomUUID();
       await fixture.db.insert(schema.taskComments).values({
+        workspaceId: fixture.workspaceId,
         id: commentId,
         taskId: fixture.taskId,
         body: "race comment",

@@ -61,7 +61,7 @@ async function resolveQueryProperty(
   ref: string,
   field: "property" | "sortByProperty" = "property",
 ): Promise<BoardProperty> {
-  const [byId] = await ctx.db.select(shownColumns(BP)).from(BP).where(eq(BP.id, ref)).limit(1);
+  const [byId] = await ctx.ws.select(shownColumns(BP)).from(BP).where(eq(BP.id, ref)).limit(1);
   if (byId) {
     if (boardId && byId.boardId !== boardId) {
       throw new ServiceError("invalid", `${field}: that property is not on this board`);
@@ -69,7 +69,7 @@ async function resolveQueryProperty(
     return byId;
   }
   const lower = ref.trim().toLowerCase();
-  const query = ctx.db.select(shownColumns(BP)).from(BP);
+  const query = ctx.ws.select(shownColumns(BP)).from(BP);
   const matches = boardId
     ? await query.where(and(eq(BP.boardId, boardId), sql`lower(${BP.name}) = ${lower}`))
     : await query.where(sql`lower(${BP.name}) = ${lower}`);
@@ -95,7 +95,7 @@ async function propertyFilterWhere(ctx: Ctx, filters: TaskFilters): Promise<SQL 
   }
   const def = await resolveQueryProperty(ctx, filters.boardId, filters.property);
   const op = filters.propertyOp ?? "equals";
-  const exists = sql`exists (select 1 from task_property_values tpv where tpv.task_id = ${A.id} and tpv.property_id = ${def.id})`;
+  const exists = sql`exists (select 1 from task_property_values tpv where tpv.workspace_id = ${A.workspaceId} and tpv.task_id = ${A.id} and tpv.property_id = ${def.id})`;
   if (op === "is_empty") return sql`not ${exists}`;
   if (op === "is_not_empty") return exists;
   if (filters.propertyValue === undefined) {
@@ -111,9 +111,9 @@ async function propertyFilterWhere(ctx: Ctx, filters: TaskFilters): Promise<SQL 
     throw err;
   }
   if (def.type === "multi_select") {
-    return sql`exists (select 1 from task_property_values tpv where tpv.task_id = ${A.id} and tpv.property_id = ${def.id} and exists (select 1 from jsonb_array_elements_text(tpv.value) as je(value) where je.value = ${String(stored)}))`;
+    return sql`exists (select 1 from task_property_values tpv where tpv.workspace_id = ${A.workspaceId} and tpv.task_id = ${A.id} and tpv.property_id = ${def.id} and exists (select 1 from jsonb_array_elements_text(tpv.value) as je(value) where je.value = ${String(stored)}))`;
   }
-  return sql`exists (select 1 from task_property_values tpv where tpv.task_id = ${A.id} and tpv.property_id = ${def.id} and tpv.value = ${JSON.stringify(stored)}::jsonb)`;
+  return sql`exists (select 1 from task_property_values tpv where tpv.workspace_id = ${A.workspaceId} and tpv.task_id = ${A.id} and tpv.property_id = ${def.id} and tpv.value = ${JSON.stringify(stored)}::jsonb)`;
 }
 
 type PropertySort = { expr: SQL; propertyId: string };
@@ -187,7 +187,7 @@ export function assigneeFilterSql(ctx: Ctx, value: string | string[] | undefined
 
 /** Open live tasks per assignee, in one grouped query. */
 export async function openTaskCountsByAssignee(ctx: Ctx): Promise<Map<string, number>> {
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select({ assigneeId: A.assigneeId, n: sql<number>`count(*)` })
     .from(A)
     .where(
@@ -215,7 +215,7 @@ export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQ
   const labelIds = labelIdsOf(filters.labelId);
   if (labelIds.length) {
     where.push(
-      sql`exists (select 1 from task_labels tl where tl.task_id = ${A.id} and tl.label_id in (${sql.join(
+      sql`exists (select 1 from task_labels tl where tl.workspace_id = ${A.workspaceId} and tl.task_id = ${A.id} and tl.label_id in (${sql.join(
         labelIds.map((id) => sql`${id}`),
         sql`, `,
       )}))`,
@@ -265,7 +265,7 @@ export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQ
     }
   }
   if (filters.waiting !== undefined) {
-    const waitingExpr = sql`exists (select 1 from task_dependencies td join tasks dep on dep.id = td.depends_on_id where td.task_id = ${A.id} and dep.deleted_at is null and dep.status = 'open')`;
+    const waitingExpr = sql`exists (select 1 from task_dependencies td join tasks dep on dep.workspace_id = td.workspace_id and dep.id = td.depends_on_id where td.workspace_id = ${A.workspaceId} and td.task_id = ${A.id} and dep.deleted_at is null and dep.status = 'open')`;
     where.push(filters.waiting ? waitingExpr : sql`not (${waitingExpr})`);
   }
   if (filters.needsYou !== undefined) {
@@ -274,7 +274,7 @@ export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQ
     where.push(filters.needsYou ? questionExpr : sql`not (${questionExpr})`);
   }
   if (filters.answered !== undefined) {
-    const answeredExpr = answeredQuestionSql(A.id, ctx.actor, ctx.userId);
+    const answeredExpr = answeredQuestionSql(ctx, A.id);
     where.push(filters.answered ? answeredExpr : sql`not (${answeredExpr})`);
   }
   const propertyWhere = await propertyFilterWhere(ctx, filters);
@@ -323,7 +323,7 @@ async function readTasks(ctx: Ctx, filters: TaskFilters, opts: ListTasksOptions)
   const selection = getTableColumns(A);
   const whereAll = and(...where);
   const rows = sort
-    ? await ctx.db
+    ? await ctx.ws
         .select(selection)
         .from(A)
         .leftJoin(TPV, and(eq(TPV.taskId, A.id), eq(TPV.propertyId, sort.propertyId)))
@@ -331,7 +331,7 @@ async function readTasks(ctx: Ctx, filters: TaskFilters, opts: ListTasksOptions)
         .orderBy(...order)
         .limit(limit)
         .offset(offset)
-    : await ctx.db
+    : await ctx.ws
         .select(selection)
         .from(A)
         .where(whereAll)
@@ -340,7 +340,7 @@ async function readTasks(ctx: Ctx, filters: TaskFilters, opts: ListTasksOptions)
         .offset(offset);
   const rc = await loadReadContext(ctx, rows);
   const tasks = rows.map((row) => toTask(ctx, row, rc));
-  const [count] = await ctx.db
+  const [count] = await ctx.ws
     .select({ n: sql<number>`count(*)` })
     .from(A)
     .where(and(...where));
@@ -397,7 +397,7 @@ export async function boardCards(
 async function readBoardCards(ctx: Ctx, boardId: string, opts: BoardCardsOptions): Promise<BoardCards> {
   const board = await requireBoard(ctx, boardId);
   const resolvedBoardId = board.id;
-  const stages = await ctx.db
+  const stages = await ctx.ws
     .select()
     .from(S)
     .where(and(eq(S.boardId, resolvedBoardId), isNull(S.deletedAt)))
@@ -435,13 +435,13 @@ async function readBoardCards(ctx: Ctx, boardId: string, opts: BoardCardsOptions
   const selection = getTableColumns(A);
   const whereAll = and(...where);
   const rows = sort
-    ? await ctx.db
+    ? await ctx.ws
         .select(selection)
         .from(A)
         .leftJoin(TPV, and(eq(TPV.taskId, A.id), eq(TPV.propertyId, sort.propertyId)))
         .where(whereAll)
         .orderBy(...order)
-    : await ctx.db
+    : await ctx.ws
         .select(selection)
         .from(A)
         .where(whereAll)

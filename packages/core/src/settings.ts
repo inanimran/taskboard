@@ -1,9 +1,9 @@
-import { userSettings, workspaces } from "@taskboard/database/schema";
-import { canManageMember, lockUsers } from "@taskboard/platform";
+import { userSettings } from "@taskboard/database/schema";
+import { canManageMember } from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { accountsDb, type Ctx, tx } from "./ctx";
+import { type Ctx, lockAccounts, tx } from "./ctx";
 import { defaultBoardIdSql } from "./services/boardDefaults";
 import { writeDefaultBoard } from "./services/boards";
 import {
@@ -82,12 +82,13 @@ export async function getSettings(ctx: Ctx): Promise<Settings> {
       us.timezone as timezone,
       us.time_format as time_format,
       to_char(m.agent_seen_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as agent_seen_at,
-      to_char((select created_at from users where id = ${ctx.userId ?? ""}) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as user_created_at,
+      to_char(u.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as user_created_at,
       ${defaultBoardIdSql(ctx)} as default_board_id
-    from (select 1) x
-    left join user_settings us on us.user_id = ${ctx.userId ?? ""}
-    left join workspaces w on w.id = ${workspaceId}
-    left join workspace_members m on m.workspace_id = ${workspaceId} and m.user_id = ${ctx.userId ?? ""}
+    from workspaces w
+    left join workspace_members m on m.workspace_id = w.id and m.user_id = ${ctx.userId ?? ""}
+    left join users u on u.id = m.user_id
+    left join user_settings us on us.user_id = m.user_id
+    where w.id = ${workspaceId}
   `,
   );
   const row = result.rows[0];
@@ -144,7 +145,7 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Se
     const userId = ctx.userId;
     if (!userId) throw new ServiceError("forbidden", "Only an account can change settings");
     // Lock the account row so a concurrent disable or demotion has committed before the check.
-    const locked = await lockUsers(accountsDb(ctx), [userId]);
+    const locked = await lockAccounts(ctx, [userId]);
     const actor = locked.get(userId);
     if (!actor || actor.disabledAt !== null) {
       throw new ServiceError("forbidden", "Only an enabled account can change settings");
@@ -177,7 +178,7 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Se
       await writeDefaultBoard(ctx, personal.defaultBoardId);
     }
     if (changesShared) {
-      await ctx.ws.update(workspaces).set({ ...shared, updatedAt: nowIso });
+      await ctx.ws.updateSettings({ ...shared, updatedAt: nowIso });
     }
   });
   return await getSettings(ctx);

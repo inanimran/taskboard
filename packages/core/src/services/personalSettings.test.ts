@@ -13,7 +13,7 @@ import {
   moveTaskToDay,
   updateTask,
 } from "../index";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 
 describe("personal and shared time zones", () => {
   it("gives two people in different zones different today, overdue, filters and calendar days", async () => {
@@ -25,7 +25,7 @@ describe("personal and shared time zones", () => {
       now: () => asOf,
     });
     const blair = await createTestCtx({
-      db: alex.db,
+      db: testDb(alex),
       actor: "blair",
       tz: "Asia/Tokyo",
       sharedTz: "UTC",
@@ -100,7 +100,7 @@ describe("personal and shared time zones", () => {
       now: () => now,
     });
     const blair = await createTestCtx({
-      db: alex.db,
+      db: testDb(alex),
       actor: "blair",
       tz: "Asia/Tokyo",
       sharedTz,

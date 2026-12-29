@@ -22,7 +22,7 @@ import {
   validateRole,
   validateUsername,
 } from "./users";
-import { addWorkspaceMember } from "./workspaces";
+import { addWorkspaceMember, firstWorkspaceOf } from "./workspaces";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const USER_LINK_TTL_DAYS = 7;
@@ -346,8 +346,9 @@ export async function acceptUserLink(
           })
           .returning();
         if (!row) throw new ServiceError("not_found", "user not found");
-        await addWorkspaceMember(txDb, row.id, row.role, now);
-        await initializePlatformAccount(txDb, row.id, now, { timezone });
+        const workspaceId = await firstWorkspaceOf(txDb, creator.id);
+        await addWorkspaceMember(txDb, { workspaceId, userId: row.id, role: row.role }, now);
+        await initializePlatformAccount(txDb, { userId: row.id, workspaceId }, now, { timezone });
         await tx.update(userLinks).set({ usedAt: nowIso }).where(eq(userLinks.id, link.id));
         const sessionToken = await createSession(txDb, row.id, { now });
         return { kind: "invite" as const, user: userFromRow(row), sessionToken };

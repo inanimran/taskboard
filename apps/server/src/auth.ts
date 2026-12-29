@@ -1,11 +1,4 @@
-import {
-  type Ctx,
-  createCtx,
-  type Db,
-  loadRequestScope,
-  requestScopeOf,
-  requestScopeSql,
-} from "@taskboard/core";
+import { type Ctx, createCtx, type Db, requestScopeOf, requestScopeSql } from "@taskboard/core";
 import {
   DEFAULT_SESSION_TTL_DAYS,
   type RequestScope,
@@ -108,17 +101,16 @@ export type RequestCtxDeps = {
 export type AuthMiddlewareDeps = RequestCtxDeps & CookieSecurity;
 
 /** Builds the per-request core context shared by REST and MCP. */
-export async function createRequestCtx(
+export function createRequestCtx(
   deps: RequestCtxDeps,
   actor: string,
   userId: string | null,
   role: UserRole | null,
+  { tz, workspace }: RequestScope,
   origin?: string,
   baseUrl?: string,
   idempotencyScope?: string,
-  scope?: RequestScope,
-): Promise<Ctx> {
-  const { tz, workspace } = scope ?? (await loadRequestScope(deps.db, userId));
+): Ctx {
   if (!workspace) throw new ApiError(404, "not_found", "Workspace not found");
   return createCtx({
     db: deps.db,
@@ -203,15 +195,15 @@ export function createAuthMiddleware({
     c.set("auth", auth);
     c.set(
       "ctx",
-      await createRequestCtx(
+      createRequestCtx(
         { db, now, events },
         actor,
         userId,
         role,
+        scope,
         parseClientId(c.req.header("x-taskboard-client")),
         requestOrigin(c.req.url, c.req.raw.headers, trustProxy),
         idempotencyScope,
-        scope,
       ),
     );
     await next();

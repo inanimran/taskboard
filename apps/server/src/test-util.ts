@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { type Db, initializeAccount, type User, users } from "@taskboard/core";
+import { type Db, initializeAccount, listAllWorkspaces, type User, users } from "@taskboard/core";
 import { useTestDb } from "@taskboard/database/testing";
 import {
   addWorkspaceMember,
@@ -67,6 +67,13 @@ export async function setupApp(
   return { db, events, app, login, user };
 }
 
+/** The workspace that setup made. */
+export async function workspaceIdOf(db: Db): Promise<string> {
+  const [workspace] = await listAllWorkspaces(db);
+  if (!workspace) throw new Error("workspace missing");
+  return workspace.id;
+}
+
 /** Adds a second account with a real password hash so both accounts can sign in. */
 export async function addAccount(
   db: Db,
@@ -89,8 +96,9 @@ export async function addAccount(
     .returning();
   if (!row) throw new Error("test account was not created");
   const now = opts.now ?? new Date();
-  await addWorkspaceMember(db, row.id, row.role, now);
-  await initializeAccount(db, row.id, now, opts.timezone ? { timezone: opts.timezone } : {});
+  const account = { userId: row.id, workspaceId: await workspaceIdOf(db) };
+  await addWorkspaceMember(db, { ...account, role: row.role }, now);
+  await initializeAccount(db, account, now, opts.timezone ? { timezone: opts.timezone } : {});
   return {
     id: row.id,
     username: row.username,

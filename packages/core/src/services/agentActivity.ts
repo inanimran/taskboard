@@ -301,7 +301,7 @@ export async function openQuestionOnlyRoots(
     for (const comment of await ctx.ws
       .select({ id: schema.taskComments.id })
       .from(schema.taskComments)
-      .where(and(inArray(schema.taskComments.id, chunk), openQuestionWhere()))) {
+      .where(and(inArray(schema.taskComments.id, chunk), openQuestionWhere(ctx)))) {
       open.add(comment.id);
     }
   }

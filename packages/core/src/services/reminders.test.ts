@@ -14,7 +14,7 @@ import {
   undoBatch,
   updateTask,
 } from "../index";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 
 const must = <T>(value: T | null | undefined): T => {
   if (value === null || value === undefined) throw new Error("expected a value");
@@ -212,7 +212,7 @@ describe("reminders", () => {
       dueAt: "2026-10-17T10:00:00.000Z",
       remindOffset: 0,
     });
-    await ctx.db.execute(sql`
+    await testDb(ctx).execute(sql`
       create function fail_reminder() returns trigger as $$
       begin
         if new.id = ${sql.raw(`'${failing.id}'`)} then
@@ -222,7 +222,7 @@ describe("reminders", () => {
       end;
       $$ language plpgsql
     `);
-    await ctx.db.execute(sql`
+    await testDb(ctx).execute(sql`
       create trigger fail_reminder_trigger
       before update on tasks
       for each row
@@ -283,15 +283,15 @@ describe("reminders", () => {
         }),
       );
     }
-    await ctx.db
+    await ctx.ws
       .update(tasksTable)
       .set({ createdAt: "2026-01-01T00:00:03.000Z" })
       .where(eq(tasksTable.id, must(tasks[0]).id));
-    await ctx.db
+    await ctx.ws
       .update(tasksTable)
       .set({ createdAt: "2026-01-01T00:00:01.000Z" })
       .where(eq(tasksTable.id, must(tasks[1]).id));
-    await ctx.db
+    await ctx.ws
       .update(tasksTable)
       .set({ createdAt: "2026-01-01T00:00:02.000Z" })
       .where(eq(tasksTable.id, must(tasks[2]).id));

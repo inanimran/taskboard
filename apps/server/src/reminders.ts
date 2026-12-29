@@ -1,9 +1,10 @@
 import {
   type Ctx,
+  type CtxWorkspace,
   createCtx,
   type Db,
   fireDueReminders,
-  loadRequestScope,
+  listAllWorkspaces,
   purgeTrash,
 } from "@taskboard/core";
 import { purgeExpiredSessions, purgeOldUserLinks } from "@taskboard/platform";
@@ -22,23 +23,21 @@ export type ReminderLoopDeps = {
   intervals?: { reminders?: number; sessions?: number; trash?: number };
 };
 
-/** A context for work nobody asked for; null before the first account made a workspace. */
-async function systemCtx(db: Db, now: () => Date, events: EventHub): Promise<Ctx | null> {
-  const { tz, workspace } = await loadRequestScope(db, null);
-  if (!workspace) return null;
+/** A context for work in one workspace that nobody asked for. */
+function systemCtx(db: Db, workspace: CtxWorkspace, now: () => Date, events: EventHub): Ctx {
   return createCtx({
     db,
+    workspace,
     actor: "system",
     userId: null,
     role: null,
     now,
-    tz,
-    workspace,
+    tz: workspace.timezone,
     onChange: (event) => {
       const { audience, ...rest } = event;
       events.publish(rest, audience);
     },
-    onError: (message, err) => log.error({ component: "events", err }, message),
+    onError: (message, err) => log.error({ component: "events", workspaceId: workspace.id, err }, message),
   });
 }
 
@@ -67,16 +66,33 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
     void promise.finally(() => running.delete(promise));
   };
 
+  /** Runs `fn` in every workspace, one after the other; one that fails does not stop the rest. */
+  const inEachWorkspace = async (
+    component: TickName,
+    fn: (ctx: Ctx, archived: boolean) => Promise<void>,
+  ): Promise<void> => {
+    for (const { archived, ...workspace } of await listAllWorkspaces(db)) {
+      if (stopped) return;
+      try {
+        await fn(systemCtx(db, workspace, now, events), archived);
+      } catch (err) {
+        log.error({ component, workspaceId: workspace.id, err }, "failed");
+      }
+    }
+  };
+
   const reminderTick = () =>
     runTick("reminders", async () => {
       const at = now();
-      const ctx = await systemCtx(db, now, events);
-      if (!ctx) return;
-      const fired = await fireDueReminders(ctx, at);
-      for (const { task, recipientId } of fired) {
-        events.publish({ type: "reminder", task }, recipientId ? { userIds: [recipientId] } : undefined);
-      }
-      if (fired.length > 0) log.info({ component: "reminders" }, `fired ${fired.length}`);
+      await inEachWorkspace("reminders", async (ctx, archived) => {
+        if (archived) return;
+        const fired = await fireDueReminders(ctx, at);
+        for (const { task, recipientId } of fired) {
+          events.publish({ type: "reminder", task }, recipientId ? { userIds: [recipientId] } : undefined);
+        }
+        if (fired.length > 0)
+          log.info({ component: "reminders", workspaceId: ctx.workspace.id }, `fired ${fired.length}`);
+      });
     });
 
   const sessionTick = () =>
@@ -90,12 +106,13 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
     });
 
   const trashTick = () =>
-    runTick("trash", async () => {
-      const ctx = await systemCtx(db, now, events);
-      if (!ctx) return;
-      const purged = await purgeTrash(ctx);
-      if (purged > 0) log.info({ component: "trash" }, `purged ${purged} rows`);
-    });
+    runTick("trash", () =>
+      inEachWorkspace("trash", async (ctx) => {
+        const purged = await purgeTrash(ctx);
+        if (purged > 0)
+          log.info({ component: "trash", workspaceId: ctx.workspace.id }, `purged ${purged} rows`);
+      }),
+    );
 
   reminderTick();
   sessionTick();

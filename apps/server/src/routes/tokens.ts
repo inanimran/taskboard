@@ -31,7 +31,12 @@ export function tokenRoutes({ events }: { events: EventHub }) {
     const auth = requireSession(c);
     const { name } = await parseBody(c, tokenCreateSchema);
     const ctx = c.get("ctx");
-    const created = await createApiToken(accountsDb(ctx), auth.user.id, name, ctx.now());
+    const created = await createApiToken(
+      accountsDb(ctx),
+      { userId: auth.user.id, workspaceId: ctx.workspace.id },
+      name,
+      ctx.now(),
+    );
     events.publish(
       {
         entity: "token",

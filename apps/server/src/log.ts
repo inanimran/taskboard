@@ -3,7 +3,7 @@ import type { LogFormat, LogLevel } from "@taskboard/config";
 import pino, { type Logger } from "pino";
 
 // Fixed field names: requestId, actor, userId, method, path, status, ms, tool, ok, ip, reason, err,
-// component. requestId and actor come from the request context; userId names the target account
+// component, workspaceId. requestId and actor come from the request context; userId names the target account
 // for user and link logs. Never log passwords, tokens, cookies, search text, task titles or notes.
 
 type RequestLog = { requestId: string; actor?: string };
@@ -18,7 +18,9 @@ type ErrorValue = {
 type LogOutput = (line: string) => void;
 
 const requestLog = new AsyncLocalStorage<RequestLog>();
-const FIELD_ORDER = "tool ok method path status ms actor ip reason component requestId".split(" ");
+const FIELD_ORDER = "tool ok method path status ms actor ip reason component workspaceId requestId".split(
+  " ",
+);
 
 let stdout: ReturnType<typeof pino.destination> | undefined;
 

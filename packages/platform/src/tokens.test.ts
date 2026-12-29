@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
 import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
-import { createTestDb, ensureTestWorkspace, type TestDb } from "@taskboard/database/testing";
+import { createTestDb, ensureTestWorkspace, TEST_WORKSPACE, type TestDb } from "@taskboard/database/testing";
 import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApiToken, isApiTokenActive, listApiTokens, revokeAnyApiToken, verifyApiToken } from "./tokens";
 
+const workspaceId = TEST_WORKSPACE.id;
 const T0 = new Date("2026-01-01T00:00:00.000Z");
 
 const opened: TestDb[] = [];
@@ -32,13 +33,14 @@ async function addUser(db: Db, id: string, username: string) {
   await db
     .insert(schema.users)
     .values({ id, username, email: `${username}@example.com`, passwordHash: "unused" });
+  await db.insert(schema.workspaceMembers).values({ workspaceId, userId: id });
 }
 
 describe("API tokens", () => {
   it("stores only the hash and prefix, verifies by token, and throttles lastUsedAt", async () => {
     const db = await newDb();
     await addUser(db, "u1", "alex");
-    const { token, record } = await createApiToken(db, "u1", "laptop agent", T0);
+    const { token, record } = await createApiToken(db, { userId: "u1", workspaceId }, "laptop agent", T0);
 
     expect(token.startsWith("tb_")).toBe(true);
     expect(record.userId).toBe("u1");
@@ -71,7 +73,7 @@ describe("API tokens", () => {
   it("rejects revoked tokens and keeps the first revocation timestamp", async () => {
     const db = await newDb();
     await addUser(db, "u1", "alex");
-    const { token, record } = await createApiToken(db, "u1", "agent", T0);
+    const { token, record } = await createApiToken(db, { userId: "u1", workspaceId }, "agent", T0);
 
     expect(await revokeAnyApiToken(db, "u1", record.id, T0)).toMatchObject({ revoked: true });
     expect(await verifyApiToken(db, token, T0)).toBeNull();
@@ -88,8 +90,8 @@ describe("API tokens", () => {
     const db = await newDb();
     await addUser(db, "u1", "alex");
     const results = await Promise.allSettled([
-      createApiToken(db, "u1", "agent", T0),
-      createApiToken(db, "u1", "agent", T0),
+      createApiToken(db, { userId: "u1", workspaceId }, "agent", T0),
+      createApiToken(db, { userId: "u1", workspaceId }, "agent", T0),
     ]);
     const fulfilled = results.filter((result) => result.status === "fulfilled");
     const rejected = results.filter((result) => result.status === "rejected");
@@ -101,11 +103,11 @@ describe("API tokens", () => {
     const rows = await db.select().from(schema.apiTokens);
     expect(rows).toHaveLength(1);
 
-    await createApiToken(db, "u1", "AGENT", T0);
+    await createApiToken(db, { userId: "u1", workspaceId }, "AGENT", T0);
     const active = (await db.select().from(schema.apiTokens)).find((row) => row.name === "agent");
     if (!active) throw new Error("active token missing");
     expect(await revokeAnyApiToken(db, "u1", active.id, T0)).toMatchObject({ revoked: true });
-    const recreated = await createApiToken(db, "u1", "agent", T0);
+    const recreated = await createApiToken(db, { userId: "u1", workspaceId }, "agent", T0);
     expect(recreated.record.name).toBe("agent");
   });
 
@@ -113,8 +115,8 @@ describe("API tokens", () => {
     const db = await newDb();
     await addUser(db, "u1", "alex");
     await addUser(db, "u2", "blair");
-    const first = await createApiToken(db, "u1", "agent", T0);
-    const second = await createApiToken(db, "u2", "agent", T0);
+    const first = await createApiToken(db, { userId: "u1", workspaceId }, "agent", T0);
+    const second = await createApiToken(db, { userId: "u2", workspaceId }, "agent", T0);
 
     expect((await listApiTokens(db, "u1")).map((item) => item.id)).toEqual([first.record.id]);
     expect((await listApiTokens(db, "u2")).map((item) => item.id)).toEqual([second.record.id]);
@@ -136,7 +138,9 @@ describe("API tokens", () => {
     const db = await newDb();
     await addUser(db, "u1", "alex");
     await db.update(schema.users).set({ disabledAt: T0.toISOString() }).where(sql`id = 'u1'`);
-    await expect(createApiToken(db, "u1", "agent", T0)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(createApiToken(db, { userId: "u1", workspaceId }, "agent", T0)).rejects.toMatchObject({
+      code: "forbidden",
+    });
     expect(await db.select().from(schema.apiTokens)).toEqual([]);
   });
 });

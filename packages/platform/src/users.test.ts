@@ -24,6 +24,7 @@ import {
   verifyLoginWithHash,
   verifyPasswordById,
 } from "./users";
+import { firstWorkspaceOf } from "./workspaces";
 
 const TEST_COST = 2 ** 10;
 
@@ -453,7 +454,12 @@ describe("users", () => {
     const link = await createUserLink(db, { kind: "invite", role: "member" }, new Date(), {
       actorId: admin.id,
     });
-    const token = await createApiToken(db, member.id, "key", new Date());
+    const token = await createApiToken(
+      db,
+      { userId: member.id, workspaceId: await firstWorkspaceOf(db, member.id) },
+      "key",
+      new Date(),
+    );
     await updateUserAdmin(db, admin.id, { role: "member" }, { actorId: owner.id });
 
     for (const call of [
@@ -631,7 +637,12 @@ describe("users", () => {
     const { db, owner } = await setup();
     const t0 = new Date("2026-01-01T00:00:00.000Z");
     const session = await createSession(db, owner.id, { now: t0 });
-    const { token } = await createApiToken(db, owner.id, "agent", t0);
+    const { token } = await createApiToken(
+      db,
+      { userId: owner.id, workspaceId: await firstWorkspaceOf(db, owner.id) },
+      "agent",
+      t0,
+    );
     await db.execute(sql.raw("create table activity_writes (n int)"));
     await db.execute(
       sql.raw(

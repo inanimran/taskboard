@@ -8,7 +8,9 @@ import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { acquireServerLock, closeDb, dbErrorCode, dbErrorConstraint, openDb } from "./db";
 import * as schema from "./schema";
-import { createTestDb, ensureTestWorkspace, testDatabaseUrl, useTestDb } from "./testing";
+import { createTestDb, ensureTestWorkspace, TEST_WORKSPACE, testDatabaseUrl, useTestDb } from "./testing";
+
+const workspaceId = TEST_WORKSPACE.id;
 
 let freshCounter = 0;
 
@@ -90,7 +92,7 @@ describe("openDb", () => {
     try {
       const first = await openDb(fresh.url);
       await ensureTestWorkspace(first);
-      await first.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
+      await first.insert(schema.boards).values({ workspaceId, id: "b1", name: "Work", key: "WRK" });
       const before = await first.execute<{ n: number }>(
         sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
       );
@@ -177,19 +179,22 @@ describe("openDb", () => {
   it("enforces foreign keys, checks and the due date rule", async () => {
     await withTestDb(async (_url, db) => {
       await ensureTestWorkspace(db);
-      await db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
+      await db.insert(schema.boards).values({ workspaceId, id: "b1", name: "Work", key: "WRK" });
 
       const fkError = await caught(
-        db.insert(schema.boardStages).values({ id: "s-bad", boardId: "missing", name: "Backlog" }),
+        db
+          .insert(schema.boardStages)
+          .values({ workspaceId, id: "s-bad", boardId: "missing", name: "Backlog" }),
       );
       expect(dbErrorCode(fkError)).toBe("23503");
       expect(dbErrorConstraint(fkError)).toBe("board_stages_board_fk");
 
-      await db.insert(schema.boardStages).values({ id: "s1", boardId: "b1", name: "Backlog" });
+      await db.insert(schema.boardStages).values({ workspaceId, id: "s1", boardId: "b1", name: "Backlog" });
       expect(await db.select().from(schema.boardStages)).toHaveLength(1);
 
       const statusError = await caught(
         db.insert(schema.tasks).values({
+          workspaceId,
           id: "t-bad-status",
           boardId: "b1",
           number: 1,
@@ -202,6 +207,7 @@ describe("openDb", () => {
 
       const priorityError = await caught(
         db.insert(schema.tasks).values({
+          workspaceId,
           id: "t-bad-priority",
           boardId: "b1",
           number: 2,
@@ -214,6 +220,7 @@ describe("openDb", () => {
 
       const dueError = await caught(
         db.insert(schema.tasks).values({
+          workspaceId,
           id: "t-bad-due",
           boardId: "b1",
           number: 3,
@@ -226,6 +233,7 @@ describe("openDb", () => {
       expect(dbErrorConstraint(dueError)).toBe("tasks_due_check");
 
       await db.insert(schema.tasks).values({
+        workspaceId,
         id: "t-date",
         boardId: "b1",
         number: 4,
@@ -233,6 +241,7 @@ describe("openDb", () => {
         dueDate: "2026-12-27",
       });
       await db.insert(schema.tasks).values({
+        workspaceId,
         id: "t-time",
         boardId: "b1",
         number: 5,
@@ -249,7 +258,7 @@ describe("openDb", () => {
       const agentIndex = defOf("task_activity_agent_idx");
       expect(agentIndex).toMatch(/left"?\(actor, 6\)/);
       expect(agentIndex).not.toContain("substr");
-      expect(agentIndex).toContain("(workspace_id, at, seq, task_id)");
+      expect(agentIndex).toContain("(workspace_id, seq, task_id)");
       expect(defOf("task_activity_at_idx")).toContain("(workspace_id, at, seq)");
       expect(defOf("task_activity_task_idx")).toContain("(workspace_id, task_id, at, seq)");
       expect(defOf("task_activity_board_idx")).toContain("(workspace_id, board_id, at, seq)");
@@ -351,13 +360,9 @@ describe("openDb", () => {
     await withTestDb(async (_url, db) => {
       const fixed = "2026-12-27T16:00:00.123Z";
       await ensureTestWorkspace(db);
-      await db.insert(schema.boards).values({
-        id: "b1",
-        name: "Work",
-        key: "WRK",
-        createdAt: fixed,
-        updatedAt: fixed,
-      });
+      await db
+        .insert(schema.boards)
+        .values({ workspaceId, id: "b1", name: "Work", key: "WRK", createdAt: fixed, updatedAt: fixed });
       const board = (await db.select().from(schema.boards).where(eq(schema.boards.id, "b1")))[0];
       expect(board?.createdAt).toBe(fixed);
       expect(board?.updatedAt).toBe(fixed);
@@ -365,6 +370,7 @@ describe("openDb", () => {
       const inserted = await db
         .insert(schema.tasks)
         .values({
+          workspaceId,
           id: "t1",
           boardId: "b1",
           number: 1,
@@ -381,7 +387,7 @@ describe("openDb", () => {
 
       const comment = await db
         .insert(schema.taskComments)
-        .values({ id: "c1", taskId: "t1", body: "Hello", createdAt: fixed })
+        .values({ workspaceId, id: "c1", taskId: "t1", body: "Hello", createdAt: fixed })
         .returning();
       expect(comment[0]?.createdAt).toBe(fixed);
       expect(typeof comment[0]?.seq).toBe("number");
@@ -389,7 +395,7 @@ describe("openDb", () => {
       const early = "0001-01-01T00:00:00.123Z";
       const oldBoard = await db
         .insert(schema.boards)
-        .values({ id: "b-old", name: "Old", key: "OLD", createdAt: early })
+        .values({ workspaceId, id: "b-old", name: "Old", key: "OLD", createdAt: early })
         .returning();
       expect(oldBoard[0]?.createdAt).toBe(early);
     });
@@ -398,7 +404,7 @@ describe("openDb", () => {
   it("rejects invalid timestamp strings", async () => {
     await withTestDb(async (_url, db) => {
       await ensureTestWorkspace(db);
-      await db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
+      await db.insert(schema.boards).values({ workspaceId, id: "b1", name: "Work", key: "WRK" });
       for (const bad of [
         "infinity",
         "-infinity",
@@ -410,13 +416,9 @@ describe("openDb", () => {
       ]) {
         const err = await caught(
           Promise.resolve().then(() =>
-            db.insert(schema.tasks).values({
-              id: `bad-${bad}`,
-              boardId: "b1",
-              number: 1,
-              title: "Bad",
-              dueAt: bad,
-            }),
+            db
+              .insert(schema.tasks)
+              .values({ workspaceId, id: `bad-${bad}`, boardId: "b1", number: 1, title: "Bad", dueAt: bad }),
           ),
         );
         expect(String(err)).toMatch(/Invalid timestamp/);
@@ -428,7 +430,7 @@ describe("openDb", () => {
   it("returns count and sum as numbers", async () => {
     await withTestDb(async (_url, db) => {
       await ensureTestWorkspace(db);
-      await db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
+      await db.insert(schema.boards).values({ workspaceId, id: "b1", name: "Work", key: "WRK" });
       const count = await db.execute<{ n: number }>(sql`select count(*) as n from boards`);
       expect(count.rows[0]?.n).toBe(1);
       expect(typeof count.rows[0]?.n).toBe("number");
@@ -1066,7 +1068,7 @@ describe("createTestDb", () => {
       expect(nameA.rows[0]?.name).not.toBe(nameB.rows[0]?.name);
 
       await ensureTestWorkspace(a.db);
-      await a.db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
+      await a.db.insert(schema.boards).values({ workspaceId, id: "b1", name: "Work", key: "WRK" });
       expect(await a.db.select().from(schema.boards)).toHaveLength(1);
       expect(await b.db.select().from(schema.boards)).toHaveLength(0);
     } finally {

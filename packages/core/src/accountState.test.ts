@@ -1,10 +1,11 @@
 import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
-import { createTestDb, ensureTestWorkspace, type TestDb } from "@taskboard/database/testing";
+import { createTestDb, ensureTestWorkspace, TEST_WORKSPACE, type TestDb } from "@taskboard/database/testing";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { initializeAccount, setFirstSetupSharedTimezone } from "./accountState";
 
+const workspaceId = TEST_WORKSPACE.id;
 const T0 = new Date("2026-01-02T03:04:05.000Z");
 const opened: TestDb[] = [];
 
@@ -26,7 +27,7 @@ async function addUser(db: Db, id: string) {
     email: `${id}@example.com`,
     passwordHash: "unused",
   });
-  await db.insert(schema.workspaceMembers).values({ workspaceId: schema.ONLY_WORKSPACE_ID, userId: id });
+  await db.insert(schema.workspaceMembers).values({ workspaceId: workspaceId, userId: id });
 }
 
 async function stateOf(db: Db, userId: string) {
@@ -59,19 +60,20 @@ describe("account state", () => {
     await addUser(db, "owner");
     await db.update(schema.workspaces).set({ timezone: "Europe/Berlin" });
     await db.insert(schema.taskActivity).values({
+      workspaceId,
       id: "old-activity",
       action: "task.updated",
       actor: "token:old",
       at: "2026-01-01T00:00:00.000Z",
     });
-    await initializeAccount(db, "owner", T0);
+    await initializeAccount(db, { userId: "owner", workspaceId }, T0);
     expect(await stateOf(db, "owner")).toMatchObject({
       settings: { timezone: "Europe/Berlin", timeFormat: "auto" },
       state: { agentSeenAt: T0.toISOString(), agentSeenSeq: 1 },
     });
 
     await addUser(db, "other");
-    await initializeAccount(db, "other", T0, { timezone: "Asia/Tokyo" });
+    await initializeAccount(db, { userId: "other", workspaceId }, T0, { timezone: "Asia/Tokyo" });
     expect(await stateOf(db, "other")).toMatchObject({
       settings: { timezone: "Asia/Tokyo", timeFormat: "auto" },
       state: { agentSeenAt: T0.toISOString(), agentSeenSeq: 1 },
@@ -83,21 +85,25 @@ describe("account state", () => {
       email: "outside@example.com",
       passwordHash: "unused",
     });
-    await expect(initializeAccount(db, "outside", T0)).rejects.toMatchObject({ code: "not_found" });
+    await expect(initializeAccount(db, { userId: "outside", workspaceId }, T0)).rejects.toMatchObject({
+      code: "not_found",
+    });
 
     await addUser(db, "bad");
-    await expect(initializeAccount(db, "bad", T0, { timezone: "Mars/Olympus_Mons" })).rejects.toMatchObject({
+    await expect(
+      initializeAccount(db, { userId: "bad", workspaceId }, T0, { timezone: "Mars/Olympus_Mons" }),
+    ).rejects.toMatchObject({
       code: "invalid",
     });
   });
 
   it("sets the shared zone on first setup only when TZ is unset", async () => {
     const db = await newDb();
-    await withEnvTz(undefined, () => setFirstSetupSharedTimezone(db, "Asia/Tokyo", T0));
+    await withEnvTz(undefined, () => setFirstSetupSharedTimezone(db, workspaceId, "Asia/Tokyo", T0));
     expect(await db.select().from(schema.workspaces)).toMatchObject([{ timezone: "Asia/Tokyo" }]);
 
     const db2 = await newDb();
-    await withEnvTz("Europe/London", () => setFirstSetupSharedTimezone(db2, "Asia/Tokyo", T0));
+    await withEnvTz("Europe/London", () => setFirstSetupSharedTimezone(db2, workspaceId, "Asia/Tokyo", T0));
     expect(await db2.select().from(schema.workspaces)).toMatchObject([{ timezone: null }]);
   });
 });

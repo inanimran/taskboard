@@ -14,7 +14,7 @@ import {
   setDefaultBoard,
   updateBoard,
 } from "../index";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 
 async function expectError(fn: () => Promise<unknown>, code: string): Promise<ServiceError> {
   try {
@@ -48,7 +48,7 @@ describe("board ordering", () => {
 
   it("reorders the shared order for everybody, with each person's starred group first", async () => {
     const alex = await createTestCtx({ actor: "alex" });
-    const blair = await createTestCtx({ db: alex.db, actor: "blair" });
+    const blair = await createTestCtx({ db: testDb(alex), actor: "blair" });
     const alpha = await createBoard(alex, { name: "Alpha" });
     const beta = await createBoard(alex, { name: "Beta" });
     const gamma = await createBoard(alex, { name: "Gamma" });
@@ -65,7 +65,7 @@ describe("board ordering", () => {
 
   it("keeps a board's shared place when unstarred and does not move other people's boards", async () => {
     const alex = await createTestCtx({ actor: "alex" });
-    const blair = await createTestCtx({ db: alex.db, actor: "blair" });
+    const blair = await createTestCtx({ db: testDb(alex), actor: "blair" });
     const alpha = await createBoard(alex, { name: "Alpha" });
     const beta = await createBoard(alex, { name: "Beta" });
     const gamma = await createBoard(alex, { name: "Gamma" });
@@ -198,7 +198,7 @@ describe("board ordering", () => {
 describe("default boards", () => {
   it("falls back to the first active board, and a default board can be archived and deleted", async () => {
     const alex = await createTestCtx({ actor: "alex" });
-    const blair = await createTestCtx({ db: alex.db, actor: "blair" });
+    const blair = await createTestCtx({ db: testDb(alex), actor: "blair" });
     const alpha = await createBoard(alex, { name: "Alpha" });
     const beta = await createBoard(alex, { name: "Beta" });
     expect(alpha.isDefault).toBe(true);

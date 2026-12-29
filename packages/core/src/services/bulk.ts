@@ -3,6 +3,7 @@ import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { type Ctx, emitChange, StartOver, snapshot, tx } from "../ctx";
+import type { NewRow } from "../workspaceDb";
 import { logActivities, logActivity, type PendingActivity } from "./activity";
 import { firstStage, requireActiveBoard, resolveBoardId } from "./boards";
 import { completeTask, reopenQuestionsAnsweredByCompletion, reopenTask } from "./completion";
@@ -14,6 +15,7 @@ import {
 } from "./dependencies";
 import { setTaskLabels, taskLabelIds } from "./labels";
 import { lockFound } from "./locks";
+import { memberRole } from "./memberRole";
 import {
   describeTaskPropertyChanges,
   type PropertyChangeMap,
@@ -53,7 +55,7 @@ import { chunks, insertMany } from "./util";
 const A = schema.tasks;
 
 async function anyTaskRow(ctx: Ctx, id: string): Promise<TaskRow | null> {
-  const [row] = await ctx.db.select().from(A).where(eq(A.id, id)).limit(1);
+  const [row] = await ctx.ws.select().from(A).where(eq(A.id, id)).limit(1);
   return row ?? null;
 }
 
@@ -96,7 +98,7 @@ async function bulkSubtreeIds(ctx: Ctx, rows: TaskRow[]): Promise<string[]> {
 }
 
 async function completedAtOf(ctx: Ctx, taskId: string): Promise<string | null> {
-  const [row] = await ctx.db.select({ completedAt: A.completedAt }).from(A).where(eq(A.id, taskId)).limit(1);
+  const [row] = await ctx.ws.select({ completedAt: A.completedAt }).from(A).where(eq(A.id, taskId)).limit(1);
   return row?.completedAt ?? null;
 }
 
@@ -130,7 +132,7 @@ export async function bulkUpdateTasks(
     const byId = new Map<string, TaskRow>();
     for (const chunk of chunks(unique)) {
       if (!chunk.length) continue;
-      const found = await readCtx.db
+      const found = await readCtx.ws
         .select()
         .from(A)
         .where(and(inArray(A.id, chunk), isNull(A.deletedAt)));
@@ -265,7 +267,7 @@ export async function bulkUpdateTasks(
       const rowIds = rows.map((row) => row.id);
       for (const chunk of chunks(rowIds)) {
         if (!chunk.length) continue;
-        const labels = await ctx.db
+        const labels = await ctx.ws
           .select({ taskId: schema.taskLabels.taskId, labelId: schema.taskLabels.labelId })
           .from(schema.taskLabels)
           .where(inArray(schema.taskLabels.taskId, chunk));
@@ -283,7 +285,7 @@ export async function bulkUpdateTasks(
       ) {
         for (const chunk of chunks(rowIds)) {
           if (!chunk.length) continue;
-          const dependencies = await ctx.db
+          const dependencies = await ctx.ws
             .select({
               taskId: schema.taskDependencies.taskId,
               dependsOnId: schema.taskDependencies.dependsOnId,
@@ -314,7 +316,7 @@ export async function bulkUpdateTasks(
       for (const list of preloadedLabels.values()) for (const id of list) needed.add(id);
       for (const chunk of chunks([...needed])) {
         if (!chunk.length) continue;
-        const found = await ctx.db
+        const found = await ctx.ws
           .select({ id: schema.labels.id, name: schema.labels.name, boardId: schema.labels.boardId })
           .from(schema.labels)
           .where(inArray(schema.labels.id, chunk));
@@ -337,17 +339,20 @@ export async function bulkUpdateTasks(
           rows.map((row) => sql`${row.id}::text`),
           sql`, `,
         );
-        const descendants = await ctx.db.execute<{ root: string; id: string }>(sql`
+        const descendants = await ctx.ws.execute<{ root: string; id: string }>(
+          (workspaceId) => sql`
           with recursive d(root, id) as (
             select t.parent_task_id, t.id
             from tasks t
-            where t.parent_task_id in (${rootValues})
+            where t.workspace_id = ${workspaceId} and t.parent_task_id in (${rootValues})
             union
             select d.root, t.id
             from tasks t join d on t.parent_task_id = d.id
+            where t.workspace_id = ${workspaceId}
           )
           select root, id from d order by root collate "C" asc, id collate "C" asc
-        `);
+        `,
+        );
         for (const item of descendants.rows) {
           structuralIdsByRow.get(item.root)?.push(item.id);
           allStructuralIds.add(item.id);
@@ -355,10 +360,10 @@ export async function bulkUpdateTasks(
       }
       for (const chunk of chunks([...allStructuralIds])) {
         if (!chunk.length) continue;
-        for (const item of await ctx.db.select().from(A).where(inArray(A.id, chunk))) {
+        for (const item of await ctx.ws.select().from(A).where(inArray(A.id, chunk))) {
           structuralRowsById.set(item.id, item);
         }
-        const labels = await ctx.db
+        const labels = await ctx.ws
           .select({ taskId: schema.taskLabels.taskId, labelId: schema.taskLabels.labelId })
           .from(schema.taskLabels)
           .where(inArray(schema.taskLabels.taskId, chunk));
@@ -367,7 +372,7 @@ export async function bulkUpdateTasks(
           if (list) list.push(label.labelId);
           else preloadedLabels.set(label.taskId, [label.labelId]);
         }
-        const propertyRows = await ctx.db
+        const propertyRows = await ctx.ws
           .select({
             taskId: schema.taskPropertyValues.taskId,
             propertyId: schema.taskPropertyValues.propertyId,
@@ -393,7 +398,7 @@ export async function bulkUpdateTasks(
       const touchingEdges: Array<{ taskId: string; dependsOnId: string }> = [];
       for (const chunk of chunks(structuralIdList)) {
         if (!chunk.length) continue;
-        const edges = await ctx.db
+        const edges = await ctx.ws
           .select({
             taskId: schema.taskDependencies.taskId,
             dependsOnId: schema.taskDependencies.dependsOnId,
@@ -415,7 +420,7 @@ export async function bulkUpdateTasks(
       const allEdges: Array<{ taskId: string; dependsOnId: string }> = [];
       for (const chunk of chunks([...ownerIds])) {
         if (!chunk.length) continue;
-        const edges = await ctx.db
+        const edges = await ctx.ws
           .select({
             taskId: schema.taskDependencies.taskId,
             dependsOnId: schema.taskDependencies.dependsOnId,
@@ -444,7 +449,7 @@ export async function bulkUpdateTasks(
       }
     }
     const pendingLabelDeletes: string[] = [];
-    const pendingLabelRows: (typeof schema.taskLabels.$inferInsert)[] = [];
+    const pendingLabelRows: NewRow<typeof schema.taskLabels>[] = [];
     const pendingLabelUpdates: Array<{ taskId: string; updatedAt: string }> = [];
     const pendingPropertyOps: Array<{
       op: BatchOp;
@@ -466,7 +471,7 @@ export async function bulkUpdateTasks(
         const beforeById = new Map<string, TaskRow>();
         for (const chunk of chunks(allIds)) {
           if (!chunk.length) continue;
-          for (const item of await ctx.db.select().from(A).where(inArray(A.id, chunk))) {
+          for (const item of await ctx.ws.select().from(A).where(inArray(A.id, chunk))) {
             beforeById.set(item.id, item);
           }
         }
@@ -474,7 +479,7 @@ export async function bulkUpdateTasks(
         const afterById = new Map<string, TaskRow>();
         for (const chunk of chunks(allIds)) {
           if (!chunk.length) continue;
-          for (const item of await ctx.db.select().from(A).where(inArray(A.id, chunk))) {
+          for (const item of await ctx.ws.select().from(A).where(inArray(A.id, chunk))) {
             afterById.set(item.id, item);
           }
         }
@@ -733,7 +738,7 @@ export async function bulkUpdateTasks(
         const missingIds = structural.filter((before) => before.id !== row.id).map((before) => before.id);
         for (const chunk of chunks(missingIds)) {
           if (!chunk.length) continue;
-          for (const item of await ctx.db.select().from(A).where(inArray(A.id, chunk))) {
+          for (const item of await ctx.ws.select().from(A).where(inArray(A.id, chunk))) {
             nowStructuralRows.set(item.id, item);
           }
         }
@@ -786,7 +791,7 @@ export async function bulkUpdateTasks(
       const valuesByTask = new Map<string, Record<string, unknown>>();
       for (const chunk of chunks(ids)) {
         if (!chunk.length) continue;
-        const rows = await ctx.db
+        const rows = await ctx.ws
           .select({
             taskId: schema.taskPropertyValues.taskId,
             propertyId: schema.taskPropertyValues.propertyId,
@@ -819,7 +824,7 @@ export async function bulkUpdateTasks(
       }
     }
     if (pendingLabelDeletes.length) {
-      await ctx.db.delete(schema.taskLabels).where(inArray(schema.taskLabels.taskId, pendingLabelDeletes));
+      await ctx.ws.delete(schema.taskLabels).where(inArray(schema.taskLabels.taskId, pendingLabelDeletes));
     }
     await insertMany(ctx, schema.taskLabels, pendingLabelRows);
     for (const chunk of chunks(pendingLabelUpdates, 5000)) {
@@ -828,15 +833,17 @@ export async function bulkUpdateTasks(
         chunk.map((item) => sql`(${item.taskId}::text, ${item.updatedAt}::timestamptz)`),
         sql`, `,
       );
-      await ctx.db.execute(sql`
+      await ctx.ws.execute(
+        (workspaceId) => sql`
         update tasks as t
         set updated_at = v.updated_at
         from (values ${values}) as v(task_id, updated_at)
-        where t.id = v.task_id
-      `);
+        where t.workspace_id = ${workspaceId} and t.id = v.task_id
+      `,
+      );
     }
     if (pendingTaskActivity.length) await logActivities(ctx, pendingTaskActivity);
-    await ctx.db
+    await ctx.ws
       .insert(schema.taskBatches)
       .values({ id: batchId, actor: ctx.actor, userId: ctx.userId, ops, createdAt: ctx.now().toISOString() });
     await logActivity(ctx, {
@@ -894,7 +901,7 @@ const STRUCTURE_FIELDS = new Set([
  * boards because nothing but another undo of the same batch ever waits for it.
  */
 async function lockForUndo(ctx: Ctx, batchId: string) {
-  const [batch] = await ctx.db
+  const [batch] = await ctx.ws
     .select()
     .from(schema.taskBatches)
     .where(eq(schema.taskBatches.id, batchId))
@@ -908,7 +915,7 @@ async function lockForUndo(ctx: Ctx, batchId: string) {
   const boards = moved.map((op) => op.from).filter(isId);
   for (const op of ops) {
     if (op.field !== "__stage_restore") continue;
-    const [stage] = await ctx.db
+    const [stage] = await ctx.ws
       .select({ boardId: schema.boardStages.boardId })
       .from(schema.boardStages)
       .where(eq(schema.boardStages.id, op.taskId));
@@ -941,7 +948,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
 
     const stageRestore = batch.ops.find((op) => op.field === "__stage_restore");
     if (stageRestore && typeof stageRestore.to === "string") {
-      const [stage] = await ctx.db
+      const [stage] = await ctx.ws
         .select({ id: schema.boardStages.id, deletedAt: schema.boardStages.deletedAt })
         .from(schema.boardStages)
         .where(eq(schema.boardStages.id, stageRestore.taskId))
@@ -985,7 +992,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
       if (op.field !== "__trash_batch" || typeof op.to !== "string") continue;
       const current = await anyTaskRow(ctx, op.taskId);
       if (!current?.deletedAt) continue;
-      for (const row of await ctx.db.select({ id: A.id }).from(A).where(eq(A.deleteBatchId, op.to))) {
+      for (const row of await ctx.ws.select({ id: A.id }).from(A).where(eq(A.deleteBatchId, op.to))) {
         undoneDeleteTasks.add(row.id);
       }
     }
@@ -1059,11 +1066,11 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
       const before = await taskLabelIds(ctx, task.id);
       const after = [...new Set(labelIds)].sort();
       if (before.length === after.length && before.every((id, index) => id === after[index])) return;
-      await ctx.db.delete(schema.taskLabels).where(eq(schema.taskLabels.taskId, task.id));
+      await ctx.ws.delete(schema.taskLabels).where(eq(schema.taskLabels.taskId, task.id));
       for (const labelId of after) {
-        await ctx.db.insert(schema.taskLabels).values({ taskId: task.id, labelId });
+        await ctx.ws.insert(schema.taskLabels).values({ taskId: task.id, labelId });
       }
-      await ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, task.id));
+      await ctx.ws.update(A).set({ updatedAt: nowIso }).where(eq(A.id, task.id));
       emitChange(ctx, { entity: "task", id: task.id, boardId: task.boardId, action: "updated" });
       await logActivity(ctx, {
         taskId: task.id,
@@ -1079,7 +1086,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
       const out = new Map<string, { taskId: string; dependsOnId: string }>();
       for (const chunk of chunks([...new Set(taskIds)])) {
         if (!chunk.length) continue;
-        const rows = await ctx.db
+        const rows = await ctx.ws
           .select({
             taskId: schema.taskDependencies.taskId,
             dependsOnId: schema.taskDependencies.dependsOnId,
@@ -1111,7 +1118,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         skipOp(op.field, op.taskId);
         continue;
       }
-      const [oldBoard] = await ctx.db
+      const [oldBoard] = await ctx.ws
         .select({ id: schema.boards.id, deletedAt: schema.boards.deletedAt })
         .from(schema.boards)
         .where(eq(schema.boards.id, op.from))
@@ -1178,7 +1185,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         const to = op.to as { stageId: string; position: number };
         const snap = await snapshotRow(op.taskId);
         const current = await anyTaskRow(ctx, op.taskId);
-        const [targetStage] = await ctx.db
+        const [targetStage] = await ctx.ws
           .select({ id: schema.boardStages.id })
           .from(schema.boardStages)
           .where(and(eq(schema.boardStages.id, from.stageId), isNull(schema.boardStages.deletedAt)))
@@ -1195,7 +1202,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
           skipped.push("stageId");
           continue;
         }
-        await ctx.db
+        await ctx.ws
           .update(A)
           .set({ stageId: from.stageId, position: from.position, updatedAt: nowIso })
           .where(eq(A.id, op.taskId));
@@ -1247,7 +1254,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
             await deleteTask(ctx, occurrence.id);
           }
         }
-        await ctx.db.update(A).set({ nextTaskId: null, updatedAt: nowIso }).where(eq(A.id, op.taskId));
+        await ctx.ws.update(A).set({ nextTaskId: null, updatedAt: nowIso }).where(eq(A.id, op.taskId));
         emitChange(ctx, { entity: "task", id: op.taskId, boardId: row.boardId, action: "updated" });
         await logActivity(ctx, {
           taskId: op.taskId,
@@ -1289,7 +1296,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         const previousIds = Object.keys(rawPrevious);
         const defsById = new Map(
           (previousIds.length
-            ? await ctx.db
+            ? await ctx.ws
                 .select()
                 .from(schema.boardProperties)
                 .where(inArray(schema.boardProperties.id, previousIds))
@@ -1320,7 +1327,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         await replaceTaskPropertyValues(ctx, op.taskId, previous);
         if (droppedProperty) skipOp("properties", op.taskId);
         const changes = await describeTaskPropertyChanges(ctx, currentValues, previous);
-        await ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, op.taskId));
+        await ctx.ws.update(A).set({ updatedAt: nowIso }).where(eq(A.id, op.taskId));
         emitChange(ctx, {
           entity: "task",
           id: op.taskId,
@@ -1387,7 +1394,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         const from = Array.isArray(op.from) ? op.from.map(String) : [];
         let targetLabels = from;
         if (from.length) {
-          const found = await ctx.db
+          const found = await ctx.ws
             .select({ id: schema.labels.id, boardId: schema.labels.boardId })
             .from(schema.labels)
             .where(inArray(schema.labels.id, from));
@@ -1433,7 +1440,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
             reminderStateFor(ctx, targetDueAt, current.remindOffset, ctx.now()),
           );
         }
-        await ctx.db
+        await ctx.ws
           .update(A)
           .set({
             ...dueColumns(targetDueAt, targetHasTime),
@@ -1475,7 +1482,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         if (targetStatus === "open" && snap.status === "done") {
           await reopenQuestionsAnsweredByCompletion(ctx, [{ id: op.taskId, completedAt: snap.completedAt }]);
         }
-        await ctx.db
+        await ctx.ws
           .update(A)
           .set({ status: targetStatus, completedAt: targetCompletedAt, updatedAt: nowIso })
           .where(eq(A.id, op.taskId));
@@ -1500,7 +1507,12 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
           continue;
         }
         const from = typeof op.from === "string" ? op.from : null;
-        await ctx.db
+        // A person who is turned off may get the task back, one who left the workspace may not.
+        if (from !== null && (await memberRole(ctx, from, { includeDisabled: true })) === null) {
+          skipOp("assigneeId", op.taskId);
+          continue;
+        }
+        await ctx.ws
           .update(A)
           .set({
             assigneeId: from,
@@ -1539,7 +1551,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
       const current = await anyTaskRow(ctx, op.taskId);
       if (!current) continue;
       if (op.field === "stageId" && typeof op.from === "string") {
-        const [stage] = await ctx.db
+        const [stage] = await ctx.ws
           .select({ id: schema.boardStages.id, boardId: schema.boardStages.boardId })
           .from(schema.boardStages)
           .where(and(eq(schema.boardStages.id, op.from), isNull(schema.boardStages.deletedAt)))
@@ -1559,7 +1571,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
           );
         }
       }
-      await ctx.db
+      await ctx.ws
         .update(A)
         .set({
           [op.field]: op.from,
@@ -1586,7 +1598,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
           op.to.map(String).includes(edge.dependsOnId),
       );
       if (explainedByBatch) continue;
-      const [present] = await ctx.db
+      const [present] = await ctx.ws
         .select({ taskId: schema.taskDependencies.taskId })
         .from(schema.taskDependencies)
         .where(
@@ -1600,7 +1612,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
     }
 
     for (const { taskId, from } of ancestorSkippedBoards) {
-      const [row] = await ctx.db.select({ boardId: A.boardId }).from(A).where(eq(A.id, taskId)).limit(1);
+      const [row] = await ctx.ws.select({ boardId: A.boardId }).from(A).where(eq(A.id, taskId)).limit(1);
       if (row && row.boardId !== from) skipOp("boardId", taskId);
     }
 
@@ -1609,7 +1621,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
       if (!row || row.parentTaskId) continue;
       const stage = row.stageId
         ? (
-            await ctx.db
+            await ctx.ws
               .select({
                 boardId: schema.boardStages.boardId,
                 deletedAt: schema.boardStages.deletedAt,
@@ -1622,7 +1634,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
       if (stage && !stage.deletedAt && stage.boardId === row.boardId) continue;
       const nextStageId = (await firstStage(ctx, row.boardId))?.id ?? null;
       if (nextStageId === row.stageId) continue;
-      await ctx.db.update(A).set({ stageId: nextStageId, updatedAt: nowIso }).where(eq(A.id, taskId));
+      await ctx.ws.update(A).set({ stageId: nextStageId, updatedAt: nowIso }).where(eq(A.id, taskId));
       skipOp("stageId", taskId);
       emitChange(ctx, { entity: "task", id: taskId, boardId: row.boardId, action: "updated" });
       await logActivity(ctx, {
@@ -1635,14 +1647,14 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
     }
 
     for (const taskId of tasks) {
-      const [task] = await ctx.db
+      const [task] = await ctx.ws
         .select({ id: A.id, boardId: A.boardId })
         .from(A)
         .where(eq(A.id, taskId))
         .limit(1);
       if (!task) continue;
       let changed = false;
-      const propertyRows = await ctx.db
+      const propertyRows = await ctx.ws
         .select({
           propertyId: schema.taskPropertyValues.propertyId,
           boardId: schema.boardProperties.boardId,
@@ -1657,7 +1669,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         .filter((row) => row.boardId !== task.boardId)
         .map((row) => row.propertyId);
       if (badProperties.length) {
-        await ctx.db
+        await ctx.ws
           .delete(schema.taskPropertyValues)
           .where(
             and(
@@ -1668,21 +1680,21 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         skipOp("properties", taskId);
         changed = true;
       }
-      const labelRows = await ctx.db
+      const labelRows = await ctx.ws
         .select({ labelId: schema.taskLabels.labelId, boardId: schema.labels.boardId })
         .from(schema.taskLabels)
         .innerJoin(schema.labels, eq(schema.labels.id, schema.taskLabels.labelId))
         .where(eq(schema.taskLabels.taskId, taskId));
       const badLabels = labelRows.filter((row) => row.boardId !== task.boardId).map((row) => row.labelId);
       if (badLabels.length) {
-        await ctx.db
+        await ctx.ws
           .delete(schema.taskLabels)
           .where(and(eq(schema.taskLabels.taskId, taskId), inArray(schema.taskLabels.labelId, badLabels)));
         skipOp("labels", taskId);
         changed = true;
       }
       if (changed) {
-        await ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, taskId));
+        await ctx.ws.update(A).set({ updatedAt: nowIso }).where(eq(A.id, taskId));
         emitChange(ctx, { entity: "task", id: taskId, boardId: task.boardId, action: "updated" });
       }
     }
@@ -1694,16 +1706,18 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
           chunk.map((id) => sql`${id}`),
           sql`, `,
         );
-        const badResult = await ctx.db.execute<{ taskId: string; dependsOnId: string }>(sql`
+        const badResult = await ctx.ws.execute<{ taskId: string; dependsOnId: string }>(
+          (workspaceId) => sql`
           select d.task_id as "taskId", d.depends_on_id as "dependsOnId"
           from task_dependencies d
-          join tasks a on a.id = d.task_id
-          join tasks b on b.id = d.depends_on_id
-          where a.board_id <> b.board_id
+          join tasks a on a.workspace_id = d.workspace_id and a.id = d.task_id
+          join tasks b on b.workspace_id = d.workspace_id and b.id = d.depends_on_id
+          where d.workspace_id = ${workspaceId} and a.board_id <> b.board_id
             and (d.task_id in (${placeholders}) or d.depends_on_id in (${placeholders}))
-        `);
+        `,
+        );
         for (const edge of badResult.rows) {
-          await ctx.db
+          await ctx.ws
             .delete(schema.taskDependencies)
             .where(
               and(
@@ -1712,8 +1726,8 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
               ),
             );
           skipOp("dependsOn", edge.taskId);
-          await ctx.db.update(A).set({ updatedAt: nowIso }).where(eq(A.id, edge.taskId));
-          const [owner] = await ctx.db
+          await ctx.ws.update(A).set({ updatedAt: nowIso }).where(eq(A.id, edge.taskId));
+          const [owner] = await ctx.ws
             .select({ boardId: A.boardId })
             .from(A)
             .where(eq(A.id, edge.taskId))
@@ -1729,7 +1743,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         }
       }
     }
-    await ctx.db
+    await ctx.ws
       .update(schema.taskBatches)
       .set({ undoneAt: nowIso })
       .where(eq(schema.taskBatches.id, batchId));

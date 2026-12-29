@@ -41,7 +41,7 @@ export type CommentPage = { limit: number; offset: number };
 export async function listComments(ctx: Ctx, taskId: string, page?: CommentPage): Promise<TaskComment[]> {
   return await snapshot(ctx, async (ctx) => {
     const id = await resolveTaskId(ctx, taskId);
-    const query = ctx.db
+    const query = ctx.ws
       .select()
       .from(C)
       .where(and(eq(C.taskId, id), isNull(C.deletedAt)))
@@ -60,7 +60,7 @@ export async function listComments(ctx: Ctx, taskId: string, page?: CommentPage)
 export async function countComments(ctx: Ctx, taskId: string): Promise<number> {
   return await snapshot(ctx, async (ctx) => {
     const id = await resolveTaskId(ctx, taskId);
-    const [row] = await ctx.db
+    const [row] = await ctx.ws
       .select({ n: sql<number>`count(*)` })
       .from(C)
       .where(and(eq(C.taskId, id), isNull(C.deletedAt)));
@@ -70,7 +70,7 @@ export async function countComments(ctx: Ctx, taskId: string): Promise<number> {
 
 /** One live comment with its mentions, or null when it is missing or trashed. */
 export async function getComment(ctx: Ctx, id: string): Promise<TaskComment | null> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select()
     .from(C)
     .where(and(eq(C.id, id), isNull(C.deletedAt)))
@@ -81,7 +81,7 @@ export async function getComment(ctx: Ctx, id: string): Promise<TaskComment | nu
 /** Locks a comment's task and returns the live comment as it is now. */
 async function lockComment(ctx: Ctx, id: string): Promise<typeof C.$inferSelect> {
   const read = async () => {
-    const [row] = await ctx.db
+    const [row] = await ctx.ws
       .select()
       .from(C)
       .where(and(eq(C.id, id), isNull(C.deletedAt)))
@@ -112,7 +112,7 @@ export async function createComment(
     if (suggestedAnswers && !needsAnswer) {
       throw new ServiceError("invalid", "suggestedAnswers is only allowed together with needsAnswer");
     }
-    await ctx.db.insert(C).values({
+    await ctx.ws.insert(C).values({
       id,
       taskId: task.id,
       body: text,
@@ -126,7 +126,7 @@ export async function createComment(
     // Any later comment by a person answers questions that were open before it.
     if (isHumanActor(ctx.actor)) await answerOpenQuestions(ctx, task.id, nowIso, id);
     await syncMentions(ctx, task.id, id, text);
-    const [comment] = await ctx.db.select().from(C).where(eq(C.id, id)).limit(1);
+    const [comment] = await ctx.ws.select().from(C).where(eq(C.id, id)).limit(1);
     if (!comment) throw new ServiceError("not_found", "Comment not found");
     emitChange(ctx, { entity: "comment", id, boardId: task.boardId, action: "created" });
     await logActivity(ctx, {
@@ -147,10 +147,10 @@ export async function dismissQuestion(ctx: Ctx, id: string): Promise<TaskComment
     if (before.dismissedAt) return await withMentions(ctx, before);
     if (before.answeredAt) return await withMentions(ctx, before);
     const nowIso = ctx.now().toISOString();
-    await ctx.db.update(C).set({ dismissedAt: nowIso, updatedAt: nowIso }).where(eq(C.id, id));
-    const [after] = await ctx.db.select().from(C).where(eq(C.id, id)).limit(1);
+    await ctx.ws.update(C).set({ dismissedAt: nowIso, updatedAt: nowIso }).where(eq(C.id, id));
+    const [after] = await ctx.ws.select().from(C).where(eq(C.id, id)).limit(1);
     if (!after) throw new ServiceError("not_found", "Comment not found");
-    const [task] = await ctx.db
+    const [task] = await ctx.ws
       .select({ boardId: schema.tasks.boardId })
       .from(schema.tasks)
       .where(eq(schema.tasks.id, after.taskId))
@@ -167,10 +167,10 @@ export async function undoDismissQuestion(ctx: Ctx, id: string): Promise<TaskCom
     if (!before.needsAnswer) throw new ServiceError("invalid", "That comment is not a question");
     if (!before.dismissedAt || before.answeredAt) return await withMentions(ctx, before);
     const nowIso = ctx.now().toISOString();
-    await ctx.db.update(C).set({ dismissedAt: null, updatedAt: nowIso }).where(eq(C.id, id));
-    const [after] = await ctx.db.select().from(C).where(eq(C.id, id)).limit(1);
+    await ctx.ws.update(C).set({ dismissedAt: null, updatedAt: nowIso }).where(eq(C.id, id));
+    const [after] = await ctx.ws.select().from(C).where(eq(C.id, id)).limit(1);
     if (!after) throw new ServiceError("not_found", "Comment not found");
-    const [task] = await ctx.db
+    const [task] = await ctx.ws
       .select({ boardId: schema.tasks.boardId })
       .from(schema.tasks)
       .where(eq(schema.tasks.id, after.taskId))
@@ -220,11 +220,11 @@ export async function updateComment(
         comment: commentFields(before),
       });
     }
-    await ctx.db.update(C).set({ body: text, updatedAt: ctx.now().toISOString() }).where(eq(C.id, id));
+    await ctx.ws.update(C).set({ body: text, updatedAt: ctx.now().toISOString() }).where(eq(C.id, id));
     if (before.body !== text) await syncMentions(ctx, before.taskId, id, text);
-    const [after] = await ctx.db.select().from(C).where(eq(C.id, id)).limit(1);
+    const [after] = await ctx.ws.select().from(C).where(eq(C.id, id)).limit(1);
     if (!after) throw new ServiceError("not_found", "Comment not found");
-    const [task] = await ctx.db
+    const [task] = await ctx.ws
       .select({ boardId: schema.tasks.boardId })
       .from(schema.tasks)
       .where(eq(schema.tasks.id, after.taskId))
@@ -249,7 +249,7 @@ export async function deleteComment(ctx: Ctx, id: string): Promise<boolean> {
     }
     const deleted = await softDelete(ctx, "comment", id);
     if (deleted) await reopenQuestionsAnsweredBy(ctx, comment);
-    const [task] = await ctx.db
+    const [task] = await ctx.ws
       .select({ boardId: schema.tasks.boardId })
       .from(schema.tasks)
       .where(eq(schema.tasks.id, comment.taskId))
@@ -260,7 +260,7 @@ export async function deleteComment(ctx: Ctx, id: string): Promise<boolean> {
       action: "task_comment.deleted",
       details: { commentId: id, body: comment.body },
     });
-    for (const target of await ctx.db
+    for (const target of await ctx.ws
       .select({ id: schema.tasks.id, boardId: schema.tasks.boardId })
       .from(schema.taskMentions)
       .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskMentions.targetTaskId))

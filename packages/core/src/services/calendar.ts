@@ -51,7 +51,7 @@ async function readCalendar(
   const fromIso = zonedTimeToUtc(fromWindow, "00:00", ctx.tz).toISOString();
   const toIso = zonedTimeToUtc(addDays(toDay, 2), "00:00", ctx.tz).toISOString();
   const assigneeWhere = assigneeFilterSql(ctx, filters.assigneeId);
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select()
     .from(A)
     .where(

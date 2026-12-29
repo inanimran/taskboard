@@ -1,5 +1,5 @@
 {
-  "id": "1baaa964-ad82-434b-8b9c-41d3598cdbf7",
+  "id": "19d8be27-e2e5-4cb7-81c1-f4ea82d32875",
   "prevId": "22f7aa08-e29d-41a3-bf9f-d38d6f7ca22a",
   "version": "7",
   "dialect": "postgresql",
@@ -12,8 +12,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "id": {
           "name": "id",
@@ -180,8 +179,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "id": {
           "name": "id",
@@ -338,8 +336,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "id": {
           "name": "id",
@@ -536,8 +533,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "id": {
           "name": "id",
@@ -788,8 +784,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "actor": {
           "name": "actor",
@@ -884,8 +879,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "id": {
           "name": "id",
@@ -1028,8 +1022,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "key": {
           "name": "key",
@@ -1200,8 +1193,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "id": {
           "name": "id",
@@ -1402,12 +1394,6 @@
               "nulls": "last"
             },
             {
-              "expression": "at",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
               "expression": "seq",
               "isExpression": false,
               "asc": true,
@@ -1504,8 +1490,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "id": {
           "name": "id",
@@ -1596,8 +1581,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "id": {
           "name": "id",
@@ -1870,8 +1854,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "task_id": {
           "name": "task_id",
@@ -1971,8 +1954,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "task_id": {
           "name": "task_id",
@@ -2065,8 +2047,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "id": {
           "name": "id",
@@ -2323,8 +2304,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "board_id": {
           "name": "board_id",
@@ -2415,8 +2395,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "task_id": {
           "name": "task_id",
@@ -2515,8 +2494,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "id": {
           "name": "id",
@@ -2879,6 +2857,12 @@
             },
             {
               "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "board_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
@@ -3276,8 +3260,7 @@
           "name": "workspace_id",
           "type": "text",
           "primaryKey": false,
-          "notNull": true,
-          "default": "'00000000-0000-4000-8000-000000000001'"
+          "notNull": true
         },
         "user_id": {
           "name": "user_id",

@@ -1,4 +1,4 @@
-import { createBoard, createTask } from "@taskboard/core";
+import { type Ctx, createBoard, createTask, deleteTask } from "@taskboard/core";
 import { createTestCtx } from "@taskboard/core/testing";
 import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
@@ -73,6 +73,75 @@ describe("reminder loop", () => {
       await stop();
       target.select = realSelect;
     }
+  });
+
+  it("works in every workspace, also after one that fails, and only cleans up in an archived one", async () => {
+    const records: Record<string, unknown>[] = [];
+    const write = (line: string) => records.push(JSON.parse(line) as Record<string, unknown>);
+    configureLogging({ level: "debug", format: "json", write });
+    const { db } = await useTestDb();
+    const contexts: Ctx[] = [];
+    const taskOf = new Map<string, string>();
+    for (const [index, id] of ["broken", "fine", "archived"].entries()) {
+      const workspace = { id, slug: id, timezone: "UTC" };
+      const ctx = await createTestCtx({ db, workspace, now: () => new Date("2026-11-01T00:00:00.000Z") });
+      const board = await createBoard(ctx, { name: "Board" });
+      const due = { dueAt: "2026-12-27T16:00:00.000Z", remindOffset: 0 };
+      taskOf.set(id, (await createTask(ctx, { boardId: board.id, title: "Due", ...due })).id);
+      await deleteTask(ctx, (await createTask(ctx, { boardId: board.id, title: "Old trash" })).id);
+      const createdAt = new Date(Date.UTC(2026, 0, index + 1)).toISOString();
+      const archivedAt = id === "archived" ? "2026-12-01T00:00:00.000Z" : null;
+      const archived = archivedAt ? `'${archivedAt}'` : "null";
+      await db.execute(
+        `update workspaces set created_at = '${createdAt}', archived_at = ${archived} where id = '${id}'`,
+      );
+      contexts.push(ctx);
+    }
+    await db.execute(
+      "create function refuse() returns trigger language plpgsql as $$ begin raise exception 'broken'; end $$",
+    );
+    await db.execute(
+      "create trigger refuse before delete on tasks for each row when (old.workspace_id = 'broken') execute function refuse()",
+    );
+    class BrokenHub extends EventHub {
+      override publish(...args: Parameters<EventHub["publish"]>) {
+        const [event] = args;
+        if ("type" in event && event.type === "reminder" && event.task.id === taskOf.get("broken")) {
+          throw new Error("broken");
+        }
+        super.publish(...args);
+      }
+    }
+    const events = new BrokenHub();
+    const reminded: string[] = [];
+    events.subscribe((event) => {
+      if ("type" in event && event.type === "reminder") reminded.push(event.task.id);
+    });
+    const logged = (msg: string) =>
+      records
+        .filter((record) => record.msg === msg)
+        .map((record) => `${record.component} ${record.workspaceId}`)
+        .sort();
+    const stop = startReminderLoop({ db, now: () => new Date("2026-12-27T16:05:00.000Z"), events });
+    try {
+      await waitUntil(() => logged("failed").length === 2 && logged("purged 1 rows").length === 2);
+    } finally {
+      await stop();
+    }
+    expect(logged("failed")).toEqual(["reminders broken", "trash broken"]);
+    expect(logged("purged 1 rows")).toEqual(["trash archived", "trash fine"]);
+    expect(reminded).toEqual([taskOf.get("fine")]);
+    const [archived] = contexts.slice(-1);
+    const left = await archived?.ws.select().from(schema.tasks);
+    expect(left).toMatchObject([{ title: "Due", remindedAt: null }]);
+  });
+
+  it("does nothing before there is a workspace", async () => {
+    const lines: string[] = [];
+    configureLogging({ level: "error", format: "json", write: (line) => lines.push(line) });
+    const { db } = await useTestDb();
+    await startReminderLoop({ db, now: () => new Date(), events: new EventHub() })();
+    expect(lines).toEqual([]);
   });
 
   it("purges old links on the session tick", async () => {

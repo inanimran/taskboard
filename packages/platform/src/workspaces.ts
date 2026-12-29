@@ -1,36 +1,50 @@
+import { randomUUID } from "node:crypto";
 import type { Db } from "@taskboard/database";
-import { ONLY_WORKSPACE_ID, type UserRole, workspaceMembers, workspaces } from "@taskboard/database/schema";
-import { and, eq } from "drizzle-orm";
+import { type UserRole, workspaceMembers, workspaces } from "@taskboard/database/schema";
+import { and, asc, eq } from "drizzle-orm";
 import { ServiceError } from "./errors";
 
 /**
- * There is one workspace for now. Everybody with an account is a member of it with the same role as
- * their account, so these run in the transaction that creates the account or changes its role.
+ * Until people can be invited to a workspace, an account works in the one it joined first and has the
+ * same role there as on the server. These run in the transaction that creates the account or changes
+ * its role.
  */
 
-/** Creates the workspace together with the first account, which owns it. */
-export async function createFirstWorkspace(db: Db, ownerId: string, now: Date): Promise<void> {
+/** Creates the workspace that comes with the first account, which owns it. Returns its id. */
+export async function createFirstWorkspace(db: Db, ownerId: string, now: Date): Promise<string> {
+  const id = randomUUID();
   const nowIso = now.toISOString();
-  await db.insert(workspaces).values({
-    id: ONLY_WORKSPACE_ID,
-    slug: "workspace",
-    name: "Workspace",
-    createdAt: nowIso,
-    updatedAt: nowIso,
-  });
-  await addWorkspaceMember(db, ownerId, "owner", now);
+  await db
+    .insert(workspaces)
+    .values({ id, slug: "workspace", name: "Workspace", createdAt: nowIso, updatedAt: nowIso });
+  await addWorkspaceMember(db, { workspaceId: id, userId: ownerId, role: "owner" }, now);
+  return id;
 }
 
-export async function addWorkspaceMember(db: Db, userId: string, role: UserRole, now: Date): Promise<void> {
-  await db
-    .insert(workspaceMembers)
-    .values({ workspaceId: ONLY_WORKSPACE_ID, userId, role, joinedAt: now.toISOString() });
+export async function addWorkspaceMember(
+  db: Db,
+  member: { workspaceId: string; userId: string; role: UserRole },
+  now: Date,
+): Promise<void> {
+  await db.insert(workspaceMembers).values({ ...member, joinedAt: now.toISOString() });
+}
+
+/** The workspace an account joined first. */
+export async function firstWorkspaceOf(db: Db, userId: string): Promise<string> {
+  const [member] = await db
+    .select({ workspaceId: workspaceMembers.workspaceId })
+    .from(workspaceMembers)
+    .where(eq(workspaceMembers.userId, userId))
+    .orderBy(asc(workspaceMembers.joinedAt), asc(workspaceMembers.workspaceId))
+    .limit(1);
+  if (!member) throw new ServiceError("not_found", "That account is not in a workspace");
+  return member.workspaceId;
 }
 
 export async function setWorkspaceRole(db: Db, userId: string, role: UserRole): Promise<void> {
-  const result = await db
+  const workspaceId = await firstWorkspaceOf(db, userId);
+  await db
     .update(workspaceMembers)
     .set({ role })
-    .where(and(eq(workspaceMembers.workspaceId, ONLY_WORKSPACE_ID), eq(workspaceMembers.userId, userId)));
-  if (!result.rowCount) throw new ServiceError("not_found", "That account is not in the workspace");
+    .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)));
 }

@@ -1,38 +1,86 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { closeDb, type Db, openDb } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { ensureTestWorkspace, useTestDb } from "@taskboard/database/testing";
-import { eq, getTableColumns, getTableName, is, type SQL, sql } from "drizzle-orm";
+import { and, eq, getTableColumns, getTableName, is, type SQL, sql } from "drizzle-orm";
 import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as agentSeen from "./agentSeen";
-import { type Ctx, createCtx, tx } from "./ctx";
+import { accountsDb, type Ctx, createCtx, tx } from "./ctx";
 import * as activity from "./services/activity";
+import * as activityFeed from "./services/activityFeed";
 import * as agentActivity from "./services/agentActivity";
+import * as agentChanges from "./services/agentChanges";
+import * as agentPrompt from "./services/agentPrompt";
 import * as boardAccess from "./services/boardAccess";
 import * as boardDefaults from "./services/boardDefaults";
 import * as boards from "./services/boards";
+import * as bulk from "./services/bulk";
+import * as calendar from "./services/calendar";
+import * as commentAccess from "./services/commentAccess";
+import * as comments from "./services/comments";
+import * as completion from "./services/completion";
+import * as dependencies from "./services/dependencies";
+import * as home from "./services/home";
 import * as idempotency from "./services/idempotency";
 import * as labels from "./services/labels";
 import * as locks from "./services/locks";
 import * as memberRole from "./services/memberRole";
+import * as mentions from "./services/mentions";
 import * as properties from "./services/properties";
+import * as queries from "./services/queries";
+import * as questions from "./services/questions";
 import * as recipients from "./services/recipients";
+import * as reminders from "./services/reminders";
 import * as shared from "./services/shared";
 import * as stages from "./services/stages";
 import * as taskIdentifiers from "./services/taskIdentifiers";
 import * as taskRows from "./services/taskRows";
+import * as tasks from "./services/tasks";
 import * as trash from "./services/trash";
 import * as util from "./services/util";
 import * as settings from "./settings";
 import * as sharedSettings from "./sharedSettings";
 
+/** Every statement the guard let through in this file, to see at the end that no raw SQL was missed. */
+const seen = vi.hoisted(() => new Set<string>());
+vi.mock("./queryCheck", async (original) => {
+  const real = await original<typeof import("./queryCheck")>();
+  return {
+    ...real,
+    checkWorkspaceQuery(...args: Parameters<typeof real.checkWorkspaceQuery>) {
+      real.checkWorkspaceQuery(...args);
+      seen.add(args[0].replace(/\s+/g, " "));
+    },
+  };
+});
+
 /**
- * Every converted function is called from workspace A with ids, keys and names of workspace B. It must
+ * Every function is called from workspace A with ids, keys and names of workspace B. It must
  * answer exactly as for something that does not exist, and change nothing in B. The functions come
  * from the modules' exports, so a new one fails here until it has a case.
  */
 
 const MODULES = {
+  activityFeed,
+  agentActivity,
+  agentChanges,
+  agentPrompt,
+  bulk,
+  calendar,
+  commentAccess,
+  comments,
+  completion,
+  dependencies,
+  home,
+  mentions,
+  queries,
+  questions,
+  reminders,
+  tasks,
   activity,
   agentSeen,
   boardAccess,
@@ -54,8 +102,16 @@ const MODULES = {
   util,
 };
 
+/** Files with a context but no service: the start of the package, and helpers for tests and requests. */
+const OUTSIDE = new Set(["index.ts", "testing.ts", "accountState.ts"]);
+
 /** Functions that only work with what they are given and never reach the database. */
 const PURE = new Set([
+  "agentActivity.agentDisplayName",
+  "agentActivity.isEffectiveAgentActivity",
+  "questions.isHumanActor",
+  "reminders.reminderStateAfterEdit",
+  "reminders.reminderStateFor",
   "boards.firstStage",
   "idempotency.idempotencyHash",
   "properties.normalizePropertyValue",
@@ -94,10 +150,18 @@ const refsOf = (of: "a" | "b" | "x") => ({
   trashedStage: `gonestage-${of}`,
   label: `label-${of}`,
   property: `property-${of}`,
+  tagsProperty: `tags-${of}`,
   task: `task-${of}`,
   child: `child-${of}`,
   trashedTask: `gonetask-${of}`,
   comment: `comment-${of}`,
+  dismissedComment: `dismissed-${of}`,
+  trashedComment: `gonecomment-${of}`,
+  reply: `reply-${of}`,
+  doneTask: `done-${of}`,
+  dueTask: `due-${of}`,
+  batch: `batch-${of}`,
+  activity: `activity-${of}`,
   idempotencyKey: `idem-${of}`,
 });
 type Refs = ReturnType<typeof refsOf>;
@@ -106,110 +170,216 @@ const AT = "2026-01-02T03:04:05.000Z";
 const NOW = new Date("2026-01-10T00:00:00.000Z");
 const OPTION = { id: "small", name: "Small", color: null };
 
-/** Fills a workspace. A and B get the same keys, numbers and names, and "KEY…" boards of their own. */
-async function fill(ctx: Ctx, of: "a" | "b"): Promise<void> {
+/**
+ * Fills a workspace. A and B get the same keys, numbers and names, and "KEY…" boards of their own.
+ * A twin has the very ids of A with everything else different: contents, order, which task is below
+ * which, what waits for what and what is done. So one row of it that slips in changes an answer.
+ */
+async function fill(ctx: Ctx, of: "a" | "b", twin = false): Promise<void> {
   const r = refsOf(of);
   const { ws } = ctx;
+  const named = (name: string) => (twin ? `Hidden ${name}` : name);
+  const at = (position: number) => (twin ? 9000 - position : position);
   const gone = (batch: string) => ({ deletedAt: AT, deletedBy: "someone", deleteBatchId: batch });
+  const mine = { createdByUserId: r.user, createdBy: "someone", createdAt: AT, updatedAt: AT };
+  const onBoard = { boardId: r.board, stageId: r.stage, ...mine };
   await ws.insert(schema.boards).values([
-    { id: r.board, name: "Web", key: "WEB", position: 1000, nextTaskNumber: 10 },
-    { id: r.other, name: `Secret ${of}`, key: r.key, position: 2000 },
-    { id: r.trashedBoard, name: "Gone", key: `GON${of}`, ...gone(`board:${r.trashedBoard}`) },
+    { id: r.board, name: named("Web"), key: "WEB", position: at(1000), nextTaskNumber: twin ? 77 : 10 },
+    { id: r.other, name: named(`Secret ${of}`), key: r.key, position: at(2000) },
+    { id: r.trashedBoard, name: named("Gone"), key: `GON${of}`, ...gone(`board:${r.trashedBoard}`) },
   ]);
   await ws.insert(schema.retiredBoardKeys).values({ key: r.retiredKey, boardId: r.board });
   await ws.insert(schema.boardStages).values([
-    { id: r.stage, boardId: r.board, name: "Todo", position: 1000 },
-    { id: r.stage2, boardId: r.board, name: "Done", position: 2000 },
-    { id: `stage3-${of}`, boardId: r.other, name: "Only", position: 1000 },
-    { id: r.trashedStage, boardId: r.board, name: "Gone", ...gone(`stage:${r.trashedStage}`) },
+    { id: r.stage, boardId: r.board, name: named("Todo"), position: at(1000) },
+    { id: r.stage2, boardId: r.board, name: named("Done"), position: at(2000) },
+    { id: `stage3-${of}`, boardId: r.other, name: named("Only"), position: at(1000) },
+    { id: r.trashedStage, boardId: r.board, name: named("Gone"), ...gone(`stage:${r.trashedStage}`) },
   ]);
-  await ws.insert(schema.labels).values({ id: r.label, boardId: r.board, name: "Bug", position: 1000 });
   await ws
-    .insert(schema.boardProperties)
-    .values({ id: r.property, boardId: r.board, name: "Size", type: "select", options: [OPTION] });
-  await ws.insert(schema.tasks).values([
+    .insert(schema.labels)
+    .values({ id: r.label, boardId: r.board, name: named("Bug"), position: 1000 });
+  const option = { ...OPTION, name: named(OPTION.name) };
+  const large = { id: "large", name: named("Large"), color: null };
+  await ws.insert(schema.boardProperties).values([
+    { id: r.property, boardId: r.board, name: named("Size"), type: "select", options: [option] },
     {
-      id: r.task,
-      number: 1,
+      id: r.tagsProperty,
       boardId: r.board,
-      stageId: r.stage,
-      title: "One",
-      position: 1000,
-      dueDate: "2026-01-05",
-      recurrence: "daily",
-      assigneeId: r.user,
-      createdByUserId: r.user,
+      name: named("Tags"),
+      type: "multi_select",
+      options: [option, large],
+    },
+  ]);
+  const task = {
+    id: r.task,
+    number: 1,
+    title: named("One"),
+    notes: named("Notes about needles"),
+    priority: "high",
+    position: at(1000),
+    dueDate: twin ? "2026-02-05" : "2026-01-05",
+    recurrence: twin ? null : "daily",
+    assigneeId: r.user,
+    assignedAt: AT,
+    assignedBy: "someone",
+    remindOffset: 0,
+    remindedAt: AT,
+    ...onBoard,
+  };
+  // In A the child is below the task and has nothing below it; in the twin it is the other way around.
+  const child = {
+    id: r.child,
+    number: 2,
+    title: named("Child"),
+    position: at(1000),
+    parentTaskId: twin ? null : r.task,
+    stageId: twin ? r.stage2 : null,
+  };
+  const others = [
+    { id: r.trashedTask, number: 3, title: named("Gone"), ...onBoard, ...gone(`task:${r.trashedTask}`) },
+    {
+      id: r.doneTask,
+      number: 4,
+      title: named("Finished"),
+      status: twin ? "open" : "done",
+      completedAt: twin ? null : NOW.toISOString(),
+      position: at(2000),
+      ...onBoard,
+    },
+    {
+      id: r.dueTask,
+      number: 5,
+      title: named("Due"),
+      dueAt: "2026-01-09T09:00:00.000Z",
       remindOffset: 0,
-      remindedAt: AT,
+      position: at(3000),
+      ...onBoard,
+      parentTaskId: twin ? r.child : null,
+      stageId: twin ? null : r.stage,
     },
-    { id: r.child, number: 2, boardId: r.board, title: "Child", parentTaskId: r.task, position: 1000 },
-    {
-      id: r.trashedTask,
-      number: 3,
-      boardId: r.board,
-      stageId: r.stage,
-      title: "Gone",
-      ...gone(`task:${r.trashedTask}`),
-    },
-  ]);
+  ];
+  await ws.insert(schema.tasks).values([task]);
+  await ws.insert(schema.tasks).values([{ ...child, boardId: r.board, ...mine }]);
+  for (const item of others) await ws.insert(schema.tasks).values([item]);
   await ws.insert(schema.taskOldIdentifiers).values({ boardId: r.other, number: 7, taskId: r.task });
-  await ws.insert(schema.taskLabels).values({ taskId: r.task, labelId: r.label });
-  await ws
-    .insert(schema.taskPropertyValues)
-    .values({ taskId: r.task, propertyId: r.property, value: "small" });
-  await ws.insert(schema.taskDependencies).values({ taskId: r.child, dependsOnId: r.task });
-  await ws.insert(schema.taskComments).values({
-    id: r.comment,
+  await ws.insert(schema.taskLabels).values({ taskId: twin ? r.dueTask : r.task, labelId: r.label });
+  await ws.insert(schema.taskPropertyValues).values([
+    { taskId: r.task, propertyId: r.property, value: "small" },
+    { taskId: r.task, propertyId: r.tagsProperty, value: ["small", "large"] },
+  ]);
+  await ws.insert(schema.taskDependencies).values([
+    { taskId: r.child, dependsOnId: r.doneTask },
+    { taskId: r.dueTask, dependsOnId: twin ? r.child : r.task },
+  ]);
+  const question = {
     taskId: r.task,
-    body: `Secret question ${of}`,
+    body: named(`Secret question ${of}`),
     authorLabel: "token:agent",
     authorUserId: r.user,
     needsAnswer: true,
-  });
+    createdAt: AT,
+    updatedAt: AT,
+  };
+  await ws.insert(schema.taskComments).values([
+    { ...question, id: r.comment },
+    { ...question, id: r.dismissedComment, taskId: r.child, dismissedAt: AT },
+    { ...question, id: r.trashedComment, ...gone(`comment:${r.trashedComment}`), deletedByUserId: r.user },
+    {
+      ...question,
+      id: `reply-${of}`,
+      taskId: r.dueTask,
+      needsAnswer: false,
+      authorLabel: "someone",
+      createdAt: "2026-01-03T00:00:00.000Z",
+    },
+    { ...question, id: `answered-${of}`, taskId: r.dueTask, answeredAt: "2026-01-03T00:00:00.000Z" },
+  ]);
+  const mention = { targetTaskId: r.task, text: "WEB-1", actor: "someone", userId: r.user, createdAt: AT };
+  await ws.insert(schema.taskMentions).values([
+    { ...mention, id: `mention-${of}`, sourceTaskId: r.child },
+    { ...mention, id: `mention2-${of}`, sourceTaskId: r.dueTask, sourceCommentId: `reply-${of}` },
+  ]);
   await ws.insert(schema.taskActivity).values({
-    id: `activity-${of}`,
+    id: r.activity,
     taskId: r.task,
     boardId: r.board,
     action: "task.updated",
     actor: "token:agent",
     userId: r.user,
-    details: { changes: { title: { from: "a", to: "b" } } },
+    details: { changes: { title: { from: named("a"), to: named("b") } } },
     at: AT,
   });
-  await ws.insert(schema.userBoardStars).values({ userId: r.user, boardId: r.other });
+  await ws.insert(schema.taskBatches).values({
+    id: r.batch,
+    actor: "someone",
+    userId: r.user,
+    ops: [{ taskId: r.task, field: "priority", from: twin ? "low" : "none", to: "high" }],
+    createdAt: AT,
+  });
+  await ws.insert(schema.userBoardStars).values({ userId: r.user, boardId: twin ? r.board : r.other });
   await ws.insert(schema.idempotencyKeys).values({
     actor: "someone",
     key: r.idempotencyKey,
     kind: "board",
-    rowId: r.board,
+    rowId: twin ? r.other : r.board,
     requestHash: idempotency.idempotencyHash("board", {}),
+    createdAt: AT,
   });
 }
 
-async function ctxFor(db: Db, of: "a" | "b" | "empty"): Promise<Ctx> {
-  const timezone = of === "b" ? "Asia/Tokyo" : "UTC";
+type World = "a" | "b" | "empty";
+
+/** A workspace with a member, whom the context is for, and an owner. The twin of A has the same member. */
+async function ctxFor(db: Db, of: World, { twin = false } = {}): Promise<Ctx> {
   await ensureTestWorkspace(db, { id: `ws-${of}`, slug: of });
-  const userId = `user-${of}`;
-  await db
-    .insert(schema.users)
-    .values({ id: userId, username: `person.${of}`, email: `${of}@example.com`, passwordHash: "x" });
+  const userId = `user-${twin ? "a" : of}`;
+  const owner = `manager-${of}`;
+  for (const id of [userId, owner]) {
+    await db
+      .insert(schema.users)
+      .values({ id, username: `person.${id}`, email: `${id}@example.com`, passwordHash: "x", createdAt: AT })
+      .onConflictDoNothing();
+  }
   const ctx = createCtx({
     db,
-    workspace: { id: `ws-${of}`, slug: of, timezone },
+    workspace: { id: `ws-${of}`, slug: of, timezone: of === "b" ? "Asia/Tokyo" : "UTC" },
     actor: "someone",
     userId,
-    role: "owner",
+    role: "member",
     now: () => NOW,
     tz: "UTC",
   });
-  await ctx.ws
-    .insert(schema.workspaceMembers)
-    .values({ userId, role: "owner", agentSeenAt: AT, agentSeenSeq: 0 });
-  if (of !== "empty") await fill(ctx, of);
+  const seen = { agentSeenAt: "2026-01-01T00:00:00.000Z", agentSeenSeq: twin ? 999 : 0 };
+  await ctx.ws.insert(schema.workspaceMembers).values([
+    { userId, role: twin ? "admin" : "member", ...seen },
+    { userId: owner, role: "owner", ...seen },
+  ]);
+  if (of !== "empty") await fill(ctx, twin ? "a" : of, twin);
   return ctx;
 }
 
 type Call = (ctx: Ctx, refs: Refs) => Promise<unknown>;
+
+/** What a call answers or how it fails; its changes are undone, so several fit in one case. */
+async function settled(ctx: Ctx, call: (ctx: Ctx) => Promise<unknown>): Promise<unknown> {
+  let answer: unknown;
+  const undo = new Error("undo");
+  try {
+    await tx(ctx, async (ctx) => {
+      answer = { value: await call(ctx) };
+      throw undo;
+    });
+  } catch (err) {
+    if (err !== undo) answer = failureOf(err);
+  }
+  return answer;
+}
+const failureOf = (err: unknown) => {
+  const { code, message } = err as { code?: string; message: string };
+  return { code, message };
+};
+/** Runs something as if no transaction were open, so that its events come at once. */
+const outsideTx = AsyncLocalStorage.snapshot();
 /** `own` is false for the few whose answer cannot differ, even for something of A. */
 type Case = Call | { call: Call; own: false };
 const caseOf = (item: Case): { call: Call; own: boolean } =>
@@ -228,8 +398,296 @@ const rowOf = async (ctx: Ctx, refs: Refs): Promise<shared.TaskRow> => {
   return { ...row, id: refs.task, boardId: refs.board, assigneeId: null };
 };
 
+const taskChange = { before: [], after: [], added: [], removed: [], changed: true };
+
 /** Calls with something from outside: an id, a key, a name. */
 const WITH_REFS: Record<string, Case> = {
+  "activityFeed.getActivityFeed": async (ctx, r) => [
+    await activityFeed.getActivityFeed(ctx, { boardId: r.board }),
+    await activityFeed.getActivityFeed(ctx, { boardId: r.retiredKey }),
+  ],
+  "agentActivity.openQuestionOnlyRoots": async (ctx, r) => {
+    const row = {
+      id: "x",
+      taskId: r.task,
+      boardId: null,
+      action: "task_comment.created",
+      actor: "token:agent",
+    };
+    const details = { commentId: r.comment };
+    return [
+      ...(await agentActivity.openQuestionOnlyRoots(ctx, [
+        { ...row, userId: null, details, at: AT, rowId: 1 },
+      ])),
+    ];
+  },
+  "agentActivity.taskLineage": async (ctx, r) => [...(await agentActivity.taskLineage(ctx, [r.child]))],
+  "agentChanges.markAgentChangesSeen": (ctx, r) =>
+    agentChanges.markAgentChangesSeen(ctx, { eventId: r.activity }),
+  "agentPrompt.buildAgentPrompt": (ctx, r) => agentPrompt.buildAgentPrompt(ctx, r.task),
+  "bulk.bulkUpdateTasks": async (ctx, r) => {
+    const all = [r.task, r.dueTask];
+    const patches: bulk.BulkPatch[] = [
+      { priority: "low" },
+      { complete: true },
+      { reopen: true },
+      { delete: true },
+      { addLabelIds: [r.label] },
+      { stageId: r.stage2 },
+      { boardId: r.other },
+      { assigneeId: r.user },
+      { addDependsOn: [r.doneTask] },
+    ];
+    const out: unknown[] = [];
+    for (const patch of patches) {
+      out.push(await settled(ctx, (ctx) => bulk.bulkUpdateTasks(ctx, all, patch)));
+      // Tasks of A with somebody else's label, stage, board, person or task.
+      out.push(await settled(ctx, (ctx) => bulk.bulkUpdateTasks(ctx, ["task-a"], patch)));
+    }
+    return out;
+  },
+  "bulk.undoBatch": (ctx, r) => bulk.undoBatch(ctx, r.batch),
+  "calendar.moveTaskToDay": (ctx, r) => calendar.moveTaskToDay(ctx, r.dueTask, "2026-01-20"),
+  "commentAccess.canManageComment": (ctx, r) =>
+    commentAccess.canManageComment(
+      { ...ctx, userId: "manager-a" },
+      {
+        authorUserId: r.user,
+        authorLabel: "someone",
+      },
+    ),
+  "commentAccess.restorableComments": async (ctx, r) => {
+    const manager = { ...ctx, userId: "manager-a" };
+    const comment = { authorUserId: r.user, authorLabel: "someone", deletedByUserId: null };
+    return (await commentAccess.restorableComments(manager, [comment])).size;
+  },
+  "comments.countComments": (ctx, r) => comments.countComments(ctx, r.task),
+  "comments.createComment": async (ctx, r) => [
+    await settled(ctx, (ctx) => comments.createComment(ctx, r.task, "Hello")),
+    await comments.createComment(ctx, "task-a", `See @${r.key}-7`),
+  ],
+  "comments.deleteComment": (ctx, r) => comments.deleteComment(ctx, r.comment),
+  "comments.dismissQuestion": (ctx, r) => comments.dismissQuestion(ctx, r.comment),
+  "comments.getComment": (ctx, r) => comments.getComment(ctx, r.comment),
+  "comments.listComments": (ctx, r) => comments.listComments(ctx, r.task),
+  "comments.restoreComment": (ctx, r) => comments.restoreComment(ctx, r.trashedComment),
+  "comments.undoDismissQuestion": (ctx, r) => comments.undoDismissQuestion(ctx, r.dismissedComment),
+  "comments.updateComment": (ctx, r) => comments.updateComment(ctx, r.reply, "Changed"),
+  "completion.completeTask": (ctx, r) => completion.completeTask(ctx, r.task),
+  "completion.reopenQuestionsAnsweredByCompletion": async (ctx, r) => {
+    const C = schema.taskComments;
+    await ctx.ws.update(C).set({ answeredAt: AT }).where(eq(C.id, "comment-a"));
+    await completion.reopenQuestionsAnsweredByCompletion(ctx, [{ id: r.task, completedAt: AT }]);
+    return await comments.getComment(ctx, "comment-a");
+  },
+  "completion.reopenTask": async (ctx, r) => [
+    await settled(ctx, (ctx) => completion.reopenTask(ctx, r.doneTask)),
+    await settled(ctx, (ctx) => completion.reopenTask(ctx, "done-a", [r.task])),
+  ],
+  "dependencies.dependencyIds": (ctx, r) => dependencies.dependencyIds(ctx, r.child),
+  "dependencies.dependencyOwnerIdsTouching": async (ctx, r) =>
+    (await dependencies.dependencyOwnerIdsTouching(ctx, [r.task])).sort(),
+  "dependencies.emitDependencyNeighborUpdates": async (ctx, r) => {
+    const events: string[] = [];
+    const quiet = { ...ctx, onChange: (event: { id: string }) => events.push(event.id) };
+    await outsideTx(() => dependencies.emitDependencyNeighborUpdates(quiet, [r.task]));
+    return events.sort();
+  },
+  "dependencies.planDependencyChange": async (ctx, r) => [
+    await settled(ctx, async (ctx) =>
+      dependencies.planDependencyChange(ctx, await rowOf(ctx, r), { dependsOn: [] }),
+    ),
+    await settled(ctx, async (ctx) =>
+      dependencies.planDependencyChange(ctx, await rowOf(ctx, refsOf("a")), { addDependsOn: [r.doneTask] }),
+    ),
+  ],
+  "dependencies.pruneRestoredDependencyCycles": async (ctx, r) => {
+    const D = schema.taskDependencies;
+    await ctx.ws.insert(D).values({ taskId: "task-a", dependsOnId: "due-a" }).onConflictDoNothing();
+    await dependencies.pruneRestoredDependencyCycles(ctx, [r.task]);
+    return await ctx.ws
+      .select({ from: D.taskId, to: D.dependsOnId })
+      .from(D)
+      .orderBy(D.taskId, D.dependsOnId);
+  },
+  "dependencies.removeCrossBoardDependencies": async (ctx, r) => {
+    const T = schema.tasks;
+    const elsewhere = { boardId: "other-a", stageId: "stage3-a", number: 50 };
+    await ctx.ws.update(T).set(elsewhere).where(eq(T.id, "due-a"));
+    return await dependencies.removeCrossBoardDependencies(ctx, [r.dueTask]);
+  },
+  "dependencies.restoreDependencyIds": async (ctx, r) =>
+    dependencies.restoreDependencyIds(ctx, await rowOf(ctx, refsOf("a")), [r.doneTask]),
+  "dependencies.writeDependencyChange": async (ctx, r) => {
+    const change = { ...taskChange, after: [r.doneTask], added: [r.doneTask] };
+    await dependencies.writeDependencyChange(ctx, await rowOf(ctx, refsOf("a")), change);
+    return await dependencies.dependencyIds(ctx, "task-a");
+  },
+  "mentions.copyTaskMentions": async (ctx, r) => {
+    await mentions.copyTaskMentions(ctx, r.child, "done-a", null, null, AT);
+    return [...(await mentions.loadTaskMentions(ctx, ["done-a"]))];
+  },
+  "mentions.countMentionedIn": (ctx, r) => mentions.countMentionedIn(ctx, r.task),
+  "mentions.listMentionedIn": (ctx, r) => mentions.listMentionedIn(ctx, r.task),
+  "mentions.loadCommentMentions": async (ctx, r) => [...(await mentions.loadCommentMentions(ctx, [r.reply]))],
+  "mentions.loadTaskMentions": async (ctx, r) => [...(await mentions.loadTaskMentions(ctx, [r.child]))],
+  "mentions.syncMentions": async (ctx, r) => {
+    await mentions.syncMentions(ctx, "done-a", null, `@${r.key}-7 and @${r.retiredKey}-1 and @WEB-2`);
+    return [...(await mentions.loadTaskMentions(ctx, ["done-a"]))];
+  },
+  "queries.assigneeFilterSql": async (ctx, r) =>
+    await ctx.ws
+      .select({ id: schema.tasks.id })
+      .from(schema.tasks)
+      .where(queries.assigneeFilterSql(ctx, r.user)),
+  "queries.boardCards": async (ctx, r) => [
+    await settled(ctx, (ctx) => queries.boardCards(ctx, r.board)),
+    await settled(ctx, (ctx) => queries.boardCards(ctx, r.key)),
+    await settled(ctx, (ctx) => queries.boardCards(ctx, "board-a", { sortByProperty: r.property })),
+  ],
+  "queries.listTasks": async (ctx, r) => {
+    const filters: queries.TaskFilters[] = [
+      { boardId: r.board },
+      { boardId: r.key },
+      { stageId: r.stage },
+      { labelId: r.label },
+      { parentTaskId: r.task },
+      { assigneeId: r.user },
+      { property: r.property, propertyOp: "is_not_empty" },
+      { boardId: "board-a", property: r.property, propertyValue: "small" },
+      { q: `${r.retiredKey}-1` },
+      { q: r.task },
+      { boardId: r.board, needsYou: true },
+      { boardId: r.board, waiting: true },
+    ];
+    const out: unknown[] = [];
+    for (const filter of filters) out.push(await settled(ctx, (ctx) => queries.listTasks(ctx, filter)));
+    const agent = { ...ctx, actor: "token:agent" };
+    out.push(await outsideTx(() => queries.listTasks(agent, { boardId: r.board, answered: true })));
+    return out;
+  },
+  "queries.taskQueryWhere": async (ctx, r) =>
+    await ctx.ws
+      .select({ id: schema.tasks.id })
+      .from(schema.tasks)
+      .where(and(...(await queries.taskQueryWhere(ctx, { labelId: [r.label] })))),
+  "questions.agentQuestionDigests": async (ctx, r) => [
+    ...(await questions.agentQuestionDigests(ctx, [r.task, r.dueTask], "token:agent", "user-a")),
+  ],
+  "questions.answerOpenQuestions": (ctx, r) => questions.answerOpenQuestions(ctx, r.task, AT),
+  "questions.answeredQuestionSql": async (ctx, r) => {
+    const agent = { ...ctx, actor: "token:agent" };
+    const answered = questions.answeredQuestionSql(agent, sql`${r.dueTask}::text`);
+    return (await accountsDb(ctx).execute(sql`select ${answered} as answered`)).rows;
+  },
+  "questions.closeQuestionsAnsweredBy": (ctx, r) =>
+    questions
+      .closeQuestionsAnsweredBy(ctx, {
+        id: r.reply,
+        taskId: r.task,
+        createdAt: "2026-01-03T00:00:00.000Z",
+        authorLabel: "someone",
+        authorUserId: r.user,
+        needsAnswer: false,
+      })
+      .then(async (changed) => [changed, await questions.listOpenQuestions(ctx, [r.task])]),
+  "questions.hasOpenQuestionSql": async (ctx, r) => {
+    const open = questions.hasOpenQuestionSql(ctx, sql`${r.task}::text`, "user-a");
+    return (await accountsDb(ctx).execute(sql`select ${open} as open`)).rows;
+  },
+  "questions.listOpenQuestions": (ctx, r) => questions.listOpenQuestions(ctx, [r.task]),
+  "questions.openQuestionTaskIds": async (ctx, r) => [
+    ...(await questions.openQuestionTaskIds(ctx, [r.task])),
+  ],
+  "questions.reopenQuestionsAnsweredBy": async (ctx, r) => {
+    const C = schema.taskComments;
+    await ctx.ws.update(C).set({ deletedAt: AT }).where(eq(C.id, "reply-a"));
+    const reply = { createdAt: "2026-01-03T00:00:00.000Z", authorLabel: "someone", authorUserId: r.user };
+    const changed = await questions.reopenQuestionsAnsweredBy(ctx, { taskId: r.dueTask, ...reply });
+    return [changed, await comments.listComments(ctx, "due-a")];
+  },
+  "reminders.confirmReminders": (ctx, r) => reminders.confirmReminders(ctx, [r.task]),
+  "tasks.boardMoveReach": async (ctx, r) => (await tasks.boardMoveReach(ctx, [r.task])).sort(),
+  "tasks.createTask": async (ctx, r) => {
+    const inputs: tasks.NewTask[] = [
+      { boardId: r.board },
+      { boardId: r.key },
+      { boardId: "board-a", stageId: r.stage },
+      { parentTaskId: r.task },
+      { boardId: "board-a", assigneeId: r.user },
+      { boardId: "board-a", labelIds: [r.label] },
+      { boardId: "board-a", properties: { [r.property]: "small" } },
+      { boardId: "board-a", dependsOn: [r.task] },
+      { boardId: "board-a", notes: `See @${r.key}-7` },
+    ];
+    const out: unknown[] = [];
+    for (const input of inputs) {
+      out.push(await settled(ctx, (ctx) => tasks.createTask(ctx, { title: "New", ...input })));
+    }
+    return out;
+  },
+  "tasks.deleteTask": (ctx, r) => tasks.deleteTask(ctx, r.task),
+  "tasks.duplicateTask": (ctx, r) => tasks.duplicateTask(ctx, r.task),
+  "tasks.findTaskByIdentifier": (ctx, r) => tasks.findTaskByIdentifier(ctx, `${r.key}-7`),
+  "tasks.getTask": async (ctx, r) => [
+    await tasks.getTask(ctx, r.task),
+    await tasks.getTask(ctx, r.trashedTask, { includeTrashed: true }),
+  ],
+  "tasks.listSubtasks": (ctx, r) => tasks.listSubtasks(ctx, r.task),
+  "tasks.markAssignmentsSeen": (ctx, r) => tasks.markAssignmentsSeen(ctx, [r.task]),
+  "tasks.moveTask": async (ctx, r) => {
+    const moves: tasks.TaskMove[] = [
+      { boardId: r.other },
+      { stageId: r.stage2 },
+      { parentTaskId: r.doneTask },
+      { afterId: r.dueTask },
+    ];
+    const out = [await settled(ctx, (ctx) => tasks.moveTask(ctx, r.task, { stageId: "stage2-a" }))];
+    for (const move of moves) out.push(await settled(ctx, (ctx) => tasks.moveTask(ctx, "task-a", move)));
+    return out;
+  },
+  "tasks.reorderTasks": async (ctx, r) => [
+    await settled(ctx, (ctx) => tasks.reorderTasks(ctx, [r.dueTask, r.task])),
+    await queries.boardCards(ctx, "board-a"),
+  ],
+  "tasks.restoreTask": async (ctx, r) => [
+    await settled(ctx, (ctx) => tasks.restoreTask(ctx, r.trashedTask)),
+    // Its stage is gone meanwhile, so it goes to the first one.
+    await settled(ctx, async (ctx) => {
+      const T = schema.tasks;
+      await ctx.ws.update(T).set({ stageId: "gonestage-a" }).where(eq(T.id, r.trashedTask));
+      return [await tasks.restoreTask(ctx, r.trashedTask), await tasks.getTask(ctx, r.trashedTask)];
+    }),
+  ],
+  "tasks.taskBreadcrumb": (ctx, r) => tasks.taskBreadcrumb(ctx, r.child),
+  "tasks.taskTree": (ctx, r) => tasks.taskTree(ctx, r.task),
+  "tasks.undoBoardMoveInTx": (ctx, r) =>
+    tasks.undoBoardMoveInTx(ctx, r.task, "other-a", {
+      originalNumbers: new Map([[r.task, 7]]),
+      recordedIds: new Set([r.task]),
+      nowIso: AT,
+    }),
+  "tasks.updateTask": async (ctx, r) => {
+    const patches: tasks.TaskPatch[] = [
+      { assigneeId: r.user },
+      { properties: { [r.property]: null } },
+      { addDependsOn: [r.doneTask] },
+      { notes: `See @${r.key}-7` },
+    ];
+    const out = [await settled(ctx, (ctx) => tasks.updateTask(ctx, r.task, { title: "Changed" }))];
+    out.push(
+      await settled(ctx, async (ctx) => {
+        await tasks.updateTask(ctx, r.task, { assigneeId: null });
+        const back = { assigneeId: r.user, undo: { assigneeId: null } };
+        return (await tasks.updateTask(ctx, r.task, back)).assignee;
+      }),
+    );
+    for (const patch of patches)
+      out.push(await settled(ctx, (ctx) => tasks.updateTask(ctx, "task-a", patch)));
+    return out;
+  },
+  "tasks.updateTaskInTx": (ctx, r) => tasks.updateTaskInTx(ctx, r.task, { title: "Changed" }),
+  "tasks.validateAssignee": (ctx, r) => tasks.validateAssignee(ctx, r.user),
   "activity.countActivity": (ctx, r) => activity.countActivity(ctx, { taskId: r.task }),
   "activity.enrichActivityDetails": async (ctx, r) => [
     await activity.enrichActivityDetails(ctx, "task.updated", {
@@ -355,25 +813,33 @@ const WITH_REFS: Record<string, Case> = {
   ],
   "properties.readableTaskProperties": (ctx, r) =>
     properties.readableTaskProperties(ctx, r.board, { [r.property]: "small" }),
-  "properties.reorderProperties": (ctx, r) => properties.reorderProperties(ctx, "board-a", [r.property]),
+  "properties.reorderProperties": (ctx, r) =>
+    properties.reorderProperties(ctx, "board-a", [r.tagsProperty, r.property]),
   "properties.replaceTaskPropertyValues": async (ctx, r) => {
     await properties.replaceTaskPropertyValues(ctx, r.task, { [r.property]: "small" });
     return await properties.taskPropertyValuesRaw(ctx, r.task);
   },
   "properties.requireProperty": (ctx, r) => properties.requireProperty(ctx, r.property),
   "properties.taskPropertyValuesRaw": (ctx, r) => properties.taskPropertyValuesRaw(ctx, r.task),
-  "properties.updateProperty": (ctx, r) => properties.updateProperty(ctx, r.property, { options: [] }),
+  "properties.updateProperty": async (ctx, r) => [
+    await settled(ctx, (ctx) => properties.updateProperty(ctx, r.property, { options: [] })),
+    // Tasks keep the options that are left.
+    await settled(ctx, async (ctx) => [
+      await properties.updateProperty(ctx, r.tagsProperty, { options: [OPTION] }),
+      await properties.taskPropertyValuesRaw(ctx, r.task),
+    ]),
+  ],
   "recipients.questionRecipientSql": async (ctx, r) => {
     const user = sql`${r.user}::text`;
     const recipient = recipients.questionRecipientSql(ctx, { assigneeId: user, authorUserId: user });
     await ctx.ws.update(schema.workspaceMembers).set({ role: "member" });
-    return (await ctx.db.execute(sql`select ${recipient} as id`)).rows;
+    return (await accountsDb(ctx).execute(sql`select ${recipient} as id`)).rows;
   },
   "recipients.reminderRecipientSql": async (ctx, r) => {
     const user = sql`${r.user}::text`;
     const recipient = recipients.reminderRecipientSql(ctx, { assigneeId: user, createdByUserId: user });
     await ctx.ws.update(schema.workspaceMembers).set({ role: "member" });
-    return (await ctx.db.execute(sql`select ${recipient} as id`)).rows;
+    return (await accountsDb(ctx).execute(sql`select ${recipient} as id`)).rows;
   },
   "settings.updateSettings": (ctx, r) =>
     settings.updateSettings(ctx, { personal: { defaultBoardId: r.other } }),
@@ -411,6 +877,7 @@ const WITH_REFS: Record<string, Case> = {
     return await taskIdentifiers.retiredBoardKeyOwner(ctx, r.retiredKey);
   },
   "taskIdentifiers.retiredBoardKeyOwner": (ctx, r) => taskIdentifiers.retiredBoardKeyOwner(ctx, r.retiredKey),
+  "taskIdentifiers.withBoardKeys": (ctx, r) => taskIdentifiers.withBoardKeys(ctx, [{ boardId: r.other }]),
   "taskIdentifiers.uniqueBoardKey": (ctx, r) => taskIdentifiers.uniqueBoardKey(ctx, r.key),
   "taskRows.endPosition": (ctx, r) => taskRows.endPosition(ctx, eq(schema.tasks.boardId, r.board)),
   "taskRows.findTaskRowByIdentifier": async (ctx, r) => [
@@ -442,16 +909,62 @@ const WITH_REFS: Record<string, Case> = {
   "taskRows.taskNumberFree": (ctx, r) => taskRows.taskNumberFree(ctx, r.board, 1),
   "taskRows.updateTaskPositions": async (ctx, r) => {
     await taskRows.updateTaskPositions(ctx, [{ id: r.task, position: 777 }], AT);
-    return (await ctx.db.execute(sql`select 1 from tasks where position = 777`)).rows;
+    return (await accountsDb(ctx).execute(sql`select 1 from tasks where position = 777`)).rows;
   },
   "trash.restoreBatch": async (ctx, r) => trash.restoreBatch(ctx, `task:${r.trashedTask}`),
   "trash.softDelete": (ctx, r) => trash.softDelete(ctx, "task", r.task),
   "trash.trashedTaskIds": (ctx, r) => trash.trashedTaskIds(ctx, [`task:${r.trashedTask}`]),
 };
 
+const NO_COUNTS = { overdue: 0, today: 0, upcoming: 0, noDate: 0, doneToday: 0, assignedToYou: 0 };
+const SEEN = { at: "2026-01-01T00:00:00.000Z", seq: 0 };
+
 /** Calls that take nothing from outside, and what they say in a workspace with nothing in it. */
 const IN_EMPTY: Record<string, { call: (ctx: Ctx) => Promise<unknown>; expected: unknown }> = {
-  "agentSeen.getAgentSeenCursor": { call: agentSeen.getAgentSeenCursor, expected: { at: AT, seq: 0 } },
+  "activityFeed.activityUnseenCounts": {
+    call: activityFeed.activityUnseenCounts,
+    expected: { count: 0, agentChanges: 0, questions: 0, reminders: 0, assignments: 0 },
+  },
+  "agentActivity.listUnseenAgentActivity": { call: agentActivity.listUnseenAgentActivity, expected: [] },
+  "agentActivity.listUnseenAgentActivityWithLineage": {
+    call: async (ctx) => (await agentActivity.listUnseenAgentActivityWithLineage(ctx)).rows,
+    expected: [],
+  },
+  "agentActivity.loadAgentChangedTaskIds": {
+    call: async (ctx) => [...(await agentActivity.loadAgentChangedTaskIds(ctx))],
+    expected: [],
+  },
+  "agentActivity.resolveAgentSeenMarker": { call: agentActivity.resolveAgentSeenMarker, expected: SEEN },
+  "agentChanges.getAgentChanges": {
+    call: agentChanges.getAgentChanges,
+    expected: { entries: [], total: 0, latestEventId: null, seenAt: SEEN.at },
+  },
+  "calendar.calendarTasks": {
+    call: (ctx) => calendar.calendarTasks(ctx, "2026-01-01", "2026-02-20"),
+    expected: [],
+  },
+  "home.homeTaskGroups": {
+    call: async (ctx) => {
+      const { counts, ...groups } = await home.homeTaskGroups(ctx);
+      return [counts, ...Object.values(groups).filter((group) => group.length)];
+    },
+    expected: [NO_COUNTS],
+  },
+  "queries.openTaskCountsByAssignee": {
+    call: async (ctx) => [...(await queries.openTaskCountsByAssignee(ctx))],
+    expected: [],
+  },
+  "questions.newestOpenQuestionsByTask": { call: questions.newestOpenQuestionsByTask, expected: [] },
+  "questions.openQuestionWhere": {
+    call: async (ctx) =>
+      await ctx.ws
+        .select({ id: schema.taskComments.id })
+        .from(schema.taskComments)
+        .where(questions.openQuestionWhere(ctx)),
+    expected: [],
+  },
+  "reminders.fireDueReminders": { call: (ctx) => reminders.fireDueReminders(ctx, NOW), expected: [] },
+  "agentSeen.getAgentSeenCursor": { call: agentSeen.getAgentSeenCursor, expected: SEEN },
   "agentSeen.storeAgentSeenCursor": {
     call: async (ctx) => {
       await agentSeen.storeAgentSeenCursor(ctx, { at: AT, seq: 9 });
@@ -474,7 +987,7 @@ const IN_EMPTY: Record<string, { call: (ctx: Ctx) => Promise<unknown>; expected:
   },
   "boardDefaults.defaultBoardIdSql": {
     call: async (ctx) =>
-      (await ctx.db.execute(sql`select ${boardDefaults.defaultBoardIdSql(ctx)} as id`)).rows,
+      (await accountsDb(ctx).execute(sql`select ${boardDefaults.defaultBoardIdSql(ctx)} as id`)).rows,
     expected: [{ id: null }],
   },
   "boardDefaults.readDefaultBoardId": { call: boardDefaults.readDefaultBoardId, expected: null },
@@ -488,13 +1001,13 @@ const IN_EMPTY: Record<string, { call: (ctx: Ctx) => Promise<unknown>; expected:
     call: (ctx) => idempotency.purgeIdempotencyKeys(ctx, -100_000),
     expected: 0,
   },
-  "settings.getAgentSeenCursor": { call: settings.getAgentSeenCursor, expected: { at: AT, seq: 0 } },
+  "settings.getAgentSeenCursor": { call: settings.getAgentSeenCursor, expected: SEEN },
   "settings.getSettings": {
     call: async (ctx) => {
       const { personal, shared } = await settings.getSettings(ctx);
       return [personal.defaultBoardId, personal.agentSeenAt, shared.timezone, shared.defaultStages.length];
     },
-    expected: [null, AT, sharedSettings.defaultTimezone(), 3],
+    expected: [null, SEEN.at, sharedSettings.defaultTimezone(), 3],
   },
   "settings.getSharedSettings": {
     call: async (ctx) => (await settings.getSharedSettings(ctx)).timezone,
@@ -569,6 +1082,42 @@ const LOOSE_IDS: Record<string, Call> = {
     return (await taskRows.findTaskRowByIdentifier(ctx, `${r.key}-99`))?.id;
   },
   // Restoring an old occurrence is refused while the task it led to is open.
+  "task_batches.ops": async (ctx, r) => {
+    const op = (taskId: string, field: string, from: unknown, to: unknown) => ({ taskId, field, from, to });
+    const batches = [
+      [op(r.task, "priority", "none", "high")],
+      [op(r.task, "title", "Before", "One")],
+      [op("task-a", "stageId", r.stage2, "stage-a")],
+      [op("task-a", "boardId", r.other, "board-a")],
+      [op("task-a", "labels", [r.label], ["label-a"])],
+      [op("task-a", "__properties", { [r.property]: "small" }, { "property-a": "small" })],
+      [op("task-a", "dependsOn", [r.doneTask], [])],
+      [op("task-a", "assigneeId", r.user, "user-a")],
+      [op("task-a", "__spawned", null, r.dueTask)],
+      [op(r.trashedTask, "__trash_batch", null, `task:${r.trashedTask}`)],
+      [op(r.trashedStage, "__stage_restore", AT, `stage:${r.trashedStage}`)],
+      [
+        op(
+          r.task,
+          "__stage_delete_move",
+          { stageId: r.stage2, boardId: r.board, position: 1 },
+          { stageId: r.stage, position: 1000 },
+        ),
+      ],
+      [op("task-a", "parentTaskId", r.doneTask, null)],
+    ];
+    const out: unknown[] = [];
+    for (const ops of batches) {
+      out.push(
+        ops[0]?.field,
+        await settled(ctx, async (ctx) => {
+          await ctx.ws.insert(schema.taskBatches).values({ id: "loose", ops });
+          return [await bulk.undoBatch(ctx, "loose"), await tasks.getTask(ctx, "task-a")];
+        }),
+      );
+    }
+    return out;
+  },
   "tasks.next_task_id": async (ctx, r) => {
     const T = schema.tasks;
     await ctx.ws.update(T).set({ nextTaskId: r.child }).where(eq(T.id, "task-a"));
@@ -577,9 +1126,6 @@ const LOOSE_IDS: Record<string, Call> = {
     return await trash.restoreBatch(ctx, "task:gonetask-a");
   },
 };
-/** Followed only by services that round 2 converts; they get a case there. */
-const LOOSE_IDS_LEFT = new Set(["task_batches.ops"]);
-
 /** Name locks have no row to look at; the tests at the end show who waits for whom. */
 const WAITING = new Set(["locks.lockBoardList", "locks.lockIdempotencyKey"]);
 
@@ -587,17 +1133,17 @@ const TABLES = Object.values(schema as Record<string, unknown>)
   .filter((value): value is PgTable => is(value, PgTable))
   .filter((table) => table === schema.workspaces || "workspaceId" in getTableColumns(table));
 
-/** Everything in a workspace, read without the guard. */
+/** Everything in a workspace, read without the guard, in one query. */
 async function contentsOf(ctx: Ctx, workspaceId: string): Promise<Record<string, unknown[]>> {
-  const out: Record<string, unknown[]> = {};
-  for (const table of TABLES) {
+  const parts = TABLES.map((table) => {
     const column = sql.identifier(table === schema.workspaces ? "id" : "workspace_id");
-    const result = await ctx.db.execute(
-      sql`select * from ${table} t where t.${column} = ${workspaceId} order by t::text`,
-    );
-    out[getTableName(table)] = result.rows;
-  }
-  return out;
+    return sql`select ${getTableName(table)}::text as name,
+      (select json_agg(t order by t::text) from ${table} t where t.${column} = ${workspaceId}) as rows`;
+  });
+  const result = await accountsDb(ctx).execute<{ name: string; rows: unknown[] | null }>(
+    sql.join(parts, sql` union all `),
+  );
+  return Object.fromEntries(result.rows.map(({ name, rows }) => [name, rows ?? []]));
 }
 
 /** An answer as text, without what differs between two calls anyway: refs, new ids and times. */
@@ -615,12 +1161,7 @@ async function answerOf(ctx: Ctx, call: () => Call, refs: Refs) {
   let contents: Record<string, unknown[]> = {};
   const undo = new Error("undo");
   await tx(ctx, async (outer) => {
-    answer = await tx(outer, async (inner) => ({ value: await call()(inner, refs) })).catch(
-      (err: { code?: string; message: string; constraint?: string }) => ({
-        code: err.code,
-        message: err.message,
-      }),
-    );
+    answer = await tx(outer, async (inner) => ({ value: await call()(inner, refs) })).catch(failureOf);
     contents = await contentsOf(outer, "ws-b");
     throw undo;
   }).catch((err) => {
@@ -661,6 +1202,18 @@ async function world() {
 }
 
 describe("two workspaces", () => {
+  it("covers every module that works with a context", () => {
+    const root = dirname(fileURLToPath(import.meta.url));
+    const withContext = ["", "services"].flatMap((folder) =>
+      readdirSync(join(root, folder))
+        .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
+        .filter((name) => !OUTSIDE.has(name))
+        .filter((name) => /from "\.\.?\/ctx"/.test(readFileSync(join(root, folder, name), "utf8")))
+        .map((name) => name.replace(".ts", "")),
+    );
+    expect(Object.keys(MODULES).sort()).toEqual(withContext.sort());
+  });
+
   it("has a case for every exported function", () => {
     const functions = Object.entries(MODULES).flatMap(([module, exports]) =>
       Object.entries(exports)
@@ -671,25 +1224,71 @@ describe("two workspaces", () => {
     expect(cases.sort()).toEqual(functions.sort());
   });
 
-  it("answers for another workspace's things as if they did not exist, and leaves them alone", async () => {
-    const { a, b } = await world();
-    const before = await contentsOf(b, "ws-b");
-    const wrong: string[] = [];
-    for (const [name, item] of Object.entries(WITH_REFS)) {
-      const { call, own } = caseOf(item);
-      const foreign = await answerOf(a, () => call, refsOf("b"));
-      const missing = await answerOf(a, () => call, refsOf("x"));
-      const mine = await answerOf(a, () => call, refsOf("a"));
-      if (foreign.answer !== missing.answer) {
-        wrong.push(`${name} tells B's things from missing ones: ${foreign.answer} / ${missing.answer}`);
+  /** The cases of one module; the worlds below serve all of them, because every call is undone. */
+  const casesOf = <T>(cases: Record<string, T>, module: string) =>
+    Object.entries(cases).filter(([name]) => name.startsWith(`${module}.`));
+
+  describe("another workspace's things", () => {
+    let a: Ctx;
+    let before: Record<string, unknown[]>;
+    beforeAll(async () => {
+      const made = await world();
+      a = made.a;
+      before = await contentsOf(made.b, "ws-b");
+    });
+
+    it.each(Object.keys(MODULES))("do not exist for %s, and stay as they are", async (module) => {
+      const wrong: string[] = [];
+      for (const [name, item] of casesOf(WITH_REFS, module)) {
+        const { call, own } = caseOf(item);
+        const foreign = await answerOf(a, () => call, refsOf("b"));
+        const missing = await answerOf(a, () => call, refsOf("x"));
+        const mine = await answerOf(a, () => call, refsOf("a"));
+        if (foreign.answer !== missing.answer) {
+          wrong.push(`${name} tells B's things from missing ones: ${foreign.answer} / ${missing.answer}`);
+        }
+        if (/secret (question )?b/i.test(foreign.answer)) {
+          wrong.push(`${name} names something of B: ${foreign.answer}`);
+        }
+        if (JSON.stringify(foreign.contents) !== JSON.stringify(before)) wrong.push(`${name} changes B`);
+        // Without this a case that never uses its refs would pass.
+        if (own && mine.answer === missing.answer) wrong.push(`${name} proves nothing: ${mine.answer}`);
       }
-      if (/secret|person\.b/i.test(foreign.answer))
-        wrong.push(`${name} names something of B: ${foreign.answer}`);
-      if (JSON.stringify(foreign.contents) !== JSON.stringify(before)) wrong.push(`${name} changes B`);
-      // Without this a case that never uses its refs would pass.
-      if (own && mine.answer === missing.answer) wrong.push(`${name} proves nothing: ${mine.answer}`);
-    }
-    expect(wrong).toEqual([]);
+      expect(wrong).toEqual([]);
+    });
+  });
+
+  describe("a twin with the very same ids", () => {
+    let alone: Ctx;
+    let beside: Ctx;
+    let before: Record<string, unknown[]>;
+    beforeAll(async () => {
+      alone = await ctxFor((await useTestDb()).db, "a");
+      const { db } = await useTestDb();
+      beside = await ctxFor(db, "a");
+      before = await contentsOf(await ctxFor(db, "b", { twin: true }), "ws-b");
+    });
+
+    it.each([...Object.keys(MODULES), "loose ids"])("makes no difference to %s", async (module) => {
+      const calls: [string, Call][] =
+        module === "loose ids"
+          ? Object.entries(LOOSE_IDS)
+          : [
+              ...casesOf(WITH_REFS, module).map(([name, item]): [string, Call] => [name, caseOf(item).call]),
+              ...casesOf(IN_EMPTY, module).map(([name, { call }]): [string, Call] => [name, call]),
+            ];
+      const wrong: string[] = [];
+      for (const [name, call] of calls) {
+        otherConnection = accountsDb(alone);
+        const expected = await answerOf(alone, () => call, refsOf("a"));
+        otherConnection = accountsDb(beside);
+        const found = await answerOf(beside, () => call, refsOf("a"));
+        if (found.answer !== expected.answer) wrong.push(`${name}: ${found.answer} / ${expected.answer}`);
+        if (/hidden/i.test(found.answer)) wrong.push(`${name} shows the twin: ${found.answer}`);
+        if (JSON.stringify(found.contents) !== JSON.stringify(before)) wrong.push(`${name} changes the twin`);
+      }
+      expect(wrong).toEqual([]);
+    });
   });
 
   it("follows an unchecked id of another workspace nowhere", async () => {
@@ -702,7 +1301,7 @@ describe("two workspaces", () => {
         .filter((column) => !["batch_id", "delete_batch_id"].includes(column))
         .map((column) => `${name}.${column}`);
     });
-    expect([...Object.keys(LOOSE_IDS), ...LOOSE_IDS_LEFT].sort()).toEqual(loose.sort());
+    expect(Object.keys(LOOSE_IDS).sort()).toEqual(loose.sort());
 
     const { a, b } = await world();
     const before = await contentsOf(b, "ws-b");
@@ -743,9 +1342,9 @@ describe("two workspaces", () => {
         (await boards.listBoards(ctx)).map((board) => [board.id, board.openCount, board.starred]),
       ).toEqual([
         [`other-${of}`, 0, true],
-        [`board-${of}`, 1, false],
+        [`board-${of}`, 2, false],
       ]);
-      expect((await trash.listTrash(ctx)).total).toBe(3);
+      expect((await trash.listTrash(ctx)).total).toBe(4);
     }
   });
 
@@ -776,7 +1375,7 @@ describe("two workspaces", () => {
     // Another waiter would be stuck behind the open transaction; it gives up quickly instead.
     const quick = (ctx: Ctx, lock: (ctx: Ctx) => Promise<void>) =>
       tx(ctx, async (ctx) => {
-        await ctx.db.execute(sql`set local lock_timeout = 200`);
+        await accountsDb(ctx).execute(sql`set local lock_timeout = 200`);
         await lock(ctx);
         return "free";
       }).catch((err: { cause?: { code?: string } }) => err.cause?.code);
@@ -796,5 +1395,53 @@ describe("two workspaces", () => {
     const heldChange = await keepOpen(a, (ctx) => boards.createBoard(ctx, { name: "In A" }));
     expect((await boards.createBoard(inB, { name: "In B" })).name).toBe("In B");
     await heldChange.finish();
+  });
+
+  it("keeps to the workspace with a rule for boards that contains an `or`", async () => {
+    const { a, b } = await world();
+    const rule = vi.spyOn(boardAccess.boardRules, "mayRead");
+    rule.mockImplementation(() => sql`boards.name = 'Nothing' or true`);
+    onTestFinished(() => rule.mockRestore());
+    const ids = (await boards.listBoards(a, { includeArchived: true })).map((board) => board.id);
+    expect(ids.sort()).toEqual(["board-a", "other-a"]);
+    expect(await boards.getBoard(a, "board-b")).toBeNull();
+    expect(await boards.resolveBoardId(a, "KEYB")).toBeNull();
+    expect(await boards.getDefaultBoardId(b)).toBe("board-b");
+    expect((await home.homeTaskGroups(a)).counts.doneToday).toBe(1);
+
+    rule.mockImplementation(() => sql`false or boards.name = 'Nothing'`);
+    expect(await boards.listBoards(a)).toEqual([]);
+    expect(await boards.getBoard(a, "board-a")).toBeNull();
+    expect(await boards.getDefaultBoardId(a)).toBeNull();
+    const { counts, needsYou } = await home.homeTaskGroups(a);
+    expect([Object.values(counts).every((count) => count === 0), needsYou]).toEqual([true, []]);
+    expect(await questions.listOpenQuestions(a)).toEqual([]);
+    expect((await queries.listTasks(a, {})).total).toBe(0);
+  });
+
+  // The guard cannot add anything to raw SQL; the check reads it, but only when it is run.
+  it("has run every piece of raw SQL that names a table", () => {
+    const root = dirname(fileURLToPath(import.meta.url));
+    const tables = TABLES.map((table) => getTableName(table)).join("|");
+    const piece = new RegExp(
+      `\\b(?:from|join|update|into)\\s+(?:${tables}|users|user_settings)\\b[^\\x60$]*`,
+      "g",
+    );
+    const all = [...seen].join("\n");
+    const missed: string[] = [];
+    let found = 0;
+    for (const folder of ["", "services"]) {
+      for (const name of readdirSync(join(root, folder))) {
+        if (!name.endsWith(".ts") || name.endsWith(".test.ts") || OUTSIDE.has(name)) continue;
+        const source = readFileSync(join(root, folder, name), "utf8");
+        const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, "");
+        for (const [text] of code.matchAll(piece)) {
+          found += 1;
+          if (!all.includes(text.replace(/\s+/g, " ").trim())) missed.push(`${name}: ${text}`);
+        }
+      }
+    }
+    expect(found).toBeGreaterThan(30);
+    expect(missed).toEqual([]);
   });
 });

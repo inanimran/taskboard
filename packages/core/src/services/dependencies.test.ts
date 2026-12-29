@@ -90,7 +90,7 @@ describe("task dependencies", () => {
     const layers = Array.from({ length: 21 }, (_, depth) =>
       depth === 0 ? ["top"] : [`left-${depth}`, `right-${depth}`],
     );
-    await ctx.db.insert(tasksTable).values(
+    await ctx.ws.insert(tasksTable).values(
       layers.flat().map((id, index) => ({
         id,
         boardId: board.id,
@@ -99,7 +99,7 @@ describe("task dependencies", () => {
         title: id,
       })),
     );
-    await ctx.db
+    await ctx.ws
       .insert(taskDependencies)
       .values(
         layers.flatMap((layer, depth) =>

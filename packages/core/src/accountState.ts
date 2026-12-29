@@ -1,11 +1,5 @@
 import type { Db } from "@taskboard/database";
-import {
-  ONLY_WORKSPACE_ID,
-  taskActivity,
-  userSettings,
-  workspaceMembers,
-  workspaces,
-} from "@taskboard/database/schema";
+import { taskActivity, userSettings, workspaceMembers, workspaces } from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { normalizeTimezone, type StoredWorkspace } from "@taskboard/platform/timezone";
 import { eq, type SQL, type SQLWrapper, sql } from "drizzle-orm";
@@ -37,31 +31,48 @@ export function requestScopeOf(
   return { tz, workspace };
 }
 
-const storedWorkspaceSql = (workspaceId: string) =>
-  sql<StoredWorkspace | null>`(select json_build_object('id', w.id, 'slug', w.slug, 'timezone', w.timezone) from workspaces w where w.id = ${workspaceId})`;
-
-/** SQL columns for an account's own time zone and the workspace it works in, for the sign-in lookup. */
-export function requestScopeSql(userId: SQLWrapper | SQL): {
-  personal: SQL<string | null>;
-  workspace: SQL<StoredWorkspace | null>;
-} {
+/**
+ * SQL columns for an account's own time zone and the workspace it works in, for the sign-in lookup:
+ * the one a key is for, else the one the account joined first.
+ */
+export function requestScopeSql(
+  userId: SQLWrapper,
+  keyWorkspaceId?: SQLWrapper,
+): { personal: SQL<string | null>; workspace: SQL<StoredWorkspace | null> } {
+  const only = keyWorkspaceId ? sql`w.id = ${keyWorkspaceId}` : sql`true`;
   return {
     personal: sql<string | null>`(select us.timezone from user_settings us where us.user_id = ${userId})`,
-    workspace: storedWorkspaceSql(ONLY_WORKSPACE_ID),
+    workspace: sql<StoredWorkspace | null>`(
+      select json_build_object('id', w.id, 'slug', w.slug, 'timezone', w.timezone)
+      from workspace_members m join workspaces w on w.id = m.workspace_id
+      where m.user_id = ${userId} and ${only}
+      order by m.joined_at, w.id limit 1
+    )`,
   };
 }
 
-/** The caller's time zone and workspace in one query, for building a request context. */
+/** An account's time zone and workspace in one query, for building a request context. */
 export async function loadRequestScope(
   db: Db,
-  userId: string | null,
+  userId: string,
 ): Promise<{ tz: string; workspace: CtxWorkspace | null }> {
-  const { personal, workspace } = requestScopeSql(sql`${userId ?? ""}`);
+  const { personal, workspace } = requestScopeSql(sql`${userId}`);
   const result = await db.execute<{ personal: string | null; workspace: StoredWorkspace | null }>(
     sql`select ${personal} as personal, ${workspace} as workspace`,
   );
   const row = result.rows[0];
   return requestScopeOf(row?.personal, row?.workspace);
+}
+
+/** Every workspace, for work that nobody asked for, such as reminders. */
+export async function listAllWorkspaces(db: Db): Promise<(CtxWorkspace & { archived: boolean })[]> {
+  const rows = await db.select().from(workspaces).orderBy(workspaces.createdAt, workspaces.id);
+  return rows.map(({ id, slug, timezone, archivedAt }) => ({
+    id,
+    slug,
+    timezone: sharedTimezoneOf(timezone),
+    archived: archivedAt !== null,
+  }));
 }
 
 /**
@@ -70,11 +81,11 @@ export async function loadRequestScope(
  */
 export async function initializeAccount(
   db: Db,
-  userId: string,
+  { userId, workspaceId }: { userId: string; workspaceId: string },
   now: Date,
   opts: { timezone?: string | null } = {},
 ): Promise<void> {
-  const ws = workspaceDb(db, ONLY_WORKSPACE_ID);
+  const ws = workspaceDb(db, workspaceId);
   let timezone: string;
   if (opts.timezone === undefined || opts.timezone === null) {
     const [row] = await ws.select({ timezone: workspaces.timezone }).from(workspaces).limit(1);
@@ -98,11 +109,14 @@ export async function initializeAccount(
 }
 
 /** Makes the browser's zone the shared one on the first setup, unless TZ is set in the environment. */
-export async function setFirstSetupSharedTimezone(db: Db, timezone: string, now: Date): Promise<void> {
+export async function setFirstSetupSharedTimezone(
+  db: Db,
+  workspaceId: string,
+  timezone: string,
+  now: Date,
+): Promise<void> {
   if (process.env.TZ?.trim()) return;
   const normalized = normalizeTimezone(timezone);
   if (!normalized) throw new ServiceError("invalid", "Unknown timezone");
-  await workspaceDb(db, ONLY_WORKSPACE_ID)
-    .update(workspaces)
-    .set({ timezone: normalized, updatedAt: now.toISOString() });
+  await workspaceDb(db, workspaceId).updateSettings({ timezone: normalized, updatedAt: now.toISOString() });
 }

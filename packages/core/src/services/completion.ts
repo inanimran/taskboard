@@ -5,6 +5,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, StartOver, tx } from "../ctx";
 import { nextDue, shiftDue } from "../recurrence";
 import { daysBetweenDays, splitDue } from "../time";
+import type { NewRow } from "../workspaceDb";
 import { firstStage } from "./boards";
 import { emitDependencyNeighborUpdates } from "./dependencies";
 import { lockFound, lockSubtree, lockTask } from "./locks";
@@ -73,18 +74,18 @@ export async function completeTask(
     const descendants = cascade ? await taskDescendantIds(ctx, root.id) : [];
     const ids = [root.id, ...descendants];
     const openIds = (
-      await ctx.db
+      await ctx.ws
         .select({ id: A.id })
         .from(A)
         .where(and(inArray(A.id, ids), eq(A.status, "open"), liveTask))
         .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`)
     ).map((r) => r.id);
     const ordered = [root.id, ...openIds.filter((x) => x !== root.id)];
-    const taskRows = ordered.length > 0 ? await ctx.db.select().from(A).where(inArray(A.id, ordered)) : [];
+    const taskRows = ordered.length > 0 ? await ctx.ws.select().from(A).where(inArray(A.id, ordered)) : [];
     const rowById = new Map(taskRows.map((row) => [row.id, row]));
     const present = ordered.filter((taskId) => rowById.has(taskId));
     if (present.length) {
-      await ctx.db
+      await ctx.ws
         .update(A)
         .set({
           status: "done",
@@ -93,7 +94,7 @@ export async function completeTask(
           reminderSeenAt: sql`case when ${A.remindedAt} is not null then coalesce(${A.reminderSeenAt}, ${at}) else ${A.reminderSeenAt} end`,
         })
         .where(inArray(A.id, present));
-      await ctx.db
+      await ctx.ws
         .update(schema.taskComments)
         .set({ answeredAt: at })
         .where(
@@ -200,7 +201,7 @@ export async function reopenTask(
       throw new ServiceError("invalid", `ids: not part of this task's cascade: ${foreign.join(", ")}`);
     }
     const wanted = [id, ...extra].filter(Boolean);
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select()
       .from(A)
       .where(and(inArray(A.id, wanted), eq(A.status, "done"), liveTask))
@@ -208,13 +209,13 @@ export async function reopenTask(
     const at = ctx.now().toISOString();
     if (!rows.length) return [];
     const undoDeleteIds: string[] = [];
-    const undoOccurrenceActivities: (typeof schema.taskActivity.$inferInsert)[] = [];
+    const undoOccurrenceActivities: NewRow<typeof schema.taskActivity>[] = [];
     if (opts.undoCompletion) {
       for (const row of rows) {
         if (!(await hasLiveOccurrence(ctx, row))) continue;
         const nextId = row.nextTaskId;
         if (!nextId) continue;
-        const [occurrence] = await ctx.db
+        const [occurrence] = await ctx.ws
           .select()
           .from(A)
           .where(and(eq(A.id, nextId), liveTask))
@@ -246,18 +247,18 @@ export async function reopenTask(
       await insertMany(ctx, schema.taskActivity, undoOccurrenceActivities);
     }
     if (undoDeleteIds.length) {
-      await ctx.db.update(A).set({ nextTaskId: null, updatedAt: at }).where(inArray(A.id, undoDeleteIds));
+      await ctx.ws.update(A).set({ nextTaskId: null, updatedAt: at }).where(inArray(A.id, undoDeleteIds));
     }
     if (opts.undoCompletion) {
       const clearReminderSeen = rows
         .filter((row) => row.completedAt && row.remindedAt && row.reminderSeenAt === row.completedAt)
         .map((row) => row.id);
       if (clearReminderSeen.length) {
-        await ctx.db.update(A).set({ reminderSeenAt: null }).where(inArray(A.id, clearReminderSeen));
+        await ctx.ws.update(A).set({ reminderSeenAt: null }).where(inArray(A.id, clearReminderSeen));
       }
       await reopenQuestionsAnsweredByCompletion(ctx, rows);
     }
-    await ctx.db
+    await ctx.ws
       .update(A)
       .set({ status: "open", completedAt: null, updatedAt: at })
       .where(
@@ -283,7 +284,7 @@ export async function reopenTask(
       emitChange(ctx, { entity: "task", id: row.id, boardId: row.boardId, action: "reopened" });
     }
     await emitDependencyNeighborUpdates(ctx, reopened);
-    const result = await ctx.db
+    const result = await ctx.ws
       .select()
       .from(A)
       .where(and(inArray(A.id, reopened), liveTask))
@@ -307,15 +308,18 @@ export async function reopenQuestionsAnsweredByCompletion(
       chunk.map((pair) => sql`(${pair.taskId}::text, ${pair.at}::timestamptz)`),
       sql`, `,
     );
-    await ctx.db.execute(sql`
+    await ctx.ws.execute(
+      (workspaceId) => sql`
       update task_comments as c
       set answered_at = null
       from (values ${values}) as v(task_id, completed_at)
-      where c.task_id = v.task_id
+      where c.workspace_id = ${workspaceId}
+        and c.task_id = v.task_id
         and c.needs_answer
         and c.answered_at = v.completed_at
         and c.deleted_at is null
-    `);
+    `,
+    );
   }
 }
 
@@ -325,7 +329,7 @@ export async function reopenQuestionsAnsweredByCompletion(
 
 async function hasLiveOccurrence(ctx: Ctx, row: typeof A.$inferSelect): Promise<boolean> {
   if (!row.nextTaskId) return false;
-  const [found] = await ctx.db
+  const [found] = await ctx.ws
     .select({ id: A.id })
     .from(A)
     .where(and(eq(A.id, row.nextTaskId), liveTask))
@@ -335,7 +339,7 @@ async function hasLiveOccurrence(ctx: Ctx, row: typeof A.$inferSelect): Promise<
 
 /** The next occurrences of `ids` with everything below them. */
 async function occurrenceSubtreeIds(ctx: Ctx, ids: string[]): Promise<string[]> {
-  const rows = await ctx.db.select({ nextTaskId: A.nextTaskId }).from(A).where(inArray(A.id, ids));
+  const rows = await ctx.ws.select({ nextTaskId: A.nextTaskId }).from(A).where(inArray(A.id, ids));
   const next = rows.map((row) => row.nextTaskId).filter((id): id is string => id !== null);
   return [...next, ...(await taskDescendantIds(ctx, next))];
 }
@@ -368,7 +372,7 @@ type SubtreeNode = {
  * copied under it as open; due dates move by the same number of days as the task's own.
  */
 async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task | null> {
-  const [row] = await ctx.db.select().from(A).where(eq(A.id, taskId)).limit(1);
+  const [row] = await ctx.ws.select().from(A).where(eq(A.id, taskId)).limit(1);
   if (!row?.recurrence) return null;
   if (await hasLiveOccurrence(ctx, row)) return null;
   const tz = ctx.workspace.timezone;
@@ -393,12 +397,13 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     position = await endPosition(ctx, and(eq(A.boardId, row.boardId), eq(A.stageId, stageId)));
   }
 
-  const result = await ctx.db.execute<Omit<SubtreeNode, "dueAt"> & { dueAt: string | Date | null }>(sql`
+  const result = await ctx.ws.execute<Omit<SubtreeNode, "dueAt"> & { dueAt: string | Date | null }>(
+    (workspaceId) => sql`
     with recursive d(id, depth) as (
-      select id, 1 from tasks where parent_task_id = ${taskId} and deleted_at is null
+      select id, 1 from tasks where workspace_id = ${workspaceId} and parent_task_id = ${taskId} and deleted_at is null
       union
       select t.id, d.depth + 1 from tasks t join d on t.parent_task_id = d.id
-      where t.deleted_at is null
+      where t.workspace_id = ${workspaceId} and t.deleted_at is null
     )
     select t.id, t.title, t.notes, t.board_id as "boardId", t.priority,
       t.due_date as "dueDate", t.due_at as "dueAt", t.remind_offset as "remindOffset",
@@ -407,8 +412,10 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
       t.assigned_by as "assignedBy", t.created_by as "createdBy",
       t.created_by_user_id as "createdByUserId", t.next_task_id as "nextTaskId", d.depth
     from tasks t join d on d.id = t.id
+    where t.workspace_id = ${workspaceId}
     order by d.depth, t.position, t.id collate "C"
-  `);
+  `,
+  );
   const nodes: SubtreeNode[] = result.rows.map((node) => ({
     ...node,
     dueAt: node.dueAt == null ? null : new Date(node.dueAt).toISOString(),
@@ -432,7 +439,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
   const propertiesByTask = new Map<string, Array<{ propertyId: string; value: unknown }>>();
   const mentionsByTask = new Map<string, Array<{ targetTaskId: string; text: string }>>();
   for (const chunk of chunks(sourceIds)) {
-    const labelRows = await ctx.db
+    const labelRows = await ctx.ws
       .select({ taskId: schema.taskLabels.taskId, labelId: schema.taskLabels.labelId })
       .from(schema.taskLabels)
       .where(inArray(schema.taskLabels.taskId, chunk));
@@ -441,7 +448,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
       if (list) list.push(label.labelId);
       else labelsByTask.set(label.taskId, [label.labelId]);
     }
-    const propertyRows = await ctx.db
+    const propertyRows = await ctx.ws
       .select({
         taskId: schema.taskPropertyValues.taskId,
         propertyId: schema.taskPropertyValues.propertyId,
@@ -459,7 +466,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
       if (list) list.push(item);
       else propertiesByTask.set(property.taskId, [item]);
     }
-    const mentionRows = await ctx.db
+    const mentionRows = await ctx.ws
       .select({
         sourceTaskId: schema.taskMentions.sourceTaskId,
         targetTaskId: schema.taskMentions.targetTaskId,
@@ -498,11 +505,11 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
   const nowIso = now.toISOString();
   const rootReminder = reminderStateFor(ctx, newDue, row.remindOffset, now);
   const rootNewId = randomUUID();
-  const taskRows: (typeof A.$inferInsert)[] = [];
-  const labelRows: (typeof schema.taskLabels.$inferInsert)[] = [];
-  const propertyRows: (typeof schema.taskPropertyValues.$inferInsert)[] = [];
-  const mentionRows: (typeof schema.taskMentions.$inferInsert)[] = [];
-  const activityRows: (typeof schema.taskActivity.$inferInsert)[] = [];
+  const taskRows: NewRow<typeof A>[] = [];
+  const labelRows: NewRow<typeof schema.taskLabels>[] = [];
+  const propertyRows: NewRow<typeof schema.taskPropertyValues>[] = [];
+  const mentionRows: NewRow<typeof schema.taskMentions>[] = [];
+  const activityRows: NewRow<typeof schema.taskActivity>[] = [];
   const changes: { id: string; boardId: string }[] = [];
   const newOf = new Map<string, string>([[taskId, rootNewId]]);
 
@@ -654,9 +661,9 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
   for (const change of changes) {
     emitChange(ctx, { entity: "task", id: change.id, boardId: change.boardId, action: "created" });
   }
-  await ctx.db.update(A).set({ nextTaskId: rootNewId, updatedAt: nowIso }).where(eq(A.id, taskId));
+  await ctx.ws.update(A).set({ nextTaskId: rootNewId, updatedAt: nowIso }).where(eq(A.id, taskId));
   emitChange(ctx, { entity: "task", id: rootNewId, boardId: row.boardId, action: "created" });
-  const [spawned] = await ctx.db.select().from(A).where(eq(A.id, rootNewId)).limit(1);
+  const [spawned] = await ctx.ws.select().from(A).where(eq(A.id, rootNewId)).limit(1);
   if (!spawned) return null;
   return await taskDto(ctx, spawned);
 }

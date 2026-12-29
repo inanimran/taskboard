@@ -4,6 +4,7 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { and, desc, eq, sql } from "drizzle-orm";
 import { type Ctx, snapshot } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
+import type { NewRow } from "../workspaceDb";
 import { resolveBoardId } from "./boards";
 import { resolveTaskId } from "./taskRows";
 import { insertMany, isDict } from "./util";
@@ -274,7 +275,7 @@ export async function logActivity(ctx: Ctx, entry: ActivityInput): Promise<strin
 
 /** Inserts several activity entries in multi-row chunks, keeping their order and enrichment. */
 export async function logActivities(ctx: Ctx, entries: PendingActivity[]): Promise<string[]> {
-  const rows: (typeof schema.taskActivity.$inferInsert)[] = [];
+  const rows: NewRow<typeof schema.taskActivity>[] = [];
   const ids: string[] = [];
   for (const entry of entries) {
     const id = entry.id ?? randomUUID();

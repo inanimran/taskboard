@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type Db, dbErrorCode } from "@taskboard/database";
-import type { UserRole } from "@taskboard/platform";
+import { lockUsers, type User, type UserRole } from "@taskboard/platform";
 import { sql } from "drizzle-orm";
 import { plainDbOf, type ServerDb, serverDb, type WorkspaceDb, workspaceDb } from "./workspaceDb";
 import { WRITE_WAIT_MS, withWriteSlot } from "./writeSlots";
@@ -48,11 +48,6 @@ export type Ctx = {
   readonly ws: WorkspaceDb;
   /** Accounts and their own settings, which belong to no workspace. Not limited to this one. */
   readonly server: ServerDb;
-  /**
-   * TEMPORARY: the plain database, for the services that `workspaceScope.invariant.test.ts` lists as
-   * not converted yet. It goes away with the last of them.
-   */
-  readonly db: Db;
   readonly workspace: CtxWorkspace;
   actor: string;
   /** The account behind `actor`; null for system work such as reminders. */
@@ -74,14 +69,29 @@ export type Ctx = {
   onError?: (message: string, err: unknown) => void;
 };
 
-/** Makes a context; also from an existing one with something changed, such as the database. */
-export function createCtx(input: Omit<Ctx, "ws" | "server">): Ctx {
-  return { ...input, ws: workspaceDb(input.db, input.workspace.id), server: serverDb(input.db) };
+/** Makes a context; also from an existing one, to work in another workspace or on another connection. */
+export function createCtx({ db, ...input }: Omit<Ctx, "ws" | "server"> & { db: Db }): Ctx {
+  // A query on a ctx from outside the transaction would run beside it, and stay when it is undone.
+  const mayRun = () => {
+    const open = activeTx.getStore();
+    if (open && !open.dbs.has(db)) throw outsideTransactionError("A query");
+  };
+  return {
+    ...input,
+    ws: workspaceDb(db, input.workspace.id, mayRun),
+    server: serverDb(db, mayRun),
+  };
 }
 
 /** The plain database, only to hand to @taskboard/platform, which owns accounts, sessions and keys. */
 export function accountsDb(ctx: Ctx): Db {
   return plainDbOf(ctx.ws);
+}
+
+/** Locks accounts until the transaction ends and returns them as they are now. */
+export async function lockAccounts(ctx: Ctx, ids: string[]): Promise<Map<string, User>> {
+  txLocks(ctx, "lockAccounts");
+  return await lockUsers(accountsDb(ctx), ids);
 }
 
 /** What a transaction has locked so far; kept by `services/locks.ts`. */
@@ -92,7 +102,13 @@ export type TxLocks = {
   known: ReadonlySet<string>;
 };
 
-type TxState = { pending: ChangeEvent[]; readOnly: boolean; locks: TxLocks };
+type TxState = {
+  pending: ChangeEvent[];
+  readOnly: boolean;
+  locks: TxLocks;
+  /** The transaction and its savepoints, the only databases to use while it is open. */
+  dbs: WeakSet<Db>;
+};
 const txStates = new WeakMap<Ctx, TxState>();
 const activeTx = new AsyncLocalStorage<TxState>();
 
@@ -166,16 +182,16 @@ export function emitChange(ctx: Ctx, event: ChangeEvent): void {
   else notify(ctx, event);
 }
 
-/** The plain database behind `ctx`, once it is certain that everything in `ctx` names the same one. */
+/** The plain database behind `ctx`, once it is certain that `ctx` names the workspace it is for. */
 function databaseOf(ctx: Ctx): Db {
-  const db = plainDbOf(ctx.ws);
-  if (ctx.workspace.id !== ctx.ws.workspaceId || ctx.db !== db) {
-    throw new Error("Change the workspace or database of a ctx with createCtx, not by copying it");
+  if (ctx.workspace.id !== ctx.ws.workspaceId) {
+    throw new Error("Change the workspace of a ctx with createCtx, not by copying it");
   }
-  return db;
+  return plainDbOf(ctx.ws);
 }
 
 async function runBound<T>(ctx: Ctx, txDb: Db, state: TxState, fn: (ctx: Ctx) => Promise<T>): Promise<T> {
+  state.dbs.add(txDb);
   const inner = createCtx({ ...ctx, db: txDb });
   txStates.set(inner, state);
   try {
@@ -212,6 +228,7 @@ export async function tx<T>(ctx: Ctx, fn: (ctx: Ctx) => Promise<T>): Promise<T> 
   let startsOver = 0;
   for (;;) {
     const state: TxState = {
+      dbs: new WeakSet(),
       pending: [],
       readOnly: false,
       locks: { boards: false, tasks: false, known },
@@ -253,6 +270,7 @@ export async function snapshot<T>(ctx: Ctx, fn: (ctx: Ctx) => Promise<T>): Promi
   if (txStates.has(ctx)) return await fn(ctx);
   if (activeTx.getStore()) throw outsideTransactionError("snapshot");
   const state: TxState = {
+    dbs: new WeakSet(),
     pending: [],
     readOnly: true,
     locks: { boards: false, tasks: false, known: new Set() },

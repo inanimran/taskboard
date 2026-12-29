@@ -117,8 +117,9 @@ export const tasks = t(
     index("tasks_parent_idx")
       .on(tbl.workspaceId, tbl.parentTaskId, tbl.position)
       .where(sql`${tbl.parentTaskId} is not null`),
+    /** The board is only there so that counting open tasks per person needs nothing but the index. */
     index("tasks_assignee_open_idx")
-      .on(tbl.workspaceId, tbl.assigneeId, tbl.createdAt)
+      .on(tbl.workspaceId, tbl.assigneeId, tbl.createdAt, tbl.boardId)
       .where(sql`${tbl.deletedAt} is null and ${tbl.status} = 'open'`),
     /** Home's overdue, today and upcoming groups. */
     index("tasks_open_due_date_idx")

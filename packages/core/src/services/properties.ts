@@ -11,6 +11,7 @@ import {
 } from "../constants";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { isDateString } from "../time";
+import type { NewRow } from "../workspaceDb";
 import { logActivities, logActivity } from "./activity";
 import { requireBoard } from "./boards";
 import { type BoardLock, lockBoard, lockBoards } from "./locks";
@@ -284,7 +285,7 @@ export async function replaceTaskPropertyValues(
   values: Record<string, unknown>,
 ): Promise<void> {
   await ctx.ws.delete(V).where(eq(V.taskId, taskId));
-  const rows: (typeof V.$inferInsert)[] = [];
+  const rows: NewRow<typeof V>[] = [];
   for (const propertyId of Object.keys(values).sort()) {
     const value = values[propertyId];
     if (value === null || value === undefined) continue;
@@ -565,7 +566,7 @@ export async function updateProperty(ctx: Ctx, id: string, patch: PropertyPatch)
     // New options can clear the values tasks hold.
     const before = await lockProperty(ctx, id, patch.options === undefined ? "change" : "exclusive");
     const boardId = before.boardId;
-    const values: Partial<typeof P.$inferInsert> = {};
+    const values: Partial<NewRow<typeof P>> = {};
     let nextOptions = before.options;
     if (patch.name !== undefined) {
       const name = cleanPropertyName(patch.name);

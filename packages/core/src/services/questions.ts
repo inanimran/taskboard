@@ -1,29 +1,43 @@
 import * as schema from "@taskboard/database/schema";
 import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
-import type { AnyPgColumn } from "drizzle-orm/pg-core";
+import { type AnyPgColumn, alias } from "drizzle-orm/pg-core";
 import { type Ctx, emitChange } from "../ctx";
+import { onActiveBoard } from "./boardAccess";
 import { questionRecipientSql } from "./recipients";
 import { chunks } from "./util";
 
 const C = schema.taskComments;
 
-/** An open question on a live task whose board is not archived. */
-export function openQuestionWhere() {
+/** An open question on a live task whose board the caller sees and is not archived. */
+export function openQuestionWhere(ctx: Ctx) {
   return and(
     eq(C.needsAnswer, true),
     isNull(C.answeredAt),
     isNull(C.dismissedAt),
     isNull(C.deletedAt),
-    sql`exists (select 1 from tasks t join boards b on b.workspace_id = t.workspace_id and b.id = t.board_id where t.workspace_id = ${C.workspaceId} and t.id = ${C.taskId} and t.deleted_at is null and b.archived_at is null)`,
+    onLiveTask(ctx, C.taskId),
   );
+}
+
+function onLiveTask(ctx: Ctx, taskId: SQL | AnyPgColumn, also: SQL = sql`true`): SQL {
+  return sql`exists (
+    select 1 from tasks t
+    where t.workspace_id = ${ctx.workspace.id} and t.id = ${taskId} and t.deleted_at is null
+      and ${onActiveBoard(ctx, sql`t.board_id`)} and (${also})
+  )`;
 }
 
 /** Correlated predicate for a task having at least one open question, optionally for one person. */
 export function hasOpenQuestionSql(ctx: Ctx, taskId: SQL | AnyPgColumn, recipient?: string | null): SQL {
   const forUser = recipient
-    ? sql` and ${questionRecipientSql(ctx, { assigneeId: sql`t.assignee_id`, authorUserId: sql`qc.author_user_id` })} = ${recipient}`
-    : sql``;
-  return sql`exists (select 1 from task_comments qc join tasks t on t.id = qc.task_id join boards b on b.id = t.board_id where qc.task_id = ${taskId} and qc.needs_answer and qc.answered_at is null and qc.dismissed_at is null and qc.deleted_at is null and t.deleted_at is null and b.archived_at is null${forUser})`;
+    ? sql`${questionRecipientSql(ctx, { assigneeId: sql`t.assignee_id`, authorUserId: sql`qc.author_user_id` })} = ${recipient}`
+    : sql`true`;
+  return sql`exists (
+    select 1 from task_comments qc
+    where qc.workspace_id = ${ctx.workspace.id} and qc.task_id = ${taskId}
+      and qc.needs_answer and qc.answered_at is null and qc.dismissed_at is null and qc.deleted_at is null
+      and ${onLiveTask(ctx, sql`qc.task_id`, forUser)}
+  )`;
 }
 
 type QuestionCommentRow = typeof C.$inferSelect;
@@ -46,7 +60,7 @@ export async function listOpenQuestions(
         authorUserId: C.authorUserId,
       })} = ${opts.recipient}`
     : undefined;
-  const whereFor = (extra?: SQL) => and(openQuestionWhere(), recipientFilter, extra);
+  const whereFor = (extra?: SQL) => and(openQuestionWhere(ctx), recipientFilter, extra);
   if (taskIds) {
     const unique = [...new Set(taskIds)];
     if (!unique.length) return [];
@@ -86,46 +100,37 @@ export function isHumanActor(actor: string): boolean {
   return !actor.startsWith("token:");
 }
 
-function questionActorFilterSql(alias: string, actor: string, userId: string | null): SQL {
-  const q = sql.raw(alias);
-  return actor.startsWith("token:")
-    ? sql`${q}.author_label = ${actor} and ${q}.author_user_id = ${userId}`
-    : sql`left(${q}.author_label, 6) = 'token:'`;
-}
-
-function openQuestionCommentSql(alias: string): SQL {
-  const c = sql.raw(alias);
-  return sql`${c}.needs_answer and ${c}.answered_at is null and ${c}.dismissed_at is null and ${c}.deleted_at is null`;
-}
-
-function newerCommentSql(later: string, earlier: string): SQL {
-  const l = sql.raw(later);
-  const e = sql.raw(earlier);
-  return sql`(${l}.created_at > ${e}.created_at or (${l}.created_at = ${e}.created_at and ${l}.seq > ${e}.seq))`;
-}
+/** The comments table, or the same table under another name. */
+type Comments = typeof C;
 
 /**
- * The shared answer rule: a live owner comment newer than a question by `actor` that is not itself
- * an open question, with no later comment from that question's author.
+ * The shared answer rule: `reply` is a live owner comment newer than a question by `actor` that is
+ * not itself an open question, with no later comment from that question's author.
  */
-function answerCommentSql(replyAlias: string, actor: string, userId: string | null): SQL {
-  const r = sql.raw(replyAlias);
-  return sql`${r}.deleted_at is null
-    and coalesce(left(${r}.author_label, 6), '') <> 'token:'
-    and not (${openQuestionCommentSql(replyAlias)})
+function answerCommentSql(ctx: Ctx, reply: Comments, actor: string, userId: string | null): SQL {
+  const newer = (later: Comments, earlier: Comments) =>
+    sql`(${later.createdAt} > ${earlier.createdAt} or (${later.createdAt} = ${earlier.createdAt} and ${later.seq} > ${earlier.seq}))`;
+  const q = alias(C, "q") as unknown as Comments;
+  const a = alias(C, "a") as unknown as Comments;
+  const byActor = actor.startsWith("token:")
+    ? sql`q.author_label = ${actor} and q.author_user_id = ${userId}`
+    : sql`left(q.author_label, 6) = 'token:'`;
+  return sql`(${reply.deletedAt} is null
+    and coalesce(left(${reply.authorLabel}, 6), '') <> 'token:'
+    and not (${reply.needsAnswer} and ${reply.answeredAt} is null and ${reply.dismissedAt} is null and ${reply.deletedAt} is null)
     and exists (select 1 from task_comments q
-      where q.task_id = ${r}.task_id
-        and ${questionActorFilterSql("q", actor, userId)}
+      where q.workspace_id = ${ctx.workspace.id} and q.task_id = ${reply.taskId}
+        and ${byActor}
         and q.needs_answer
         and q.deleted_at is null
         and q.dismissed_at is null
-        and ${newerCommentSql(replyAlias, "q")}
+        and ${newer(reply, q)}
         and not exists (select 1 from task_comments a
-          where a.task_id = q.task_id
+          where a.workspace_id = q.workspace_id and a.task_id = q.task_id
             and a.deleted_at is null
             and a.author_label = q.author_label
             and a.author_user_id = q.author_user_id
-            and ${newerCommentSql("a", replyAlias)}))`;
+            and ${newer(a, reply)})))`;
 }
 
 export type AgentQuestionDigest = {
@@ -152,7 +157,7 @@ export async function agentQuestionDigests(
   for (const chunk of chunks(unique)) {
     liveComments.push(
       ...(
-        await ctx.db
+        await ctx.ws
           .select()
           .from(C)
           .where(and(inArray(C.taskId, chunk), isNull(C.deletedAt)))
@@ -161,10 +166,10 @@ export async function agentQuestionDigests(
     );
     answers.push(
       ...(
-        await ctx.db
+        await ctx.ws
           .select()
           .from(C)
-          .where(and(inArray(C.taskId, chunk), sql`${answerCommentSql("task_comments", actor, userId)}`))
+          .where(and(inArray(C.taskId, chunk), sql`${answerCommentSql(ctx, C, actor, userId)}`))
           .orderBy(asc(C.createdAt), asc(C.seq))
       ).map(questionFields),
     );
@@ -180,12 +185,12 @@ export async function agentQuestionDigests(
 }
 
 /** True when this actor asked a question and there is an owner reply satisfying the shared rule. */
-export function answeredQuestionSql(taskId: SQL | AnyPgColumn, actor: string, userId: string | null): SQL {
-  return sql`exists (select 1 from tasks t join boards b on b.id = t.board_id
-    where t.id = ${taskId} and t.deleted_at is null and b.archived_at is null
-      and exists (select 1 from task_comments r
-        where r.task_id = t.id
-          and ${answerCommentSql("r", actor, userId)}))`;
+export function answeredQuestionSql(ctx: Ctx, taskId: SQL | AnyPgColumn): SQL {
+  const reply = alias(C, "r") as unknown as Comments;
+  return sql`exists (select 1 from task_comments r
+    where r.workspace_id = ${ctx.workspace.id} and r.task_id = ${taskId}
+      and ${onLiveTask(ctx, sql`r.task_id`)}
+      and ${answerCommentSql(ctx, reply, ctx.actor, ctx.userId)})`;
 }
 
 /** Closes every open question on a task, except an optional comment id (the new comment itself). */
@@ -196,15 +201,15 @@ export async function answerOpenQuestions(
   exceptId?: string,
 ): Promise<number> {
   const where = exceptId
-    ? and(openQuestionWhere(), eq(C.taskId, taskId), sql`${C.id} <> ${exceptId}`)
-    : and(openQuestionWhere(), eq(C.taskId, taskId));
-  const result = await ctx.db.update(C).set({ answeredAt: at }).where(where);
+    ? and(openQuestionWhere(ctx), eq(C.taskId, taskId), sql`${C.id} <> ${exceptId}`)
+    : and(openQuestionWhere(ctx), eq(C.taskId, taskId));
+  const result = await ctx.ws.update(C).set({ answeredAt: at }).where(where);
   return result.rowCount ?? 0;
 }
 
 /** The first live owner reply after a question that is not itself an open question. */
 async function ownerReplyAfter(ctx: Ctx, question: QuestionRow): Promise<QuestionRow | undefined> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select()
     .from(C)
     .where(
@@ -213,7 +218,7 @@ async function ownerReplyAfter(ctx: Ctx, question: QuestionRow): Promise<Questio
         isNull(C.deletedAt),
         sql`coalesce(left(${C.authorLabel}, 6), '') <> 'token:'`,
         sql`not (${C.needsAnswer} and ${C.answeredAt} is null and ${C.dismissedAt} is null)`,
-        sql`(${C.createdAt} > ${question.createdAt}::timestamptz or (${C.createdAt} = ${question.createdAt}::timestamptz and ${C.seq} > (select tc.seq from task_comments tc where tc.id = ${question.id})))`,
+        sql`(${C.createdAt} > ${question.createdAt}::timestamptz or (${C.createdAt} = ${question.createdAt}::timestamptz and ${C.seq} > (select tc.seq from task_comments tc where tc.workspace_id = ${C.workspaceId} and tc.id = ${question.id})))`,
       ),
     )
     .orderBy(asc(C.createdAt), asc(C.seq))
@@ -227,8 +232,8 @@ async function setQuestionAnsweredAt(
   answeredAt: string | null,
 ): Promise<boolean> {
   if (question.answeredAt === answeredAt) return false;
-  await ctx.db.update(C).set({ answeredAt }).where(eq(C.id, question.id));
-  const [task] = await ctx.db
+  await ctx.ws.update(C).set({ answeredAt }).where(eq(C.id, question.id));
+  const [task] = await ctx.ws
     .select({ boardId: schema.tasks.boardId })
     .from(schema.tasks)
     .where(eq(schema.tasks.id, question.taskId))
@@ -251,7 +256,7 @@ export async function reopenQuestionsAnsweredBy(
   comment: Pick<QuestionRow, "taskId" | "createdAt" | "authorLabel" | "authorUserId">,
 ): Promise<number> {
   if (!isHumanActor(comment.authorLabel ?? "")) return 0;
-  const questions = await ctx.db
+  const questions = await ctx.ws
     .select()
     .from(C)
     .where(
@@ -277,7 +282,7 @@ export async function closeQuestionsAnsweredBy(
   comment: Pick<QuestionRow, "id" | "taskId" | "createdAt" | "authorLabel" | "authorUserId" | "needsAnswer">,
 ): Promise<number> {
   if (!isHumanActor(comment.authorLabel ?? "") || comment.needsAnswer) return 0;
-  const questions = await ctx.db
+  const questions = await ctx.ws
     .select()
     .from(C)
     .where(
@@ -287,7 +292,7 @@ export async function closeQuestionsAnsweredBy(
         isNull(C.answeredAt),
         isNull(C.dismissedAt),
         isNull(C.deletedAt),
-        sql`(${C.createdAt} < ${comment.createdAt}::timestamptz or (${C.createdAt} = ${comment.createdAt}::timestamptz and ${C.seq} < (select tc.seq from task_comments tc where tc.id = ${comment.id})))`,
+        sql`(${C.createdAt} < ${comment.createdAt}::timestamptz or (${C.createdAt} = ${comment.createdAt}::timestamptz and ${C.seq} < (select tc.seq from task_comments tc where tc.workspace_id = ${C.workspaceId} and tc.id = ${comment.id})))`,
       ),
     );
   let changed = 0;
@@ -303,13 +308,13 @@ export async function newestOpenQuestionsByTask(
   ctx: Ctx,
 ): Promise<{ comment: QuestionRow; task: typeof schema.tasks.$inferSelect }[]> {
   if (!ctx.userId) return [];
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select({ comment: C, task: schema.tasks })
     .from(C)
     .innerJoin(schema.tasks, eq(schema.tasks.id, C.taskId))
     .where(
       and(
-        openQuestionWhere(),
+        openQuestionWhere(ctx),
         sql`${questionRecipientSql(ctx, { assigneeId: schema.tasks.assigneeId, authorUserId: C.authorUserId })} = ${ctx.userId}`,
       ),
     )

@@ -27,7 +27,7 @@ import {
   undoDismissQuestion,
   updateTask,
 } from "../index";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 
 describe("missed reminders", () => {
   it("stays unconfirmed until confirmed and clears on completion, due change and trash", async () => {
@@ -244,7 +244,7 @@ describe("agent answers", () => {
   it("does not let another account's same-named agent retract the answer", async () => {
     const alex = await createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
     const blair = await createTestCtx({
-      db: alex.db,
+      db: testDb(alex),
       actor: "blair",
       now: () => new Date("2026-12-22T10:00:00.000Z"),
     });
@@ -347,7 +347,7 @@ describe("activity feed accounts", () => {
   it("keeps two people's entries and same-named agents apart, and filters me to the caller", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alex = await createTestCtx({ actor: "alex", now: () => now });
-    const blair = await createTestCtx({ db: alex.db, actor: "blair", now: () => now });
+    const blair = await createTestCtx({ db: testDb(alex), actor: "blair", now: () => now });
     const board = await createBoard(alex, { name: "Feed people" });
     const task = await createTask(alex, { boardId: board.id, title: "Shared" });
     now = new Date(now.getTime() + 10_000);

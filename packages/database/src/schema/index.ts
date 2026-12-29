@@ -19,6 +19,5 @@ export * from "./userBoardStars";
 export * from "./userLinks";
 export * from "./userSettings";
 export * from "./users";
-export * from "./workspaceId";
 export * from "./workspaceMembers";
 export * from "./workspaces";

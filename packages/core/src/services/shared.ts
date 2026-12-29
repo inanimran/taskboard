@@ -9,6 +9,7 @@ import { isDateOnly } from "../time";
 import { loadAgentChangedTaskIds } from "./agentActivity";
 import { loadTaskMentions, type TaskMentionRef } from "./mentions";
 import { openQuestionTaskIds } from "./questions";
+import { withBoardKeys } from "./taskIdentifiers";
 import { chunks } from "./util";
 
 export const POSITION_STEP = 1000;
@@ -299,40 +300,27 @@ async function loadTaskDependencies(
   ctx: Ctx,
   taskIds: string[],
 ): Promise<{ dependsOn: Map<string, TaskDependencyRef[]>; requiredBy: Map<string, TaskDependencyRef[]> }> {
+  const D = schema.taskDependencies;
+  const { id, number, title, status, stageId, boardId, deletedAt } = schema.tasks;
+  /** The tasks at one end of the dependencies whose other end is in `owners`. */
+  const load = async (
+    owner: typeof D.taskId | typeof D.dependsOnId,
+    other: typeof owner,
+    owners: string[],
+  ) => {
+    const rows = await ctx.ws
+      .select({ ownerId: owner, id, number, title, status, stageId, boardId })
+      .from(D)
+      .innerJoin(schema.tasks, eq(id, other))
+      .where(and(inArray(owner, owners), isNull(deletedAt)));
+    return dependencyRefs(await withBoardKeys(ctx, rows));
+  };
   const dependsOn = new Map<string, TaskDependencyRef[]>();
   const requiredBy = new Map<string, TaskDependencyRef[]>();
   for (const chunk of chunks([...new Set(taskIds)])) {
     if (!chunk.length) continue;
-    const outgoing = await ctx.ws
-      .select({
-        ownerId: schema.taskDependencies.taskId,
-        id: schema.tasks.id,
-        number: schema.tasks.number,
-        title: schema.tasks.title,
-        status: schema.tasks.status,
-        stageId: schema.tasks.stageId,
-        key: schema.boards.key,
-      })
-      .from(schema.taskDependencies)
-      .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskDependencies.dependsOnId))
-      .innerJoin(schema.boards, eq(schema.boards.id, schema.tasks.boardId))
-      .where(and(inArray(schema.taskDependencies.taskId, chunk), isNull(schema.tasks.deletedAt)));
-    for (const [ownerId, list] of dependencyRefs(outgoing)) dependsOn.set(ownerId, list);
-    const incoming = await ctx.ws
-      .select({
-        ownerId: schema.taskDependencies.dependsOnId,
-        id: schema.tasks.id,
-        number: schema.tasks.number,
-        title: schema.tasks.title,
-        status: schema.tasks.status,
-        stageId: schema.tasks.stageId,
-        key: schema.boards.key,
-      })
-      .from(schema.taskDependencies)
-      .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskDependencies.taskId))
-      .innerJoin(schema.boards, eq(schema.boards.id, schema.tasks.boardId))
-      .where(and(inArray(schema.taskDependencies.dependsOnId, chunk), isNull(schema.tasks.deletedAt)));
-    for (const [ownerId, list] of dependencyRefs(incoming)) requiredBy.set(ownerId, list);
+    for (const [task, list] of await load(D.taskId, D.dependsOnId, chunk)) dependsOn.set(task, list);
+    for (const [task, list] of await load(D.dependsOnId, D.taskId, chunk)) requiredBy.set(task, list);
   }
   return { dependsOn, requiredBy };
 }

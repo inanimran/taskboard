@@ -1,4 +1,4 @@
-import { closeDb, openDb } from "@taskboard/database";
+import { closeDb, type Db, openDb } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
 import { updateUserAdmin } from "@taskboard/platform";
@@ -6,7 +6,7 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { eq, isNull, sql } from "drizzle-orm";
 import { expect, it, onTestFinished } from "vitest";
 import { type Ctx, createCtx, emitChange, snapshot, tx } from "../ctx";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 import {
   archiveBoard,
   bulkUpdateTasks,
@@ -73,7 +73,7 @@ async function hold(ctx: Ctx, write: (ctx: Ctx) => Promise<unknown>) {
   const pid = await new Promise<number>((written, failed) => {
     done = tx(ctx, async (ctx) => {
       await write(ctx);
-      const { rows } = await ctx.db.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
+      const { rows } = await testDb(ctx).execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
       written(rows[0]?.pid ?? 0);
       await finished;
     });
@@ -99,7 +99,7 @@ const settle = (promise: Promise<unknown>): Promise<Outcome> =>
 /** Resolves once the waiter waits for a lock of the session `pid`. */
 async function untilWaiting(ctx: Ctx, pid: number): Promise<void> {
   for (let i = 0; i < 300; i++) {
-    const { rows } = await ctx.db.execute(
+    const { rows } = await testDb(ctx).execute(
       sql`select 1 from pg_stat_activity where datname = current_database()
         and application_name = 'waiter' and ${pid}::int = any(pg_blocking_pids(pid))`,
     );
@@ -133,7 +133,7 @@ async function free(
   table: typeof A | typeof schema.boards,
   strength: "update" | "no key update" | "key share" = "update",
 ): Promise<string[]> {
-  const rows = await ctx.db.select({ id: table.id }).from(table).for(strength, { skipLocked: true });
+  const rows = await ctx.ws.select({ id: table.id }).from(table).for(strength, { skipLocked: true });
   return rows.map((row) => row.id);
 }
 
@@ -181,9 +181,9 @@ async function alongside(
 const codeOf = (outcome: Outcome) =>
   outcome.error instanceof ServiceError ? outcome.error.code : outcome.error;
 
-const rowOf = async (ctx: Ctx, id: string) => (await ctx.db.select().from(A).where(eq(A.id, id)))[0];
+const rowOf = async (ctx: Ctx, id: string) => (await ctx.ws.select().from(A).where(eq(A.id, id)))[0];
 
-const liveTasks = (ctx: Ctx) => ctx.db.select().from(A).where(isNull(A.deletedAt));
+const liveTasks = (ctx: Ctx) => ctx.ws.select().from(A).where(isNull(A.deletedAt));
 
 async function boardWithTasks(ctx: Ctx, count: number) {
   const board = await createBoard(ctx, { name: "Work", stages: ["Todo", "Doing", "Done"] });
@@ -278,7 +278,7 @@ it("never leaves a new subtask behind when its parent is deleted, completed or m
   const { a, b, c } = await boardWithTasks(ctx, 3);
   const other = await createBoard(ctx, { name: "Other" });
   const add = (parentTaskId: string) => (ctx: Ctx) => createTask(ctx, { title: "Child", parentTaskId });
-  const childOf = async (id: string) => (await ctx.db.select().from(A).where(eq(A.parentTaskId, id))).at(-1);
+  const childOf = async (id: string) => (await ctx.ws.select().from(A).where(eq(A.parentTaskId, id))).at(-1);
 
   expect(codeOf(await race(ctx, (ctx) => deleteTask(ctx, a.id), add(a.id)))).toBe("not_found");
   await race(ctx, add(b.id), (ctx) => deleteTask(ctx, b.id));
@@ -289,7 +289,7 @@ it("never leaves a new subtask behind when its parent is deleted, completed or m
   await race(ctx, add(c.id), (ctx) => moveTask(ctx, c.id, { boardId: other.id }));
   expect((await childOf(c.id))?.boardId).toBe(other.id);
   await race(ctx, (ctx) => moveTask(ctx, c.id, { boardId: b.boardId }), add(c.id));
-  const children = await ctx.db.select().from(A).where(eq(A.parentTaskId, c.id));
+  const children = await ctx.ws.select().from(A).where(eq(A.parentTaskId, c.id));
   expect(children).toHaveLength(3);
   expect(children.every((child) => child.boardId === b.boardId)).toBe(true);
 });
@@ -395,7 +395,7 @@ it("serializes assigning with turning the account off and leaves a valid row bot
   const ctx = await setup({ actor: "owner", role: "owner" });
   const ownerId = ctx.userId;
   if (!ownerId) throw new Error("owner id missing");
-  const bob = await createTestCtx({ db: ctx.db, actor: "bob" });
+  const bob = await createTestCtx({ db: testDb(ctx), actor: "bob" });
   const bobId = bob.userId;
   if (!bobId) throw new Error("bob id missing");
   const board = await createBoard(ctx, { name: "Assign off" });
@@ -404,7 +404,7 @@ it("serializes assigning with turning the account off and leaves a valid row bot
   // The account is turned off first; the assignment waits, then sees it is disabled and fails.
   const refused = await race(
     ctx,
-    (c) => updateUserAdmin(c.db, bobId, { disabled: true }, { actorId: ownerId }),
+    (c) => updateUserAdmin(testDb(c), bobId, { disabled: true }, { actorId: ownerId }),
     (c) => updateTask(c, task.id, { assigneeId: bobId }),
   );
   expect(codeOf(refused)).toBe("invalid");
@@ -414,15 +414,15 @@ it("serializes assigning with turning the account off and leaves a valid row bot
     assignedBy: null,
     assignmentSeenAt: null,
   });
-  const [bobRow] = await ctx.db.select().from(schema.users).where(eq(schema.users.id, bobId));
+  const [bobRow] = await ctx.server.select().from(schema.users).where(eq(schema.users.id, bobId));
   expect(bobRow?.disabledAt).not.toBeNull();
 
   // Assignment first; turning the account off waits and then disables it. The task keeps its assignee.
-  await updateUserAdmin(ctx.db, bobId, { disabled: false }, { actorId: ownerId });
+  await updateUserAdmin(testDb(ctx), bobId, { disabled: false }, { actorId: ownerId });
   const assigned = await race(
     ctx,
     (c) => updateTask(c, task.id, { assigneeId: bobId }),
-    (c) => updateUserAdmin(c.db, bobId, { disabled: true }, { actorId: ownerId }),
+    (c) => updateUserAdmin(testDb(c), bobId, { disabled: true }, { actorId: ownerId }),
   );
   expect(assigned.error).toBeUndefined();
   const row = await rowOf(ctx, task.id);
@@ -432,9 +432,9 @@ it("serializes assigning with turning the account off and leaves a valid row bot
     assignmentSeenAt: null,
   });
   expect(row?.assignedAt).not.toBeNull();
-  const [bobAfter] = await ctx.db.select().from(schema.users).where(eq(schema.users.id, bobId));
+  const [bobAfter] = await ctx.server.select().from(schema.users).where(eq(schema.users.id, bobId));
   expect(bobAfter?.disabledAt).not.toBeNull();
-  const problems = await ctx.db.execute(sql`
+  const problems = await testDb(ctx).execute(sql`
     select id from tasks
     where (assignee_id is not null) <> (assigned_at is not null)
       or (assignee_id is not null and assigned_by is null)
@@ -447,7 +447,7 @@ it.each([
   ["repeat", (ctx: Ctx, id: string) => completeTask(ctx, id)],
 ])("never gives a %s to an account that is being turned off", async (_name, copy) => {
   const ctx = await setup({ actor: "owner", role: "owner" });
-  const bob = await createTestCtx({ db: ctx.db, actor: "bob" });
+  const bob = await createTestCtx({ db: testDb(ctx), actor: "bob" });
   const ownerId = String(ctx.userId);
   const bobId = String(bob.userId);
   const board = await createBoard(ctx, { name: "Copies" });
@@ -460,11 +460,11 @@ it.each([
   });
   const outcome = await race(
     ctx,
-    (c) => updateUserAdmin(c.db, bobId, { disabled: true }, { actorId: ownerId }),
+    (c) => updateUserAdmin(testDb(c), bobId, { disabled: true }, { actorId: ownerId }),
     (c) => copy(c, task.id),
   );
   expect(outcome.error).toBeUndefined();
-  const rows = await ctx.db.select({ id: A.id, assigneeId: A.assigneeId }).from(A);
+  const rows = await ctx.ws.select({ id: A.id, assigneeId: A.assigneeId }).from(A);
   expect(rows).toHaveLength(2);
   expect(rows.find((row) => row.id !== task.id)?.assigneeId).toBeNull();
 });
@@ -478,8 +478,8 @@ it.each([
 ])("locks the people of repeating tasks in the order account changes do: %s", async (_name, complete) => {
   const ctx = await setup({ actor: "owner", role: "owner" });
   const people = [
-    await createTestCtx({ db: ctx.db, actor: "bob" }),
-    await createTestCtx({ db: ctx.db, actor: "carol" }),
+    await createTestCtx({ db: testDb(ctx), actor: "bob" }),
+    await createTestCtx({ db: testDb(ctx), actor: "carol" }),
   ];
   const [low, high] = people.map(({ userId }) => String(userId)).sort();
   const board = await createBoard(ctx, { name: "Lock order" });
@@ -493,7 +493,7 @@ it.each([
   // As an account change does: it has the first account and then wants the second.
   let change: Ctx | undefined;
   const lockUser = (c: Ctx, id: string | undefined) =>
-    c.db.execute(sql`select id from users where id = ${id} for no key update nowait`);
+    testDb(c).execute(sql`select id from users where id = ${id} for no key update nowait`);
   const outcome = await race(
     ctx,
     async (c) => {
@@ -507,7 +507,7 @@ it.each([
     },
   );
   expect(outcome.error).toBeUndefined();
-  const open = await ctx.db.select({ assigneeId: A.assigneeId }).from(A).where(eq(A.status, "open"));
+  const open = await ctx.ws.select({ assigneeId: A.assigneeId }).from(A).where(eq(A.status, "open"));
   expect(open.flatMap((row) => row.assigneeId ?? []).sort()).toEqual([low, high]);
 });
 
@@ -515,7 +515,7 @@ it("lets two assignments to one person run together while turning that account o
   const ctx = await setup({ actor: "owner", role: "owner" });
   const ownerId = ctx.userId;
   if (!ownerId) throw new Error("owner id missing");
-  const bob = await createTestCtx({ db: ctx.db, actor: "bob" });
+  const bob = await createTestCtx({ db: testDb(ctx), actor: "bob" });
   const bobId = bob.userId;
   if (!bobId) throw new Error("bob id missing");
   const { a, b } = await boardWithTasks(ctx, 2);
@@ -537,7 +537,7 @@ it("lets two assignments to one person run together while turning that account o
     expect((raced as { outcome: Outcome } | null)?.outcome.error).toBeUndefined();
 
     const disabling = settle(
-      updateUserAdmin(waiterOf(ctx).db, bobId, { disabled: true }, { actorId: ownerId }),
+      updateUserAdmin(testDb(waiterOf(ctx)), bobId, { disabled: true }, { actorId: ownerId }),
     );
     await untilWaiting(ctx, held.pid);
     await commit();
@@ -545,7 +545,7 @@ it("lets two assignments to one person run together while turning that account o
   } finally {
     await commit();
   }
-  const rows = await ctx.db.select({ id: A.id, assigneeId: A.assigneeId }).from(A);
+  const rows = await ctx.ws.select({ id: A.id, assigneeId: A.assigneeId }).from(A);
   expect(rows).toHaveLength(2);
   expect(rows.every((row) => row.assigneeId === bobId)).toBe(true);
 });
@@ -561,7 +561,7 @@ it("restarts a bulk edit when a task it did not lock becomes live while it waite
   const held = await hold(ctx, (c) => updateTask(c, a.id, { title: "Held" }));
   const waiter = waiterOf(ctx);
   let starts = 0;
-  const countedDb = new Proxy(waiter.db, {
+  const countedDb = new Proxy(testDb(waiter), {
     get(target, prop, receiver) {
       if (prop === "transaction") {
         return (...args: unknown[]) => {
@@ -572,7 +572,7 @@ it("restarts a bulk edit when a task it did not lock becomes live while it waite
       const value = Reflect.get(target, prop, receiver);
       return typeof value === "function" ? value.bind(target) : value;
     },
-  }) as typeof waiter.db;
+  }) as Db;
   const waiting = settle(
     bulkUpdateTasks(createCtx({ ...waiter, db: countedDb }), [a.id, b.id], { priority: "high" }),
   );
@@ -856,7 +856,7 @@ it("puts a comment on a board that is being deleted into the trash too", async (
     async () => expect(await free(ctx, schema.boards, "no key update")).toContain(other.id),
   );
   expect(deleted.value).toBe(true);
-  const [comment] = await ctx.db.select().from(schema.taskComments);
+  const [comment] = await ctx.ws.select().from(schema.taskComments);
   expect(comment?.deleteBatchId).toBe(`board:${other.id}`);
 });
 
@@ -1034,7 +1034,7 @@ it("runs again after a deadlock and announces each change once", async () => {
   const crossing = (firstId: string, secondId: string, title: string) =>
     tx(ctx, async (ctx) => {
       emitChange(ctx, { entity: "task", id: title, boardId: null, action: "ran" });
-      const rename = (id: string) => ctx.db.update(A).set({ title }).where(eq(A.id, id));
+      const rename = (id: string) => ctx.ws.update(A).set({ title }).where(eq(A.id, id));
       await rename(firstId);
       if (++runs === 2) bothStarted();
       await started;
@@ -1093,7 +1093,7 @@ it("holds together when eight people change two boards at random", async () => {
     };
     for (let step = 0; step < 60; step++) {
       const text = `w${worker} s${step}`;
-      const rows = await ctx.db.select().from(A);
+      const rows = await ctx.ws.select().from(A);
       const live = rows.filter((row) => !row.deletedAt);
       const pick = <T>(items: T[]): T => {
         const item = items[random(items.length)];
@@ -1171,7 +1171,7 @@ it("holds together when eight people change two boards at random", async () => {
   expect(unexpected).toEqual([]);
   expect(succeeded).toBeGreaterThan(200);
   const problems = async (what: string, query: ReturnType<typeof sql>) => {
-    const { rows } = await ctx.db.execute(query);
+    const { rows } = await testDb(ctx).execute(query);
     return rows.map((row) => `${what}: ${JSON.stringify(row)}`);
   };
   const circles = (edges: ReturnType<typeof sql>) => sql`
@@ -1224,10 +1224,10 @@ it("holds together when eight people change two boards at random", async () => {
     body?: string;
     changes?: { title?: { from: string; to: string }; status?: { to: string } };
   };
-  const log = (await ctx.db.select().from(schema.taskActivity).orderBy(schema.taskActivity.seq)).map(
+  const log = (await ctx.ws.select().from(schema.taskActivity).orderBy(schema.taskActivity.seq)).map(
     (row) => ({ ...row, details: (row.details ?? {}) as Details }),
   );
-  const kept = (await ctx.db.select({ id: A.id }).from(A)).map((row) => row.id);
+  const kept = (await ctx.ws.select({ id: A.id }).from(A)).map((row) => row.id);
   // A purge takes the log of its tasks along.
   for (const { action, taskId, text } of written.filter((item) => kept.includes(item.taskId))) {
     const entries = log.filter(

@@ -7,7 +7,7 @@ import { readMigrationFiles } from "drizzle-orm/migrator";
 import pg from "pg";
 import { afterAll, onTestFinished } from "vitest";
 import { closeDb, type Db, openDb } from "./db";
-import { ONLY_WORKSPACE_ID, workspaces } from "./schema";
+import { workspaces } from "./schema";
 
 const MIGRATIONS_FOLDER = resolve(dirname(fileURLToPath(import.meta.url)), "..", "drizzle");
 const DEFAULT_TEST_DATABASE_URL = "postgres://taskboard:taskboard@127.0.0.1:5440/taskboard";
@@ -360,10 +360,12 @@ function installExitHook(): void {
   });
 }
 
-/** The workspace that setup makes together with the first account, for tests that skip setup. */
+export const TEST_WORKSPACE = { id: "test-workspace", slug: "workspace" };
+
+/** A workspace like the one setup makes together with the first account, for tests that skip setup. */
 export async function ensureTestWorkspace(
   db: Db,
-  { id, slug }: { id: string; slug: string } = { id: ONLY_WORKSPACE_ID, slug: "workspace" },
+  { id, slug }: { id: string; slug: string } = TEST_WORKSPACE,
 ): Promise<void> {
   await db.insert(workspaces).values({ id, slug, name: "Workspace" }).onConflictDoNothing();
 }

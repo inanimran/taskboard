@@ -1,4 +1,4 @@
-import { createCtx, fireDueReminders, loadRequestScope } from "@taskboard/core";
+import { createCtx, fireDueReminders, listAllWorkspaces } from "@taskboard/core";
 import { describe, expect, it } from "vitest";
 import { json, sessionInit, setupApp } from "./test-util";
 
@@ -22,7 +22,7 @@ describe("attention api", () => {
     );
 
     const now = new Date("2099-01-05T10:05:00.000Z");
-    const { tz, workspace } = await loadRequestScope(db, null);
+    const [workspace] = await listAllWorkspaces(db);
     if (!workspace) throw new Error("workspace missing");
     const systemCtx = createCtx({
       db,
@@ -30,7 +30,7 @@ describe("attention api", () => {
       userId: null,
       role: null,
       now: () => now,
-      tz,
+      tz: workspace.timezone,
       workspace,
     });
     expect((await fireDueReminders(systemCtx, now)).map((item) => item.task.id)).toEqual([task.id]);

@@ -65,7 +65,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
     : sql`true`;
 
   const readOpen = async (where: ReturnType<typeof sql>) =>
-    ctx.db
+    ctx.ws
       .select()
       .from(A)
       .where(and(liveTask, activeBoard, eq(A.status, "open"), mineOrUnassigned, where))
@@ -89,13 +89,13 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
     isNull(A.dueDate),
     ctx.userId ? or(isNull(A.parentTaskId), eq(A.assigneeId, ctx.userId)) : isNull(A.parentTaskId),
   );
-  const noDate = await ctx.db
+  const noDate = await ctx.ws
     .select()
     .from(A)
     .where(noDateWhere)
     .orderBy(desc(A.createdAt), sql`${A.id} collate "C" desc`)
     .limit(CAPPED_GROUP_LIMIT);
-  const [noDateCount] = await ctx.db.select({ n: sql<number>`count(*)` }).from(A).where(noDateWhere);
+  const [noDateCount] = await ctx.ws.select({ n: sql<number>`count(*)` }).from(A).where(noDateWhere);
   const noDateTotal = noDateCount?.n ?? 0;
   const doneTodayWhere = and(
     liveTask,
@@ -105,16 +105,16 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
     sql`${A.completedAt} >= ${startToday}::timestamptz`,
     sql`${A.completedAt} < ${startTomorrow}::timestamptz`,
   );
-  const doneToday = await ctx.db
+  const doneToday = await ctx.ws
     .select()
     .from(A)
     .where(doneTodayWhere)
     .orderBy(desc(A.completedAt), sql`${A.id} collate "C" desc`)
     .limit(CAPPED_GROUP_LIMIT);
-  const [doneTodayCount] = await ctx.db.select({ n: sql<number>`count(*)` }).from(A).where(doneTodayWhere);
+  const [doneTodayCount] = await ctx.ws.select({ n: sql<number>`count(*)` }).from(A).where(doneTodayWhere);
   const doneTodayTotal = doneTodayCount?.n ?? 0;
 
-  const reminderRows = await ctx.db
+  const reminderRows = await ctx.ws
     .select()
     .from(A)
     .where(
@@ -138,7 +138,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
       )
     : undefined;
   const assignedRows = assignedWhere
-    ? await ctx.db
+    ? await ctx.ws
         .select()
         .from(A)
         .where(assignedWhere)
@@ -146,7 +146,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
         .limit(CAPPED_GROUP_LIMIT)
     : [];
   const [assignedCount] = assignedWhere
-    ? await ctx.db.select({ n: sql<number>`count(*)` }).from(A).where(assignedWhere)
+    ? await ctx.ws.select({ n: sql<number>`count(*)` }).from(A).where(assignedWhere)
     : [{ n: 0 }];
   const questionRows = await newestOpenQuestionsByTask(ctx);
   const questionMentions = await loadCommentMentions(
@@ -166,7 +166,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
   const readList = [...readRows.values()];
   const rc = await loadReadContext(ctx, readList);
   const boardNames = new Map(
-    (await ctx.db.select({ id: schema.boards.id, name: schema.boards.name }).from(schema.boards)).map((b) => [
+    (await ctx.ws.select({ id: schema.boards.id, name: schema.boards.name }).from(schema.boards)).map((b) => [
       b.id,
       b.name,
     ]),
@@ -177,7 +177,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
   const parentTitles = new Map<string, string | null>();
   for (let i = 0; i < parentIds.length; i += 500) {
     const chunk = parentIds.slice(i, i + 500);
-    for (const row of await ctx.db.select({ id: A.id, title: A.title }).from(A).where(inArray(A.id, chunk))) {
+    for (const row of await ctx.ws.select({ id: A.id, title: A.title }).from(A).where(inArray(A.id, chunk))) {
       parentTitles.set(row.id, row.title);
     }
   }

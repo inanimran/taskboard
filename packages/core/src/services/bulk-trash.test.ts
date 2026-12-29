@@ -64,15 +64,15 @@ async function expectError(fn: () => Promise<unknown>, code: string): Promise<vo
 }
 
 async function expectUndoRule(ctx: Awaited<ReturnType<typeof createTestCtx>>): Promise<void> {
-  const boards = await ctx.db.select().from(boardsTable);
+  const boards = await ctx.ws.select().from(boardsTable);
   const boardById = new Map(boards.map((board) => [board.id, board]));
-  const stages = await ctx.db.select().from(boardStagesTable);
+  const stages = await ctx.ws.select().from(boardStagesTable);
   const stageById = new Map(stages.map((stage) => [stage.id, stage]));
-  const labels = await ctx.db.select().from(labelsTable);
+  const labels = await ctx.ws.select().from(labelsTable);
   const labelById = new Map(labels.map((label) => [label.id, label]));
-  const properties = await ctx.db.select().from(boardPropertiesTable);
+  const properties = await ctx.ws.select().from(boardPropertiesTable);
   const propertyById = new Map(properties.map((property) => [property.id, property]));
-  const tasks = await ctx.db.select().from(tasksTable);
+  const tasks = await ctx.ws.select().from(tasksTable);
   const taskById = new Map(tasks.map((task) => [task.id, task]));
   for (const task of tasks) {
     if (!task.deletedAt) {
@@ -89,13 +89,13 @@ async function expectUndoRule(ctx: Awaited<ReturnType<typeof createTestCtx>>): P
       if (!task.deletedAt) expect(stage?.deletedAt ?? null).toBeNull();
     }
   }
-  for (const row of await ctx.db.select().from(taskLabelsTable)) {
+  for (const row of await ctx.ws.select().from(taskLabelsTable)) {
     expect(labelById.get(row.labelId)?.boardId).toBe(taskById.get(row.taskId)?.boardId);
   }
-  for (const row of await ctx.db.select().from(taskPropertyValuesTable)) {
+  for (const row of await ctx.ws.select().from(taskPropertyValuesTable)) {
     expect(propertyById.get(row.propertyId)?.boardId).toBe(taskById.get(row.taskId)?.boardId);
   }
-  for (const row of await ctx.db.select().from(taskDependenciesTable)) {
+  for (const row of await ctx.ws.select().from(taskDependenciesTable)) {
     expect(taskById.get(row.dependsOnId)?.boardId).toBe(taskById.get(row.taskId)?.boardId);
   }
 }
@@ -506,7 +506,7 @@ describe("bulk updates and undo", () => {
     expect((await listTrash(ctx)).items).toContainEqual(
       expect.objectContaining({ type: "task", id: occurrenceId }),
     );
-    const trashedCopy = (await ctx.db.select().from(tasksTable)).find((row) => row.id === copiedId);
+    const trashedCopy = (await ctx.ws.select().from(tasksTable)).find((row) => row.id === copiedId);
     expect(trashedCopy?.deletedAt).not.toBeNull();
     expect(trashedCopy?.deleteBatchId).toBe(`task:${occurrenceId}`);
     await restoreTask(ctx, occurrenceId);
@@ -880,7 +880,7 @@ describe("bulk updates and undo", () => {
     });
     expect(must(await getTask(ctx, task.id)).boardId).toBe(beta.id);
     expect(
-      (await ctx.db.select().from(taskDependenciesTable))
+      (await ctx.ws.select().from(taskDependenciesTable))
         .filter((row) => row.taskId === task.id)
         .map((row) => row.dependsOnId),
     ).toEqual([depB.id]);
@@ -889,7 +889,7 @@ describe("bulk updates and undo", () => {
     expect(undone).toEqual({ undone: true, tasks: 1, skipped: [], status: "undone" });
     expect(must(await getTask(ctx, task.id)).boardId).toBe(alpha.id);
     expect(
-      (await ctx.db.select().from(taskDependenciesTable))
+      (await ctx.ws.select().from(taskDependenciesTable))
         .filter((row) => row.taskId === task.id)
         .map((row) => row.dependsOnId),
     ).toEqual([depA.id]);
@@ -976,7 +976,7 @@ describe("bulk updates and undo", () => {
 
     const result = await bulkUpdateTasks(ctx, [moved.id], { boardId: beta.id });
     expect(
-      (await ctx.db.select().from(taskDependenciesTable)).filter((row) => row.taskId === watcher.id),
+      (await ctx.ws.select().from(taskDependenciesTable)).filter((row) => row.taskId === watcher.id),
     ).toEqual([]);
 
     const undone = await undoBatch(ctx, must(result.batchId));
@@ -1259,7 +1259,7 @@ describe("trash and stage deletion", () => {
     const removed = await purgeTrash(ctx, 30);
     expect(removed).toBeGreaterThan(0);
     expect((await listTrash(ctx)).total).toBe(0);
-    expect(await ctx.db.select().from(tasksTable)).toHaveLength(0);
+    expect(await ctx.ws.select().from(tasksTable)).toHaveLength(0);
 
     const recreated = await createBoard(ctx, { name: "Purg" });
     expect(recreated.key).toBe("PUR2");
@@ -1291,21 +1291,21 @@ async function stateSnapshot(
       return 0;
     });
   const tasks = sortById(
-    (await ctx.db.select().from(tasksTable))
+    (await ctx.ws.select().from(tasksTable))
       .filter((row) => !excludeTaskIds.has(row.id))
       .map(({ updatedAt: _updatedAt, ...row }) => row),
     ["id"],
   );
   const labels = sortById(
-    (await ctx.db.select().from(taskLabelsTable)).filter((row) => !excludeTaskIds.has(row.taskId)),
+    (await ctx.ws.select().from(taskLabelsTable)).filter((row) => !excludeTaskIds.has(row.taskId)),
     ["taskId", "labelId"],
   );
   const values = sortById(
-    (await ctx.db.select().from(taskPropertyValuesTable)).filter((row) => !excludeTaskIds.has(row.taskId)),
+    (await ctx.ws.select().from(taskPropertyValuesTable)).filter((row) => !excludeTaskIds.has(row.taskId)),
     ["taskId", "propertyId"],
   );
   const dependencies = sortById(
-    (await ctx.db.select().from(taskDependenciesTable)).filter(
+    (await ctx.ws.select().from(taskDependenciesTable)).filter(
       (row) => !excludeTaskIds.has(row.taskId) && !excludeTaskIds.has(row.dependsOnId),
     ),
     ["taskId", "dependsOnId"],
@@ -1317,13 +1317,13 @@ async function spawnedOccurrenceTreeIds(
   ctx: Awaited<ReturnType<typeof createTestCtx>>,
   batchId: string,
 ): Promise<Set<string>> {
-  const batch = (await ctx.db.select().from(taskBatchesTable)).find((row) => row.id === batchId);
+  const batch = (await ctx.ws.select().from(taskBatchesTable)).find((row) => row.id === batchId);
   const roots = new Set(
     (batch?.ops ?? [])
       .filter((op) => op.field === "__spawned" && typeof op.to === "string")
       .map((op) => op.to as string),
   );
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select({ id: tasksTable.id, parentTaskId: tasksTable.parentTaskId, deletedAt: tasksTable.deletedAt })
     .from(tasksTable);
   const deleted = new Map(rows.map((row) => [row.id, row.deletedAt !== null]));
@@ -1526,7 +1526,7 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
 
   const sourceSetup = pick(boardSetup);
   const otherSetup = boardSetup.find((setup) => setup.board.id !== sourceSetup.board.id) ?? sourceSetup;
-  const liveRows = (await ctx.db.select().from(tasksTable)).filter((row) => row.deletedAt === null);
+  const liveRows = (await ctx.ws.select().from(tasksTable)).filter((row) => row.deletedAt === null);
   const liveIds = new Set(liveRows.map((row) => row.id));
   const sourceLive = tasks.filter((task) => task.boardId === sourceSetup.board.id && liveIds.has(task.id));
   const selected = new Set<string>();
@@ -1624,12 +1624,12 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
   const createdEdges: Array<{ taskId: string; dependsOnId: string }> = [];
   if (withEdits) {
     const liveOccurrences = async () => {
-      const live = (await ctx.db.select().from(tasksTable)).filter((row) => row.deletedAt === null);
+      const live = (await ctx.ws.select().from(tasksTable)).filter((row) => row.deletedAt === null);
       const nextIds = new Set(live.flatMap((row) => (row.nextTaskId ? [row.nextTaskId] : [])));
       return live.filter((row) => nextIds.has(row.id));
     };
     const liveDescendants = async (rootId: string): Promise<string[]> => {
-      const rows = await ctx.db
+      const rows = await ctx.ws
         .select({ id: tasksTable.id, parentTaskId: tasksTable.parentTaskId })
         .from(tasksTable);
       const out = new Set<string>();
@@ -1650,12 +1650,12 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
     const copiedSubtasks = async (occurrenceId: string): Promise<string[]> => {
       const descendants = new Set(await liveDescendants(occurrenceId));
       const live = new Set(
-        (await ctx.db.select({ id: tasksTable.id }).from(tasksTable))
+        (await ctx.ws.select({ id: tasksTable.id }).from(tasksTable))
           .filter((row) => descendants.has(row.id))
           .map((row) => row.id),
       );
       const copied = (
-        await ctx.db
+        await ctx.ws
           .select({ taskId: taskActivityTable.taskId, details: taskActivityTable.details })
           .from(taskActivityTable)
       )
@@ -1671,7 +1671,7 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
     };
     const editCount = 1 + Math.floor(rng() * 3);
     for (let edit = 0; edit < editCount; edit++) {
-      const rows = (await ctx.db.select().from(tasksTable)).filter((row) => row.deletedAt === null);
+      const rows = (await ctx.ws.select().from(tasksTable)).filter((row) => row.deletedAt === null);
       if (!rows.length) break;
       const kind = Math.floor(rng() * 12);
       if (kind === 0) {
@@ -1690,12 +1690,12 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
         });
       } else if (kind === 2) {
         const row = pick(rows);
-        const labelIds = (await ctx.db.select().from(labelsTable))
+        const labelIds = (await ctx.ws.select().from(labelsTable))
           .filter((label) => label.boardId === row.boardId && rng() < 0.5)
           .map((label) => label.id);
         await setTaskLabels(ctx, row.id, labelIds);
       } else if (kind === 3) {
-        const dependencyRows = (await ctx.db.select().from(taskDependenciesTable)).filter((edge) =>
+        const dependencyRows = (await ctx.ws.select().from(taskDependenciesTable)).filter((edge) =>
           rows.some((row) => row.id === edge.taskId),
         );
         if (dependencyRows.length && rng() < 0.7) {
@@ -1704,7 +1704,7 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
         } else {
           const row = pick(rows);
           const currentDeps = new Map<string, string[]>();
-          for (const edge of await ctx.db.select().from(taskDependenciesTable)) {
+          for (const edge of await ctx.ws.select().from(taskDependenciesTable)) {
             currentDeps.set(edge.taskId, [...(currentDeps.get(edge.taskId) ?? []), edge.dependsOnId]);
           }
           const candidates = rows.filter((other) => {
@@ -1750,7 +1750,7 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
         }
       } else if (kind === 7) {
         const row = pick(rows);
-        const properties = (await ctx.db.select().from(boardPropertiesTable)).filter(
+        const properties = (await ctx.ws.select().from(boardPropertiesTable)).filter(
           (property) => property.boardId === row.boardId,
         );
         if (properties.length && rng() < 0.85) {
@@ -1769,7 +1769,7 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
           await updateTask(ctx, row.id, { properties: { [property.id]: value } });
         }
       } else if (kind === 8) {
-        const pending = (await ctx.db.select().from(tasksTable)).filter(
+        const pending = (await ctx.ws.select().from(tasksTable)).filter(
           (row) => row.deletedAt === null && row.remindedAt && !row.reminderSeenAt,
         );
         if (pending.length) await confirmReminders(ctx, [pick(pending).id]);
@@ -1800,7 +1800,7 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
         const occurrences = await liveOccurrences();
         if (occurrences.length) {
           const occurrence = pick(occurrences);
-          const allRows = await ctx.db.select().from(tasksTable);
+          const allRows = await ctx.ws.select().from(tasksTable);
           const liveRows = allRows.filter((row) => row.deletedAt === null);
           const isBelow = (candidate: string, ancestor: string): boolean => {
             let currentId = allRows.find((row) => row.id === candidate)?.parentTaskId ?? null;
@@ -1812,7 +1812,7 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
             }
             return false;
           };
-          const dependencyRows = await ctx.db.select().from(taskDependenciesTable);
+          const dependencyRows = await ctx.ws.select().from(taskDependenciesTable);
           const reachable = new Set<string>();
           const stack = dependencyRows
             .filter((edge) => edge.taskId === occurrence.id)
@@ -1846,12 +1846,12 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
     }
   }
   const liveBeforeUndo = new Set(
-    (await ctx.db.select({ id: tasksTable.id, deletedAt: tasksTable.deletedAt }).from(tasksTable))
+    (await ctx.ws.select({ id: tasksTable.id, deletedAt: tasksTable.deletedAt }).from(tasksTable))
       .filter((row) => row.deletedAt === null)
       .map((row) => row.id),
   );
   const touchedBeforeUndo = [...touchedTaskIds].filter((id) => liveBeforeUndo.has(id));
-  const dependencyRowsBeforeUndo = await ctx.db.select().from(taskDependenciesTable);
+  const dependencyRowsBeforeUndo = await ctx.ws.select().from(taskDependenciesTable);
   const edgesBeforeUndo = createdEdges.filter((edge) => {
     if (!liveBeforeUndo.has(edge.taskId) || !liveBeforeUndo.has(edge.dependsOnId)) return false;
     return dependencyRowsBeforeUndo.some(
@@ -1867,7 +1867,7 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
     }
   }
   for (const edge of edgesBeforeUndo) {
-    const present = (await ctx.db.select().from(taskDependenciesTable)).some(
+    const present = (await ctx.ws.select().from(taskDependenciesTable)).some(
       (row) => row.taskId === edge.taskId && row.dependsOnId === edge.dependsOnId,
     );
     if (!present && !reportedNextTask) {

@@ -14,7 +14,7 @@ import {
   restoreComment,
   restoreTask,
 } from "../index";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 
 describe("comment restore permission", () => {
   it("allows restoring a single comment only for whoever may delete it, while task restore keeps comments", async () => {
@@ -174,7 +174,7 @@ describe("comment restore permission", () => {
     expect(all.items.filter((item) => item.canRestore)).toHaveLength(3);
 
     await tx(member, async (ctx) => {
-      const select = vi.spyOn(ctx.db, "select");
+      const select = vi.spyOn(testDb(ctx), "select");
       const page = await listTrash(ctx, { limit: 4, offset: 1 });
       expect(page).toEqual({ items: all.items.slice(1, 5), total: 6 });
       // One for each of the four kinds of trash, my role and the writers' roles.

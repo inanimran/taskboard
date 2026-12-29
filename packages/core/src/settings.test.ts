@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { BUILT_IN_DEFAULT_STAGES } from "./constants";
 import { archiveBoard, createBoard, ensureDefaultBoard, getDefaultBoardId, listStages } from "./services";
 import { getSettings, getSharedSettings, updateSettings } from "./settings";
-import { createTestCtx } from "./testing";
+import { createTestCtx, testDb } from "./testing";
 
 describe("settings", () => {
   it("reads shared defaults from the environment and stores personal and shared updates", async () => {
@@ -50,10 +50,10 @@ describe("settings", () => {
     expect(await getSettings(admin)).toEqual(updated);
     expect((await getSettings(admin)).personal).toEqual(updated.personal);
 
-    expect(await admin.db.select().from(schema.workspaces)).toMatchObject([
+    expect(await admin.ws.select().from(schema.workspaces)).toMatchObject([
       { timezone: "Asia/Karachi", defaultStages: null },
     ]);
-    const personalRows = await admin.db.select().from(schema.userSettings);
+    const personalRows = await admin.server.select().from(schema.userSettings);
     expect(personalRows.find((row) => row.userId === admin.userId)).toMatchObject({
       timezone: "Asia/Tehran",
       timeFormat: "24h",
@@ -69,7 +69,7 @@ describe("settings", () => {
 
   it("keeps personal settings separate for each person", async () => {
     const alex = await createTestCtx({ actor: "alex", role: "member" });
-    const blair = await createTestCtx({ db: alex.db, actor: "blair", role: "member" });
+    const blair = await createTestCtx({ db: testDb(alex), actor: "blair", role: "member" });
     await updateSettings(alex, { personal: { timezone: "America/New_York", timeFormat: "24h" } });
     await updateSettings(blair, { personal: { timezone: "Asia/Tokyo", timeFormat: "12h" } });
     expect((await getSettings(alex)).personal.timezone).toBe("America/New_York");
@@ -92,13 +92,13 @@ describe("settings", () => {
 describe("personal settings patches", () => {
   it("uses the shared zone when a missing user_settings row only gets timeFormat", async () => {
     const ctx = await createTestCtx({ actor: "alex", role: "member" });
-    await ctx.db.update(schema.workspaces).set({ timezone: "Europe/Berlin" });
-    await ctx.db.delete(schema.userSettings).where(eq(schema.userSettings.userId, ctx.userId as string));
+    await testDb(ctx).update(schema.workspaces).set({ timezone: "Europe/Berlin" });
+    await ctx.server.delete(schema.userSettings).where(eq(schema.userSettings.userId, ctx.userId as string));
 
     const first = await updateSettings(ctx, { personal: { timeFormat: "24h" } });
     expect(first.personal).toMatchObject({ timezone: "Europe/Berlin", timeFormat: "24h" });
     expect(
-      (await ctx.db.select().from(schema.userSettings)).find((row) => row.userId === ctx.userId),
+      (await ctx.server.select().from(schema.userSettings)).find((row) => row.userId === ctx.userId),
     ).toMatchObject({
       timezone: "Europe/Berlin",
       timeFormat: "24h",
@@ -111,20 +111,20 @@ describe("personal settings patches", () => {
 
   it("writes user_settings in one upsert for both fields", async () => {
     const ctx = await createTestCtx({ actor: "alex", role: "member" });
-    await ctx.db.delete(schema.userSettings).where(eq(schema.userSettings.userId, ctx.userId as string));
-    await ctx.db.execute(sql.raw("create table user_settings_writes (n int)"));
-    await ctx.db.execute(
+    await ctx.server.delete(schema.userSettings).where(eq(schema.userSettings.userId, ctx.userId as string));
+    await testDb(ctx).execute(sql.raw("create table user_settings_writes (n int)"));
+    await testDb(ctx).execute(
       sql.raw(
         "create function log_user_settings_write() returns trigger language plpgsql as $$ begin insert into user_settings_writes values (1); return new; end $$",
       ),
     );
-    await ctx.db.execute(
+    await testDb(ctx).execute(
       sql.raw(
         "create trigger log_user_settings_write after insert or update on user_settings for each row execute function log_user_settings_write()",
       ),
     );
     const writes = async () => {
-      const result = await ctx.db.execute<{ n: number }>(
+      const result = await testDb(ctx).execute<{ n: number }>(
         sql`select count(*)::int as n from user_settings_writes`,
       );
       return Number(result.rows[0]?.n ?? 0);
@@ -151,7 +151,7 @@ describe("personal settings patches", () => {
     });
     const cleared = await updateSettings(ctx, { personal: { defaultBoardId: null } });
     expect(cleared.personal.defaultBoardId).toBe(alpha.id);
-    const [state] = await ctx.db
+    const [state] = await ctx.ws
       .select()
       .from(schema.workspaceMembers)
       .where(eq(schema.workspaceMembers.userId, ctx.userId as string));
@@ -165,7 +165,7 @@ describe("stored timezone", () => {
     const originalTz = process.env.TZ;
     try {
       delete process.env.TZ;
-      await ctx.db.update(schema.workspaces).set({ timezone: "+05:30" });
+      await testDb(ctx).update(schema.workspaces).set({ timezone: "+05:30" });
       expect((await getSharedSettings(ctx)).timezone).toBe("UTC");
     } finally {
       if (originalTz === undefined) delete process.env.TZ;
@@ -186,7 +186,7 @@ describe("default stages", () => {
   it("falls back to the built-in stages when the stored value is not valid", async () => {
     const ctx = await createTestCtx();
     for (const value of ["[]", '"Backlog"', '[{"name":""}]']) {
-      await ctx.db.execute(sql`update workspaces set default_stages = ${value}::jsonb`);
+      await testDb(ctx).execute(sql`update workspaces set default_stages = ${value}::jsonb`);
       expect((await getSharedSettings(ctx)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
     }
   });
@@ -269,7 +269,7 @@ it("checks the acting account is still enabled and still allowed inside the sett
   expect((await getSharedSettings(owner)).defaultStages).toEqual(stages);
 
   // A stale role in the request must not let a demoted account change shared settings.
-  const demotedBase = await createTestCtx({ db: owner.db, actor: "demoted", role: "member" });
+  const demotedBase = await createTestCtx({ db: testDb(owner), actor: "demoted", role: "member" });
   const demoted = { ...demotedBase, role: "owner" as const };
   await expect(
     updateSettings(demoted, { shared: { defaultStages: [{ name: "Nope", color: null }] } }),
@@ -277,9 +277,9 @@ it("checks the acting account is still enabled and still allowed inside the sett
   expect((await getSharedSettings(owner)).defaultStages).toEqual(stages);
 
   // An account disabled after its request started cannot write any setting.
-  const disabled = await createTestCtx({ db: owner.db, actor: "disabled", role: "admin" });
+  const disabled = await createTestCtx({ db: testDb(owner), actor: "disabled", role: "admin" });
   const staleDisabled = { ...disabled, role: "owner" as const };
-  await owner.db
+  await owner.server
     .update(schema.users)
     .set({ disabledAt: "2026-01-01T00:00:00.000Z" })
     .where(eq(schema.users.id, disabled.userId as string));

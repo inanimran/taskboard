@@ -1,4 +1,6 @@
+import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
+import { fileURLToPath } from "node:url";
 import { databaseUrlFromEnv, migrationsDirFromEnv } from "@taskboard/config";
 import { closeDb, openDb } from "@taskboard/core";
 import { bootstrapUser, listUsers, setUserCredentials, updateUserAdmin } from "@taskboard/platform";
@@ -124,9 +126,13 @@ async function readPassword(): Promise<string> {
   });
 }
 
-async function runUserSet(argv: string[]): Promise<void> {
+type UserSetDeps = { databaseUrl?: string; readPassword?: () => Promise<string> };
+
+/** Runs the command; tests pass their own database and answer to the password prompt. */
+export async function runUserSet(argv: string[], deps: UserSetDeps = {}): Promise<void> {
   const args = parseUserSetArgs(argv);
-  const databaseUrl = databaseUrlFromEnv();
+  const databaseUrl = deps.databaseUrl ?? databaseUrlFromEnv();
+  const askPassword = deps.readPassword ?? readPassword;
   const migrationsDir = migrationsDirFromEnv();
   const db = await openDb(databaseUrl, migrationsDir ? { migrationsFolder: migrationsDir } : {});
   try {
@@ -137,7 +143,7 @@ async function runUserSet(argv: string[]): Promise<void> {
       if (args.username === undefined || args.email === undefined) {
         throw new Error("Creating the first account needs --username NAME and --email EMAIL.");
       }
-      const password = await readPassword();
+      const password = await askPassword();
       if (!password) throw new Error("No password given");
       const user = await bootstrapUser(db, {
         username: args.username,
@@ -165,7 +171,7 @@ async function runUserSet(argv: string[]): Promise<void> {
     const needsPassword = args.passwordFlag || (!askedProfile && !args.enable);
     let password: string | undefined;
     if (needsPassword) {
-      password = await readPassword();
+      password = await askPassword();
       if (!password) throw new Error("No password given");
     }
 
@@ -201,7 +207,8 @@ function sanitizeMessage(text: string): string {
     .replace(KEYWORD_PASSWORD_RE, "$1[redacted]");
 }
 
-function errorMessage(err: unknown): string {
+/** What the command prints when it fails: every cause, without addresses or passwords. */
+export function errorMessage(err: unknown): string {
   const parts: string[] = [];
   const seen = new Set<unknown>();
   const visit = (value: unknown): void => {
@@ -229,7 +236,10 @@ async function main() {
   await runUserSet(argv);
 }
 
-main().catch((err: unknown) => {
-  console.error(errorMessage(err));
-  process.exit(1);
-});
+const entry = process.argv[1];
+if (entry && realpathSync(entry) === realpathSync(fileURLToPath(import.meta.url))) {
+  main().catch((err: unknown) => {
+    console.error(errorMessage(err));
+    process.exit(1);
+  });
+}

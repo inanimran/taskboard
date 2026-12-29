@@ -8,6 +8,7 @@ import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { normalizeBoardKey, suggestBoardKey } from "../identifiers";
 import { getSharedSettings } from "../sharedSettings";
 import { dayKey } from "../time";
+import type { NewRow } from "../workspaceDb";
 import { logActivity } from "./activity";
 import { mayReadBoard } from "./boardAccess";
 import { defaultBoardIdSql, readDefaultBoardId } from "./boardDefaults";
@@ -289,7 +290,7 @@ export async function updateBoard(ctx: Ctx, idOrKey: string, patch: BoardPatch):
     await lockBoards(ctx, [id], patch.key !== undefined ? "exclusive" : "change");
     const before = await requireBoard(ctx, id);
     const nowIso = ctx.now().toISOString();
-    const values: Partial<typeof B.$inferInsert> = {};
+    const values: Partial<NewRow<typeof B>> = {};
     if (patch.name !== undefined) values.name = patch.name?.trim() || "Untitled board";
     if (patch.description !== undefined) values.description = patch.description?.trim() || null;
     if (patch.key !== undefined) {

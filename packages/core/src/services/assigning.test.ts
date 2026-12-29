@@ -28,7 +28,7 @@ import {
   updateTask,
   validateAssignee,
 } from "../index";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 
 const must = <T>(value: T | null | undefined): T => {
   if (value === null || value === undefined) throw new Error("expected a value");
@@ -59,9 +59,9 @@ describe("assigning tasks", () => {
   it("validates assignees, supports subtasks with another person, and sets the notice stamp", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
-    const carol = await createTestCtx({ db: alice.db, actor: "carol", now: () => now });
-    const owner = await createTestCtx({ db: alice.db, actor: "owner", role: "owner", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
+    const carol = await createTestCtx({ db: testDb(alice), actor: "carol", now: () => now });
+    const owner = await createTestCtx({ db: testDb(alice), actor: "owner", role: "owner", now: () => now });
     expect(uid(owner.userId)).toBeTruthy();
     const board = await createBoard(alice, { name: "Assigning" });
 
@@ -111,7 +111,7 @@ describe("assigning tasks", () => {
       title: "Changeable",
       assigneeId: uid(alice.userId),
     });
-    await setDisabled(alice.db, uid(bob.userId), true);
+    await setDisabled(testDb(alice), uid(bob.userId), true);
     await expectInvalid(
       () => createTask(alice, { boardId: board.id, title: "Off", assigneeId: uid(bob.userId) }),
       "disabled",
@@ -139,9 +139,9 @@ describe("assigning tasks", () => {
   it("allows undoing an assignment only to the latest previous person even when turned off", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
-    const carol = await createTestCtx({ db: alice.db, actor: "carol", now: () => now });
-    const dave = await createTestCtx({ db: alice.db, actor: "dave", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
+    const carol = await createTestCtx({ db: testDb(alice), actor: "carol", now: () => now });
+    const dave = await createTestCtx({ db: testDb(alice), actor: "dave", now: () => now });
     const board = await createBoard(alice, { name: "Undo assignee" });
     const task = await createTask(alice, {
       boardId: board.id,
@@ -150,7 +150,7 @@ describe("assigning tasks", () => {
     });
     now = new Date("2026-12-22T10:01:00.000Z");
     await updateTask(alice, task.id, { assigneeId: uid(bob.userId) });
-    await setDisabled(alice.db, uid(carol.userId), true);
+    await setDisabled(testDb(alice), uid(carol.userId), true);
 
     await expectInvalid(
       () => createTask(alice, { boardId: board.id, title: "New", assigneeId: uid(carol.userId) }),
@@ -170,7 +170,7 @@ describe("assigning tasks", () => {
     expect(restored.assignedBy).toBe("alice");
     expect(restored.assignedAt).toBe(now.toISOString());
     expect(restored.assignmentSeenAt).toBe(now.toISOString());
-    await setDisabled(alice.db, uid(carol.userId), false);
+    await setDisabled(testDb(alice), uid(carol.userId), false);
     expect((await homeTaskGroups(carol, now)).assignedToYou.map((item) => item.id)).not.toContain(task.id);
 
     const older = await createTask(alice, {
@@ -182,7 +182,7 @@ describe("assigning tasks", () => {
     await updateTask(alice, older.id, { assigneeId: uid(bob.userId) });
     now = new Date("2026-12-22T10:04:00.000Z");
     await updateTask(alice, older.id, { assigneeId: uid(dave.userId) });
-    await setDisabled(alice.db, uid(carol.userId), true);
+    await setDisabled(testDb(alice), uid(carol.userId), true);
     // Carol had it before Bob, so taking back the change to Dave can't bring her back.
     const backToCarol = (from: typeof bob) =>
       updateTask(alice, older.id, { assigneeId: uid(carol.userId), undo: { assigneeId: uid(from.userId) } });
@@ -195,12 +195,12 @@ describe("assigning tasks", () => {
     const sameTime = new Date("2026-12-22T10:10:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => sameTime });
     // Without a matching index scan the tie has to be settled by the query's own seq order.
-    await alice.db.execute(sql`set enable_indexscan = off`);
-    await alice.db.execute(sql`set enable_indexonlyscan = off`);
-    await alice.db.execute(sql`set enable_bitmapscan = off`);
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => sameTime });
-    const carol = await createTestCtx({ db: alice.db, actor: "carol", now: () => sameTime });
-    const dave = await createTestCtx({ db: alice.db, actor: "dave", now: () => sameTime });
+    await testDb(alice).execute(sql`set enable_indexscan = off`);
+    await testDb(alice).execute(sql`set enable_indexonlyscan = off`);
+    await testDb(alice).execute(sql`set enable_bitmapscan = off`);
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => sameTime });
+    const carol = await createTestCtx({ db: testDb(alice), actor: "carol", now: () => sameTime });
+    const dave = await createTestCtx({ db: testDb(alice), actor: "dave", now: () => sameTime });
     const board = await createBoard(alice, { name: "Same time assignee" });
     // Two changes at the same timestamp: newest moves carol -> dave, so carol can be restored.
     const canRestore = await createTask(alice, {
@@ -218,7 +218,7 @@ describe("assigning tasks", () => {
     });
     await updateTask(alice, cannotRestore.id, { assigneeId: uid(bob.userId) });
     await updateTask(alice, cannotRestore.id, { assigneeId: uid(dave.userId) });
-    await setDisabled(alice.db, uid(carol.userId), true);
+    await setDisabled(testDb(alice), uid(carol.userId), true);
 
     const undo = { assigneeId: uid(carol.userId), undo: { assigneeId: uid(dave.userId) } };
     const restored = await updateTask(alice, canRestore.id, undo);
@@ -229,7 +229,7 @@ describe("assigning tasks", () => {
   describe("undoing several assignee changes", () => {
     async function setup() {
       const alice = await createTestCtx({ actor: "alice" });
-      const people = ["bob", "carol", "dave"].map((actor) => createTestCtx({ db: alice.db, actor }));
+      const people = ["bob", "carol", "dave"].map((actor) => createTestCtx({ db: testDb(alice), actor }));
       const [bob, carol, dave] = (await Promise.all(people)).map((ctx) => uid(ctx.userId)) as [
         string,
         string,
@@ -262,8 +262,8 @@ describe("assigning tasks", () => {
     it("puts turned-off people back along the way, who had the task right before each change", async () => {
       const { alice, bob, carol, give, undo } = await setup();
       for (const person of [bob, carol, bob]) await give(person);
-      await setDisabled(alice.db, bob, true);
-      await setDisabled(alice.db, carol, true);
+      await setDisabled(testDb(alice), bob, true);
+      await setDisabled(testDb(alice), carol, true);
       await expectInvalid(() => give(carol), "disabled");
       expect(await undo(bob, carol)).toBe(carol);
       expect(await undo(carol, bob)).toBe(bob);
@@ -278,7 +278,7 @@ describe("assigning tasks", () => {
       await give(carol);
       expect(await undo(carol, bob)).toBe(bob);
       await give(carol);
-      await setDisabled(alice.db, bob, true);
+      await setDisabled(testDb(alice), bob, true);
       expect(await undo(carol, bob)).toBe(bob);
       expect(await undo(bob, null)).toBeNull();
     });
@@ -287,7 +287,7 @@ describe("assigning tasks", () => {
       const { alice, bob, carol, dave, give, undo } = await setup();
       for (const person of [bob, carol, dave]) await give(person);
       await expect(undo(carol, bob)).rejects.toMatchObject({ code: "conflict" });
-      await setDisabled(alice.db, bob, true);
+      await setDisabled(testDb(alice), bob, true);
       await expectInvalid(() => undo(dave, bob), "disabled");
       expect(await undo(dave, carol)).toBe(carol);
       expect(await undo(carol, bob)).toBe(bob);
@@ -301,20 +301,20 @@ describe("assigning tasks", () => {
       await give(bob);
       const toDave = await bulk(dave);
       await give(alice.userId);
-      for (const person of [bob, carol, dave]) await setDisabled(alice.db, person, true);
+      for (const person of [bob, carol, dave]) await setDisabled(testDb(alice), person, true);
       expect(await undo(alice.userId, dave)).toBe(dave);
       expect((await undoBatch(alice, toDave)).status).toBe("undone");
       expect(await undo(bob, carol)).toBe(carol);
       expect(await undo(carol, null)).toBeNull();
 
       // Dave got the task back by hand, so his batch can be undone; that takes the later changes along.
-      for (const person of [bob, dave]) await setDisabled(alice.db, person, false);
+      for (const person of [bob, dave]) await setDisabled(testDb(alice), person, false);
       await give(bob);
       await give(alice.userId);
       const again = await bulk(dave);
       await give(null);
       await give(dave);
-      await setDisabled(alice.db, bob, true);
+      await setDisabled(testDb(alice), bob, true);
       expect((await undoBatch(alice, again)).status).toBe("undone");
       expect(await undo(alice.userId, bob)).toBe(bob);
     });
@@ -322,7 +322,7 @@ describe("assigning tasks", () => {
 
   it("filters tasks, board cards and the calendar by me, unassigned and user ids", async () => {
     const alice = await createTestCtx({ actor: "alice" });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob" });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob" });
     const board = await createBoard(alice, { name: "Filters" });
     const forAlice = await createTask(alice, {
       boardId: board.id,
@@ -370,8 +370,8 @@ describe("assigning tasks", () => {
   it("snapshots assignee names in activity and agent changes", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
-    const carol = await createTestCtx({ db: alice.db, actor: "carol", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
+    const carol = await createTestCtx({ db: testDb(alice), actor: "carol", now: () => now });
     const board = await createBoard(alice, { name: "History" });
     const task = await createTask(alice, {
       boardId: board.id,
@@ -386,7 +386,7 @@ describe("assigning tasks", () => {
     now = new Date("2026-12-22T10:01:00.000Z");
     const agent = { ...alice, actor: "token:bot", role: null };
     await updateTask(agent, task.id, { assigneeId: uid(carol.userId) });
-    await alice.db
+    await alice.server
       .update(schema.users)
       .set({ username: "caroline" })
       .where(eq(schema.users.id, uid(carol.userId)));
@@ -412,7 +412,7 @@ describe("assigning tasks", () => {
   it("marks only the caller's assignment notices seen and emits a targeted event", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
     const board = await createBoard(alice, { name: "Notice" });
     const task = await createTask(alice, {
       boardId: board.id,
@@ -450,8 +450,8 @@ describe("assigning tasks", () => {
   it("bulk assigns selected tasks without cascading, and undo restores even a disabled person", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
-    const carol = await createTestCtx({ db: alice.db, actor: "carol", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
+    const carol = await createTestCtx({ db: testDb(alice), actor: "carol", now: () => now });
     const board = await createBoard(alice, { name: "Bulk" });
     const parent = await createTask(alice, { boardId: board.id, title: "Parent" });
     const child = await createTask(alice, {
@@ -462,12 +462,12 @@ describe("assigning tasks", () => {
     const other = await createTask(alice, { boardId: board.id, title: "Other" });
 
     const invalid = await createTask(alice, { boardId: board.id, title: "Temp" });
-    await setDisabled(alice.db, uid(bob.userId), true);
+    await setDisabled(testDb(alice), uid(bob.userId), true);
     await expectInvalid(
       () => bulkUpdateTasks(alice, [invalid.id], { assigneeId: uid(bob.userId) }),
       "disabled",
     );
-    await setDisabled(alice.db, uid(bob.userId), false);
+    await setDisabled(testDb(alice), uid(bob.userId), false);
 
     now = new Date("2026-12-22T10:05:00.000Z");
     const batch = await bulkUpdateTasks(alice, [parent.id, other.id], { assigneeId: uid(bob.userId) });
@@ -476,7 +476,7 @@ describe("assigning tasks", () => {
     expect(must(await getTask(alice, other.id)).assigneeId).toBe(uid(bob.userId));
     expect(must(await getTask(alice, child.id)).assigneeId).toBeNull();
 
-    await setDisabled(alice.db, uid(bob.userId), true);
+    await setDisabled(testDb(alice), uid(bob.userId), true);
     now = new Date("2026-12-22T10:06:00.000Z");
     const undone = await undoBatch(alice, must(batch.batchId));
     expect(undone).toMatchObject({ undone: true, status: "undone" });
@@ -487,15 +487,15 @@ describe("assigning tasks", () => {
 
     // Undo a batch that assigned a person who is turned off afterwards: put them back.
     const task = await createTask(alice, { boardId: board.id, title: "Restore disabled" });
-    await setDisabled(alice.db, uid(bob.userId), false);
+    await setDisabled(testDb(alice), uid(bob.userId), false);
     const toDisabled = await bulkUpdateTasks(alice, [task.id], { assigneeId: uid(bob.userId) });
-    await setDisabled(alice.db, uid(bob.userId), true);
+    await setDisabled(testDb(alice), uid(bob.userId), true);
     now = new Date("2026-12-22T10:07:00.000Z");
     expect((await undoBatch(alice, must(toDisabled.batchId))).status).toBe("undone");
     expect(must(await getTask(alice, task.id)).assigneeId).toBeNull();
 
     // Assign to Carol, then a newer change to Bob; undo leaves the newer change alone.
-    await setDisabled(alice.db, uid(bob.userId), false);
+    await setDisabled(testDb(alice), uid(bob.userId), false);
     const assignBatch = await bulkUpdateTasks(alice, [task.id], { assigneeId: uid(carol.userId) });
     await updateTask(alice, task.id, { assigneeId: uid(bob.userId) });
     const skipped = await undoBatch(alice, must(assignBatch.batchId));
@@ -509,7 +509,7 @@ describe("assigning tasks", () => {
       title: "From disabled",
       assigneeId: uid(bob.userId),
     });
-    await setDisabled(alice.db, uid(bob.userId), true);
+    await setDisabled(testDb(alice), uid(bob.userId), true);
     const away = await bulkUpdateTasks(alice, [before.id], { assigneeId: null });
     now = new Date("2026-12-22T10:08:00.000Z");
     expect((await undoBatch(alice, must(away.batchId))).status).toBe("undone");
@@ -525,8 +525,8 @@ describe("assigning tasks", () => {
   it("duplicates, repeats, moves and trashes assignments with the right notice and disabled handling", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
-    const carol = await createTestCtx({ db: alice.db, actor: "carol", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
+    const carol = await createTestCtx({ db: testDb(alice), actor: "carol", now: () => now });
     const board = await createBoard(alice, { name: "Copy" });
     const otherBoard = await createBoard(alice, { name: "Other" });
     const parent = await createTask(alice, {
@@ -554,7 +554,7 @@ describe("assigning tasks", () => {
     expect(selfCopy.task.assigneeId).toBe(uid(bob.userId));
     expect(selfCopy.task.assignmentSeenAt).toBe(selfCopy.task.assignedAt);
 
-    await setDisabled(alice.db, uid(carol.userId), true);
+    await setDisabled(testDb(alice), uid(carol.userId), true);
     const droppedCopy = await duplicateTask(alice, parent.id);
     expect(droppedCopy.task.assigneeId).toBe(uid(bob.userId));
     const droppedChild = must((await listSubtasks(alice, droppedCopy.task.id))[0]);
@@ -577,11 +577,11 @@ describe("assigning tasks", () => {
       dueAt: "2026-12-23",
       recurrence: "daily",
     });
-    await setDisabled(alice.db, uid(bob.userId), true);
+    await setDisabled(testDb(alice), uid(bob.userId), true);
     now = new Date("2026-12-22T10:15:00.000Z");
     const repeatDrop = await completeTask(alice, repeatAgain.id, { at: now.toISOString() });
     expect(must(repeatDrop.spawned).assigneeId).toBeNull();
-    await setDisabled(alice.db, uid(bob.userId), false);
+    await setDisabled(testDb(alice), uid(bob.userId), false);
 
     // Moving keeps the assignment on root and subtask.
     const moved = await moveTask(alice, parent.id, { boardId: otherBoard.id });
@@ -607,7 +607,7 @@ describe("assigning tasks", () => {
   it("keeps an undated subtask assigned to me in noDate after its notice is seen", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
     const board = await createBoard(alice, { name: "Undated" });
     const notMine = await createTask(alice, {
       boardId: board.id,
@@ -657,10 +657,10 @@ describe("assigning tasks", () => {
   it("routes reminders to one recipient and lets only that person confirm", async () => {
     let now = new Date("2026-12-22T09:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
-    const carol = await createTestCtx({ db: alice.db, actor: "carol", now: () => now });
-    const dave = await createTestCtx({ db: alice.db, actor: "dave", now: () => now });
-    const owner = await createTestCtx({ db: alice.db, actor: "owner", role: "owner", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
+    const carol = await createTestCtx({ db: testDb(alice), actor: "carol", now: () => now });
+    const dave = await createTestCtx({ db: testDb(alice), actor: "dave", now: () => now });
+    const owner = await createTestCtx({ db: testDb(alice), actor: "owner", role: "owner", now: () => now });
     const board = await createBoard(alice, { name: "Reminders" });
     const due = "2026-12-22T10:00:00.000Z";
     const make = (ctx: typeof alice, title: string, extra: Record<string, unknown> = {}) =>
@@ -678,8 +678,8 @@ describe("assigning tasks", () => {
     const assignedDisabled = await make(alice, "Assigned disabled", { assigneeId: uid(carol.userId) });
     const disabledCreator = await make(dave, "Disabled creator");
     const ownerFallback = await make(dave, "Owner fallback", { assigneeId: uid(carol.userId) });
-    await setDisabled(alice.db, uid(carol.userId), true);
-    await setDisabled(alice.db, uid(dave.userId), true);
+    await setDisabled(testDb(alice), uid(carol.userId), true);
+    await setDisabled(testDb(alice), uid(dave.userId), true);
 
     now = new Date("2026-12-22T10:00:00.000Z");
     const fired = await fireDueReminders(alice, now);
@@ -715,7 +715,7 @@ describe("assigning tasks", () => {
     expect((await activityUnseenCounts(bob)).reminders).toBe(0);
 
     // A confirmed reminder stays confirmed after reassignment.
-    await setDisabled(alice.db, uid(carol.userId), false);
+    await setDisabled(testDb(alice), uid(carol.userId), false);
     const reassigned = await updateTask(alice, assigned.id, { assigneeId: uid(carol.userId) });
     expect(reassigned.reminderSeenAt).not.toBeNull();
     expect(await reminderIds(carol)).not.toContain(assigned.id);
@@ -749,7 +749,7 @@ describe("assigning tasks", () => {
 
   it("snapshots the assignee username in a duplicate's task.created activity", async () => {
     const alice = await createTestCtx({ actor: "alice" });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob" });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob" });
     const board = await createBoard(alice, { name: "Duplicate snapshot" });
     const original = await createTask(alice, {
       boardId: board.id,
@@ -757,7 +757,7 @@ describe("assigning tasks", () => {
       assigneeId: bob.userId,
     });
     const copy = await duplicateTask(alice, original.id);
-    await alice.db
+    await alice.server
       .update(schema.users)
       .set({ username: "robert" })
       .where(eq(schema.users.id, uid(bob.userId)));
@@ -771,9 +771,9 @@ describe("assigning tasks", () => {
   it("routes questions to the enabled assignee, then the agent's owner, then the installation owner", async () => {
     const now = new Date("2026-12-22T10:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
-    const carol = await createTestCtx({ db: alice.db, actor: "carol", now: () => now });
-    const owner = await createTestCtx({ db: alice.db, actor: "owner", role: "owner", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
+    const carol = await createTestCtx({ db: testDb(alice), actor: "carol", now: () => now });
+    const owner = await createTestCtx({ db: testDb(alice), actor: "owner", role: "owner", now: () => now });
     const agent = { ...alice, actor: "token:bot", role: null };
     const board = await createBoard(alice, { name: "Questions" });
 
@@ -801,21 +801,21 @@ describe("assigning tasks", () => {
       title: "Off",
       assigneeId: uid(bob.userId),
     });
-    await setDisabled(alice.db, uid(bob.userId), true);
+    await setDisabled(testDb(alice), uid(bob.userId), true);
     const q2 = await createComment(agent, onDisabled.id, "Still?", { needsAnswer: true });
     expect((await homeTaskGroups(alice, now)).needsYou.map((q) => q.comment.id)).toEqual([q2.id]);
     expect((await homeTaskGroups(owner, now)).needsYou).toEqual([]);
     expect((await homeTaskGroups(bob, now)).needsYou).toEqual([]);
 
     // Turned-off owner falls back to the installation owner.
-    await setDisabled(alice.db, uid(alice.userId), true);
+    await setDisabled(testDb(alice), uid(alice.userId), true);
     const q3 = await createComment(agent, onDisabled.id, "Anyone?", { needsAnswer: true });
     expect((await homeTaskGroups(owner, now)).needsYou.map((q) => q.comment.id)).toEqual([q3.id]);
     expect((await homeTaskGroups(alice, now)).needsYou).toEqual([]);
     await createComment(carol, onDisabled.id, "Answered by anyone");
     expect((await homeTaskGroups(owner, now)).needsYou).toEqual([]);
-    await setDisabled(alice.db, uid(alice.userId), false);
-    await setDisabled(alice.db, uid(bob.userId), false);
+    await setDisabled(testDb(alice), uid(alice.userId), false);
+    await setDisabled(testDb(alice), uid(bob.userId), false);
 
     // Unassigned goes to the author's account.
     const unassigned = await createTask(alice, { boardId: board.id, title: "Shared" });
@@ -830,8 +830,8 @@ describe("assigning tasks", () => {
   it("keeps Home groups, side counts and per-person filters in agreement", async () => {
     let now = new Date("2026-12-22T09:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
-    const owner = await createTestCtx({ db: alice.db, actor: "owner", role: "owner", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
+    const owner = await createTestCtx({ db: testDb(alice), actor: "owner", role: "owner", now: () => now });
     const board = await createBoard(alice, { name: "Agreement" });
     const today = "2026-12-22T12:00:00.000Z";
     const a = await createTask(alice, {
@@ -906,8 +906,8 @@ describe("assigning tasks", () => {
   it("shows my own agent's change on somebody else's task to me, not to a third person", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
-    const carol = await createTestCtx({ db: alice.db, actor: "carol", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
+    const carol = await createTestCtx({ db: testDb(alice), actor: "carol", now: () => now });
     const agentAlice = { ...alice, actor: "token:claude", role: null };
     const board = await createBoard(alice, { name: "Own agent" });
     const task = await createTask(alice, {
@@ -929,8 +929,8 @@ describe("assigning tasks", () => {
   it("shows an unassigned subtask's agent change to a third person under someone else's main task", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alice = await createTestCtx({ actor: "alice", now: () => now });
-    const bob = await createTestCtx({ db: alice.db, actor: "bob", now: () => now });
-    const carol = await createTestCtx({ db: alice.db, actor: "carol", now: () => now });
+    const bob = await createTestCtx({ db: testDb(alice), actor: "bob", now: () => now });
+    const carol = await createTestCtx({ db: testDb(alice), actor: "carol", now: () => now });
     const agentAlice = { ...alice, actor: "token:claude", role: null };
     const board = await createBoard(alice, { name: "Unassigned child" });
     const main = await createTask(alice, {
@@ -954,7 +954,7 @@ describe("assigning tasks", () => {
   it("filters agent changes by assignee and keeps each person's own agents visible", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const alex = await createTestCtx({ actor: "alex", now: () => now });
-    const blair = await createTestCtx({ db: alex.db, actor: "blair", now: () => now });
+    const blair = await createTestCtx({ db: testDb(alex), actor: "blair", now: () => now });
     const agentAlex = { ...alex, actor: "token:claude", role: null };
     const agentBlair = { ...blair, actor: "token:codex", role: null };
     const board = await createBoard(alex, { name: "Agent tasks" });

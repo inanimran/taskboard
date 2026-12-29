@@ -3,7 +3,7 @@ import { request } from "node:http";
 import { createServer } from "node:net";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createCtx, loadRequestScope, tx, updateTask } from "@taskboard/core";
+import { createCtx, listAllWorkspaces, tx, updateTask } from "@taskboard/core";
 import { testDatabaseUrl, useTestDb } from "@taskboard/database/testing";
 import { describe, expect, it } from "vitest";
 
@@ -218,7 +218,7 @@ describe("shutdown", () => {
       const hold = new Promise<void>((resolve) => {
         releaseLock = resolve;
       });
-      const { workspace } = await loadRequestScope(testDb.db, null);
+      const [workspace] = await listAllWorkspaces(testDb.db);
       if (!workspace) throw new Error("workspace missing");
       const lockCtx = createCtx({
         db: testDb.db,

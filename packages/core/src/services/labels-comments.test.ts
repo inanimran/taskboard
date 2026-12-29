@@ -25,7 +25,7 @@ import {
   updateLabel,
   validateLabelIds,
 } from "../index";
-import { createTestCtx } from "../testing";
+import { createTestCtx, testDb } from "../testing";
 
 const must = <T>(value: T | null | undefined): T => {
   if (value === null || value === undefined) throw new Error("expected a value");
@@ -50,7 +50,7 @@ describe("labels", () => {
     for (const name of ["éclair", "apple", "Zebra", "Äpfel"]) {
       await createLabel(ctx, board.id, { name });
     }
-    await ctx.db.update(schema.labels).set({ position: 0 }).where(eq(schema.labels.boardId, board.id));
+    await ctx.ws.update(schema.labels).set({ position: 0 }).where(eq(schema.labels.boardId, board.id));
     expect((await listLabels(ctx, board.id)).map((label) => label.name)).toEqual([
       "Zebra",
       "apple",
@@ -78,17 +78,17 @@ describe("labels", () => {
     });
     const board = await createBoard(ctx, { name: "Chunked labels" });
     const label = await createLabel(ctx, board.id, { name: "Bulk" });
-    await ctx.db.execute(sql`
-      insert into tasks (id, title, number, board_id)
-      select 'chunk-' || g, 'Bulk ' || g, g, ${board.id} from generate_series(1, 510) g
+    await testDb(ctx).execute(sql`
+      insert into tasks (workspace_id, id, title, number, board_id)
+      select ${ctx.workspace.id}, 'chunk-' || g, 'Bulk ' || g, g, ${board.id} from generate_series(1, 510) g
     `);
-    await ctx.db.execute(sql`
-      insert into task_labels (task_id, label_id)
-      select 'chunk-' || g, ${label.id} from generate_series(1, 510) g
+    await testDb(ctx).execute(sql`
+      insert into task_labels (workspace_id, task_id, label_id)
+      select ${ctx.workspace.id}, 'chunk-' || g, ${label.id} from generate_series(1, 510) g
     `);
-    await ctx.db.execute(sql`
-      insert into labels (id, board_id, name, position)
-      select 'chunk-label-' || g, ${board.id}, 'Label ' || g, g from generate_series(1, 505) g
+    await testDb(ctx).execute(sql`
+      insert into labels (workspace_id, id, board_id, name, position)
+      select ${ctx.workspace.id}, 'chunk-label-' || g, ${board.id}, 'Label ' || g, g from generate_series(1, 505) g
     `);
     const labelIds = Array.from({ length: 505 }, (_, index) => `chunk-label-${index + 1}`);
     expect(await validateLabelIds(ctx, board.id, labelIds)).toEqual(labelIds);
@@ -99,7 +99,7 @@ describe("labels", () => {
     taskEvents.length = 0;
     await deleteLabel(ctx, label.id);
     expect(taskEvents).toHaveLength(510);
-    const remaining = await ctx.db.execute<{ n: number }>(
+    const remaining = await testDb(ctx).execute<{ n: number }>(
       sql`select count(*)::int as n from task_labels where label_id = ${label.id}`,
     );
     expect(remaining.rows[0]?.n).toBe(0);
@@ -122,7 +122,7 @@ describe("labels", () => {
       "2026-01-01T00:00:02.000Z",
     ];
     for (const [index, task] of tasks.entries()) {
-      await ctx.db
+      await ctx.ws
         .update(schema.tasks)
         .set({ createdAt: must(createdAt[index]) })
         .where(eq(schema.tasks.id, task.id));
@@ -260,7 +260,7 @@ describe("comments", () => {
     ]);
     const plain = await createComment(agent, task.id, "No hints");
     expect(plain.suggestedAnswers).toBeNull();
-    const raw = await ctx.db.execute<{ is_null: boolean }>(
+    const raw = await testDb(ctx).execute<{ is_null: boolean }>(
       sql`select suggested_answers is null as is_null from task_comments where id = ${plain.id}`,
     );
     expect(raw.rows[0]?.is_null).toBe(true);
@@ -307,7 +307,7 @@ describe("comments", () => {
 
   it("keeps two accounts' comments and same-named agents apart", async () => {
     const alex = await createTestCtx({ actor: "alex" });
-    const blair = await createTestCtx({ db: alex.db, actor: "blair" });
+    const blair = await createTestCtx({ db: testDb(alex), actor: "blair" });
     expect(alex.userId).not.toBe(blair.userId);
     const board = await createBoard(alex, { name: "Two people" });
     const task = await createTask(alex, { boardId: board.id, title: "Shared" });
@@ -359,10 +359,10 @@ describe("comments", () => {
 
   it("deletes comments by writer, own agent, or a session above the author's role", async () => {
     const member = await createTestCtx({ actor: "alex" });
-    const otherMember = await createTestCtx({ db: member.db, actor: "blair" });
-    const admin = await createTestCtx({ db: member.db, actor: "admin", role: "admin" });
-    const otherAdmin = await createTestCtx({ db: member.db, actor: "other-admin", role: "admin" });
-    const owner = await createTestCtx({ db: member.db, actor: "owner", role: "owner" });
+    const otherMember = await createTestCtx({ db: testDb(member), actor: "blair" });
+    const admin = await createTestCtx({ db: testDb(member), actor: "admin", role: "admin" });
+    const otherAdmin = await createTestCtx({ db: testDb(member), actor: "other-admin", role: "admin" });
+    const owner = await createTestCtx({ db: testDb(member), actor: "owner", role: "owner" });
     const agentAlex = { ...member, actor: "token:helper", role: null };
     const agentAlexOtherLabel = { ...member, actor: "token:other", role: null };
     const agentOtherMemberSameLabel = { ...otherMember, actor: "token:helper", role: null };

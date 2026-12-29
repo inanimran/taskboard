@@ -1,24 +1,23 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
-import { ensureTestWorkspace, useTestDb } from "@taskboard/database/testing";
+import { ensureTestWorkspace, TEST_WORKSPACE, useTestDb } from "@taskboard/database/testing";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { type Ctx, createCtx } from "./ctx";
+import { accountsDb, type Ctx, createCtx } from "./ctx";
+
+/** The plain database behind a test context, to look at or prepare rows without the guard. */
+export const testDb = accountsDb;
 
 /** An in-memory context for tests; callers may override any field, e.g. `tz` or a fixed clock. */
 export async function createTestCtx({
   sharedTz = "UTC",
   ...overrides
-}: Partial<Ctx> & { sharedTz?: string } = {}): Promise<Ctx> {
+}: Partial<Ctx> & { db?: Db; sharedTz?: string } = {}): Promise<Ctx> {
   let db = overrides.db;
   if (!db) {
     db = (await useTestDb()).db;
   }
-  const workspace = overrides.workspace ?? {
-    id: schema.ONLY_WORKSPACE_ID,
-    slug: "workspace",
-    timezone: sharedTz,
-  };
+  const workspace = overrides.workspace ?? { ...TEST_WORKSPACE, timezone: sharedTz };
   await ensureTestWorkspace(db, workspace);
   const actor = overrides.actor ?? "test";
   const userId =
@@ -78,7 +77,7 @@ function testUsernameOf(actor: string): string {
 export async function ensureTestUser(
   db: Db,
   username: string,
-  workspaceId: string = schema.ONLY_WORKSPACE_ID,
+  workspaceId: string = TEST_WORKSPACE.id,
 ): Promise<string> {
   const normalized = username.trim().toLowerCase();
   await db

@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
-import { apiTokens, users } from "@taskboard/database/schema";
+import { apiTokens, users, workspaceMembers } from "@taskboard/database/schema";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
@@ -22,10 +22,10 @@ const LAST_USED_THROTTLE_MS = 60_000;
 export type ApiTokenRecord = Omit<typeof apiTokens.$inferSelect, "tokenHash" | "workspaceId">;
 export type ListedApiToken = ApiTokenRecord & { username: string };
 
-/** Mints an API token. The raw token is returned once; only its SHA-256 hash is stored. */
+/** Mints an API token for one workspace the account is in. The raw token is returned once; only its SHA-256 hash is stored. */
 export async function createApiToken(
   db: Db,
-  userId: string,
+  { userId, workspaceId }: { userId: string; workspaceId: string },
   name: string,
   now: Date,
 ): Promise<{ token: string; record: ApiTokenRecord }> {
@@ -44,15 +44,29 @@ export async function createApiToken(
       if (owner.disabledAt !== null) {
         throw new ServiceError("forbidden", "That account is disabled");
       }
+      const [member] = await tx
+        .select({ userId: workspaceMembers.userId })
+        .from(workspaceMembers)
+        .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)))
+        .limit(1);
+      if (!member) throw new ServiceError("not_found", "That account is not in the workspace");
       const [duplicate] = await tx
         .select({ id: apiTokens.id })
         .from(apiTokens)
-        .where(and(eq(apiTokens.userId, userId), eq(apiTokens.name, trimmed), isNull(apiTokens.revokedAt)))
+        .where(
+          and(
+            eq(apiTokens.workspaceId, workspaceId),
+            eq(apiTokens.userId, userId),
+            eq(apiTokens.name, trimmed),
+            isNull(apiTokens.revokedAt),
+          ),
+        )
         .limit(1);
       if (duplicate) {
         throw new ServiceError("conflict", `A token named "${trimmed}" already exists`);
       }
       await tx.insert(apiTokens).values({
+        workspaceId,
         id,
         userId,
         name: trimmed,
@@ -181,7 +195,7 @@ export async function verifyApiToken(
   now: Date,
   opts: RequestScopeOptions = {},
 ): Promise<(ApiTokenRecord & RequestScope) | null> {
-  const scopeCols = opts.scopeSql?.(apiTokens.userId);
+  const scopeCols = opts.scopeSql?.(apiTokens.userId, apiTokens.workspaceId);
   const [row] = await db
     .select({
       token: apiTokens,

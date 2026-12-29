@@ -153,6 +153,11 @@ describe("workspace tables", () => {
         .filter((name) => !actualNames.has(name)),
     );
     expect(missing).toEqual([]);
+    const defaults = await db.execute(sql`
+      select table_name from information_schema.columns
+      where table_schema = 'public' and column_name = 'workspace_id' and column_default is not null
+    `);
+    expect(defaults.rows).toEqual([]);
   });
 
   it("puts the workspace first in every key and reference", () => {
@@ -165,6 +170,8 @@ describe("workspace tables", () => {
     for (const table of scoped) {
       const column = table.columns.find((item) => item.name === "workspace_id");
       expect(column?.notNull, table.name).toBe(true);
+      // A row says where it belongs; nothing decides it for a query that forgot.
+      expect(column?.hasDefault, table.name).toBe(false);
       expect(table.primaryKeys[0]?.columns[0]?.name, table.name).toBe("workspace_id");
       const referenced = new Set<string>();
       for (const key of table.foreignKeys) {

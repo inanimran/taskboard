@@ -4,7 +4,9 @@ import { and, asc, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange } from "../ctx";
 import { parseTaskIdentifier, taskIdentifierOf } from "../identifiers";
 import { findMentions, type MentionMatch } from "../mentions";
+import type { NewRow } from "../workspaceDb";
 import { logActivity } from "./activity";
+import { withBoardKeys } from "./taskIdentifiers";
 import { chunks } from "./util";
 
 const M = schema.taskMentions;
@@ -61,7 +63,7 @@ async function sourceRows(
   sourceTaskId: string,
   sourceCommentId: string | null,
 ): Promise<MentionRow[]> {
-  return ctx.db
+  return ctx.ws
     .select()
     .from(M)
     .where(
@@ -92,7 +94,7 @@ async function resolveTargets(
   const keys = [...new Set([...wanted.values()].map((item) => item.key.toUpperCase()))];
   const keyBoard = new Map<string, string>();
   for (const chunk of chunks(keys)) {
-    for (const board of await ctx.db
+    for (const board of await ctx.ws
       .select({ id: B.id, key: B.key })
       .from(B)
       .where(
@@ -103,7 +105,7 @@ async function resolveTargets(
       )) {
       keyBoard.set(board.key.toUpperCase(), board.id);
     }
-    for (const retired of await ctx.db
+    for (const retired of await ctx.ws
       .select({ key: schema.retiredBoardKeys.key, boardId: schema.retiredBoardKeys.boardId })
       .from(schema.retiredBoardKeys)
       .where(
@@ -126,7 +128,7 @@ async function resolveTargets(
   const numbers = [...new Set(pairs.map((pair) => pair.number))];
   const tasksByPair = new Map<string, ResolvedTarget>();
   for (const chunk of chunks(boardIds)) {
-    for (const row of await ctx.db
+    for (const row of await ctx.ws
       .select({ id: A.id, boardId: A.boardId, number: A.number })
       .from(A)
       .where(and(isNull(A.deletedAt), inArray(A.boardId, chunk), inArray(A.number, numbers)))) {
@@ -138,7 +140,7 @@ async function resolveTargets(
   if (missing.length) {
     const O = schema.taskOldIdentifiers;
     for (const chunk of chunks(boardIds)) {
-      for (const row of await ctx.db
+      for (const row of await ctx.ws
         .select({
           boardId: O.boardId,
           number: O.number,
@@ -179,7 +181,7 @@ async function loadMentionActivities(
   const out = new Map<string, MentionActivity>();
   if (!targetIds.length) return out;
   for (const chunk of chunks([...new Set(targetIds)])) {
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({
         id: ACT.id,
         taskId: ACT.taskId,
@@ -254,13 +256,13 @@ export async function syncMentions(
   const nowIso = opts.createdAt ?? ctx.now().toISOString();
   const actor = opts.actor !== undefined ? opts.actor : timeline ? ctx.actor : null;
   const userId = opts.userId !== undefined ? opts.userId : timeline ? ctx.userId : null;
-  const toInsert: (typeof M.$inferInsert)[] = [];
+  const toInsert: NewRow<typeof M>[] = [];
 
   for (const [targetId, item] of desired) {
     const row = existingByTarget.get(targetId);
     if (row) {
       if (row.text !== item.text) {
-        await ctx.db.update(M).set({ text: item.text }).where(eq(M.id, row.id));
+        await ctx.ws.update(M).set({ text: item.text }).where(eq(M.id, row.id));
       }
       existingByTarget.delete(targetId);
     } else {
@@ -279,7 +281,7 @@ export async function syncMentions(
   }
   for (const row of existingByTarget.values()) removed.push(row);
   if (removed.length) {
-    await ctx.db.delete(M).where(
+    await ctx.ws.delete(M).where(
       inArray(
         M.id,
         removed.map((row) => row.id),
@@ -288,7 +290,7 @@ export async function syncMentions(
   }
   if (toInsert.length) {
     for (const chunk of chunks(toInsert)) {
-      await ctx.db.insert(M).values(chunk);
+      await ctx.ws.insert(M).values(chunk);
     }
   }
 
@@ -307,7 +309,7 @@ export async function syncMentions(
   for (const row of removed) {
     const activity = activities.get(row.targetTaskId);
     if (!activity) continue;
-    const [targetRow] = await ctx.db
+    const [targetRow] = await ctx.ws
       .select({ boardId: A.boardId })
       .from(A)
       .where(eq(A.id, row.targetTaskId))
@@ -322,7 +324,7 @@ export async function syncMentions(
   }
 
   if (added.length) {
-    const [source] = await ctx.db
+    const [source] = await ctx.ws
       .select({
         id: A.id,
         title: A.title,
@@ -337,7 +339,7 @@ export async function syncMentions(
     const sourceIdentifier = source ? taskIdentifierOf(source.key, source.number) : null;
     const targets = new Map<string, { boardId: string; title: string | null }>();
     for (const chunk of chunks(added)) {
-      for (const row of await ctx.db
+      for (const row of await ctx.ws
         .select({ id: A.id, boardId: A.boardId, title: A.title })
         .from(A)
         .where(inArray(A.id, chunk))) {
@@ -423,11 +425,9 @@ async function loadMentionRefs(
         stageId: A.stageId,
         boardId: A.boardId,
         deletedAt: A.deletedAt,
-        key: B.key,
       })
       .from(M)
       .innerJoin(A, eq(A.id, M.targetTaskId))
-      .innerJoin(B, eq(B.id, A.boardId))
       .where(
         and(
           inArray(column === "task" ? M.sourceTaskId : M.sourceCommentId, chunk),
@@ -435,7 +435,7 @@ async function loadMentionRefs(
         ),
       )
       .orderBy(asc(M.createdAt), asc(M.seq));
-    for (const row of rows) {
+    for (const row of await withBoardKeys(ctx, rows)) {
       const key = column === "task" ? row.sourceTaskId : (row.sourceCommentId ?? "");
       if (!key) continue;
       const list = out.get(key);
@@ -468,13 +468,13 @@ export async function copyTaskMentions(
   userId: string | null,
   createdAt: string,
 ): Promise<void> {
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select()
     .from(M)
     .where(and(eq(M.sourceTaskId, fromTaskId), isNull(M.sourceCommentId)))
     .orderBy(asc(M.createdAt), asc(M.seq));
   if (!rows.length) return;
-  await ctx.db.insert(M).values(
+  await ctx.ws.insert(M).values(
     rows.slice(0, MAX_MENTIONS_PER_TEXT).map((row) => ({
       id: randomUUID(),
       sourceTaskId: toTaskId,
@@ -494,7 +494,7 @@ export async function listMentionedIn(
   targetTaskId: string,
   opts: { limit?: number } = {},
 ): Promise<MentionedInRef[]> {
-  const query = ctx.db
+  const query = ctx.ws
     .select({
       sourceTaskId: M.sourceTaskId,
       sourceCommentId: M.sourceCommentId,
@@ -545,7 +545,7 @@ export async function listMentionedIn(
 
 /** Total number of task references mentioning `targetTaskId`, including trashed sources. */
 export async function countMentionedIn(ctx: Ctx, targetTaskId: string): Promise<number> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select({ n: sql<number>`count(*)` })
     .from(M)
     .where(eq(M.targetTaskId, targetTaskId));
