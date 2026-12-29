@@ -14,7 +14,6 @@ import {
   useUpdateTask,
 } from "../api/hooks";
 import { calendarQuery } from "../api/queries";
-import { useTopBar } from "../components/AppShell";
 import { CalendarAssigneeFilter } from "../components/calendar/CalendarAssigneeFilter";
 import { CalendarQuickAdd } from "../components/calendar/CalendarQuickAdd";
 import { CalendarTaskLine } from "../components/calendar/CalendarTaskLine";
@@ -26,7 +25,9 @@ import {
   stepMonthStart,
   stepWeekStart,
 } from "../components/calendar/calendarWeeks";
+import { usePlacesWithText } from "../components/quick-add/quickAddField";
 import { PageState } from "../components/states/PageState";
+import { useTopBar } from "../components/TopBar";
 import { calendarAssigneeQuery } from "../lib/calendarFilter";
 import { cn } from "../lib/cn";
 import { addDays, dayKey, formatCalendarDay, formatMonthDay, safeTimezone, timeFormatOf } from "../lib/date";
@@ -58,7 +59,7 @@ type CalendarDrag = {
 
 export function CalendarPage() {
   useTopBar("Calendar");
-  const search = useSearch({ from: "/authed/calendar" });
+  const search = useSearch({ from: "/$workspaceSlug/calendar" });
   const taskParam = useRouterState({
     select: (state) => (state.location.search as { task?: string }).task,
   });
@@ -109,6 +110,7 @@ export function CalendarPage() {
   const [dropDay, setDropDay] = useState<string | null>(null);
   const [openDay, setOpenDay] = useState<string | null>(null);
   const [quickAddDay, setQuickAddDay] = useState<string | null>(null);
+  const daysWithText = usePlacesWithText("calendar:");
   const [drawerOpen, setDrawerOpen] = useState(false);
   const dragRef = useRef<CalendarDrag | null>(null);
   const cellRefs = useRef(new Map<string, HTMLDivElement>());
@@ -157,7 +159,9 @@ export function CalendarPage() {
 
   const agendaDays = displayGrid.weeks
     .flat()
-    .filter((day) => entriesOf(day).length > 0 || day === today || day === quickAddDay);
+    .filter(
+      (day) => entriesOf(day).length > 0 || day === today || day === quickAddDay || daysWithText.has(day),
+    );
 
   const scrollToDay = useCallback((day: string, smooth: boolean) => {
     const el = agendaRefs.current.get(day);
@@ -594,9 +598,14 @@ export function CalendarPage() {
           </span>
         </div>
 
-        {quickAddDay === day && (
+        {(quickAddDay === day || daysWithText.has(day)) && (
           <div className="mb-1 shrink-0">
-            <CalendarQuickAdd day={day} onDone={() => setQuickAddDay(null)} />
+            <CalendarQuickAdd
+              day={day}
+              isPicked={quickAddDay === day}
+              onFocus={() => setQuickAddDay(day)}
+              onDone={() => setQuickAddDay(null)}
+            />
           </div>
         )}
 
@@ -794,9 +803,14 @@ export function CalendarPage() {
                       </button>
                     </div>
                   </div>
-                  {quickAddDay === day && (
+                  {(quickAddDay === day || daysWithText.has(day)) && (
                     <div className="mb-2">
-                      <CalendarQuickAdd day={day} onDone={() => setQuickAddDay(null)} />
+                      <CalendarQuickAdd
+                        day={day}
+                        isPicked={quickAddDay === day}
+                        onFocus={() => setQuickAddDay(day)}
+                        onDone={() => setQuickAddDay(null)}
+                      />
                     </div>
                   )}
                   {entries.length === 0 ? (

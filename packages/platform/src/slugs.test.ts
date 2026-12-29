@@ -33,7 +33,18 @@ describe("workspace addresses", () => {
     expect(slugFor("Workspace")).toBe("workspace-1");
     expect(slugFor("Settings!")).toBe("settings-1");
     expect(slugFor("日本語")).toBe("main");
-    const names = [...RESERVED_SLUGS, "-", "a".repeat(200), `${"a".repeat(47)} b`, "ﬁle", "İstanbul", "x-"];
+    const id = "3F2504E0-4F89-41D3-9A0C-0305E82C3301";
+    expect(slugFor(id)).toBe(`${id.toLowerCase()}-1`);
+    const names = [
+      ...RESERVED_SLUGS,
+      "-",
+      "a".repeat(200),
+      `${"a".repeat(47)} b`,
+      "ﬁle",
+      "İstanbul",
+      "x-",
+      id,
+    ];
     for (const name of names) expect(validateSlug(slugFor(name)), name).toBe(slugFor(name));
   });
 });

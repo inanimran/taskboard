@@ -170,6 +170,52 @@ describe("two changes at once", () => {
     expect((await checkWorkspace(db, a)).admin).toBe("owner");
   });
 
+  it.each(["turned off", "removed"])(
+    "never let a server admin in when the last member is %s at the same time",
+    async (what) => {
+      const { db, a, root, owner, admin, member, outsider } = await setup();
+      const boss = await insertPerson(db, "boss", { serverRole: "admin" });
+      await updateUserAdmin(db, admin.id, { disabled: true }, as(root));
+      const target = { workspaceId: a, userId: member.id };
+      const end = (db: Db) =>
+        what === "removed"
+          ? removeWorkspaceMember(db, target, as(owner))
+          : updateUserAdmin(db, member.id, { disabled: true }, as(boss));
+      const off = (db: Db) => updateUserAdmin(db, owner.id, { disabled: true }, as(boss));
+      const give = (to: { id: string }, by: { id: string }) => (db: Db) =>
+        transferWorkspace(db, a, to.id, as(by));
+
+      // The member is gone first: they cannot get it, and it does not fall to the admin or a friend.
+      const both = async (db: Db) => {
+        await end(db);
+        await off(db);
+      };
+      expect(await race(db, both, give(member, boss))).toMatchObject({
+        code: what === "removed" ? "forbidden" : "conflict",
+      });
+      for (const to of [boss, outsider]) {
+        await expect(give(to, boss)(db)).rejects.toMatchObject({ code: "forbidden" });
+      }
+      expect((await checkWorkspace(db, a)).owner1).toBe("owner");
+      // The server's owner can still save it.
+      await give(outsider, root)(db);
+      expect((await checkWorkspace(db, a)).outsider).toBe("owner");
+    },
+  );
+
+  it("give it to the last member when that comes first, and then nobody can take it from them", async () => {
+    const { db, a, root, owner, admin, member, outsider } = await setup();
+    const boss = await insertPerson(db, "boss", { serverRole: "admin" });
+    for (const { id } of [owner, admin]) await updateUserAdmin(db, id, { disabled: true }, as(root));
+    const give = (db: Db) => transferWorkspace(db, a, member.id, as(boss));
+    const off = (db: Db) => updateUserAdmin(db, member.id, { disabled: true }, as(boss));
+    expect(await race(db, give, off)).toBe("done");
+    expect((await checkWorkspace(db, a)).member).toBe("owner");
+    for (const to of [boss, outsider]) {
+      await expect(transferWorkspace(db, a, to.id, as(boss))).rejects.toMatchObject({ code: "forbidden" });
+    }
+  });
+
   it("do not hand the workspace to somebody who is just removed or leaves", async () => {
     const { db, a, owner, admin, member } = await setup();
     const give = (to: { id: string }) => (db: Db) => transferWorkspace(db, a, to.id, as(owner));

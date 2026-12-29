@@ -1,28 +1,25 @@
+import type { UserRole } from "@taskboard/client";
 import { describe, expect, it } from "vitest";
 import {
+  accountActions,
   activeKeyCount,
-  canManagePerson,
   filterPeople,
   formatLinkExpiry,
   linkIsOpen,
+  memberActions,
+  memberScope,
+  ownedWorkspacesText,
   type PersonLike,
   peopleCounts,
-  personActions,
   sortPeople,
 } from "./peopleLogic";
 
-const person = (
-  username: string,
-  role: PersonLike["role"],
-  disabled = false,
-  lastActivityAt: string | null = null,
-): PersonLike => ({
+const person = (username: string, role: PersonLike["role"], disabled = false): PersonLike => ({
   id: username,
   username,
   email: `${username}@example.com`,
   role,
   disabled,
-  lastActivityAt,
 });
 
 describe("people ordering and filtering", () => {
@@ -63,52 +60,75 @@ describe("people ordering and filtering", () => {
   });
 });
 
-describe("person actions by role", () => {
-  const owner = person("owner", "owner");
-  const admin = person("admin", "admin");
-  const member = person("member", "member");
-  const offMember = person("off", "member", true);
+describe("what somebody can do about a member", () => {
+  const target = (role: UserRole, serverRole: UserRole = "member", disabled = false) => ({
+    id: "target",
+    role,
+    serverRole,
+    disabled,
+  });
+  const actor = (role: UserRole, serverRole: UserRole = "member") => ({ id: "me", role, serverRole });
 
-  it("hides the menu for your own row, the owner, and roles you cannot manage", () => {
-    expect(canManagePerson("owner", "owner", admin)).toBe(true);
-    expect(canManagePerson("owner", "owner", member)).toBe(true);
-    expect(canManagePerson("owner", "owner", owner)).toBe(false);
-    expect(canManagePerson("owner", "owner", { ...member, id: "owner" })).toBe(false);
-    expect(canManagePerson("admin", "admin", member)).toBe(true);
-    expect(canManagePerson("admin", "admin", admin)).toBe(false);
-    expect(canManagePerson("admin", "admin", owner)).toBe(false);
-    expect(canManagePerson("member", "member", member)).toBe(false);
-    expect(personActions("admin", "admin", admin)).toBeNull();
-    expect(personActions("owner", "owner", { ...member, id: "owner" })).toBeNull();
+  it("follows the roles in the workspace: owners manage everybody else, admins only members", () => {
+    expect(memberActions(actor("owner"), target("admin"))).toMatchObject({ role: true, handOver: true });
+    expect(memberActions(actor("admin"), target("member"))).toMatchObject({
+      role: false,
+      handOver: false,
+      keys: true,
+      remove: true,
+    });
+    expect(memberActions(actor("admin"), target("admin"))).toBeNull();
+    expect(memberActions(actor("admin"), target("owner"))).toBeNull();
+    expect(memberActions(actor("member"), target("member"))).toBeNull();
+    expect(memberActions(actor("owner"), { ...target("member"), id: "me" })).toBeNull();
   });
 
-  it("lets only the owner change roles and shows turn-off or turn-on by state", () => {
-    const ownerOnAdmin = personActions("owner", "owner", admin);
-    expect(ownerOnAdmin).toMatchObject({
-      edit: true,
-      role: true,
-      password: true,
-      keys: true,
-      turnOff: true,
-      turnOn: false,
-    });
-    const ownerOnMember = personActions("owner", "owner", member);
-    expect(ownerOnMember).toMatchObject({ edit: true, role: true, turnOff: true, turnOn: false });
-    const adminOnMember = personActions("admin", "admin", member);
-    expect(adminOnMember).toMatchObject({
-      edit: true,
-      role: false,
-      password: true,
-      keys: true,
-      turnOff: true,
-    });
-    const off = personActions("owner", "owner", offMember);
-    expect(off).toMatchObject({
-      resetLink: false,
-      resetLinkDisabledReason: "Turn on first",
+  it("gives a role on the server no say in the workspace, and the other way round", () => {
+    expect(memberActions(actor("member", "owner"), target("member"))).toBeNull();
+    expect(memberActions(actor("owner", "member"), target("member"))?.account).toBe(false);
+    expect(memberActions(actor("admin", "admin"), target("member", "admin"))?.account).toBe(false);
+    expect(memberActions(actor("admin", "admin"), target("member", "member"))?.account).toBe(true);
+  });
+
+  it("never hands the workspace to somebody who is turned off", () => {
+    expect(memberActions(actor("owner"), target("member", "member", true))?.handOver).toBe(false);
+  });
+
+  it("says in one line what somebody cannot do", () => {
+    const admins = "You can manage members. Only the workspace owner can manage admins.";
+    const accounts = "Passwords and accounts are managed by a server admin.";
+    expect(memberScope("admin", "admin")).toBe(admins);
+    expect(memberScope("admin", "member")).toBe(`${admins} ${accounts}`);
+    expect(memberScope("owner", "member")).toBe(accounts);
+    expect(memberScope("owner", "owner")).toBeNull();
+  });
+});
+
+describe("what somebody can do about an account", () => {
+  const account = (serverRole: UserRole, disabled = false) => ({ id: "target", serverRole, disabled });
+
+  it("follows the roles on the server", () => {
+    const owner = { id: "me", serverRole: "owner" } as const;
+    const admin = { id: "me", serverRole: "admin" } as const;
+    expect(accountActions(owner, account("admin"))).toMatchObject({ role: true, turnOff: true });
+    expect(accountActions(admin, account("member"))).toMatchObject({ role: false, turnOff: true });
+    expect(accountActions(admin, account("admin"))).toBeNull();
+    expect(accountActions(admin, account("owner"))).toBeNull();
+    expect(accountActions({ id: "me", serverRole: "member" }, account("member"))).toBeNull();
+    expect(accountActions(owner, { ...account("member"), id: "me" })).toBeNull();
+  });
+
+  it("offers to turn an account on again, and no reset link before that", () => {
+    expect(accountActions({ id: "me", serverRole: "owner" }, account("member", true))).toMatchObject({
       turnOff: false,
-      turnOn: true,
+      resetLinkDisabledReason: "Turn on first",
     });
+  });
+
+  it("names the workspaces that lose their owner", () => {
+    expect(ownedWorkspacesText([])).toBeNull();
+    expect(ownedWorkspacesText(["Work"])).toContain("They own Work.");
+    expect(ownedWorkspacesText(["Work", "Home"])).toContain("They own 2 workspaces.");
   });
 });
 

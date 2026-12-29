@@ -249,16 +249,35 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 
 ## Settings and people
 
-- Settings has two quiet groups: Personal (Account, Preferences, Agent keys) for everyone, and Shared (General,
-  People) for owners and admins. On desktop the group list is a 176px sticky column beside the content; on phones
-  it is a sticky tab row under the top bar. Members see Archived boards only when there are archived boards.
-- Settings that save at once (time zone, time format, appearance, default board, shared time zone) show the new
+- Settings has up to three quiet groups: Personal (Account, Preferences, Agent keys) for everyone, Workspace (General,
+  Members) for its owner and admins, and Server (Accounts, Workspaces) for the server's owner and admins. A group without
+  rights is absent, and a single group has no heading. On desktop the list is a 176px sticky column beside the content; on
+  phones it is a sticky tab row under the top bar, with a 1px line between groups. Members see Archived boards only when
+  there are archived boards.
+- What somebody cannot do is absent and explained in one line at the top, or disabled with the reason beside it ("Owner is
+  active"). The two kinds of role are only named apart ("Member in Northstar Labs", "Server admin") where they differ.
+- Settings that save at once (time zone, time format, appearance, default board, the workspace's time zone) show the new
   value at once. A failed save goes back and says so.
 - Credential changes open small dialogs from short account rows. A dialog keeps its typed text when a request fails
   and closing it returns the focus to the control that opened it.
 - People rows sit at 28px on desktop and stack their facts on phones; long usernames and emails truncate with the
   full value in a title. Only rows you can manage have a menu. Destructive confirmations focus Cancel first.
+- Confirmations use `ConfirmDialog`, lists `PeopleRoster` and `RowMenu`. From 10 rows on a list gets a search and filter.
 - A link page uses `AuthFrame`; its token is read from the address bar and removed from it at once.
+
+## Workspaces
+
+- Somebody in one workspace sees nothing of the idea: its name with the day ring at the top left, and tab titles with the
+  app's name. A chevron is there only for who can create a workspace or bring one back.
+- In several, a workspace's mark takes that place and the day ring moves to the Home row. The mark (`WorkspaceMark`) is a
+  square with 4px corners and two initials, in the tones of people's avatars by its id; people stay circles. It is 20px in
+  the sidebar and lists, 24px in the drawer and on a link page, 18px in a phone's top bar, 16px in the palette. Archived
+  ones are dashed and grey.
+- The switcher lists workspaces A to Z, eight rows at most, with a search from eight on. The current one keeps its place
+  and has the check. In the drawer it folds out in place. Other workspaces never show counts or dots.
+- Tab titles name the workspace only for somebody in several.
+- Pages outside every workspace use `MinimalShell`: the app's name, Settings and the theme, no sidebar.
+- When a workspace is lost, what was not saved is shown to copy (`AccessLostDialog`); only its button closes it.
 
 ## Deliberate exceptions
 

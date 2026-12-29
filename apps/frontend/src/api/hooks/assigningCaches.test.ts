@@ -1,9 +1,10 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { type QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { BoardCards, CalendarTask, HomeTaskGroups, Task } from "@taskboard/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "../client";
+import { hearMe, meOf, openWorkspaceFor, workspaceOf } from "../../testing";
 import { queryKeys } from "../keys";
 import { openTasksQuery } from "../queries";
+import { apiOf } from "../scope";
 import { markAssignmentsSeen } from "./home";
 import {
   adjustUserOpenTasks,
@@ -98,21 +99,11 @@ const emptyHome = (fields: Partial<HomeTaskGroups> = {}): HomeTaskGroups => ({
 });
 
 function setup() {
-  qc = new QueryClient();
+  qc = openWorkspaceFor(ME).qc;
+  qc.clear();
   qc.setQueryData(queryKeys.settings, { personal: { timezone: "UTC" }, shared: {} });
   qc.setQueryData(queryKeys.boards(), [{ id: "b1", key: "WEB", name: "Website" }]);
-  qc.setQueryData(queryKeys.auth, {
-    user: {
-      id: ME,
-      username: "alice",
-      email: "a@example.com",
-      role: "member",
-      disabledAt: null,
-      createdAt: NOW,
-      lastActivityAt: null,
-    },
-    token: null,
-  });
+  hearMe(meOf(ME));
   qc.setQueryData(queryKeys.users, [
     { id: ME, username: "alice", disabled: false },
     { id: BOB, username: "bob", disabled: false },
@@ -318,7 +309,7 @@ describe("assignment caches", () => {
         counts: { overdue: 0, today: 1, upcoming: 0, noDate: 0, doneToday: 0, assignedToYou: 1 },
       }),
     );
-    const markSeen = vi.spyOn(api.assignments, "markSeen");
+    const markSeen = vi.spyOn(apiOf(qc).assignments, "markSeen");
     markSeen.mockRejectedValueOnce(new Error("offline"));
     await expect(markAssignmentsSeen(qc, ["n"])).rejects.toThrow("offline");
     expect(home()?.assignedToYou.map((t) => t.id)).toEqual(["n"]);
@@ -334,7 +325,7 @@ describe("assignment caches", () => {
   });
 
   it("loads Home again after clearing a notice stopped its request, also when that fails", async () => {
-    vi.spyOn(api.assignments, "markSeen")
+    vi.spyOn(apiOf(qc).assignments, "markSeen")
       .mockResolvedValueOnce({ seen: ["n"] })
       .mockRejectedValueOnce(new Error("offline"));
     const answers: Array<(home: HomeTaskGroups) => void> = [];
@@ -360,7 +351,7 @@ describe("assignment caches", () => {
 
   it("keeps reminders and questions inherited from a turned-off person when their task is edited", () => {
     const DAVE = "u4";
-    qc.setQueryData(queryKeys.auth, { user: { id: ME, username: "alice", role: "owner" }, token: null });
+    hearMe(meOf(ME, [workspaceOf("w1", { role: "owner" })]));
     const users = [
       { id: ME, username: "alice", role: "owner", disabled: false },
       { id: BOB, username: "bob", role: "member", disabled: false },
@@ -420,7 +411,7 @@ describe("assignment caches", () => {
 
     beforeEach(async () => {
       const tasks = ["a", "b", "c", "d"].map(theirs);
-      vi.spyOn(api.tasks, "list").mockResolvedValue({ tasks, total: 4 });
+      vi.spyOn(apiOf(qc).tasks, "list").mockResolvedValue({ tasks, total: 4 });
       await qc.fetchQuery(openTasksQuery(BOB));
     });
 

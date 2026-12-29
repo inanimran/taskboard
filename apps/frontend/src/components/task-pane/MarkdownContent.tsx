@@ -43,7 +43,7 @@ function MarkdownMention({ text, identifier, raw }: { text: string; identifier: 
     { text, identifier },
     {
       mentions: ctx.mentions,
-      picked: getPickedMentions(),
+      picked: getPickedMentions(qc),
       lookupTask: (id) => lookupCachedMentionRef(qc, id),
       sourceTaskId: ctx.sourceTaskId,
     },

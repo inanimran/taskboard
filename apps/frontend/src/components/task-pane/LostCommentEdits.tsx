@@ -4,11 +4,12 @@ import { errorMessage } from "../../api/client";
 import { copyText } from "../../lib/clipboard";
 import { Button, useToast } from "../../ui";
 import { orphanCommentEditDrafts } from "./commentEdit";
-import { useTaskDrafts, writeDraftRecord } from "./drafts";
+import { useDraftKey, useTaskDrafts, writeDraftRecord } from "./drafts";
 
 /** Unsaved edits of comments that are gone. `comments` must be every comment the task has. */
 export function LostCommentEdits({ taskId, comments }: { taskId: string; comments: readonly TaskComment[] }) {
   const { toast } = useToast();
+  const taskKey = useDraftKey(taskId);
   const orphanEdits = orphanCommentEditDrafts(
     useTaskDrafts(taskId),
     comments.map((comment) => comment.id),
@@ -49,7 +50,7 @@ export function LostCommentEdits({ taskId, comments }: { taskId: string; comment
             <Button
               size="sm"
               variant="ghost"
-              onClick={() => writeDraftRecord(`${taskId}:comment-edit:${commentId}`, null)}
+              onClick={() => writeDraftRecord(`${taskKey}:comment-edit:${commentId}`, null)}
               className="h-6 px-2 text-xs"
             >
               Discard

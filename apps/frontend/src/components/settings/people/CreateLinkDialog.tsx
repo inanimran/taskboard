@@ -1,11 +1,11 @@
 import type { UserRole } from "@taskboard/client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../../api/client";
-import { useCreateUserLink } from "../../../api/hooks";
+import { useCreateInvite } from "../../../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../../api/idempotency";
 import { randomId } from "../../../api/ownEvents";
+import { canPickAdmin } from "../../../lib/peopleLogic";
 import { useRequestGuard } from "../../../lib/requestGuard";
-import { canPickAdminRole } from "../../../lib/settingsSections";
 import {
   Button,
   Dialog,
@@ -29,15 +29,15 @@ export function CreateLinkDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   actorRole: UserRole | null;
-  onCreated: (ready: { kind: "invite"; role: "member" | "admin"; url: string }) => void;
+  onCreated: (ready: { role: "member" | "admin"; url: string }) => void;
 }) {
-  const createLink = useCreateUserLink();
+  const createLink = useCreateInvite();
   const keyRef = useRef<{ signature: string; key: string } | null>(null);
   const suppressReturnFocus = useRef(false);
   const guard = useRequestGuard();
   const [role, setRole] = useState<"member" | "admin">("member");
   const [error, setError] = useState<string | null>(null);
-  const canPick = canPickAdminRole(actorRole);
+  const canPick = canPickAdmin(actorRole);
   const effectiveRole = canPick ? role : "member";
 
   useEffect(() => {
@@ -62,7 +62,7 @@ export function CreateLinkDialog({
     const claim = guard.begin();
     if (!claim) return;
     setError(null);
-    const input = { kind: "invite" as const, role: effectiveRole };
+    const input = { role: effectiveRole };
     const signature = JSON.stringify(input);
     const key = keyRef.current?.signature === signature ? keyRef.current.key : randomId();
     keyRef.current = { signature, key };
@@ -85,7 +85,7 @@ export function CreateLinkDialog({
       const created = result.value;
       const url = linkAddress(window.location.origin, created.path);
       suppressReturnFocus.current = true;
-      onCreated({ kind: "invite", role: effectiveRole, url });
+      onCreated({ role: effectiveRole, url });
     } catch (err) {
       if (claim.current()) setError(errorMessage(err, "Could not create the link."));
     } finally {
@@ -113,7 +113,8 @@ export function CreateLinkDialog({
         <DialogHeader>
           <DialogTitle>Create invite link</DialogTitle>
           <DialogDescription>
-            Works once and expires in 7 days. Send it to the person yourself — taskboard does not send email.
+            Works once and expires in 7 days. Works for new people and existing accounts. Send it yourself —
+            taskboard does not send email.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className={DIALOG_FORM} noValidate>
@@ -135,7 +136,8 @@ export function CreateLinkDialog({
             </div>
           ) : (
             <p className="text-sm text-ink-secondary pointer-coarse:text-[length:var(--tb-text-body)]">
-              Role: Member <span className="text-ink-muted">· Only the owner can add admins.</span>
+              Role: Member{" "}
+              <span className="text-ink-muted">· Only the workspace owner can invite admins.</span>
             </p>
           )}
           {error && <FormAlert>{error}</FormAlert>}
@@ -144,7 +146,7 @@ export function CreateLinkDialog({
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={createLink.isPending}>
-              Create link
+              Create invite link
             </Button>
           </DialogFooter>
         </form>

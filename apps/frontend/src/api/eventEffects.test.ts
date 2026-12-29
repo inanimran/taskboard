@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  accountEventQueryKeys,
+  accountEventPlan,
   boardEventChangesDefault,
   boardEventPlan,
   settingEventPlan,
@@ -10,22 +10,27 @@ import {
 import { queryKeys } from "./keys";
 
 describe("account event refreshes", () => {
-  it("refreshes only the users, links and own-account queries for user events", () => {
-    const keys = accountEventQueryKeys("user");
-    expect(keys).toEqual([queryKeys.users, queryKeys.userLinks, queryKeys.auth, queryKeys.tokens]);
-    expect(JSON.stringify(keys)).not.toContain("board");
-    expect(JSON.stringify(keys)).not.toContain("task");
-    expect(JSON.stringify(keys)).not.toContain("home");
-    expect(JSON.stringify(keys)).not.toContain("trash");
-    expect(JSON.stringify(keys)).not.toContain("activity");
+  it("refreshes only the people, links and keys here for a user event, and lists of accounts beside it", () => {
+    const plan = accountEventPlan("user", false);
+    expect(plan?.workspace).toEqual([queryKeys.users, queryKeys.invites, queryKeys.tokens]);
+    expect(plan?.account).toEqual([queryKeys.accounts, queryKeys.resetLinks, queryKeys.serverWorkspaces]);
+  });
+
+  it("asks who is signed in again for one's own account and for every event about a workspace", () => {
+    expect(accountEventPlan("user", true)?.account).toContain(queryKeys.auth);
+    expect(accountEventPlan("workspace", false)).toEqual({
+      workspace: [],
+      account: [queryKeys.auth, queryKeys.serverWorkspaces],
+    });
   });
 
   it("refreshes links and keys from their id-only events and leaves other events alone", () => {
-    expect(accountEventQueryKeys("user_link")).toEqual([queryKeys.users, queryKeys.userLinks]);
-    expect(accountEventQueryKeys("token")).toEqual([queryKeys.tokens]);
-    expect(accountEventQueryKeys("board")).toBeNull();
-    expect(accountEventQueryKeys("task")).toBeNull();
-    expect(accountEventQueryKeys("comment")).toBeNull();
+    expect(accountEventPlan("user_link", false)).toEqual({
+      workspace: [queryKeys.invites],
+      account: [queryKeys.resetLinks],
+    });
+    expect(accountEventPlan("token", false)?.workspace).toEqual([queryKeys.tokens]);
+    for (const entity of ["board", "task", "comment"]) expect(accountEventPlan(entity, true)).toBeNull();
   });
 });
 

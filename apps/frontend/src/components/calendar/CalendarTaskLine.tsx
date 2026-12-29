@@ -1,4 +1,5 @@
 import type { CalendarTask } from "@taskboard/client";
+import { offSuffix } from "../../lib/assigning";
 import { cn } from "../../lib/cn";
 import { dueState, formatDueTime, formatDueTimeShort, type TimeFormat } from "../../lib/date";
 import type { Entry } from "../../lib/settling";
@@ -43,7 +44,7 @@ export function CalendarTaskLine({
   const timeText = task.at ? formatDueTime(task.at, tz, timeFormat) : null;
   const shortTimeText = task.at ? formatDueTimeShort(task.at, tz, timeFormat) : null;
   const assigneeLabel = task.assignee
-    ? `, assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`
+    ? `, assigned to ${task.assignee.username}${offSuffix(task.assignee)}`
     : "";
 
   const line = (
@@ -109,7 +110,7 @@ export function CalendarTaskLine({
           <Avatar
             user={task.assignee}
             size="sm"
-            label={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+            label={`Assigned to ${task.assignee.username}${offSuffix(task.assignee)}`}
           />
         </span>
       )}

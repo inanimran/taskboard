@@ -28,10 +28,11 @@ import {
 } from "react";
 import { errorMessage } from "../../api/client";
 import { cachedDefaultStages, saveDefaultStages } from "../../api/defaultStages";
-import { useMe, useSettings } from "../../api/hooks";
+import { useSettings } from "../../api/hooks";
 import { randomId } from "../../api/ownEvents";
 import { cn } from "../../lib/cn";
 import { useCoarsePointer } from "../../lib/useMediaQuery";
+import { useWorkspaceRole } from "../../lib/workspace";
 import {
   Button,
   Input,
@@ -67,20 +68,13 @@ import {
   textsOf,
   withTexts,
 } from "./defaultStages";
-import {
-  followStoredText,
-  openStageList,
-  readStageList,
-  sendStageList,
-  setStageList,
-  subscribeStageList,
-} from "./stageListStore";
+import { stageListOf } from "./stageListStore";
 
 export function NewBoardsSection() {
   const { data: settings, isFetching } = useSettings();
-  const { data: me } = useMe();
+  const role = useWorkspaceRole();
   const stages = settings?.shared.defaultStages;
-  const canEdit = canManageMember(me?.user?.role ?? null, "member");
+  const canEdit = canManageMember(role, "member");
 
   return (
     <section className="rounded-[var(--radius-lg)] border border-border bg-surface p-4">
@@ -114,12 +108,13 @@ export function NewBoardsSection() {
  * read yet. Opening writes, so it can't happen while rendering. Nothing is painted in between.
  */
 function OpenStageList({ stages, disabled }: { stages: DefaultStage[]; disabled: boolean }) {
+  const qc = useQueryClient();
   const [opened, setOpened] = useState(false);
   useLayoutEffect(() => {
     if (opened) return;
-    openStageList(stages);
+    stageListOf(qc).open(stages);
     setOpened(true);
-  }, [opened, stages]);
+  }, [qc, opened, stages]);
   return opened && <StageList stages={stages} disabled={disabled} />;
 }
 
@@ -127,10 +122,11 @@ function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disab
   const qc = useQueryClient();
   const { toast } = useToast();
   const undoToast = useUndoToast();
+  const store = stageListOf(qc);
   /** The newest list, also after this page is gone, so an undo leaves later changes alone. */
   const latest = () => cachedDefaultStages(qc) ?? loaded;
   const stages = latest();
-  const stored = useSyncExternalStore(subscribeStageList, readStageList);
+  const stored = useSyncExternalStore(store.subscribe, store.read);
   const list = useMemo(() => followStages(stored, stages, randomId), [stored, stages]);
   const [announcement, setAnnouncement] = useState("");
   const [, render] = useReducer((count: number) => count + 1, 0);
@@ -140,7 +136,7 @@ function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disab
   /** The `data-focus` of the control that has it. */
   const heldRef = useRef<string | null>(null);
 
-  useLayoutEffect(() => setStageList(list), [list]);
+  useLayoutEffect(() => store.set(list), [store, list]);
 
   useLayoutEffect(() => {
     // A stage removed elsewhere while its name is typed goes on as a new one, with the focus.
@@ -160,15 +156,15 @@ function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disab
       .split(" ")
       .filter(Boolean)
       .map((id) =>
-        followStoredText(id, () => heldRef.current === `name:${id}` || heldRef.current === `new:${id}`),
+        store.follow(id, () => heldRef.current === `name:${id}` || heldRef.current === `new:${id}`),
       );
     return () => {
       for (const stop of stops) stop();
     };
-  }, [unsavedIds]);
+  }, [store, unsavedIds]);
 
   /** What every change starts from: saves and typing since the last render are in it. */
-  const current = () => followStages(readStageList(), latest(), randomId);
+  const current = () => followStages(store.read(), latest(), randomId);
 
   const focusOn = (target: string) => {
     focusRef.current = target;
@@ -177,7 +173,7 @@ function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disab
 
   const save = async (next: StageListState): Promise<boolean> => {
     try {
-      await sendStageList(qc, next);
+      await store.send(next);
       return true;
     } catch (error) {
       toast({
@@ -194,7 +190,7 @@ function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disab
   const saveNames = (only?: string) => {
     const before = current();
     const next = applyNames(before, only);
-    if (sameStages(stagesOf(before), stagesOf(next))) setStageList(next);
+    if (sameStages(stagesOf(before), stagesOf(next))) store.set(next);
     else void save(next);
     return next;
   };
@@ -203,11 +199,11 @@ function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disab
     const id = from.newNames.find((name) => !name.text.trim())?.id;
     if (id) return focusOn(`new:${id}`);
     const added = { id: randomId(), text: "", failed: false };
-    setStageList({ ...from, newNames: [...from.newNames, added] });
+    store.set({ ...from, newNames: [...from.newNames, added] });
     focusOn(`new:${added.id}`);
   };
 
-  const dropNewName = (id: string) => setStageList(setText(current(), id, null));
+  const dropNewName = (id: string) => store.set(setText(current(), id, null));
 
   const saveNewName = (id: string, openNext: boolean) => {
     const name = current().newNames.find((other) => other.id === id);
@@ -244,7 +240,7 @@ function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disab
     focusOn(next.rows.length > 1 && neighbour ? `remove:${neighbour.id}` : "add");
     if (!(await save(next))) {
       const texts = textsOf(before).filter((text) => text.id === id);
-      setStageList(withTexts(readStageList(), texts));
+      store.set(withTexts(store.read(), texts));
       return;
     }
     undoToast({
@@ -258,7 +254,7 @@ function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disab
     const before = current();
     focusOn("add");
     if (!(await save(freshList(builtInStages(), randomId)))) {
-      setStageList(withTexts(readStageList(), textsOf(before)));
+      store.set(withTexts(store.read(), textsOf(before)));
       return;
     }
     // Pressing the button leaves a field without saving it, so Undo brings its text back too.
@@ -326,7 +322,7 @@ function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disab
                 index={index}
                 count={rows.length}
                 disabled={disabled}
-                onDraft={(text) => setStageList(setText(current(), row.id, text))}
+                onDraft={(text) => store.set(setText(current(), row.id, text))}
                 onSaveName={() => saveNames(row.id)}
                 onColor={(color) => void save(recolorRow(current(), row.id, color))}
                 onMove={(offset) => {
@@ -341,7 +337,7 @@ function StageList({ stages: loaded, disabled }: { stages: DefaultStage[]; disab
                 name={name}
                 index={rows.length + index}
                 count={rows.length + newNames.length}
-                onText={(text) => setStageList(setText(current(), name.id, text))}
+                onText={(text) => store.set(setText(current(), name.id, text))}
                 onSave={(openNext) => saveNewName(name.id, openNext)}
                 onDrop={() => {
                   dropNewName(name.id);

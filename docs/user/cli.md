@@ -9,14 +9,16 @@ pnpm install
 alias taskboard="$PWD/apps/cli/node_modules/.bin/tsx $PWD/apps/cli/src/main.ts"
 ```
 
-Create an agent key in Settings, then sign in once. It asks for the key, so the key stays out of your shell history:
+Create an agent key in Settings, in the workspace it is for, then sign in once. It asks for the key, so the key stays out of your shell history:
 
 ```bash
 taskboard login --url http://<your-server>:4820
 ```
 
 From a password manager, pipe it in: `pass show taskboard | taskboard login --url …`. The address and the key are saved
-in `~/.config/taskboard/config.json`, which only you can read.
+in `~/.config/taskboard/config.json`, which only you can read. If that file is a link, what it leads to keeps its rights,
+and you are told when others can read it. `taskboard login` and `taskboard workspaces use` write a new file, so they
+replace a link with a normal file that only you can read; what the link led to stays as it was.
 
 ## Several workspaces
 

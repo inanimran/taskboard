@@ -164,6 +164,14 @@ const taskPatchExpectedSchema = z
   .object({
     title: z.string().max(TASK_TITLE_MAX).nullish(),
     notes: z.string().max(200_000).nullish(),
+    priority: prioritySchema.optional(),
+    dueAt: z.string().max(64).nullish(),
+    remindOffset: z.number().int().min(0).max(REMIND_MAX_MINUTES).nullish(),
+    recurrence: z.string().max(100).nullish(),
+    boardId: idSchema.optional(),
+    stageId: idSchema.nullish(),
+    assigneeId: idSchema.nullish(),
+    labelIds: z.array(idSchema).max(200).optional(),
   })
   .strict();
 
@@ -180,6 +188,7 @@ export const taskPatchSchema = z
     stageId: idSchema.nullish(),
     assigneeId: idSchema.nullish(),
     position: z.number().int().optional(),
+    labelIds: z.array(idSchema).max(200).optional(),
     properties: propertyMapSchema.optional(),
     dependsOn: z.array(idSchema).max(200).optional(),
     addDependsOn: z.array(idSchema).max(200).optional(),

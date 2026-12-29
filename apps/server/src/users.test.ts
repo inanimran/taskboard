@@ -265,6 +265,42 @@ it("returns disabledAt and activity to managers and keeps activity through disab
   expect(publicRes.status).toBe(401);
 });
 
+describe("somebody who left with open tasks", () => {
+  it("is marked for everybody in the workspace, but only its managers see how many", async () => {
+    const { app, login } = await setupApp();
+    const { cookie: owner } = await login();
+    const make = async (username: string) => {
+      const input = {
+        username,
+        email: `${username}@example.com`,
+        password: "some password",
+        workspace: "main",
+      };
+      const res = await app.request("/api/v1/server/accounts", sessionInit(owner, "POST", input));
+      expect(res.status).toBe(201);
+      return await json<{ id: string; serverRole: string }>(res);
+    };
+    const [gone] = [await make("gone"), await make("stays")];
+    expect(gone.serverRole).toBe("member");
+    const at = (path: string) => `/api/v1/workspaces/main${path}`;
+    const board = await json<{ id: string }>(
+      await app.request(at("/boards"), sessionInit(owner, "POST", { name: "Work", key: "WRK" })),
+    );
+    const task = { boardId: board.id, title: "Theirs", assigneeId: gone.id };
+    expect((await app.request(at("/tasks"), sessionInit(owner, "POST", task))).status).toBe(201);
+    expect((await app.request(at(`/members/${gone.id}`), sessionInit(owner, "DELETE"))).status).toBe(204);
+
+    const seenBy = async (cookie: string) =>
+      (await json<{ id: string }[]>(await app.request(at("/members"), sessionInit(cookie, "GET")))).find(
+        ({ id }) => id === gone.id,
+      );
+    const former = { id: gone.id, username: "gone", disabled: true, former: true };
+    expect(await seenBy(owner)).toEqual({ ...former, openTasks: 1 });
+    const { cookie: member } = await signIn(app, "stays", "some password");
+    expect(await seenBy(member)).toEqual(former);
+  });
+});
+
 describe("user links API", () => {
   it("creates and lists open links without tokens, and the public endpoint needs the header", async () => {
     const { app, login } = await setupApp({ trustProxy: 1 });
@@ -302,7 +338,13 @@ describe("user links API", () => {
     const inspect = await publicLink(app, token);
     expect(inspect.status).toBe(200);
     expect(inspect.headers.get("cache-control")).toBe("no-store");
-    expect(await json(inspect)).toEqual({ kind: "invite", workspaceName: "Workspace", role: "member" });
+    expect(await json(inspect)).toEqual({
+      kind: "invite",
+      workspaceId: expect.any(String),
+      workspaceName: "Workspace",
+      archived: false,
+      role: "member",
+    });
 
     const revoked = await app.request(
       `/api/v1/workspaces/main/invites/${createdId}`,
@@ -383,7 +425,9 @@ describe("user links API", () => {
     });
     expect(await json(await publicLink(app, link.token))).toEqual({
       kind: "invite",
+      workspaceId: expect.any(String),
       workspaceName: "Workspace",
+      archived: false,
       role: "admin",
     });
 

@@ -36,6 +36,7 @@ import {
 import { queryKeys } from "../../api/keys";
 import { cn } from "../../lib/cn";
 import { TINT_MS } from "../../lib/motion";
+import { useTypedText } from "../../lib/unsavedTexts";
 import {
   Button,
   Checkbox,
@@ -422,6 +423,7 @@ function InlineNameInput({
   className?: string;
 }) {
   const [value, setValue] = useState(serverValue);
+  useTypedText(ariaLabel, value === serverValue ? "" : value);
   const valueRef = useRef(serverValue);
   const baseRef = useRef(serverValue);
   const skipBlurRef = useRef(false);
@@ -505,6 +507,7 @@ function PropertyOptionsEditor({
   patch: (value: PropertyPatch, title: string) => Promise<boolean>;
   readLatest: () => BoardProperty;
 }) {
+  const qc = useQueryClient();
   const [newOption, setNewOption] = useState("");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const queueRef = useRef<Promise<void>>(Promise.resolve());
@@ -517,7 +520,7 @@ function PropertyOptionsEditor({
 
   const freshOptions = async (): Promise<PropertyOption[]> => {
     try {
-      const latest = await fetchFreshProperty(property);
+      const latest = await fetchFreshProperty(qc, property);
       if (latest) return latest.options;
     } catch {
       // Fall back to the cached copy when the fresh read fails; the save reports any error.
@@ -544,6 +547,7 @@ function PropertyOptionsEditor({
     });
 
   const atMax = property.options.length >= PROPERTY_OPTIONS_MAX;
+  useTypedText(`New option of ${property.name}`, newOption);
   const trimmedNew = newOption.trim();
 
   const addOption = () => {
@@ -751,6 +755,7 @@ function AddPropertyForm({
   onCreated?: (property: BoardProperty) => void;
 }) {
   const [name, setName] = useState("");
+  useTypedText("New property", name);
   const [type, setType] = useState<PropertyType>("text");
   const [showInList, setShowInList] = useState(true);
   const create = useCreateProperty();

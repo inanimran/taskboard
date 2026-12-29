@@ -87,5 +87,5 @@ export function slugFor(name: string): string {
     .slice(0, MAX_SLUG_LENGTH - 2)
     .replace(/^-+|-+$/g, "");
   if (!plain) return "main";
-  return RESERVED_SLUGS.has(plain) ? `${plain}-1` : plain;
+  return RESERVED_SLUGS.has(plain) || UUID.test(plain) ? `${plain}-1` : plain;
 }

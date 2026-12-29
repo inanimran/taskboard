@@ -54,13 +54,22 @@ export type TaskWrite = {
   assigneeChanged?: boolean;
 };
 
-/** Task writes in flight. Overlapping ones can answer out of order, so they end with a refetch. */
-const writes = new Set<TaskWrite>();
-let overlapped = false;
+/** A workspace's task writes in flight. Overlapping ones can answer out of order, so they end with a refetch. */
+type WritesState = { writes: Set<TaskWrite>; overlapped: boolean };
+const states = new WeakMap<QueryClient, WritesState>();
+
+function stateOf(qc: QueryClient): WritesState {
+  let state = states.get(qc);
+  if (!state) {
+    state = { writes: new Set(), overlapped: false };
+    states.set(qc, state);
+  }
+  return state;
+}
 
 /** Tells the writes in flight about a change made elsewhere, to one task or possibly to any. */
-export function noteForeignChange(taskId?: string): void {
-  for (const write of writes) {
+export function noteForeignChange(qc: QueryClient, taskId?: string): void {
+  for (const write of stateOf(qc).writes) {
     if (taskId === undefined || write.key === taskId) write.raced = true;
   }
 }
@@ -75,8 +84,9 @@ export function beginTaskWrite(qc: QueryClient, idOrKey: string): TaskWrite {
     snapshot: before && snapshotTask(qc, before.id),
     stopped,
   };
-  if (writes.size > 0) overlapped = true;
-  writes.add(write);
+  const state = stateOf(qc);
+  if (state.writes.size > 0) state.overlapped = true;
+  state.writes.add(write);
   return write;
 }
 
@@ -111,8 +121,8 @@ export function predictDependencyNeighbors(qc: QueryClient, write: TaskWrite, ta
 }
 
 /** The other writes to the same task that are still waiting, oldest first. */
-const overlapping = (write: TaskWrite) =>
-  [...writes].filter((other) => other !== write && other.key === write.key);
+const overlapping = (qc: QueryClient, write: TaskWrite) =>
+  [...stateOf(qc).writes].filter((other) => other !== write && other.key === write.key);
 
 function confirm(write: TaskWrite, task: CachedTask | undefined, source?: TaskWrite | "all"): void {
   if (!task || (write.confirmed && write.confirmed.updatedAt > task.updatedAt)) return;
@@ -143,9 +153,10 @@ export function endTaskWrite(qc: QueryClient, write: TaskWrite | undefined, refe
     if (refetch) invalidateTaskViews(qc);
     return;
   }
-  writes.delete(write);
-  const wasOverlapped = overlapped && writes.size === 0;
-  if (writes.size === 0) overlapped = false;
+  const state = stateOf(qc);
+  state.writes.delete(write);
+  const wasOverlapped = state.overlapped && state.writes.size === 0;
+  if (state.writes.size === 0) state.overlapped = false;
   if (refetch || wasOverlapped || write.raced) {
     invalidateTaskViews(qc);
     void qc.invalidateQueries({ queryKey: queryKeys.users, refetchType: "none" });
@@ -166,7 +177,7 @@ export function endTaskWrite(qc: QueryClient, write: TaskWrite | undefined, refe
 export function rollBackTaskWrite(qc: QueryClient, write: TaskWrite | undefined, error?: unknown): void {
   if (!write) return;
   if (error instanceof StaleWriteError) confirm(write, error.task, "all");
-  const all = [...writes];
+  const all = [...stateOf(qc).writes];
   const newer = all.slice(all.indexOf(write) + 1).find((other) => other.key === write.key);
   if (newer) {
     newer.snapshot = write.snapshot;
@@ -249,7 +260,7 @@ export function rollBackTaskWrite(qc: QueryClient, write: TaskWrite | undefined,
  * Returns false when something stale is left that only a refetch can fix.
  */
 export function commitTask(qc: QueryClient, task: Task, write: TaskWrite): boolean {
-  if (deferTo(overlapping(write), task, write)) return true;
+  if (deferTo(overlapping(qc, write), task, write)) return true;
   if (write.raced) {
     // Neither what the write found nor what it predicted, so fetched since: don't step back from it.
     const cached = findTaskInCaches(qc, task.id);
@@ -298,9 +309,9 @@ const statusFields = (status: Task["status"], now: string) =>
 /** Moves a completed task to where it now belongs. The server only answers with ids. */
 export function commitCompleted(qc: QueryClient, write: TaskWrite): boolean {
   const done = statusFields("done", new Date().toISOString());
-  const others = overlapping(write);
+  const others = overlapping(qc, write);
   // The oldest write saw the task before any of them predicted something.
-  const oldest = [...writes].find((other) => other.key === write.key);
+  const oldest = [...stateOf(qc).writes].find((other) => other.key === write.key);
   const known = write.confirmed ?? oldest?.before;
   if (known && deferTo(others, { ...known, ...done }, write)) return true;
   if (!write.before) return false;

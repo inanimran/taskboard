@@ -1,28 +1,35 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { DefaultStage, Settings } from "@taskboard/client";
-import { api, onAccountChange } from "./client";
 import { queryKeys } from "./keys";
 import { createLatestSender } from "./latestSender";
+import { apiOf } from "./scope";
 
-const makeSender = () =>
-  createLatestSender((defaultStages: DefaultStage[]) => api.settings.update({ shared: { defaultStages } }));
-let sender = makeSender();
-/** What the server last had while newer lists are on their way: what a failure goes back to. */
-let savedStages: DefaultStage[] | undefined;
-/** Bumped when another account signs in, so a late answer from the old one changes nothing. */
-let accountGeneration = 0;
+type StagesState = {
+  sender: ReturnType<typeof makeSender>;
+  /** What the server last had while newer lists are on their way: what a failure goes back to. */
+  saved: DefaultStage[] | undefined;
+};
 
-onAccountChange(() => {
-  accountGeneration += 1;
-  savedStages = undefined;
-  sender = makeSender();
-});
+const makeSender = (qc: QueryClient) =>
+  createLatestSender((defaultStages: DefaultStage[]) =>
+    apiOf(qc).settings.update({ shared: { defaultStages } }),
+  );
+const states = new WeakMap<QueryClient, StagesState>();
+
+function stateOf(qc: QueryClient): StagesState {
+  let state = states.get(qc);
+  if (!state) {
+    state = { sender: makeSender(qc), saved: undefined };
+    states.set(qc, state);
+  }
+  return state;
+}
 
 export const cachedDefaultStages = (qc: QueryClient) =>
   qc.getQueryData<Settings>(queryKeys.settings)?.shared.defaultStages;
 
 /** Whether the list on screen is newer than the one on the server. */
-export const hasPendingDefaultStages = () => savedStages !== undefined;
+export const hasPendingDefaultStages = (qc: QueryClient) => states.get(qc)?.saved !== undefined;
 
 function withStages(settings: Settings, defaultStages: DefaultStage[]): Settings {
   return { ...settings, shared: { ...settings.shared, defaultStages } };
@@ -30,7 +37,7 @@ function withStages(settings: Settings, defaultStages: DefaultStage[]): Settings
 
 /** Settings from the server, with the stages on screen while those are still on their way. */
 export function withPendingDefaultStages(qc: QueryClient, settings: Settings): Settings {
-  const shown = hasPendingDefaultStages() ? cachedDefaultStages(qc) : undefined;
+  const shown = hasPendingDefaultStages(qc) ? cachedDefaultStages(qc) : undefined;
   return shown ? withStages(settings, shown) : settings;
 }
 
@@ -52,19 +59,17 @@ export async function saveDefaultStages(qc: QueryClient, stages: DefaultStage[])
       (settings) => settings && withStages(settings, defaultStages),
     );
 
-  const mine = accountGeneration;
-  const currentSender = sender;
+  const state = stateOf(qc);
   void qc.cancelQueries({ queryKey: queryKeys.settings });
-  savedStages ??= cachedDefaultStages(qc);
+  state.saved ??= cachedDefaultStages(qc);
   show(stages);
   try {
-    const updated = await currentSender.push(stages);
-    if (mine !== accountGeneration) return;
-    if (currentSender.isBusy()) {
-      savedStages = updated.shared.defaultStages;
+    const updated = await state.sender.push(stages);
+    if (state.sender.isBusy()) {
+      state.saved = updated.shared.defaultStages;
       return;
     }
-    savedStages = undefined;
+    state.saved = undefined;
     // Only the stages come from this answer; a late one must not bring back an older time zone.
     show(updated.shared.defaultStages);
     // An answer still on its way may be from before this save.
@@ -72,9 +77,8 @@ export async function saveDefaultStages(qc: QueryClient, stages: DefaultStage[])
       void qc.invalidateQueries({ queryKey: queryKeys.settings });
     }
   } catch (error) {
-    if (mine !== accountGeneration) return;
-    if (savedStages) show(savedStages);
-    savedStages = undefined;
+    if (state.saved) show(state.saved);
+    state.saved = undefined;
     void qc.invalidateQueries({ queryKey: queryKeys.settings });
     throw error;
   }

@@ -29,7 +29,7 @@ import {
   validateEmail,
   validateUsername,
 } from "./users";
-import { activeRoleIn, lockWorkspace, rolesIn } from "./workspaceAccess";
+import { lockWorkspace, rolesIn } from "./workspaceAccess";
 import { addWorkspaceMember } from "./workspaces";
 
 /** Using a link of either kind: into a workspace, or to set a new password. */
@@ -45,12 +45,22 @@ export type ResolvedLink =
       creatorId: string;
       workspaceId: string;
       workspaceName: string;
+      /** Nobody can join an archived workspace; the link waits until it is brought back. */
+      archived: boolean;
       role: UserRole;
     }
   | { kind: "reset"; linkId: string; creatorId: string; user: User };
 
 export type InspectedLink =
-  { kind: "invite"; workspaceName: string; role: UserRole } | { kind: "reset"; username: string };
+  | {
+      kind: "invite";
+      /** So somebody who is signed in can be told that they are already in it. */
+      workspaceId: string;
+      workspaceName: string;
+      archived: boolean;
+      role: UserRole;
+    }
+  | { kind: "reset"; username: string };
 
 export type AcceptLinkInput = {
   username?: string;
@@ -66,18 +76,26 @@ export type AcceptedLink = {
   workspaceId: string | null;
 };
 
-/** A link that would work right now: open, its maker still allowed to make it, and its aim valid. */
+/**
+ * A link that would work right now: open, its maker still allowed to make it, and its aim valid. One
+ * into an archived workspace is found too, and marked, so its holder can be told why it does not work.
+ */
 async function findUsableLink(db: Db, rawToken: string, now: Date): Promise<ResolvedLink | null> {
   const [invite] = await db
-    .select({ link: workspaceInvites, workspaceName: workspaces.name })
+    .select({ link: workspaceInvites, workspace: workspaces })
     .from(workspaceInvites)
     .innerJoin(workspaces, eq(workspaces.id, workspaceInvites.workspaceId))
     .where(linkWithToken(workspaceInvites, rawToken, now))
     .limit(1);
   if (invite) {
     const { id: linkId, workspaceId, role, createdByUserId: creatorId } = invite.link;
-    if (!canManageMember(await activeRoleIn(db, workspaceId, creatorId), role)) return null;
-    return { kind: "invite", linkId, creatorId, workspaceId, workspaceName: invite.workspaceName, role };
+    const creator = await getUser(db, creatorId);
+    if (!creator || creator.disabledAt !== null) return null;
+    const creatorRole = (await rolesIn(db, workspaceId, [creatorId])).get(creatorId) ?? null;
+    if (!canManageMember(creatorRole, role)) return null;
+    const { name: workspaceName, archivedAt } = invite.workspace;
+    const archived = archivedAt !== null;
+    return { kind: "invite", linkId, creatorId, workspaceId, workspaceName, archived, role };
   }
   const [reset] = await db
     .select()
@@ -103,7 +121,13 @@ export async function resolveLink(db: Db, rawToken: string, now: Date): Promise<
 export async function inspectLink(db: Db, rawToken: string, now: Date): Promise<InspectedLink> {
   const link = await resolveLink(db, rawToken, now);
   return link.kind === "invite"
-    ? { kind: "invite", workspaceName: link.workspaceName, role: link.role }
+    ? {
+        kind: "invite",
+        workspaceId: link.workspaceId,
+        workspaceName: link.workspaceName,
+        archived: link.archived,
+        role: link.role,
+      }
     : { kind: "reset", username: link.user.username };
 }
 

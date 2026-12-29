@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import type { BoardCards, Task, TaskBulkInput } from "@taskboard/client";
 import {
   ArrowRightLeft,
@@ -13,8 +14,9 @@ import {
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useBoardLabels, useBulkTasks } from "../../api/board-hooks";
-import { api, errorMessage } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useBoards, useMultiUser } from "../../api/hooks";
+import { apiOf } from "../../api/scope";
 import { addDays, type DueOptions, dayKey, nextWeekDay, safeTimezone } from "../../lib/date";
 import { noteMotion } from "../../lib/motion";
 import {
@@ -91,6 +93,7 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear, onHeightCh
   const { data: labels = [] } = useBoardLabels(boardId);
   const { data: boards = [] } = useBoards();
   const { toast } = useToast();
+  const qc = useQueryClient();
   const undoToast = useUndoToast();
   const [pickDateOpen, setPickDateOpen] = useState(false);
   const [pickedDate, setPickedDate] = useState("");
@@ -123,7 +126,10 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear, onHeightCh
             undoToast({
               title,
               undoMessage: `Undid the change to ${n} ${n === 1 ? "task" : "tasks"}`,
-              undo: () => api.tasks.undoBatch(batchId).finally(() => noteMotion(ids, "move")),
+              undo: () =>
+                apiOf(qc)
+                  .tasks.undoBatch(batchId)
+                  .finally(() => noteMotion(ids, "move")),
             });
           } else {
             toast({ title });

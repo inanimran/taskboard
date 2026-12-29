@@ -54,8 +54,9 @@ export function LinkResetForm({
       onSuccess(res);
     } catch (err) {
       if (isApiError(err) && err.status === 429) {
+        // Without the server's "in N seconds", which would stand still next to the countdown.
         countdown.start(retryAfterSecondsFrom(err));
-        setFormError(errorMessage(err, err.message));
+        setFormError("Too many failed attempts.");
       } else if (isInvalidLinkError(err)) {
         onInvalid();
       } else if (isApiError(err) && err.code === "invalid") {

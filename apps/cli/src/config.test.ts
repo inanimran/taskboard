@@ -1,4 +1,15 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -124,6 +135,132 @@ describe("which key and workspace a command uses", () => {
       resolveConnection();
     }
     expect(said).toEqual(Array(3).fill(`Others could read the keys in ${configPath()}. Now only you can.\n`));
+  });
+
+  it("leaves what a link leads to alone, and says once that others can read it", () => {
+    save();
+    const target = join(dir, "shared.json");
+    renameSync(configPath(), target);
+    symlinkSync(target, configPath());
+    const said: string[] = [];
+    vi.spyOn(process.stderr, "write").mockImplementation((text) => {
+      said.push(String(text));
+      return true;
+    });
+    expect(resolveConnection()).toMatchObject(ACME);
+    expect(said).toEqual([]);
+    chmodSync(target, 0o644);
+    for (let i = 0; i < 3; i += 1) expect(resolveConnection()).toMatchObject(ACME);
+    expect(statSync(target).mode & 0o777).toBe(0o644);
+    expect(lstatSync(configPath()).isSymbolicLink()).toBe(true);
+    expect(said).toHaveLength(1);
+    expect(said[0]).toContain(`Others can read the keys in ${configPath()}. It is a link`);
+    expect(said[0]).toContain(`chmod 600 "${target}"`);
+  });
+
+  // The rights do not stop root.
+  it.skipIf(process.getuid?.() === 0)("says how to get back a file it may not read", () => {
+    save();
+    const folder = join(dir, "taskboard");
+    chmodSync(configPath(), 0o000);
+    expect(() => resolveConnection()).toThrow(`run: chmod 600 "${configPath()}"`);
+    chmodSync(configPath(), 0o600);
+    chmodSync(folder, 0o000);
+    try {
+      expect(() => resolveConnection()).toThrow(`run: chmod 700 "${folder}"`);
+    } finally {
+      chmodSync(folder, 0o700);
+    }
+    expect(resolveConnection()).toMatchObject(ACME);
+  });
+
+  it.skipIf(process.getuid?.() === 0)(
+    "says that a closed folder is a folder, and which one on the way is closed",
+    () => {
+      mkdirSync(configPath(), { recursive: true });
+      chmodSync(configPath(), 0o000);
+      expect(() => resolveConnection()).toThrow(/is a folder. Move it away, then run `taskboard login/);
+      expect(statSync(configPath()).mode & 0o777).toBe(0o000);
+      chmodSync(configPath(), 0o700);
+      chmodSync(dir, 0o000);
+      try {
+        expect(() => resolveConnection()).toThrow(`run: chmod 700 "${dir}"`);
+      } finally {
+        chmodSync(dir, 0o700);
+      }
+    },
+  );
+
+  it("names a link that leads nowhere or in a circle", () => {
+    const folder = join(dir, "taskboard");
+    mkdirSync(folder);
+    symlinkSync(join(dir, "gone.json"), configPath());
+    expect(() => resolveConnection()).toThrow(
+      `${configPath()} is a link that leads to ${join(dir, "gone.json")}, which does not exist. Correct the link.`,
+    );
+    rmSync(configPath());
+    symlinkSync(configPath(), join(folder, "other"));
+    symlinkSync(join(folder, "other"), configPath());
+    expect(() => resolveConnection()).toThrow(`${configPath()} is a link that leads back to itself`);
+    // The same for the folder it is in.
+    rmSync(folder, { recursive: true });
+    symlinkSync(join(dir, "gone"), folder);
+    expect(() => resolveConnection()).toThrow(
+      `${folder}, on the way to the config file, is a link that leads to`,
+    );
+    rmSync(folder);
+    symlinkSync(folder, folder);
+    expect(() => resolveConnection()).toThrow(
+      `${folder}, on the way to the config file, is a link that leads back`,
+    );
+  });
+
+  it("names the file that is where a folder should be", () => {
+    writeFileSync(join(dir, "taskboard"), "tb_secret");
+    expect(() => resolveConnection()).toThrow(
+      `${join(dir, "taskboard")} is a file, not a folder. Move that file away`,
+    );
+    vi.stubEnv("XDG_CONFIG_HOME", join(dir, "taskboard", "deeper"));
+    expect(() => resolveConnection()).toThrow(`${join(dir, "taskboard")} is a file, not a folder`);
+  });
+
+  it("names that file also when a link leads through it", () => {
+    const folder = join(dir, "taskboard");
+    const file = join(dir, "plain");
+    mkdirSync(folder);
+    writeFileSync(file, "");
+    const named = `${file} is a file, not a folder`;
+    symlinkSync(join(file, "config.json"), configPath());
+    expect(() => resolveConnection()).toThrow(named);
+    rmSync(configPath());
+    symlinkSync("../plain/deeper/config.json", configPath());
+    expect(() => resolveConnection()).toThrow(named);
+    // By way of a second link, and with the folder itself as the link.
+    rmSync(configPath());
+    symlinkSync(join(file, "x"), join(dir, "first"));
+    symlinkSync(join(dir, "first"), configPath());
+    expect(() => resolveConnection()).toThrow(named);
+    rmSync(folder, { recursive: true });
+    symlinkSync(join(file, "sub"), folder);
+    expect(() => resolveConnection()).toThrow(named);
+  });
+
+  it("says what to do about a file that is a folder or broken, without showing what is in it", () => {
+    mkdirSync(configPath(), { recursive: true });
+    chmodSync(configPath(), 0o755);
+    expect(() => resolveConnection()).toThrow(/is a folder. Move it away, then run `taskboard login/);
+    // Its rights are as they were, so it can still be opened to see what it is.
+    expect(statSync(configPath()).mode & 0o777).toBe(0o755);
+    rmSync(configPath(), { recursive: true });
+    for (const [text, reason] of [
+      ["tb_secret", /is not valid JSON.*move it away and run `taskboard login/],
+      ['["tb_secret"]', /has to hold a JSON object.*move it away/],
+      ['{"workspaces":{"acme":{"token":"tb_secret"}}}', /"acme" needs a url and a token.*move it away/],
+    ] as const) {
+      writeFileSync(configPath(), text);
+      expect(() => resolveConnection()).toThrow(reason);
+      expect(() => resolveConnection()).not.toThrow(/tb_secret/);
+    }
   });
 
   it("never sends a saved key to another server", () => {

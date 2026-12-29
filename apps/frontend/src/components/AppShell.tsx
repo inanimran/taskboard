@@ -1,40 +1,33 @@
 import { Outlet, useNavigate, useRouterState } from "@tanstack/react-router";
 import { HelpCircle, Menu } from "lucide-react";
-import {
-  createContext,
-  type ReactNode,
-  useCallback,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { createPortal } from "react-dom";
-import { keptAccountKey } from "../api/accountKey";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isApiError } from "../api/client";
 import { useEventStream } from "../api/events";
 import { useMe, useTask, useUsers } from "../api/hooks";
-import { classifySession } from "../api/sessionState";
 import { APP_NAME } from "../lib/appName";
 import { backgroundModule, useBackgroundModule } from "../lib/backgroundModule";
 import { useHotkey } from "../lib/hotkeys";
+import { activeWorkspaces } from "../lib/places";
 import { restoreRowFocus } from "../lib/taskFocus";
 import { useIsMobile } from "../lib/useMediaQuery";
 import { useOpenTask } from "../lib/useOpenTask";
-import { Button, Spinner, Tooltip, useToast } from "../ui";
+import { useWorkspace, useWorkspaceParams } from "../lib/workspace";
+import { tabTitle } from "../lib/workspaceLogic";
+import { Button, Tooltip, useToast } from "../ui";
 import { NewBoardDialog } from "./NewBoardDialog";
 import { NewTaskDialog } from "./NewTaskDialog";
+import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
 import { OfflineIndicator } from "./OfflineIndicator";
 import { SearchButton } from "./SearchButton";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { Sidebar } from "./Sidebar";
-import { ServerAway } from "./states/ServerAway";
+import { ArchivedWorkspacesDialog } from "./settings/workspaces/ArchivedWorkspacesDialog";
 import { TaskPaneSlot } from "./TaskPaneSlot";
+import { TopBarContext, type TopBarMeta } from "./TopBar";
 import { KeyHints } from "./task-keys/KeyHints";
 import { TaskKeys } from "./task-keys/TaskKeys";
 import { UndoHotkey } from "./UndoHotkey";
+import { TopBarSwitcher } from "./WorkspaceSwitcher";
 
 const commandPalette = backgroundModule(() => import("./CommandPalette"));
 
@@ -48,56 +41,13 @@ function readCollapsed(): boolean {
   }
 }
 
-type TopBarMeta = {
-  title: string;
-};
-
-type TopBarContextValue = {
-  setMeta: (meta: TopBarMeta) => void;
-  titleContainer: HTMLDivElement | null;
-  actionsContainer: HTMLDivElement | null;
-  rowContainer: HTMLDivElement | null;
-};
-
-const TopBarContext = createContext<TopBarContextValue | null>(null);
-
-export function useTopBar(title: string) {
-  const ctx = useContext(TopBarContext);
-  useEffect(() => {
-    ctx?.setMeta({ title });
-  }, [ctx, title]);
-}
-
-/** Replaces the plain title in the top bar, for a page that has its heading there. */
-export function TopBarTitle({ children }: { children: ReactNode }) {
-  const ctx = useContext(TopBarContext);
-  if (!ctx?.titleContainer) return null;
-  return createPortal(children, ctx.titleContainer);
-}
-
-/** A row between the top bar and the page that stays put while the page scrolls. */
-export function TopBarRow({ children }: { children: ReactNode }) {
-  const ctx = useContext(TopBarContext);
-  if (!ctx?.rowContainer) return null;
-  return createPortal(children, ctx.rowContainer);
-}
-
-export function TopBarActions({ children }: { children: ReactNode }) {
-  const ctx = useContext(TopBarContext);
-  if (!ctx?.actionsContainer) return null;
-  return createPortal(children, ctx.actionsContainer);
-}
-
-export function AppShell() {
+/** The frame around every page of a workspace. `lost` is whether the person can no longer use it. */
+export function AppShell({ lost }: { lost: boolean }) {
   const { data: me } = useMe();
-  const accountKey = useRef<string | null>(null);
-  accountKey.current = keptAccountKey(accountKey.current, me);
-  // A different account gets a fresh tree; the same person after an expired session keeps theirs.
-  return <AppShellBody key={accountKey.current ?? "signed-out"} />;
-}
-
-function AppShellBody() {
-  const { data: me, error: meError, isLoading, refetch: refetchMe } = useMe();
+  const workspace = useWorkspace();
+  const params = useWorkspaceParams();
+  const active = useMemo(() => activeWorkspaces(me?.workspaces), [me?.workspaces]);
+  const several = active.length > 1;
   const navigate = useNavigate();
   const { closeTask } = useOpenTask();
   const isMobile = useIsMobile();
@@ -110,12 +60,11 @@ function AppShellBody() {
     select: (s) => (s.location.search as { comment?: string }).comment,
   });
   const boardIdMatch = useRouterState({
-    select: (s) => {
-      const match = /^\/boards\/([^/]+)/.exec(s.location.pathname);
-      return match?.[1];
-    },
+    select: (s) => /^\/[^/]+\/boards\/([^/]+)/.exec(s.location.pathname)?.[1],
   });
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  /** Without the workspace's address: when only that changes, the page stays up with what is typed in it. */
+  const page = pathname.replace(/^\/[^/]+/, "");
   const routeStateKey = useRouterState({
     select: (s) => (s.location.state as { __TSR_key?: string } | undefined)?.__TSR_key,
   });
@@ -138,35 +87,29 @@ function AppShellBody() {
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [newBoardOpen, setNewBoardOpen] = useState(false);
   const [newTaskOpen, setNewTaskOpen] = useState(false);
+  const [newWorkspaceOpen, setNewWorkspaceOpen] = useState(false);
+  const [archivedOpen, setArchivedOpen] = useState(false);
   const [meta, setMetaState] = useState<TopBarMeta>({ title: APP_NAME });
   const [titleContainer, setTitleContainer] = useState<HTMLDivElement | null>(null);
   const [actionsContainer, setActionsContainer] = useState<HTMLDivElement | null>(null);
   const [rowContainer, setRowContainer] = useState<HTMLDivElement | null>(null);
-  const [retryingSession, setRetryingSession] = useState(false);
 
   const paletteOpenRef = useRef(false);
   const paletteAwaitingFocusRef = useRef(false);
   /** What had the focus before the palette opened. */
   const paletteReturnRef = useRef<HTMLElement | null>(null);
   const bufferedKeysRef = useRef("");
+  /** The page the palette opens on. */
+  const palettePageRef = useRef<"root" | "workspace">("root");
 
   const setMeta = useCallback((next: TopBarMeta) => {
-    setMetaState((prev) => (prev.title === next.title ? prev : next));
+    setMetaState((prev) => (prev.title === next.title && prev.tab === next.tab ? prev : next));
   }, []);
 
-  const session = classifySession(me, meError);
-  const isAuthed = session === "authenticated";
-  const unavailable = session === "unreachable";
+  const isAuthed = Boolean(me?.user || me?.token);
   // One shared, always-warm people list for avatars, pickers and the board filter.
   useUsers(isAuthed);
   const { data: openTaskData, error: openTaskError } = useTask(isAuthed ? taskParam : undefined);
-
-  useEffect(() => {
-    // Only a real 401 (or signing out here) goes to login; a missing server stays in the app frame.
-    if (session === "signed-out" || session === "unauthorized") {
-      void navigate({ to: "/login", replace: true });
-    }
-  }, [session, navigate]);
 
   useEffect(() => {
     if (!isMobile) setMobileOpen(false);
@@ -177,35 +120,23 @@ function AppShellBody() {
     wasMobileOpenRef.current = mobileOpen;
   }, [mobileOpen]);
 
-  const retrySession = useCallback(() => {
-    setRetryingSession(true);
-    void refetchMe().finally(() => setRetryingSession(false));
-  }, [refetchMe]);
-
-  useEffect(() => {
-    if (!unavailable) setRetryingSession(false);
-  }, [unavailable]);
-
   // Keep document.title synced to the current route or open task pane.
   useEffect(() => {
-    if (unavailable) {
-      document.title = APP_NAME;
-    } else if (taskParam && openTaskData) {
-      document.title = openTaskData.title
-        ? `${openTaskData.identifier} ${openTaskData.title}`
-        : openTaskData.identifier;
-    } else if (taskParam) {
-      document.title = taskParam;
-    } else {
-      document.title = `${meta.title} · ${APP_NAME}`;
-    }
-  }, [meta.title, openTaskData, taskParam, unavailable]);
+    const { identifier, title } = openTaskData ?? { identifier: taskParam, title: null };
+    document.title = tabTitle({
+      page: several ? (meta.tab ?? meta.title) : meta.title,
+      task: taskParam ? [identifier, title].filter(Boolean).join(" ") : null,
+      workspace: workspace.name,
+      appName: APP_NAME,
+      several,
+    });
+  }, [meta, openTaskData, taskParam, workspace.name, several]);
 
-  const streamStatus = useEventStream(isAuthed);
+  const streamStatus = useEventStream(isAuthed && !lost);
 
-  const openNewBoard = useCallback(() => {
-    if (!unavailable) setNewBoardOpen(true);
-  }, [unavailable]);
+  const openNewBoard = useCallback(() => setNewBoardOpen(true), []);
+  const openNewWorkspace = useCallback(() => setNewWorkspaceOpen(true), []);
+  const openArchivedWorkspaces = useCallback(() => setArchivedOpen(true), []);
 
   const openCommandPalette = useCallback((open: boolean) => {
     paletteOpenRef.current = open;
@@ -218,6 +149,7 @@ function AppShellBody() {
       delete document.body.dataset.tbPaletteOpen;
       paletteAwaitingFocusRef.current = false;
       bufferedKeysRef.current = "";
+      palettePageRef.current = "root";
     }
     setPaletteOpen(open);
   }, []);
@@ -346,22 +278,33 @@ function AppShellBody() {
     enabled: isAuthed && !paletteOpen,
   });
 
-  useHotkey("g h", () => void navigate({ to: "/" }), {
+  useHotkey("g h", () => void navigate({ to: "/$workspaceSlug", params }), {
     description: "Go to Home",
     group: "Navigation",
     enabled: isAuthed && !paletteOpen,
   });
 
-  useHotkey("g c", () => void navigate({ to: "/calendar" }), {
+  useHotkey("g c", () => void navigate({ to: "/$workspaceSlug/calendar", params }), {
     description: "Go to Calendar",
     group: "Navigation",
     enabled: isAuthed && !paletteOpen,
   });
 
-  useHotkey("g a", () => void navigate({ to: "/activity" }), {
+  useHotkey("g a", () => void navigate({ to: "/$workspaceSlug/activity", params }), {
     description: "Go to Activity",
     group: "Navigation",
     enabled: isAuthed && !paletteOpen,
+  });
+
+  const openSwitcher = useCallback(() => {
+    palettePageRef.current = "workspace";
+    openCommandPalette(true);
+  }, [openCommandPalette]);
+
+  useHotkey("g w", openSwitcher, {
+    description: "Switch workspace",
+    group: "Navigation",
+    enabled: isAuthed && !paletteOpen && several,
   });
 
   const toggleCollapsed = useCallback(() => {
@@ -392,7 +335,7 @@ function AppShellBody() {
   }, []);
 
   useEffect(() => {
-    if (isLoading || !isAuthed) return;
+    if (!isAuthed) return;
     const main = mainRef.current;
     if (!main) return;
     const onScroll = () => {
@@ -413,17 +356,17 @@ function AppShellBody() {
         scrollRafRef.current = null;
       }
     };
-  }, [isAuthed, isLoading, saveScroll]);
+  }, [isAuthed, saveScroll]);
 
   // Save scroll per history entry and restore it on Back/Forward, never across ?task= updates.
   useLayoutEffect(() => {
-    if (isLoading || !isAuthed) return;
+    if (!isAuthed) return;
     const main = mainRef.current;
     const prevKey = activeKeyRef.current;
     if (prevKey) saveScroll(prevKey, lastScrollTopRef.current);
 
-    const pathChanged = prevPathnameRef.current !== pathname;
-    prevPathnameRef.current = pathname;
+    const pathChanged = prevPathnameRef.current !== page;
+    prevPathnameRef.current = page;
     const rawKey = routeStateKey ?? pathname;
     const aliasedKey = keyAliasRef.current.get(rawKey) ?? rawKey;
     const nextKey = prevKey && !pathChanged ? prevKey : aliasedKey;
@@ -444,15 +387,7 @@ function AppShellBody() {
     const restore = isReturn ? (scrollMapRef.current.get(nextKey) ?? 0) : 0;
     main.scrollTop = restore;
     lastScrollTopRef.current = restore;
-  }, [pathname, routeStateKey, isAuthed, isLoading, saveScroll]);
-
-  if (!isAuthed && !unavailable) {
-    return (
-      <div className="flex min-h-dvh items-center justify-center bg-bg">
-        <Spinner size="lg" label="Checking session" />
-      </div>
-    );
-  }
+  }, [page, pathname, routeStateKey, isAuthed, saveScroll]);
 
   const restInert = Boolean(taskParam && isMobile);
 
@@ -466,7 +401,9 @@ function AppShellBody() {
           onCloseMobile={() => setMobileOpen(false)}
           onOpenNewBoard={openNewBoard}
           inert={restInert}
-          offline={unavailable}
+          workspaces={active}
+          onNewWorkspace={openNewWorkspace}
+          onArchivedWorkspaces={openArchivedWorkspaces}
         />
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -488,6 +425,13 @@ function AppShellBody() {
               >
                 <Menu className="h-3.5 w-3.5" aria-hidden="true" />
               </Button>
+              {several && (
+                <TopBarSwitcher
+                  workspaces={active}
+                  onNewWorkspace={openNewWorkspace}
+                  onArchivedWorkspaces={openArchivedWorkspaces}
+                />
+              )}
               <div className="flex h-5 min-w-0 items-center gap-2 text-sm font-medium text-ink pointer-coarse:h-auto pointer-coarse:gap-1 pointer-coarse:text-[length:var(--tb-text-heading)]">
                 <div ref={setTitleContainer} className="peer contents" />
                 <span className="truncate peer-[:not(:empty)]:hidden">{meta.title}</span>
@@ -531,13 +475,9 @@ function AppShellBody() {
                 inert={restInert}
                 className="min-h-0 flex-1 overflow-y-auto p-5 pointer-coarse:pr-[max(20px,env(safe-area-inset-right))] pointer-coarse:pb-[max(20px,env(safe-area-inset-bottom))] pointer-coarse:pl-[max(20px,env(safe-area-inset-left))]"
               >
-                {unavailable ? (
-                  <ServerAway onRetry={retrySession} retrying={retryingSession} />
-                ) : (
-                  <div key={pathname} className="h-full tb-page-in">
-                    <Outlet />
-                  </div>
-                )}
+                <div key={page} className="h-full tb-page-in">
+                  <Outlet />
+                </div>
               </main>
               {isAuthed && <KeyHints />}
             </div>
@@ -548,7 +488,9 @@ function AppShellBody() {
           </div>
         </div>
 
-        {(isAuthed || unavailable) && <NewBoardDialog open={newBoardOpen} onOpenChange={setNewBoardOpen} />}
+        <NewBoardDialog open={newBoardOpen} onOpenChange={setNewBoardOpen} />
+        <NewWorkspaceDialog open={newWorkspaceOpen} onOpenChange={setNewWorkspaceOpen} />
+        <ArchivedWorkspacesDialog open={archivedOpen} onOpenChange={setArchivedOpen} />
         {isAuthed && (
           <NewTaskDialog open={newTaskOpen} onOpenChange={setNewTaskOpen} defaultBoardId={boardIdMatch} />
         )}
@@ -558,7 +500,8 @@ function AppShellBody() {
             onOpenChange={openCommandPalette}
             onNewTask={() => setNewTaskOpen(true)}
             onNewBoard={openNewBoard}
-            canCreateBoard={!unavailable}
+            firstPage={palettePageRef.current}
+            onNewWorkspace={openNewWorkspace}
             activeTask={
               isApiError(openTaskError) && openTaskError.status === 404 ? null : (openTaskData ?? null)
             }

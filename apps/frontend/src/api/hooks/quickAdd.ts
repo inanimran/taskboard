@@ -6,11 +6,11 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import type { BoardCards, BoardStage, Label, NewTask, Task, UserListItem } from "@taskboard/client";
-import { api } from "../client";
+import { currentMe } from "../client";
 import { queryKeys } from "../keys";
-import type { Me } from "../me";
 import { randomId } from "../ownEvents";
 import { labelsQuery } from "../queries";
+import { apiOf } from "../scope";
 import { removeTask, resolveBoardKeys } from "./taskCaches";
 import { beginTaskWrite, commitNewTask, endTaskWrite, predictTask } from "./taskWrites";
 
@@ -104,14 +104,15 @@ export function cachedFirstStageId(qc: QueryClient, boardId: string): string | n
 export function useQuickCreateTask() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ input, idempotencyKey }: QuickCreateVars) => api.tasks.create(input, { idempotencyKey }),
+    mutationFn: ({ input, idempotencyKey }: QuickCreateVars) =>
+      apiOf(qc).tasks.create(input, { idempotencyKey }),
     onMutate: (vars) => {
       const write = beginTaskWrite(qc, `optimistic-${randomId()}`);
       const { stageId } = vars.input;
       const assigneeId = vars.input.assigneeId ?? null;
       const users = qc.getQueryData<UserListItem[]>(queryKeys.users) ?? [];
       const listed = assigneeId ? users.find((user) => user.id === assigneeId) : undefined;
-      const me = qc.getQueryData<Me>(queryKeys.auth)?.user;
+      const me = currentMe()?.user;
       const nowIso = new Date().toISOString();
       const assignment: AssignmentFields = assigneeId
         ? {

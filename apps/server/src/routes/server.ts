@@ -38,6 +38,7 @@ const accountCreateSchema = z
     username: z.string(),
     email: z.string(),
     password: z.string().min(1),
+    serverRole: roleSchema.default("member"),
     /** Where the person works, by address or id, and as what. Without it they are in no workspace yet. */
     workspace: z.string().min(1).optional(),
     role: roleSchema.default("member"),

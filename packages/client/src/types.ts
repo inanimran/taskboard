@@ -133,7 +133,11 @@ export type EmailChangeInput = { current: string; email: string };
 export type UserRole = User["role"];
 export type PublicUser = { id: string; username: string; disabled: boolean };
 /** Somebody who left the workspace with open tasks; listed so these can be found and reassigned. */
-export type FormerUser = PublicUser & { former: true; openTasks: number };
+export type FormerUser = PublicUser & {
+  former: true;
+  /** Only for the workspace's owner and admins. */
+  openTasks?: number;
+};
 export type AdminUser = PublicUser & {
   email: string;
   /** The role in the workspace. */
@@ -163,6 +167,8 @@ export type CreateAccountInput = {
   username: string;
   email: string;
   password: string;
+  /** Their role on the server; a member without it. */
+  serverRole?: UserRole;
   /** Address or id of a workspace to put the person in, with their role there. */
   workspace?: string;
   role?: UserRole;
@@ -188,6 +194,8 @@ export type ResetLink = OpenLink & { userId: string };
 /** A new link; `path` holds its secret, which is shown only this once. */
 export type Created<Link> = { link: Link; path: string };
 /** A workspace as the server's owner and admins see it, without anything from inside. */
+/** Who could own a workspace. `member` is false for accounts outside it, offered when nobody else is in it. */
+export type OwnerCandidate = Pick<PublicUser, "id" | "username"> & { member: boolean };
 export type ServerWorkspace = Omit<Workspace, "role" | "owner"> & { owner: PublicUser };
 export type CreateWorkspaceInput = {
   name: string;
@@ -196,7 +204,15 @@ export type CreateWorkspaceInput = {
   ownerId?: string;
 };
 export type InspectedLink =
-  { kind: "invite"; workspaceName: string; role: UserRole } | { kind: "reset"; username: string };
+  | {
+      kind: "invite";
+      workspaceId: string;
+      workspaceName: string;
+      /** Nobody can join it until its owner brings it back; the link stays open. */
+      archived: boolean;
+      role: UserRole;
+    }
+  | { kind: "reset"; username: string };
 export type AcceptLinkInput = {
   token: string;
   password: string;

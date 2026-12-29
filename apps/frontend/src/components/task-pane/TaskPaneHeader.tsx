@@ -7,6 +7,7 @@ import { errorMessage } from "../../api/client";
 import { useCopyForAgent, warmAgentPrompt } from "../../lib/agentPrompt";
 import { copyText } from "../../lib/clipboard";
 import { keyOf } from "../../lib/taskKeys";
+import { useWorkspaceParams } from "../../lib/workspace";
 import {
   Button,
   DropdownMenu,
@@ -72,6 +73,7 @@ export function TaskPaneHeader({
     }
   };
 
+  const workspace = useWorkspaceParams();
   const handleCopyLink = async () => {
     try {
       const url = new URL(window.location.href);
@@ -98,8 +100,8 @@ export function TaskPaneHeader({
         <ol className="flex min-w-0 items-center text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]">
           <li className="min-w-0">
             <Link
-              to="/boards/$boardId"
-              params={{ boardId: task.boardId }}
+              to="/$workspaceSlug/boards/$boardId"
+              params={{ ...workspace, boardId: task.boardId }}
               className="flex h-6 items-center rounded-[var(--radius-sm)] px-1 hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-1.5"
             >
               <span className="truncate">{boardName ?? "Board"}</span>

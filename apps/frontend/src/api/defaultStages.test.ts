@@ -1,7 +1,7 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { type QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { DefaultStage, Settings } from "@taskboard/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, queryClient } from "./client";
+import { hearMe, meOf, openWorkspaceFor } from "../testing";
 import {
   cachedDefaultStages,
   saveDefaultStages,
@@ -21,7 +21,8 @@ let sent: { stages: DefaultStage[]; answer: () => void; fail: () => void }[];
 const shown = () => cachedDefaultStages(qc)?.map((stage) => stage.name);
 
 beforeEach(() => {
-  qc = new QueryClient();
+  const { api, qc: client } = openWorkspaceFor("alex");
+  qc = client;
   qc.setQueryData(queryKeys.settings, settings(list("A", "B")));
   sent = [];
   vi.spyOn(api.settings, "update").mockImplementation(
@@ -125,25 +126,18 @@ describe("saving the default stages", () => {
 });
 
 describe("changing accounts", () => {
-  it("drops a pending stage list and ignores its late answer when another account signs in", async () => {
+  it("starts without the pending list of the last account, whose late answer changes nothing", async () => {
+    const before = qc;
     const saving = saveDefaultStages(qc, list("X"));
     const fresh = settings(list("A", "B"));
     expect(withPendingDefaultStages(qc, fresh)).toEqual(settings(list("X")));
-    const user = (id: string) => ({
-      id,
-      username: id,
-      email: `${id}@example.com`,
-      role: "member" as const,
-      disabledAt: null,
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    queryClient.setQueryData(queryKeys.auth, { user: user("alex"), token: null });
-    queryClient.setQueryData(queryKeys.auth, { user: user("blair"), token: null });
-    expect(withPendingDefaultStages(qc, fresh)).toEqual(fresh);
-
-    const setData = vi.spyOn(qc, "setQueryData");
+    hearMe(meOf("blair"));
+    const { qc: next } = openWorkspaceFor("blair");
+    expect(withPendingDefaultStages(next, fresh)).toEqual(fresh);
+    next.setQueryData(queryKeys.settings, fresh);
     sent[0]?.answer();
     await saving;
-    expect(setData).not.toHaveBeenCalled();
+    expect(next).not.toBe(before);
+    expect(next.getQueryData(queryKeys.settings)).toEqual(fresh);
   });
 });

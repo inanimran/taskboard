@@ -1,16 +1,32 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
-import { currentAccount, onAccountChange, onSignOut, queryClient } from "../../api/client";
+import {
+  currentAccount,
+  currentMe,
+  onAccountChange,
+  onSignOut,
+  queryClient,
+  wasSignedOut,
+} from "../../api/client";
+import { findTaskInCaches } from "../../api/hooks/taskCaches";
 import { queryKeys } from "../../api/keys";
 import type { Me } from "../../api/me";
 import { randomId } from "../../api/ownEvents";
+import { findScope, onScopeLost, scopeOf, type WorkspaceScope } from "../../api/scope";
 
 const ROOT = "taskboard-draft:";
 
 /**
- * Where an account's drafts are stored. Each has its own place, so a tab that still shows the previous
- * person neither reads, overwrites nor clears what the one signed in now has typed.
+ * Every draft belongs to one person in one workspace, and its key says which: the scope's key, then what
+ * it is for. So neither a tab that still shows somebody else nor one in another workspace reads,
+ * overwrites or clears it, and a save that ends late still finds the draft it began with.
  */
-const prefixOf = (account = currentAccount()) => `${ROOT}${account ?? "nobody"}:`;
+export const draftKeyIn = (scope: Pick<WorkspaceScope, "key">, name: string) => `${scope.key}:${name}`;
+
+/** The key of a draft of the workspace on screen. */
+export function useDraftKey(name: string): string {
+  return draftKeyIn(scopeOf(useQueryClient()), name);
+}
 
 export const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const listeners = new Set<() => void>();
@@ -50,6 +66,10 @@ export type DraftRecord = {
   sent: string | null;
   /** Key sent with the create this draft belongs to, while the text is unchanged. */
   idempotencyKey: string | null;
+  /** The identifier of the task it was typed on, to name the text once the task is out of reach. */
+  task?: string;
+  /** What was chosen next to the text, by name: ids only. */
+  picked?: Record<string, string>;
   savedAt: number;
 };
 
@@ -57,7 +77,8 @@ function emit() {
   for (const listener of listeners) listener();
 }
 
-function subscribe(listener: () => void) {
+/** Runs `listener` when any stored draft changes. */
+export function subscribeDrafts(listener: () => void) {
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
@@ -82,6 +103,9 @@ function isExpired(savedAt: number, now = Date.now()): boolean {
   return !Number.isFinite(savedAt) || now - savedAt > DRAFT_TTL_MS;
 }
 
+const textsOf = (values: object): Record<string, string> =>
+  Object.fromEntries(Object.entries(values).filter(([, value]) => typeof value === "string"));
+
 export function parseDraftRecord(raw: string | null): DraftRecord | null {
   if (raw === null) return null;
   try {
@@ -97,6 +121,8 @@ export function parseDraftRecord(raw: string | null): DraftRecord | null {
       base: typeof parsed.base === "string" ? parsed.base : null,
       sent: typeof parsed.sent === "string" ? parsed.sent : null,
       idempotencyKey: typeof parsed.idempotencyKey === "string" ? parsed.idempotencyKey : null,
+      ...(typeof parsed.task === "string" ? { task: parsed.task } : {}),
+      ...(parsed.picked && typeof parsed.picked === "object" ? { picked: textsOf(parsed.picked) } : {}),
       savedAt: parsed.savedAt,
     };
   } catch {
@@ -106,7 +132,7 @@ export function parseDraftRecord(raw: string | null): DraftRecord | null {
 
 export function readDraftRecord(key: string): DraftRecord | null {
   try {
-    return parseDraftRecord(localStorage.getItem(`${prefixOf()}${key}`));
+    return parseDraftRecord(localStorage.getItem(`${ROOT}${key}`));
   } catch {
     return null;
   }
@@ -126,7 +152,7 @@ function pruneExpired(name: string): void {
 }
 
 export function pruneExpiredDraft(key: string): void {
-  pruneExpired(`${prefixOf()}${key}`);
+  pruneExpired(`${ROOT}${key}`);
 }
 
 /** Removes every expired draft, whoever wrote it, once when the app starts. */
@@ -139,6 +165,37 @@ export function sweepExpiredDrafts(): void {
   }
 }
 
+const taskNames = new Map<string, string>();
+
+/** The identifier of the task a draft is on, while its workspace is open. */
+function taskNameOf(key: string): string | undefined {
+  const known = taskNames.get(key);
+  if (known) return known;
+  // `user:<id>:<workspace>:<task>:<field>`; the first two make the account.
+  const [kind, accountId, workspaceId, taskId] = key.split(":");
+  const scope = findScope(`${kind}:${accountId}:${workspaceId}`);
+  const name = taskId && scope ? findTaskInCaches(scope.qc, taskId)?.identifier : undefined;
+  if (name) taskNames.set(key, name);
+  return name;
+}
+
+/**
+ * What was typed in this tab and is not sent, by key. Signing out in another tab clears the stored drafts;
+ * the person who was typing here still gets their own back from this.
+ */
+const typedHere = new Map<string, DraftRecord>();
+
+/** The unsent drafts of an account, by key: what was typed in this tab, and unless `onlyHere` all others. */
+export function knownDrafts(account: string, onlyHere = false): Map<string, DraftRecord> {
+  const found = new Map([...typedHere].filter(([key]) => key.startsWith(`${account}:`)));
+  const stored = onlyHere ? [] : readDraftRecords(`${account}:`);
+  for (const [rest, record] of stored) found.set(`${account}:${rest}`, record);
+  for (const [key, record] of found) {
+    if (key.endsWith("new-board:request") || !record.value.trim()) found.delete(key);
+  }
+  return found;
+}
+
 export function writeDraftRecord(
   key: string,
   record: {
@@ -146,21 +203,27 @@ export function writeDraftRecord(
     base?: string | null;
     sent?: string | null;
     idempotencyKey?: string | null;
+    picked?: Record<string, string>;
   } | null,
 ): void {
   if (!draftBlock.blocked) {
     try {
       if (record === null) {
-        localStorage.removeItem(`${prefixOf()}${key}`);
+        typedHere.delete(key);
+        localStorage.removeItem(`${ROOT}${key}`);
       } else {
+        const task = taskNameOf(key);
         const payload: DraftRecord = {
           value: record.value,
           base: record.base ?? null,
           sent: record.sent ?? null,
           idempotencyKey: record.idempotencyKey ?? null,
+          ...(task ? { task } : {}),
+          ...(record.picked ? { picked: record.picked } : {}),
           savedAt: Date.now(),
         };
-        localStorage.setItem(`${prefixOf()}${key}`, JSON.stringify(payload));
+        typedHere.set(key, payload);
+        localStorage.setItem(`${ROOT}${key}`, JSON.stringify(payload));
       }
     } catch {
       // Ignore storage access errors in private mode.
@@ -169,39 +232,60 @@ export function writeDraftRecord(
   emit();
 }
 
-function removeStoredDrafts(account: string | null): void {
+const storedNames = (start: string) =>
+  Object.keys(localStorage).filter((name) => name.startsWith(`${ROOT}${start}:`));
+
+/** `owner` is an account, for all of its workspaces, or the key of one scope. */
+function removeStoredDrafts(owner: string | null): void {
   try {
-    const prefix = prefixOf(account);
-    const names = Object.keys(localStorage).filter((name) => name.startsWith(prefix));
-    for (const name of names) localStorage.removeItem(name);
+    for (const name of storedNames(owner ?? "nobody")) localStorage.removeItem(name);
   } catch {
     // Ignore storage access errors.
   }
 }
 
-/** Removes the drafts of the account this tab showed until now, and forgets their sends. */
-function clearDrafts(account: string | null): void {
-  removeStoredDrafts(account);
-  senderStates.clear();
+/** Removes the drafts of an account or of one scope, and forgets their sends. */
+export function clearDrafts(owner: string | null): void {
+  removeStoredDrafts(owner);
+  for (const known of [senderStates, typedHere]) {
+    for (const key of known.keys()) if (key.startsWith(`${owner ?? "nobody"}:`)) known.delete(key);
+  }
   emit();
 }
 
-/** Whether any stored draft has text waiting to be sent or saved. */
-export function hasUnsavedDraftText(): boolean {
+/** A stored text nobody has sent or saved yet. `name` is its key without the scope's. */
+export type UnsentDraft = { name: string; value: string; task?: string };
+
+/** The stored texts of an account or of one scope that wait to be sent or saved, the oldest first. */
+export function unsentDrafts(owner: string | null): UnsentDraft[] {
   try {
-    const prefix = prefixOf();
-    return Object.keys(localStorage)
-      .filter((name) => name.startsWith(prefix))
-      .some((name) => {
-        const key = name.slice(prefix.length);
-        if (key === "new-board:request") return false;
-        const record = readDraftRecord(key);
-        return Boolean(record?.value.trim());
-      });
+    const found = storedNames(owner ?? "nobody").flatMap((stored) => {
+      const name = stored.slice(`${ROOT}${owner ?? "nobody"}:`.length);
+      const record = parseDraftRecord(localStorage.getItem(stored));
+      if (name.endsWith("new-board:request") || !record?.value.trim()) return [];
+      const { value, task, savedAt } = record;
+      return [{ savedAt, draft: { name, value, ...(task ? { task } : {}) } }];
+    });
+    return found.sort((a, b) => a.savedAt - b.savedAt).map(({ draft }) => draft);
   } catch {
-    return false;
+    return [];
   }
 }
+
+/** The scopes of an account that have drafts in this browser. */
+export function scopesWithDrafts(account: string): string[] {
+  try {
+    const start = `${ROOT}${account}:`;
+    const ids = storedNames(account).map((name) => name.slice(start.length).split(":")[0] ?? "");
+    return [...new Set(ids)].filter(Boolean).map((id) => `${account}:${id}`);
+  } catch {
+    return [];
+  }
+}
+
+/** Whether an account or one scope has stored text waiting to be sent or saved. */
+export const hasUnsavedDraftText = (owner: string | null = currentAccount()): boolean =>
+  unsentDrafts(owner).length > 0;
 
 export function readDraft(key: string): string | null {
   return readDraftRecord(key)?.value ?? null;
@@ -215,13 +299,14 @@ export function writeDraft(key: string, value: string | null): void {
  * Draft persisted in localStorage so unsaved edits survive closing and reopening the pane.
  * Returns `null` when no non-expired draft is stored.
  */
-export function useStoredDraft(key: string): [string | null, (value: string | null) => void] {
+export function useStoredDraft(name: string): [string | null, (value: string | null) => void] {
+  const key = useDraftKey(name);
   useEffect(() => {
     pruneExpiredDraft(key);
   }, [key]);
 
   const get = useCallback(() => readDraft(key), [key]);
-  const value = useSyncExternalStore(subscribe, get, () => null);
+  const value = useSyncExternalStore(subscribeDrafts, get, () => null);
   const set = useCallback((next: string | null) => writeDraft(key, next), [key]);
   return [value, set];
 }
@@ -232,12 +317,11 @@ export function useStoredDraft(key: string): [string | null, (value: string | nu
  */
 export function readDraftRecords(prefix: string): Map<string, DraftRecord> {
   try {
-    const mine = prefixOf();
-    const start = `${mine}${prefix}`;
+    const start = `${ROOT}${prefix}`;
     const found = Object.keys(localStorage)
       .filter((key) => key.startsWith(start))
       .flatMap((key) => {
-        const record = readDraftRecord(key.slice(mine.length));
+        const record = readDraftRecord(key.slice(ROOT.length));
         return record ? [[key.slice(start.length), record] as const] : [];
       });
     return new Map(found.sort(([, a], [, b]) => a.savedAt - b.savedAt));
@@ -247,15 +331,14 @@ export function readDraftRecords(prefix: string): Map<string, DraftRecord> {
 }
 
 /** A task's stored texts, one per field that has any. */
-function readTaskDrafts(taskId: string): Array<{ field: string; value: string }> {
+function readTaskDrafts(taskKey: string): Array<{ field: string; value: string }> {
   try {
-    const mine = prefixOf();
-    const prefix = `${mine}${taskId}:`;
+    const prefix = `${ROOT}${taskKey}:`;
     return Object.keys(localStorage)
       .filter((key) => key.startsWith(prefix))
       .sort()
       .flatMap((key) => {
-        const value = readDraft(key.slice(mine.length));
+        const value = readDraft(key.slice(ROOT.length));
         return value?.trim() ? [{ field: key.slice(prefix.length), value }] : [];
       });
   } catch {
@@ -264,20 +347,22 @@ function readTaskDrafts(taskId: string): Array<{ field: string; value: string }>
 }
 
 export function useTaskDrafts(taskId: string): Array<{ field: string; value: string }> {
-  const get = useCallback(() => JSON.stringify(readTaskDrafts(taskId)), [taskId]);
-  const stored = useSyncExternalStore(subscribe, get, () => "[]");
+  const key = useDraftKey(taskId);
+  const get = useCallback(() => JSON.stringify(readTaskDrafts(key)), [key]);
+  const stored = useSyncExternalStore(subscribeDrafts, get, () => "[]");
   return useMemo(() => JSON.parse(stored) as ReturnType<typeof readTaskDrafts>, [stored]);
 }
 
 /** Like `useStoredDraft`, with the server value the draft started from. */
-export function useStoredDraftRecord(key: string): DraftRecord | null {
+export function useStoredDraftRecord(name: string): DraftRecord | null {
+  const key = useDraftKey(name);
   useEffect(() => {
     pruneExpiredDraft(key);
   }, [key]);
 
   // The snapshot has to be a primitive: a freshly parsed record would never compare equal.
   const get = useCallback(() => JSON.stringify(readDraftRecord(key)), [key]);
-  const stored = useSyncExternalStore(subscribe, get, () => "null");
+  const stored = useSyncExternalStore(subscribeDrafts, get, () => "null");
   return useMemo(() => JSON.parse(stored) as DraftRecord | null, [stored]);
 }
 
@@ -344,12 +429,13 @@ function saveSender(key: string, state: SenderState, record: DraftRecord | null,
  * A stored draft that is sent as a whole message. It stays stored until the server takes it, so
  * closing the tab while it is on its way still brings it back; on success only newer text stays.
  */
-export function useDraftSender(key: string, separator = "\n\n") {
+export function useDraftSender(name: string, separator = "\n\n") {
+  const key = useDraftKey(name);
   const getSnapshot = useCallback(() => {
     const state = senderState(key);
     return JSON.stringify({ record: state.record, revision: state.revision, send: state.send });
   }, [key]);
-  const snapshot = useSyncExternalStore(subscribe, getSnapshot, () => "null");
+  const snapshot = useSyncExternalStore(subscribeDrafts, getSnapshot, () => "null");
   const data = useMemo(
     () =>
       snapshot === "null"
@@ -458,7 +544,19 @@ export function useDraftSender(key: string, separator = "\n\n") {
   return { value, sending, setValue, beginSend, failSend, succeedSend, changeSendKey };
 }
 
+const signedOutElsewhereListeners = new Set<() => void>();
+
+/** Runs when another tab signed this account out, before this one drops what was typed in it. */
+export function onSignedOutElsewhere(listener: () => void): () => void {
+  signedOutElsewhereListeners.add(listener);
+  return () => {
+    signedOutElsewhereListeners.delete(listener);
+  };
+}
+
 function storedChange(key: string, record: DraftRecord | null): void {
+  // Sent or dropped in another tab, unless that one is signing out and clears them all.
+  if (!record && !wasSignedOut(currentAccount())) typedHere.delete(key);
   const state = senderStates.get(key);
   if (state) {
     const next = followStoredDraft({ record: state.record, changed: state.changed }, record);
@@ -482,10 +580,11 @@ if (typeof window !== "undefined") {
         const account = event.data.signedOut as string | null;
         // It can arrive late, when this tab already shows somebody else.
         if (account !== currentAccount()) return removeStoredDrafts(account);
+        for (const listener of signedOutElsewhereListeners) listener();
         draftBlock = draftBlockAfterSignOut(draftBlock, true);
         clearDrafts(account);
       } else if (event.data === "signed-in") {
-        const me = queryClient.getQueryData<Me | null>(queryKeys.auth);
+        const me = currentMe();
         if (draftBlock.blocked || (!me?.user && !me?.token))
           void queryClient.refetchQueries({ queryKey: queryKeys.auth });
       }
@@ -499,9 +598,8 @@ if (typeof window !== "undefined") {
       }
       return;
     }
-    const prefix = prefixOf();
-    if (!event.key.startsWith(prefix)) return;
-    storedChange(event.key.slice(prefix.length), parseDraftRecord(event.newValue));
+    if (!event.key.startsWith(ROOT)) return;
+    storedChange(event.key.slice(ROOT.length), parseDraftRecord(event.newValue));
   });
   queryClient.getQueryCache().subscribe((event) => {
     if (event.type !== "updated" || event.query.queryKey[0] !== queryKeys.auth[0]) return;
@@ -529,3 +627,10 @@ onSignOut((deliberate) => {
 });
 
 onAccountChange(clearDrafts);
+
+// Nothing on its way there is answered any more, so what was being sent counts as unsent text again.
+onScopeLost(({ key }) => {
+  for (const name of senderStates.keys()) {
+    if (name.startsWith(`${key}:`)) senderStates.delete(name);
+  }
+});

@@ -1,6 +1,7 @@
 import { Check, ChevronDown, Search, User, UserCheck, Users } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useMe, useUsers } from "../../api/hooks";
+import { offLabel } from "../../lib/assigning";
 import {
   type CalendarFilterOption,
   calendarAssigneeLabel,
@@ -178,7 +179,7 @@ export function CalendarAssigneeFilter({
                     </span>
                     {option.user?.disabled && (
                       <span className="shrink-0 text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
-                        Turned off
+                        {offLabel(option.user)}
                       </span>
                     )}
                     {selected && <Check className="h-3.5 w-3.5 shrink-0 text-accent" aria-hidden="true" />}

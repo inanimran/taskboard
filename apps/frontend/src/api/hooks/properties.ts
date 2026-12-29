@@ -19,9 +19,10 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { formatDue, type TimeFormat } from "../../lib/date";
-import { api, recoverInterval } from "../client";
+import { recoverInterval } from "../client";
 import { queryKeys } from "../keys";
 import { propertiesQuery } from "../queries";
+import { apiOf } from "../scope";
 import { invalidateTaskViews, resolveBoardKeys } from "./taskCaches";
 
 export type PropertyTypeMeta = { label: string; icon: LucideIcon };
@@ -276,7 +277,7 @@ export function useCreateProperty() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ boardId, input }: { boardId: string; input: NewPropertyInput }) =>
-      api.properties.create(boardId, input),
+      apiOf(qc).properties.create(boardId, input),
     onMutate: async ({ boardId, input }) => {
       const key = queryKeys.properties(boardId);
       await qc.cancelQueries({ queryKey: key });
@@ -321,7 +322,7 @@ export type UpdatePropertyVars = { id: string; patch: PropertyPatch; boardId?: s
 export function useUpdateProperty() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, patch }: UpdatePropertyVars) => api.properties.update(id, patch),
+    mutationFn: ({ id, patch }: UpdatePropertyVars) => apiOf(qc).properties.update(id, patch),
     onMutate: async ({ id, patch, boardId }) => {
       const resolvedBoardId = boardId ?? boardIdOfProperty(qc, id);
       if (!resolvedBoardId) return { key: null, previous: undefined, resolvedBoardId: undefined };
@@ -356,7 +357,7 @@ export function useUpdateProperty() {
 export function useReorderProperties(boardId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (ids: string[]) => api.properties.reorder(boardId, ids),
+    mutationFn: (ids: string[]) => apiOf(qc).properties.reorder(boardId, ids),
     onMutate: async (ids) => {
       const key = queryKeys.properties(boardId);
       await qc.cancelQueries({ queryKey: key });
@@ -377,7 +378,7 @@ export function useReorderProperties(boardId: string) {
 export function useDeleteProperty() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id }: { id: string; boardId?: string }) => api.properties.delete(id),
+    mutationFn: ({ id }: { id: string; boardId?: string }) => apiOf(qc).properties.delete(id),
     onMutate: async ({ id, boardId }) => {
       const resolvedBoardId = boardId ?? boardIdOfProperty(qc, id);
       if (!resolvedBoardId) return { key: null, previous: undefined, resolvedBoardId: undefined };
@@ -407,9 +408,10 @@ export function useDeleteProperty() {
 
 /** Reads a property from the server so option edits merge with changes made elsewhere. */
 export async function fetchFreshProperty(
+  qc: QueryClient,
   property: Pick<BoardProperty, "id" | "boardId">,
 ): Promise<BoardProperty | undefined> {
-  const properties = await api.properties.list(property.boardId);
+  const properties = await apiOf(qc).properties.list(property.boardId);
   return properties.find((item) => item.id === property.id);
 }
 

@@ -1,9 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { StaleWriteError } from "@taskboard/client";
 import { useState } from "react";
-import { api, errorMessage, isApiError } from "../../api/client";
+import { errorMessage, isApiError } from "../../api/client";
 import { useBoard, useTask, useUpdateTask } from "../../api/hooks";
 import { queryKeys } from "../../api/keys";
+import { apiOf } from "../../api/scope";
 import {
   Button,
   Dialog,
@@ -103,7 +104,7 @@ export function RestoreNotes({
   const start = async () => {
     setBusy(true);
     try {
-      const fresh = await api.tasks.get(taskId);
+      const fresh = await apiOf(qc).tasks.get(taskId);
       const now = notesRestoreAction(from, to, fresh.notes);
       if (now === "hidden") {
         qc.setQueryData(queryKeys.task(fresh.id), fresh);

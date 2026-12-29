@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import type { Board } from "@taskboard/client";
 import {
@@ -18,9 +19,12 @@ import {
 } from "lucide-react";
 import { type FormEvent, useId, useLayoutEffect, useState } from "react";
 import { useBoardAction } from "../../api/board-hooks";
-import { api, errorMessage } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import { useUpdateBoard } from "../../api/hooks";
+import { apiOf } from "../../api/scope";
 import { cn } from "../../lib/cn";
+import { useTypedText } from "../../lib/unsavedTexts";
+import { useWorkspaceParams } from "../../lib/workspace";
 import {
   Badge,
   Button,
@@ -40,7 +44,7 @@ import {
   Tooltip,
   useToast,
 } from "../../ui";
-import { TopBarTitle } from "../AppShell";
+import { TopBarTitle } from "../TopBar";
 import { LabelsDialog } from "./LabelsManager";
 import type { BoardView, StatusFilter } from "./search";
 import { useUndoToast } from "./undo";
@@ -66,6 +70,8 @@ export function BoardHeader({
   const action = useBoardAction();
   const navigate = useNavigate();
   const { toast } = useToast();
+  const qc = useQueryClient();
+  const workspace = useWorkspaceParams();
   const undoToast = useUndoToast();
   const [editing, setEditing] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -115,7 +121,10 @@ export function BoardHeader({
             title: `Archived ${board.name}`,
             description: "It no longer shows in the sidebar.",
             undoMessage: `${board.name} is back from the archive`,
-            undo: () => api.boards.unarchive(board.id).then(() => undefined),
+            undo: () =>
+              apiOf(qc)
+                .boards.unarchive(board.id)
+                .then(() => undefined),
           });
         },
         onError: fail(archived ? "Could not unarchive the board" : "Could not archive the board"),
@@ -129,13 +138,20 @@ export function BoardHeader({
       {
         onSuccess: () => {
           setDeleting(false);
-          void navigate({ to: "/" });
+          void navigate({ to: "/$workspaceSlug", params: workspace });
           undoToast({
             title: `Deleted ${board.name}`,
             description: "Its tasks went to the trash with it.",
             undoMessage: `${board.name} is back`,
-            undo: () => api.boards.restore(board.id).then(() => undefined),
-            onUndone: () => void navigate({ to: "/boards/$boardId", params: { boardId: board.id } }),
+            undo: () =>
+              apiOf(qc)
+                .boards.restore(board.id)
+                .then(() => undefined),
+            onUndone: () =>
+              void navigate({
+                to: "/$workspaceSlug/boards/$boardId",
+                params: { ...workspace, boardId: board.id },
+              }),
           });
         },
         onError: fail("Could not delete the board"),
@@ -350,13 +366,15 @@ function ViewButton({
   );
 }
 
-function EditBoardDialog({ board, onClose }: { board: Board; onClose: () => void }) {
+export function EditBoardDialog({ board, onClose }: { board: Board; onClose: () => void }) {
   const updateBoard = useUpdateBoard();
   const [name, setName] = useState(board.name);
   const [key, setKey] = useState(board.key);
   const [description, setDescription] = useState(board.description ?? "");
   const [error, setError] = useState<string | null>(null);
   const fieldId = useId();
+  useTypedText("Board name", name === board.name ? "" : name);
+  useTypedText("Board description", description === (board.description ?? "") ? "" : description);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();

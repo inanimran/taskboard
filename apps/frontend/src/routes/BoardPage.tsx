@@ -12,7 +12,6 @@ import {
   useSettings,
   useUsers,
 } from "../api/hooks";
-import { TopBarActions, TopBarRow, useTopBar } from "../components/AppShell";
 import { BoardHeader, ViewSwitch } from "../components/board/BoardHeader";
 import { BoardLoading } from "../components/board/BoardLoading";
 import { BAR_BUTTON, BoardFilterButton, BoardFilterChips } from "../components/board/BoardToolbar";
@@ -34,6 +33,7 @@ import { NewTaskDialog } from "../components/NewTaskDialog";
 import { BoardNotFound } from "../components/states/BoardNotFound";
 import { PageState } from "../components/states/PageState";
 import { ServerAway } from "../components/states/ServerAway";
+import { TopBarActions, TopBarRow, useTopBar } from "../components/TopBar";
 import { type DueOptions, dayKey, safeTimezone, timeFormatOf } from "../lib/date";
 import { useHotkey } from "../lib/hotkeys";
 import { Button, useToast } from "../ui";

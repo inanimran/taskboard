@@ -1,5 +1,6 @@
-import type { QueryClient } from "@tanstack/react-query";
+import { queryClient } from "./client";
 import { queryKeys } from "./keys";
+import { openScopes } from "./scope";
 
 export type EventQueryPlan = {
   keys: ReadonlyArray<readonly unknown[]>;
@@ -10,18 +11,34 @@ export type EventQueryPlan = {
   boardCards?: boolean;
 };
 
+/** What an account event refreshes: in the workspace on screen, and beside the session. */
+export type AccountEventPlan = {
+  workspace: readonly (readonly unknown[])[];
+  account: readonly (readonly unknown[])[];
+};
+
 /**
  * Account events only touch the account directory and this account's own data. They must not
- * refresh boards, tasks, activity or the trash.
+ * refresh boards, tasks, activity or the trash. `isMe` is whether the event is about oneself.
  */
-export function accountEventQueryKeys(entity: string): readonly (readonly unknown[])[] | null {
+export function accountEventPlan(entity: string, isMe: boolean): AccountEventPlan | null {
   if (entity === "user") {
-    return [queryKeys.users, queryKeys.userLinks, queryKeys.auth, queryKeys.tokens];
+    return {
+      workspace: [queryKeys.users, queryKeys.invites, queryKeys.tokens],
+      account: [
+        ...(isMe ? [queryKeys.auth] : []),
+        queryKeys.accounts,
+        queryKeys.resetLinks,
+        queryKeys.serverWorkspaces,
+      ],
+    };
   }
   // A person's own place in a workspace, or its name or address: the session says which it shows now.
-  if (entity === "workspace") return [queryKeys.auth];
-  if (entity === "user_link") return [queryKeys.users, queryKeys.userLinks];
-  if (entity === "token") return [queryKeys.tokens];
+  if (entity === "workspace") {
+    return { workspace: [], account: [queryKeys.auth, queryKeys.serverWorkspaces] };
+  }
+  if (entity === "user_link") return { workspace: [queryKeys.invites], account: [queryKeys.resetLinks] };
+  if (entity === "token") return { workspace: [queryKeys.tokens], account: [] };
   return null;
 }
 
@@ -42,12 +59,14 @@ export function userEventQueryKeys(action: string): readonly (readonly unknown[]
  * Refreshes in the tab that changed an account what the event refreshes in the others; it ignores its own.
  * `onTasks` is for changes that show on tasks: a name, a role, or turning somebody on or off.
  */
-export function refreshAfterUserChange(qc: QueryClient, { onTasks }: { onTasks: boolean }): void {
-  const keys = [
-    ...(accountEventQueryKeys("user") ?? []),
-    ...(onTasks ? (userEventQueryKeys("updated") ?? []) : []),
-  ];
-  for (const queryKey of keys) void qc.invalidateQueries({ queryKey });
+export function refreshAfterUserChange({ onTasks }: { onTasks: boolean }): void {
+  const plan = accountEventPlan("user", true);
+  for (const queryKey of plan?.account ?? []) void queryClient.invalidateQueries({ queryKey });
+  const keys = [...(plan?.workspace ?? []), ...(onTasks ? (userEventQueryKeys("updated") ?? []) : [])];
+  // An account shows in every workspace it is in; those that are not on screen only turn stale.
+  for (const { qc } of openScopes()) {
+    for (const queryKey of keys) void qc.invalidateQueries({ queryKey });
+  }
 }
 
 /** "Got it" and opening a task only touch Home and the sidebar count, never boards. */

@@ -33,21 +33,26 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
   const multiUser = useMultiUser();
   const { data: users = [] } = useUsers();
   const { data: me } = useMe();
-  const [boardId, setBoardId] = useState("");
-  const [assigneeId, setAssigneeId] = useState<string | null>(null);
   const [assigneeOpen, setAssigneeOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const quick = useQuickAdd({
     place: "dialog",
-    defaultBoardId: boardId || undefined,
     labelsEnabled: open,
-    assigneeId,
     onSubmitted: (keepOpen) => {
       if (keepOpen) inputRef.current?.focus();
-      else onOpenChange(false);
+      else close();
     },
   });
-  const { setText } = quick;
+  const { pick, picked } = quick;
+  const { assigneeId } = picked;
+  const hasText = quick.text.trim() !== "";
+
+  /** Closing drops the text, like closing a new board. Leaving the page with it open does not. */
+  const close = () => {
+    quick.clear();
+    setAssigneeOpen(false);
+    onOpenChange(false);
+  };
 
   const wasOpen = useRef(false);
   useEffect(() => {
@@ -59,17 +64,11 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
           ?.id
       : undefined;
     const initial = matched ?? boards.find((b) => b.isDefault)?.id ?? boards[0]?.id ?? "";
-    // The boards list changes with every new task; the board picked for the next one must not.
-    setBoardId((current) => (!justOpened && boards.some((b) => b.id === current) ? current : initial));
-  }, [open, defaultBoardId, boards]);
-
-  useEffect(() => {
-    if (!open) {
-      setText("");
-      setAssigneeId(null);
-      setAssigneeOpen(false);
-    }
-  }, [open, setText]);
+    // The boards list changes with every new task; the board picked for the next one must not. Nor does
+    // the one picked for text that is still here from before.
+    if (picked.boardId && (!justOpened || hasText)) return;
+    if (initial !== picked.boardId) pick({ boardId: initial || null });
+  }, [open, defaultBoardId, boards, picked.boardId, hasText, pick]);
 
   const parsedAssigneeId = quick.parsed.assigneeId ?? null;
   const selectedAssigneeId = parsedAssigneeId ?? assigneeId;
@@ -92,12 +91,12 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    if (quick.submit()) onOpenChange(false);
+    if (quick.submit()) close();
     else inputRef.current?.focus();
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
       <DialogContent className="max-w-md!">
         <DialogHeader>
           <DialogTitle>New task</DialogTitle>
@@ -137,8 +136,8 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
                   </label>
                   <Select
                     id="new-task-board"
-                    value={quick.board?.id ?? boardId}
-                    onValueChange={setBoardId}
+                    value={quick.board?.id ?? ""}
+                    onValueChange={(boardId) => pick({ boardId })}
                     disabled={Boolean(quick.parsed.boardId)}
                     options={boards.map((b) => ({ value: b.id, label: `${b.name} (${b.key})` }))}
                   />
@@ -195,7 +194,7 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
                             : null
                         }
                         onPick={(user) => {
-                          setAssigneeId(user?.id ?? null);
+                          pick({ assigneeId: user?.id ?? null });
                           setAssigneeOpen(false);
                         }}
                       />
@@ -210,7 +209,7 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
               <Kbd>shift+enter</Kbd>
               <span>to add another</span>
             </p>
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" onClick={close}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" disabled={!quick.parsed.title}>

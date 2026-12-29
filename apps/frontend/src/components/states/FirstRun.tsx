@@ -5,7 +5,9 @@ import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency"
 import { randomId } from "../../api/ownEvents";
 import { APP_NAME } from "../../lib/appName";
 import { cn } from "../../lib/cn";
+import { useTypedText } from "../../lib/unsavedTexts";
 import { useCoarsePointer } from "../../lib/useMediaQuery";
+import { useWorkspaceParams } from "../../lib/workspace";
 import { Button, Input } from "../../ui";
 
 export const FIRST_RUN_STAGES = ["To do", "Doing", "Done"] as const;
@@ -32,6 +34,8 @@ export function FirstRun({ onCreateBoard, onCreated, showConnectAgent = true, cl
   const requestKeyRef = useRef(randomId());
   const inputRef = useRef<HTMLInputElement>(null);
   const coarse = useCoarsePointer();
+  const params = useWorkspaceParams();
+  useTypedText("New board", boardCreated ? "" : name);
 
   useEffect(() => {
     if (!coarse && !boardCreated) inputRef.current?.focus();
@@ -117,7 +121,8 @@ export function FirstRun({ onCreateBoard, onCreated, showConnectAgent = true, cl
       {showConnectAgent && (
         <p className={cn("text-sm text-ink-secondary", !boardCreated && "mt-3")}>
           <Link
-            to="/settings"
+            to="/$workspaceSlug/settings/keys"
+            params={params}
             hash="mcp"
             className="font-medium text-accent hover:text-accent-hover hover:underline"
           >

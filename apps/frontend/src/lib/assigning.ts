@@ -2,6 +2,20 @@ import type { TaskAssigneeRef, UserListItem } from "@taskboard/client";
 
 export type PersonRef = { id: string; username: string; disabled?: boolean };
 
+/** Why somebody cannot be given tasks: their account is turned off, or they are not in the workspace now. */
+type Off = { disabled?: boolean; removed?: boolean; former?: boolean };
+
+export function offLabel({ disabled, removed, former }: Off): "Removed" | "Turned off" | null {
+  if (removed || former) return "Removed";
+  return disabled ? "Turned off" : null;
+}
+
+/** The same behind a name, as in "maria (turned off)". */
+export function offSuffix(user: Off): string {
+  const label = offLabel(user);
+  return label ? ` (${label.toLowerCase()})` : "";
+}
+
 /** One person per task; single-account installs hide all of it. Turned-off accounts still count. */
 export function isMultiUser(users: readonly unknown[] | undefined): boolean {
   return (users?.length ?? 0) > 1;

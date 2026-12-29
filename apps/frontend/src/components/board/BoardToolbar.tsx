@@ -2,6 +2,7 @@ import type { BoardProperty, PropertyType } from "@taskboard/client";
 import { Check, ChevronRight, ListFilter, Search, X } from "lucide-react";
 import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { PROPERTY_TYPE_META, parsePropertyNumber, parsePropertyUrl } from "../../api/hooks/properties";
+import { offLabel, offSuffix } from "../../lib/assigning";
 import { cn } from "../../lib/cn";
 import { isDateString } from "../../lib/date";
 import { useIsMobile } from "../../lib/useMediaQuery";
@@ -571,13 +572,7 @@ function PropertyFilterOptions({
 function OptionMark({ option }: { option: FilterDef["options"][number] }) {
   if (option.unassigned) return <UnassignedIcon size="sm" />;
   if (option.user) {
-    return (
-      <Avatar
-        user={option.user}
-        size="sm"
-        label={`${option.user.username}${option.user.disabled ? " (turned off)" : ""}`}
-      />
-    );
+    return <Avatar user={option.user} size="sm" label={`${option.user.username}${offSuffix(option.user)}`} />;
   }
   if (option.color !== undefined) {
     return (
@@ -613,7 +608,7 @@ function FilterOptions({
         <span className="min-w-0 flex-1 truncate">{option.label}</span>
         {option.user?.disabled && (
           <span className="ml-auto shrink-0 text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
-            Turned off
+            {offLabel(option.user)}
           </span>
         )}
       </DropdownMenuCheckboxItem>
@@ -727,7 +722,7 @@ function SearchableFilterOptions({
             </span>
             {option.user?.disabled && (
               <span className="shrink-0 text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
-                Turned off
+                {offLabel(option.user)}
               </span>
             )}
           </button>

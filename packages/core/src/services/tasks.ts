@@ -4,7 +4,7 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, StartOver, snapshot, tx } from "../ctx";
 import { parseTaskIdentifier, taskIdentifierOf } from "../identifiers";
-import { normalizeTaskDue, recurrenceDayFor, validateRemindOffset } from "../recurrence";
+import { normalizeTaskDue, parseRecurrence, recurrenceDayFor, validateRemindOffset } from "../recurrence";
 import { clockOf, dueDay, instantForClockOnCallerDay, isDateOnly, isDateString } from "../time";
 import type { NewRow } from "../workspaceDb";
 import { logActivity, logNotesSaveActivity, type PendingActivity } from "./activity";
@@ -24,7 +24,7 @@ import {
   removeCrossBoardDependencies,
   writeDependencyChange,
 } from "./dependencies";
-import { validateLabelIds } from "./labels";
+import { setTaskLabels, validateLabelIds } from "./labels";
 import { lockFound, lockSubtree, lockTask, lockTasks } from "./locks";
 import { memberRole } from "./memberRole";
 import { syncMentions } from "./mentions";
@@ -347,6 +347,14 @@ export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
 export type TaskPatchExpected = {
   title?: string | null;
   notes?: string | null;
+  priority?: TaskPriority | "none";
+  dueAt?: string | null;
+  remindOffset?: number | null;
+  recurrence?: string | null;
+  boardId?: string;
+  stageId?: string | null;
+  assigneeId?: string | null;
+  labelIds?: string[];
 };
 
 export type TaskPatch = {
@@ -369,7 +377,12 @@ export type TaskPatch = {
   addDependsOn?: string[];
   /** Tasks to remove from the dependency list. */
   removeDependsOn?: string[];
-  /** Text values the editor started from; mismatches fail with `stale_write` before any change. */
+  /** Full replacement list of labels, of the board the task is on afterwards. */
+  labelIds?: string[];
+  /**
+   * Values the change started from. When one was changed since, and not to what this patch wants, all of it
+   * fails with `stale_write` before any change.
+   */
   expected?: TaskPatchExpected;
   /**
    * Says that `assigneeId` takes back an assignee change; `undo.assigneeId` is whom that change set. Refused
@@ -384,7 +397,53 @@ export type TaskPatch = {
  * `moveTask`; completion stays in `completeTask`/`reopenTask` so descendants and recurrence stay right.
  */
 export async function updateTask(ctx: Ctx, idOrIdentifier: string, patch: TaskPatch): Promise<Task> {
-  return await tx(ctx, async (ctx) => await taskDto(ctx, await updateTaskInTx(ctx, idOrIdentifier, patch)));
+  return await tx(ctx, async (ctx) => {
+    const row = await updateTaskInTx(ctx, idOrIdentifier, patch);
+    return patch.labelIds ? await setTaskLabels(ctx, row.id, patch.labelIds) : await taskDto(ctx, row);
+  });
+}
+
+/** The fields besides the texts that are not what the patch started from, nor what it wants. */
+async function changedSince(ctx: Ctx, before: TaskRow, patch: TaskPatch): Promise<string[]> {
+  const { expected = {} } = patch;
+  const dueOf = (value: string | null) => normalizeTaskDue(value, ctx.tz).dueAt;
+  // A board can be named by its key too. One that is not there matches none, and says nothing more.
+  const boardOf = async (ref: string | null | undefined) => ref && ((await resolveBoardId(ctx, ref)) ?? ref);
+  const due = dueFieldsOf(before).dueAt;
+  // A repeating task keeps its time when it only gets another day.
+  const keepsClock = before.recurrenceClock !== null && patch.recurrence === undefined;
+  const isWantedDay = keepsClock && due && patch.dueAt && dueDay(due, ctx.tz) === patch.dueAt.trim();
+  const pairs: [string, unknown, unknown, unknown][] = [
+    ["priority", before.priority, expected.priority, patch.priority],
+    [
+      "dueAt",
+      due,
+      expected.dueAt === undefined ? undefined : dueOf(expected.dueAt),
+      isWantedDay ? due : patch.dueAt === undefined ? undefined : dueOf(patch.dueAt),
+    ],
+    ["remindOffset", before.remindOffset, expected.remindOffset, patch.remindOffset],
+    [
+      "recurrence",
+      before.recurrence,
+      expected.recurrence === undefined ? undefined : parseRecurrence(expected.recurrence) || null,
+      patch.recurrence === undefined ? undefined : parseRecurrence(patch.recurrence) || null,
+    ],
+    ["boardId", before.boardId, await boardOf(expected.boardId), await boardOf(patch.boardId)],
+    ["stageId", before.stageId, expected.stageId, patch.stageId],
+    ["assigneeId", before.assigneeId, expected.assigneeId, patch.assigneeId],
+  ];
+  if (expected.labelIds) {
+    const rows = await ctx.ws
+      .select({ id: schema.taskLabels.labelId })
+      .from(schema.taskLabels)
+      .where(eq(schema.taskLabels.taskId, before.id));
+    const sorted = (ids: string[] | undefined) => ids && [...new Set(ids)].sort().join();
+    const stored = sorted(rows.map(({ id }) => id));
+    pairs.push(["labelIds", stored, sorted(expected.labelIds), sorted(patch.labelIds)]);
+  }
+  return pairs.flatMap(([field, stored, started, next]) =>
+    started !== undefined && stored !== started && stored !== next ? [field] : [],
+  );
 }
 
 type TaskPlacement = { parentTaskId?: string | null; boardId?: string | null };
@@ -491,7 +550,8 @@ export async function updateTaskInTx(
   if (patch.notes !== undefined) values.notes = normalizeNotes(patch.notes);
 
   if (patch.expected) {
-    const stale: ("title" | "notes")[] = [];
+    const stale = await changedSince(ctx, before, patch);
+    const changedFields = stale.length > 0;
     if (patch.expected.title !== undefined) {
       const stored = before.title ?? "";
       const started = patch.expected.title ?? "";
@@ -505,9 +565,10 @@ export async function updateTaskInTx(
       if (stored !== started && stored !== next) stale.push("notes");
     }
     if (stale.length) {
-      throw new ServiceError("stale_write", "Task text changed since you started editing", {
-        task: await taskDto(ctx, before),
-      });
+      const what = changedFields
+        ? "The task was changed since"
+        : "Task text changed since you started editing";
+      throw new ServiceError("stale_write", what, { task: await taskDto(ctx, before) });
     }
   }
 

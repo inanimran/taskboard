@@ -2,12 +2,17 @@ import type { TaskAssigneeRef, UserListItem } from "@taskboard/client";
 import { Check, Search } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useMe, useUsers } from "../api/hooks";
+import { offLabel, offSuffix } from "../lib/assigning";
 import { cn } from "../lib/cn";
 import { Input, PopoverList } from "../ui";
 import { Avatar, UnassignedIcon } from "./Avatar";
 
 type PickerItem =
-  | { kind: "user"; user: { id: string; username: string; disabled?: boolean }; hint?: string }
+  | {
+      kind: "user";
+      user: { id: string; username: string; disabled?: boolean; removed?: boolean };
+      hint?: string;
+    }
   | { kind: "unassigned" };
 
 const ROW =
@@ -56,7 +61,9 @@ export function AssigneePicker({
     if (!hasValue || !value) return null;
     if (current?.id === value) return current;
     const listed = users.find((user) => user.id === value);
-    return listed ? { id: listed.id, username: listed.username, disabled: listed.disabled } : null;
+    return listed
+      ? { id: listed.id, username: listed.username, disabled: listed.disabled, removed: "former" in listed }
+      : null;
   }, [current, hasValue, users, value]);
 
   const allItems = useMemo<PickerItem[]>(() => {
@@ -67,7 +74,11 @@ export function AssigneePicker({
     if (meUser) items.push({ kind: "user", user: meUser, hint: "You" });
     items.push({ kind: "unassigned" });
     if (currentUser?.disabled && currentUser.id !== meUser?.id) {
-      items.push({ kind: "user", user: { ...currentUser, disabled: true }, hint: "Turned off" });
+      items.push({
+        kind: "user",
+        user: { ...currentUser, disabled: true },
+        hint: offLabel(currentUser) ?? undefined,
+      });
     }
     for (const user of others) {
       items.push({ kind: "user", user: { id: user.id, username: user.username, disabled: false } });
@@ -192,11 +203,7 @@ export function AssigneePicker({
                 onClick={() => pick(item)}
                 className={cn(ROW, focused && "bg-surface-hover", user.disabled && "text-ink-muted")}
               >
-                <Avatar
-                  user={user}
-                  size="md"
-                  label={`${user.username}${user.disabled ? " (turned off)" : ""}`}
-                />
+                <Avatar user={user} size="md" label={`${user.username}${offSuffix(user)}`} />
                 <span className="min-w-0 flex-1 truncate" title={user.username}>
                   {user.username}
                 </span>

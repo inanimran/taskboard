@@ -10,13 +10,15 @@ export type EventStreamOptions = {
     listener: (event: TaskboardEvent) => void,
     options: { onStatus: (status: SubscribeStatus) => void },
   ) => () => void;
-  /** Asks the server who is signed in. */
+  /** Asks the server who is signed in. While somebody signs out here it waits. */
   me: () => Promise<Me>;
   onEvent: (event: TaskboardEvent) => void;
   onStatus: (status: SubscribeStatus) => void;
   /** The server refused the stream, yet somebody is signed in: maybe a different person by now. */
   onSession: (me: Me) => void;
   onSignedOut: () => void;
+  /** The person is no longer in the workspace, or it is archived; then the stream is over. */
+  isLost: () => boolean;
 };
 
 /**
@@ -41,7 +43,7 @@ export function startEventStream(options: EventStreamOptions): () => void {
       if (isApiError(error) && error.status === 401) return options.onSignedOut();
     }
     // Showing another account may have ended this stream.
-    if (disposed) return;
+    if (disposed || options.isLost()) return;
     timer = setTimeout(connect, Math.min(RESTART_MAX_MS, RESTART_MS * 2 ** refused));
     refused += 1;
   };

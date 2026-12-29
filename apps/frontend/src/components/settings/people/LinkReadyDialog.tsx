@@ -19,6 +19,8 @@ export type ReadyLink = {
   kind: "invite" | "reset";
   role?: UserRole;
   username?: string;
+  /** The workspace an invite leads into. */
+  workspaceName?: string;
   url: string;
 };
 
@@ -97,10 +99,10 @@ export function LinkReadyDialog({ link, onClose }: { link: ReadyLink | null; onC
                 </Button>
               </div>
             </div>
-            <p className="mt-3 text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            <p className="mt-3 break-words text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
               {isReset
                 ? "Expires in 7 days · Works once"
-                : `Role: ${roleLabel(link.role ?? "member")} · Expires in 7 days · Works once`}
+                : `${link.workspaceName ? `Workspace: ${link.workspaceName} · ` : ""}Role: ${roleLabel(link.role ?? "member")} · Expires in 7 days · Works once`}
             </p>
             <span role="status" className="sr-only">
               {copied ? "Link copied" : ""}

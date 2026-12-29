@@ -9,11 +9,13 @@ import type {
 } from "@taskboard/client";
 import { isApiError } from "../api/client";
 import { findTaskInCaches } from "../api/hooks/taskCaches";
-import { onTaskStorageCleared, RECENT_TASKS_KEY } from "./taskStorage";
+import { onTaskStorageCleared, recentTasksKey } from "./taskStorage";
 
 const HOME_GROUPS = ["overdue", "today", "upcoming", "noDate", "doneToday"] as const;
 
-const pickedMentions = new Map<string, TaskMentionRef>();
+/** Per workspace, by its query client: WEB-1 of one is another task than WEB-1 of the next. */
+let picked = new WeakMap<QueryClient, Map<string, TaskMentionRef>>();
+const NONE_PICKED: ReadonlyMap<string, TaskMentionRef> = new Map();
 const listeners = new Set<() => void>();
 
 export function taskToMentionRef(
@@ -33,7 +35,9 @@ export function taskToMentionRef(
 }
 
 /** Remembers a picked mention locally so it renders as a link immediately, before the server answers. */
-export function rememberMention(ref: TaskMentionRef): void {
+export function rememberMention(qc: QueryClient, ref: TaskMentionRef): void {
+  const pickedMentions = picked.get(qc) ?? new Map<string, TaskMentionRef>();
+  picked.set(qc, pickedMentions);
   const key = ref.identifier.toUpperCase();
   pickedMentions.set(key, ref);
   if (pickedMentions.size > 200) {
@@ -43,8 +47,8 @@ export function rememberMention(ref: TaskMentionRef): void {
   for (const listener of listeners) listener();
 }
 
-export function getPickedMentions(): ReadonlyMap<string, TaskMentionRef> {
-  return pickedMentions;
+export function getPickedMentions(qc: QueryClient): ReadonlyMap<string, TaskMentionRef> {
+  return picked.get(qc) ?? NONE_PICKED;
 }
 
 export function subscribePickedMentions(listener: () => void): () => void {
@@ -55,8 +59,7 @@ export function subscribePickedMentions(listener: () => void): () => void {
 }
 
 onTaskStorageCleared(() => {
-  if (pickedMentions.size === 0) return;
-  pickedMentions.clear();
+  picked = new WeakMap();
   for (const listener of listeners) listener();
 });
 
@@ -67,10 +70,10 @@ export function lookupCachedMentionRef(qc: QueryClient, identifier: string): Tas
 }
 
 /** Reads the command palette's recent-tasks list as a map from task id to recency rank (0 = most recent). */
-export function readRecentTaskOrder(): Map<string, number> {
+export function readRecentTaskOrder(scope: string): Map<string, number> {
   const order = new Map<string, number>();
   try {
-    const raw = localStorage.getItem(RECENT_TASKS_KEY);
+    const raw = localStorage.getItem(recentTasksKey(scope));
     if (!raw) return order;
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return order;

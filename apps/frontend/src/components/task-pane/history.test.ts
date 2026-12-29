@@ -348,4 +348,14 @@ it("describes assignment changes with snapshotted or looked-up names", () => {
     "token:Claude: unassigned bob",
     "token:Claude: reassigned this from alice to carol",
   ]);
+  // Of somebody who left the workspace only the id is known.
+  const gone = "d87c6d37-6d57-4143-9774-64b2bfd05ba7";
+  expect(
+    lines([
+      change("08:00:00", gone, "u2", {
+        fromUser: { id: gone, username: gone },
+        toUser: { id: "u2", username: "carol" },
+      }),
+    ]),
+  ).toEqual(["token:Claude: assigned this to carol"]);
 });

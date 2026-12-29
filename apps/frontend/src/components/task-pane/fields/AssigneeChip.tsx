@@ -1,5 +1,6 @@
 import type { Task } from "@taskboard/client";
 import { useRef } from "react";
+import { offLabel, offSuffix } from "../../../lib/assigning";
 import { useTaskActions } from "../../../lib/useTaskActions";
 import { Badge, Popover, PopoverContent, PopoverTrigger } from "../../../ui";
 import { AssigneePicker } from "../../AssigneePicker";
@@ -11,9 +12,7 @@ export function AssigneeChip({ task, open, onOpenChange }: ChipMenuProps & { tas
   const actions = useTaskActions();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const assignee = task.assignee;
-  const label = assignee
-    ? `Assignee: ${assignee.username}${assignee.disabled ? " (turned off)" : ""}`
-    : "Assignee: Unassigned";
+  const label = assignee ? `Assignee: ${assignee.username}${offSuffix(assignee)}` : "Assignee: Unassigned";
 
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
@@ -27,7 +26,7 @@ export function AssigneeChip({ task, open, onOpenChange }: ChipMenuProps & { tas
               </span>
               {assignee.disabled && (
                 <Badge variant="neutral" className="shrink-0">
-                  Turned off
+                  {offLabel(assignee)}
                 </Badge>
               )}
             </>

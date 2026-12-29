@@ -9,10 +9,10 @@ import type {
 } from "@taskboard/client";
 import { ringOf } from "../../lib/dayRing";
 import { noteMotion } from "../../lib/motion";
-import { api } from "../client";
 import { withCachedDefaultStages } from "../defaultStages";
 import { queryKeys } from "../keys";
 import { agentChangesQuery, homeQuery } from "../queries";
+import { apiOf } from "../scope";
 import { type CachedTask, findTaskInCaches, invalidateTaskViews, patchTask } from "./taskCaches";
 import { beginTaskWrite, endTaskWrite, predictTask, rollBackTaskWrite, type TaskWrite } from "./taskWrites";
 
@@ -39,7 +39,7 @@ export function useAgentChanges() {
 export function useMarkAgentChangesSeen() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (eventId: string) => api.agentChanges.markSeen({ eventId }),
+    mutationFn: (eventId: string) => apiOf(qc).agentChanges.markSeen({ eventId }),
     onMutate: async (eventId) => {
       await qc.cancelQueries({ queryKey: queryKeys.agentChanges });
       const previous = qc.getQueryData<AgentChangesResult>(queryKeys.agentChanges);
@@ -80,7 +80,7 @@ export async function confirmReminders(qc: QueryClient, ids: string[]): Promise<
   const before = ids.map((id) => ({ id, seenAt: findTaskInCaches(qc, id)?.reminderSeenAt }));
   for (const id of ids) patchTask(qc, id, (t) => ({ ...t, reminderSeenAt: now }));
   try {
-    await api.reminders.confirm(ids);
+    await apiOf(qc).reminders.confirm(ids);
   } catch (error) {
     for (const { id, seenAt } of before) {
       patchTask(qc, id, (t) => ({ ...t, reminderSeenAt: seenAt ?? null }));
@@ -115,7 +115,7 @@ export async function markAssignmentsSeen(qc: QueryClient, ids: string[]): Promi
   });
   for (const id of ids) patchTask(qc, id, (task) => ({ ...task, assignmentSeenAt: now }));
   try {
-    await api.assignments.markSeen(ids);
+    await apiOf(qc).assignments.markSeen(ids);
   } catch (error) {
     for (const { id, seenAt, notice } of before) {
       if (notice) {
@@ -178,7 +178,7 @@ export function useDismissQuestion() {
     mutationFn: async (question: HomeQuestion) => {
       const putBack = await hideQuestion(qc, question);
       try {
-        await api.comments.dismiss(question.comment.id);
+        await apiOf(qc).comments.dismiss(question.comment.id);
       } catch (error) {
         putBack();
         throw error;
@@ -193,7 +193,7 @@ export function useDismissQuestion() {
 export function useUndismissQuestion() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (question: HomeQuestion) => api.comments.undismiss(question.comment.id),
+    mutationFn: (question: HomeQuestion) => apiOf(qc).comments.undismiss(question.comment.id),
     onSettled: () => {
       invalidateTaskViews(qc);
       void qc.invalidateQueries({ predicate: ({ queryKey }) => queryKey[2] === "comments" });
@@ -247,7 +247,7 @@ export function useMoveDueDates() {
   });
 
   const undoBatches = async (batchIds: string[]) => {
-    for (const id of [...batchIds].reverse()) await api.tasks.undoBatch(id);
+    for (const id of [...batchIds].reverse()) await apiOf(qc).tasks.undoBatch(id);
     return [];
   };
   return {
@@ -260,7 +260,7 @@ export function useMoveDueDates() {
           const batchIds: string[] = [];
           try {
             for (const [dueAt, ids] of byDue) {
-              const { batchId } = await api.tasks.bulk({ ids, dueAt });
+              const { batchId } = await apiOf(qc).tasks.bulk({ ids, dueAt });
               if (batchId) batchIds.push(batchId);
             }
           } catch (error) {
@@ -283,7 +283,7 @@ export function useNextDatedTask(from: string, enabled: boolean) {
   const query: TaskQuery = { status: "open", dueFrom: from, assigneeId: ["me", "unassigned"], limit: 1 };
   return useQuery({
     queryKey: queryKeys.tasks(query),
-    queryFn: () => api.tasks.list(query),
+    queryFn: ({ client }) => apiOf(client).tasks.list(query),
     enabled,
   }).data?.tasks[0];
 }

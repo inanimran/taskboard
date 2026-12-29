@@ -29,25 +29,32 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useBoards, useDayRing, useReorderBoards, useUnseen } from "../api/hooks";
 import { reorderBoardIds } from "../api/hooks/boards";
-import { APP_NAME } from "../lib/appName";
 import { cn } from "../lib/cn";
+import type { DayRingState } from "../lib/dayRing";
 import { useTheme } from "../lib/theme";
 import { useCoarsePointer } from "../lib/useMediaQuery";
+import { useWorkspaceParams } from "../lib/workspace";
 import { Button, Dialog, DialogDrawerContent, Tooltip } from "../ui";
 import { DayRing } from "./DayRing";
+import {
+  CompactSwitcher,
+  DrawerSwitcher,
+  DrawerWorkspaces,
+  SidebarSwitcher,
+  type SwitcherActions,
+  useSwitcher,
+} from "./WorkspaceSwitcher";
 
-export interface SidebarProps {
+export interface SidebarProps extends SwitcherActions {
   collapsed: boolean;
   onToggleCollapse: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onOpenNewBoard: () => void;
   inert?: boolean;
-  /** The server cannot be reached; keep cached boards but do not offer to create one. */
-  offline?: boolean;
 }
 
 export function Sidebar({
@@ -57,13 +64,24 @@ export function Sidebar({
   onCloseMobile,
   onOpenNewBoard,
   inert = false,
-  offline = false,
+  workspaces,
+  onNewWorkspace,
+  onArchivedWorkspaces,
 }: SidebarProps) {
+  const switcher = { workspaces, onNewWorkspace, onArchivedWorkspaces };
+  const { several, hasMenu } = useSwitcher(workspaces);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
   const { data: boards = [], isLoading: boardsLoading } = useBoards();
   const unseen = useUnseen();
   const ring = useDayRing();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
+  /** What follows the workspace in the address: "" on Home. */
+  const page = pathname.split("/").slice(2).join("/");
   const { mode, resolved, cycleMode } = useTheme();
+
+  useEffect(() => {
+    if (!mobileOpen) setSwitcherOpen(false);
+  }, [mobileOpen]);
 
   const themeIcon =
     mode === "dark" ? (
@@ -95,19 +113,17 @@ export function Sidebar({
           isCompact ? "justify-center" : "justify-between",
         )}
       >
-        {!isCompact && (
-          <Link
-            to="/"
-            inert={offline}
-            onClick={isMobile ? onCloseMobile : undefined}
-            className="flex min-w-0 items-center gap-2 rounded-[var(--radius-md)] px-1 py-0.5 text-base font-semibold tracking-tight text-ink hover:text-accent pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:gap-2.5 pointer-coarse:text-[length:var(--tb-text-heading)]"
-          >
-            <DayRing day={ring} />
-            <span className="truncate" title={APP_NAME}>
-              {APP_NAME}
-            </span>
-          </Link>
-        )}
+        {!isCompact &&
+          (isMobile && hasMenu ? (
+            <DrawerSwitcher
+              ring={ring}
+              open={switcherOpen}
+              onOpenChange={setSwitcherOpen}
+              workspaces={workspaces}
+            />
+          ) : (
+            <SidebarSwitcher ring={ring} {...switcher} />
+          ))}
 
         {isMobile ? (
           <Button
@@ -138,16 +154,22 @@ export function Sidebar({
         )}
       </div>
 
+      {isMobile && switcherOpen && (
+        <DrawerWorkspaces
+          workspaces={workspaces}
+          onDone={onCloseMobile}
+          onNewWorkspace={onNewWorkspace}
+          onArchivedWorkspaces={onArchivedWorkspaces}
+        />
+      )}
+
       {/* Primary navigation */}
-      <nav
-        aria-label="Main navigation"
-        inert={offline}
-        className="tb-scroll-thin flex-1 overflow-y-auto px-2 py-2"
-      >
+      <nav aria-label="Main navigation" className="tb-scroll-thin flex-1 overflow-y-auto px-2 py-2">
+        {isCompact && hasMenu && <CompactSwitcher ring={ring} {...switcher} />}
         <div className="space-y-0.5">
           <NavItem
-            to="/"
-            active={pathname === "/"}
+            to="/$workspaceSlug"
+            active={page === ""}
             icon={
               <Home
                 className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
@@ -155,12 +177,13 @@ export function Sidebar({
               />
             }
             label="Home"
+            ring={several ? ring : undefined}
             compact={isCompact}
             onClick={isMobile ? onCloseMobile : undefined}
           />
           <NavItem
-            to="/calendar"
-            active={pathname === "/calendar"}
+            to="/$workspaceSlug/calendar"
+            active={page === "calendar"}
             icon={
               <Calendar
                 className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
@@ -172,8 +195,8 @@ export function Sidebar({
             onClick={isMobile ? onCloseMobile : undefined}
           />
           <NavItem
-            to="/activity"
-            active={pathname === "/activity"}
+            to="/$workspaceSlug/activity"
+            active={page === "activity"}
             icon={
               <Activity
                 className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
@@ -197,34 +220,29 @@ export function Sidebar({
                 Boards
               </span>
             )}
-            {!offline && (
-              <Tooltip content="New board" side="right">
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  iconOnly
-                  aria-label="New board"
-                  onClick={() => {
-                    if (isMobile) onCloseMobile();
-                    onOpenNewBoard();
-                  }}
-                  // Puts the plus itself, not its hit area, on the right edge of the counts below.
-                  className={cn("text-ink-muted hover:text-ink", !isCompact && "-mr-2 pointer-coarse:mr-0")}
-                >
-                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                </Button>
-              </Tooltip>
-            )}
+            <Tooltip content="New board" side="right">
+              <Button
+                size="sm"
+                variant="ghost"
+                iconOnly
+                aria-label="New board"
+                onClick={() => {
+                  if (isMobile) onCloseMobile();
+                  onOpenNewBoard();
+                }}
+                // Puts the plus itself, not its hit area, on the right edge of the counts below.
+                className={cn("text-ink-muted hover:text-ink", !isCompact && "-mr-2 pointer-coarse:mr-0")}
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </Tooltip>
           </div>
 
           <div className="space-y-0.5">
             {boardsLoading ? (
               <div className="px-2 py-1.5 text-xs text-ink-muted">{isCompact ? "…" : "Loading boards…"}</div>
             ) : boards.length === 0 ? (
-              !isCompact &&
-              (offline ? (
-                <div className="px-2 py-1.5 text-xs text-ink-muted">Boards unavailable</div>
-              ) : (
+              !isCompact && (
                 <button
                   type="button"
                   onClick={() => {
@@ -239,15 +257,14 @@ export function Sidebar({
                   />
                   <span>Create your first board</span>
                 </button>
-              ))
+              )
             ) : (
               <BoardRows
                 boards={boards}
-                pathname={pathname}
+                page={page}
                 isCompact={isCompact}
                 isMobile={isMobile}
                 onCloseMobile={onCloseMobile}
-                offline={offline}
               />
             )}
           </div>
@@ -255,13 +272,10 @@ export function Sidebar({
       </nav>
 
       {/* Bottom utilities */}
-      <div
-        inert={offline}
-        className="border-t border-border px-2 py-2 space-y-0.5 pointer-coarse:pb-[max(8px,env(safe-area-inset-bottom))]"
-      >
+      <div className="border-t border-border px-2 py-2 space-y-0.5 pointer-coarse:pb-[max(8px,env(safe-area-inset-bottom))]">
         <NavItem
-          to="/trash"
-          active={pathname === "/trash"}
+          to="/$workspaceSlug/trash"
+          active={page === "trash"}
           icon={
             <Trash2
               className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
@@ -273,8 +287,8 @@ export function Sidebar({
           onClick={isMobile ? onCloseMobile : undefined}
         />
         <NavItem
-          to="/settings"
-          active={pathname === "/settings" || pathname.startsWith("/settings/")}
+          to="/$workspaceSlug/settings"
+          active={page === "settings" || page.startsWith("settings/")}
           icon={
             <Settings
               className="h-4 w-4 shrink-0 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
@@ -315,7 +329,7 @@ export function Sidebar({
       {/* Desktop sidebar */}
       <aside
         aria-label="Sidebar"
-        inert={inert || offline}
+        inert={inert}
         className={cn(
           "hidden md:flex md:shrink-0 md:flex-col border-r border-border",
           collapsed ? "w-12" : "w-50",
@@ -347,25 +361,23 @@ export function Sidebar({
 
 function BoardRows({
   boards,
-  pathname,
+  page,
   isCompact,
   isMobile,
   onCloseMobile,
-  offline,
 }: {
   boards: BoardListResult;
-  pathname: string;
+  page: string;
   isCompact: boolean;
   isMobile: boolean;
   onCloseMobile: () => void;
-  offline: boolean;
 }) {
   const reorder = useReorderBoards();
   const coarse = useCoarsePointer();
   const pointer = useSensor(PointerSensor, { activationConstraint: { distance: 5 } });
   const touch = useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 6 } });
   const sensors = useSensors(...(coarse ? [touch] : [pointer]));
-  const sortable = !isCompact && !offline && boards.length > 1;
+  const sortable = !isCompact && boards.length > 1;
 
   const nameOf = (id: UniqueIdentifier) => boards.find((board) => board.id === id)?.name ?? "Board";
   const positionOf = (id: UniqueIdentifier) => boards.findIndex((board) => board.id === id) + 1;
@@ -394,7 +406,7 @@ function BoardRows({
           <CompactBoardRow
             key={board.id}
             board={board}
-            pathname={pathname}
+            page={page}
             isMobile={isMobile}
             onCloseMobile={onCloseMobile}
           />
@@ -416,7 +428,7 @@ function BoardRows({
             <SortableBoardRow
               key={board.id}
               board={board}
-              pathname={pathname}
+              page={page}
               isMobile={isMobile}
               onCloseMobile={onCloseMobile}
               dragDisabled={!sortable}
@@ -430,22 +442,23 @@ function BoardRows({
 
 function CompactBoardRow({
   board,
-  pathname,
+  page,
   isMobile,
   onCloseMobile,
 }: {
   board: BoardListResult[number];
-  pathname: string;
+  page: string;
   isMobile: boolean;
   onCloseMobile: () => void;
 }) {
+  const workspace = useWorkspaceParams();
   return (
     <Tooltip content={`${board.name} (${board.key})`} side="right">
       <Link
-        to="/boards/$boardId"
-        params={{ boardId: board.id }}
+        to="/$workspaceSlug/boards/$boardId"
+        params={{ ...workspace, boardId: board.id }}
         onClick={isMobile ? onCloseMobile : undefined}
-        className={boardRowClass(pathname === `/boards/${board.id}`, true)}
+        className={boardRowClass(page === `boards/${board.id}`, true)}
       >
         <BoardRowContent board={board} compact />
       </Link>
@@ -455,18 +468,19 @@ function CompactBoardRow({
 
 function SortableBoardRow({
   board,
-  pathname,
+  page,
   isMobile,
   onCloseMobile,
   dragDisabled,
 }: {
   board: BoardListResult[number];
-  pathname: string;
+  page: string;
   isMobile: boolean;
   onCloseMobile: () => void;
   dragDisabled: boolean;
 }) {
-  const active = pathname === `/boards/${board.id}`;
+  const workspace = useWorkspaceParams();
+  const active = page === `boards/${board.id}`;
   const { listeners, setNodeRef, transform, transition, isDragging } = useSortable({
     id: board.id,
     disabled: dragDisabled,
@@ -520,8 +534,8 @@ function SortableBoardRow({
       )}
     >
       <Link
-        to="/boards/$boardId"
-        params={{ boardId: board.id }}
+        to="/$workspaceSlug/boards/$boardId"
+        params={{ ...workspace, boardId: board.id }}
         onClick={(event) => {
           if (suppressClick.current) {
             suppressClick.current = false;
@@ -582,21 +596,31 @@ function NavItem({
   icon,
   label,
   unseen = 0,
+  ring,
   compact,
   onClick,
 }: {
-  to: "/" | "/calendar" | "/activity" | "/trash" | "/settings";
+  to:
+    | "/$workspaceSlug"
+    | "/$workspaceSlug/calendar"
+    | "/$workspaceSlug/activity"
+    | "/$workspaceSlug/trash"
+    | "/$workspaceSlug/settings";
   active: boolean;
   icon: React.ReactNode;
   label: string;
   /** How many things in there have not been seen yet. */
   unseen?: number;
+  /** The day ring, where the workspace's own mark has taken its place at the top. */
+  ring?: DayRingState | undefined;
   compact: boolean;
   onClick?: () => void;
 }) {
+  const params = useWorkspaceParams();
   const link = (
     <Link
       to={to}
+      params={params}
       onClick={onClick}
       className={cn(
         "flex h-7 items-center gap-2 rounded-[var(--radius-md)] text-sm transition-colors pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:gap-3 pointer-coarse:text-[length:var(--tb-text-body)]",
@@ -618,6 +642,7 @@ function NavItem({
         icon
       )}
       {!compact && <span className="min-w-0 flex-1 truncate">{label}</span>}
+      {!compact && ring && <DayRing day={ring} />}
       {unseen > 0 && (
         <span
           className={
@@ -635,7 +660,19 @@ function NavItem({
 
   if (compact) {
     return (
-      <Tooltip content={label} side="right">
+      <Tooltip
+        content={
+          ring ? (
+            <span className="inline-flex items-center gap-1.5">
+              {label}
+              <DayRing day={ring} />
+            </span>
+          ) : (
+            label
+          )
+        }
+        side="right"
+      >
         {link}
       </Tooltip>
     );

@@ -3,6 +3,7 @@ import { CSS } from "@dnd-kit/utilities";
 import type { BoardProperty, PropertyValue, Task } from "@taskboard/client";
 import { createContext, type KeyboardEvent, memo, useContext, useMemo } from "react";
 import { formatPropertyValue } from "../../api/hooks/properties";
+import { offSuffix } from "../../lib/assigning";
 import { cn } from "../../lib/cn";
 import type { DueOptions } from "../../lib/date";
 import { ariaKeysFor } from "../../lib/taskKeys";
@@ -103,8 +104,8 @@ export const TaskCardBody = memo(function TaskCardBody({
             <Avatar
               user={task.assignee}
               size="md"
-              title={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
-              label={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+              title={`Assigned to ${task.assignee.username}${offSuffix(task.assignee)}`}
+              label={`Assigned to ${task.assignee.username}${offSuffix(task.assignee)}`}
             />
           )}
         </span>
@@ -180,7 +181,7 @@ export const SortableTaskCard = memo(function SortableTaskCard({
   const { multiUser } = useContext(CardContext);
   const keys = ariaKeysFor("board", multiUser);
   const assigneeLabel = task.assignee
-    ? `, assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`
+    ? `, assigned to ${task.assignee.username}${offSuffix(task.assignee)}`
     : multiUser
       ? ", unassigned"
       : "";

@@ -54,7 +54,14 @@ export type TaskStatus = (typeof schema.TASK_STATUSES)[number];
 export type TaskProgress = { done: number; total: number };
 export type BatchOp = { taskId: string; field: string; from: unknown; to: unknown };
 export type TaskLabelRef = { id: string; name: string; color: string | null };
-export type TaskAssigneeRef = { id: string; username: string; disabled: boolean };
+export type TaskAssigneeRef = {
+  id: string;
+  username: string;
+  /** Cannot be given tasks: turned off, or no longer in the workspace. */
+  disabled: boolean;
+  /** Only when they left the workspace or were removed from it. */
+  removed?: true;
+};
 export type TaskDependencyRef = {
   id: string;
   identifier: string;
@@ -234,8 +241,9 @@ async function loadAssignees(ctx: Ctx, userIds: string[]): Promise<Map<string, T
       .where(inArray(schema.users.id, chunk));
     const members = await memberRole(ctx, chunk, { includeDisabled: true });
     for (const row of rows) {
-      const disabled = row.disabledAt !== null || !members.has(row.id);
-      out.set(row.id, { id: row.id, username: row.username, disabled });
+      const removed = !members.has(row.id);
+      const disabled = row.disabledAt !== null || removed;
+      out.set(row.id, { id: row.id, username: row.username, disabled, ...(removed ? { removed } : {}) });
     }
   }
   return out;

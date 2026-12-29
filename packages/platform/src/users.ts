@@ -42,11 +42,12 @@ export type BootstrapUserInput = {
   /** Name of the workspace that comes with the first account. */
   workspaceName?: string;
 };
-/** On the server every new account starts as a member; `role` is the one in the workspace. */
+/** `serverRole` is the role on the server, a member without it; `workspace.role` the one in the workspace. */
 export type CreateUserInput = {
   username: string;
   email: string;
   password: string;
+  serverRole?: string;
   /** Without one the account is in no workspace, for example to make it the owner of a new one. */
   workspace?: { id: string; role: string };
 };
@@ -424,12 +425,14 @@ export async function createUser(db: Db, input: CreateUserInput, opts: AdminWrit
   const username = validateUsername(input.username);
   const email = validateEmail(input.email);
   const role = input.workspace ? validateRole(input.workspace.role) : null;
+  const serverRole = validateRole(input.serverRole ?? "member");
   const passwordHash = await hashPassword(input.password, opts.cost);
   try {
     return await platformTransaction(db, async (tx) => {
       const txDb = tx as unknown as Db;
       const actor = actorOf(await lockUsers(txDb, [opts.actorId]), opts.actorId);
       assertCanManage(actor, "member");
+      assertCanManage(actor, serverRole);
       const workspaceId = input.workspace?.id ?? null;
       if (workspaceId !== null) {
         const { actorRole } = await lockAccess(txDb, { workspaceId, actorId: actor.id });
@@ -437,7 +440,7 @@ export async function createUser(db: Db, input: CreateUserInput, opts: AdminWrit
       }
       const [row] = await tx
         .insert(users)
-        .values({ id: randomUUID(), username, email, passwordHash, role: "member" })
+        .values({ id: randomUUID(), username, email, passwordHash, role: serverRole })
         .returning();
       if (!row) throw new ServiceError("not_found", "user not found");
       const now = opts.now ?? new Date();

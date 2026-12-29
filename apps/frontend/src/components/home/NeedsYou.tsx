@@ -7,9 +7,10 @@ import { hideQuestion, useDismissQuestion, useUndismissQuestion } from "../../ap
 import { cn } from "../../lib/cn";
 import type { TimeFormat } from "../../lib/date";
 import { plainText } from "../../lib/plainText";
+import { useScope } from "../../lib/workspace";
 import { Button, useToast } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
-import { readDraft } from "../task-pane/drafts";
+import { draftKeyIn, readDraft } from "../task-pane/drafts";
 import { historyTime } from "../task-pane/history";
 import { MarkdownView } from "../task-pane/MarkdownView";
 import { AnswerField, draftKey } from "./AnswerField";
@@ -37,6 +38,7 @@ export function NeedsYou({
   onOpen: (task: HomeTask) => void;
 }) {
   const qc = useQueryClient();
+  const scope = useScope();
   const { toast } = useToast();
   const dismiss = useDismissQuestion();
   const undismiss = useUndismissQuestion();
@@ -57,7 +59,7 @@ export function NeedsYou({
 
   // One with a begun answer or the first, until another is opened: a new question never closes the one
   // in use.
-  const offered = questions.find((q) => readDraft(draftKey(q.task.id))) ?? questions[0];
+  const offered = questions.find((q) => readDraft(draftKeyIn(scope, draftKey(q.task.id)))) ?? questions[0];
   const isAsked = (id: string | null | undefined) => questions.some((q) => idOf(q) === id);
   // A finished task takes its open question along, and no other one opens in its place: that would push the
   // page down under the pointer. Undo brings it back open.

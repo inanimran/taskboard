@@ -2,37 +2,22 @@ import { X } from "lucide-react";
 import {
   type CSSProperties,
   createContext,
+  type Dispatch,
   type ReactNode,
-  useCallback,
+  type SetStateAction,
   useContext,
   useEffect,
   useLayoutEffect,
-  useRef,
+  useMemo,
   useState,
+  useSyncExternalStore,
 } from "react";
-import { errorMessage, onAccountChange, onSignOut } from "../api/client";
+import { onAccountChange, onSignOut } from "../api/client";
 import { cn } from "../lib/cn";
 import { Button } from "./Button";
 import { Kbd } from "./Kbd";
-import {
-  addToast,
-  addUndo,
-  createUndoQueue,
-  dropToast,
-  forgetUndo,
-  forgetUndoToast,
-  pruneUndo,
-  replaceUndo,
-  restoredMessage,
-  restoreUndo,
-  runUndo,
-  type ToastEntry,
-  takeUndo,
-  toastView,
-  type UndoEntry,
-  type UndoResult,
-  type UndoStep,
-} from "./toastStack";
+import { type ToastEntry, toastView, type UndoResult } from "./toastStack";
+import { ToastStore } from "./toastStore";
 
 export type ToastVariant = "default" | "success" | "danger";
 
@@ -77,6 +62,11 @@ type ToastContextValue = {
 
 const ToastContext = createContext<ToastContextValue | null>(null);
 
+const ToastHostContext = createContext<{
+  account: ToastStore;
+  setWorkspace: Dispatch<SetStateAction<ToastStore | null>>;
+} | null>(null);
+
 const variantBorder: Record<ToastVariant, string> = {
   default: "border-border-strong",
   success: "border-success/45",
@@ -85,7 +75,6 @@ const variantBorder: Record<ToastVariant, string> = {
 
 const EXIT_MS = 100;
 const DEFAULT_MS = 5000;
-const UNDO_FAILED = "undo-failed";
 
 /** Keeps the focus where it is: the button goes away with its toast. */
 const keepFocus = (event: { preventDefault: () => void }) => event.preventDefault();
@@ -194,162 +183,62 @@ function measureToastPlacement(): ToastPlacement | null {
   return { right: Math.round(width + 16), bottom: null };
 }
 
+/** The toasts on screen: those outside every workspace, and those of the workspace that is shown. */
 export function ToastProvider({ children }: { children: ReactNode }) {
-  const [stack, setStack] = useState<ToastEntry[]>([]);
-  const [placement, setPlacement] = useState<ToastPlacement | null>(null);
-  const [movingPlacement, setMovingPlacement] = useState(false);
-  // Read by Ctrl+Z, which can come right after the toast.
-  const stackRef = useRef(stack);
-  const historyRef = useRef<ReturnType<typeof addUndo>>([]);
-  const [queue] = useState(createUndoQueue);
-  const seqRef = useRef(0);
-  const actionSeqRef = useRef(0);
-  const undoSeqRef = useRef(0);
-  const sessionRef = useRef(0);
-
-  const update = useCallback((next: ToastEntry[]) => {
-    stackRef.current = next;
-    setStack(next);
-  }, []);
-
-  const show = useCallback(
-    (input: ToastInput) => {
-      seqRef.current += 1;
-      const id = input.id ?? `toast-${seqRef.current}`;
-      const action = input.action;
-      const wrapped =
-        action?.label === "Undo"
-          ? {
-              ...action,
-              onClick: () => {
-                historyRef.current = forgetUndoToast(historyRef.current, id);
-                return action.onClick();
-              },
-            }
-          : action;
-      const next = addToast(stackRef.current, { ...input, id, ...(wrapped ? { action: wrapped } : {}) });
-      update(next);
-      if (action?.label === "Undo") {
-        const toastKey = next.at(-1)?.key ?? id;
-        const step: UndoStep = {
-          run: action.onClick,
-          restored:
-            input.undoMessage ?? (typeof input.title === "string" ? `Undone: ${input.title}` : "Undone"),
-          toastId: id,
-          ...(input.group?.undoTitle ? { groupRestored: input.group.undoTitle } : {}),
-        };
-        actionSeqRef.current += 1;
-        historyRef.current = addUndo(
-          historyRef.current,
-          `toast:${toastKey}`,
-          step,
-          Date.now(),
-          actionSeqRef.current,
-          toastKey,
-        );
-      }
-      return id;
-    },
-    [update],
-  );
-
-  const runEntry = useCallback(
-    async (entry: UndoEntry, wasUp: boolean): Promise<"failed" | boolean> => {
-      const session = sessionRef.current;
-      try {
-        const result = await runUndo(entry);
-        if (session !== sessionRef.current) return false;
-        if (result === "failed") {
-          historyRef.current = restoreUndo(historyRef.current, entry, Date.now());
-          show({ id: UNDO_FAILED, title: "Could not undo", variant: "danger" });
-          return "failed";
-        }
-        // An earlier try may still wait to be read; it worked now.
-        if (result) update(dropToast(stackRef.current, UNDO_FAILED));
-        if (result && !wasUp) show({ title: restoredMessage(entry) });
-        return result;
-      } catch (error: unknown) {
-        if (session !== sessionRef.current) return false;
-        historyRef.current = restoreUndo(historyRef.current, entry, Date.now());
-        show({
-          id: UNDO_FAILED,
-          title: "Could not undo",
-          description: errorMessage(error),
-          variant: "danger",
-        });
-        return "failed";
-      }
-    },
-    [show, update],
-  );
+  const [account] = useState(() => new ToastStore());
+  const [workspace, setWorkspace] = useState<ToastStore | null>(null);
+  const value = useMemo(() => ({ account, setWorkspace }), [account]);
 
   useEffect(() => {
-    const clearToasts = () => {
-      sessionRef.current += 1;
-      actionSeqRef.current = 0;
-      historyRef.current = [];
-      queue.reset();
-      update([]);
-    };
-    const stopSignOut = onSignOut(clearToasts);
-    const stopAccountChange = onAccountChange(clearToasts);
+    const stopSignOut = onSignOut(account.clear);
+    const stopAccountChange = onAccountChange(account.clear);
     return () => {
       stopSignOut();
       stopAccountChange();
     };
-  }, [queue, update]);
+  }, [account]);
 
-  const shown = stack.at(-1);
+  return (
+    <ToastHostContext.Provider value={value}>
+      <ToastContext.Provider value={account}>
+        {children}
+        <ToastViewport account={account} workspace={workspace ?? account} />
+      </ToastContext.Provider>
+    </ToastHostContext.Provider>
+  );
+}
+
+/** Everything below shows its toasts in `store`, which is on screen while this is. */
+export function ToastScope({ store, children }: { store: ToastStore; children: ReactNode }) {
+  const host = useContext(ToastHostContext);
+  if (!host) throw new Error("ToastScope must be used within ToastProvider");
+  const { setWorkspace } = host;
+  useLayoutEffect(() => {
+    store.setShown(true);
+    setWorkspace(store);
+    return () => {
+      store.setShown(false);
+      setWorkspace((current) => (current === store ? null : current));
+    };
+  }, [store, setWorkspace]);
+  return <ToastContext.Provider value={store}>{children}</ToastContext.Provider>;
+}
+
+function ToastViewport({ account, workspace }: { account: ToastStore; workspace: ToastStore }) {
+  const accountStack = useSyncExternalStore(account.subscribe, account.getStack, account.getStack);
+  const workspaceStack = useSyncExternalStore(workspace.subscribe, workspace.getStack, workspace.getStack);
+  const isAccountNewer = workspaceStack.length === 0 || account.touchedAt >= workspace.touchedAt;
+  const store = accountStack.length > 0 && isAccountNewer ? account : workspace;
+  const [placement, setPlacement] = useState<ToastPlacement | null>(null);
+  const [movingPlacement, setMovingPlacement] = useState(false);
+
+  const shown = (store === account ? accountStack : workspaceStack).at(-1);
   const exitingKey = shown?.exiting ? shown.key : undefined;
   useEffect(() => {
     if (!exitingKey) return;
-    const timer = window.setTimeout(
-      () => update(stackRef.current.filter((entry) => entry.key !== exitingKey)),
-      EXIT_MS,
-    );
+    const timer = window.setTimeout(() => store.remove(exitingKey), EXIT_MS);
     return () => window.clearTimeout(timer);
-  }, [exitingKey, update]);
-
-  const close = useCallback(
-    (key: string) =>
-      update(stackRef.current.map((entry) => (entry.key === key ? { ...entry, exiting: true } : entry))),
-    [update],
-  );
-
-  const dismissEntry = useCallback(
-    (key: string) => {
-      const top = stackRef.current.at(-1);
-      if (top?.key === key) close(key);
-      else update(stackRef.current.filter((entry) => entry.key !== key));
-    },
-    [close, update],
-  );
-
-  const runToastAction = useCallback(
-    (key: string, action: ToastAction) => {
-      const current = stackRef.current.find((entry) => entry.key === key);
-      if (!current || current.exiting) return;
-      // Closed first: the action may show a toast of its own, and a quick second press must not run it again.
-      close(key);
-      if (action.label !== "Undo") {
-        void Promise.resolve()
-          .then(() => action.onClick())
-          .catch(() => {});
-        return;
-      }
-      const session = sessionRef.current;
-      void queue.push(async () => {
-        if (session !== sessionRef.current) return false;
-        const index = historyRef.current.findIndex((entry) => entry.toast === key);
-        const entry = historyRef.current[index];
-        // Ctrl+Z got to it first.
-        if (!entry) return false;
-        historyRef.current = historyRef.current.filter((other) => other !== entry);
-        return runEntry(entry, true);
-      });
-    },
-    [close, queue, runEntry],
-  );
+  }, [exitingKey, store]);
 
   const shownKey = shown?.key;
   const hasToast = Boolean(shown);
@@ -407,80 +296,38 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     };
   }, [hasToast]);
 
-  const [value] = useState<ToastContextValue>(() => {
-    const record = (entry: { key?: string; run: () => UndoResult; restored: string }) => {
-      const now = Date.now();
-      const step: UndoStep = { run: entry.run, restored: entry.restored };
-      actionSeqRef.current += 1;
-      const seq = actionSeqRef.current;
-      let key = entry.key;
-      if (key) {
-        historyRef.current = replaceUndo(historyRef.current, key, step, now, seq);
-      } else {
-        undoSeqRef.current += 1;
-        key = `undo:${undoSeqRef.current}`;
-        historyRef.current = addUndo(historyRef.current, key, step, now, seq);
-      }
-      return key;
-    };
-    return {
-      toast: show,
-      dismiss: (id) => {
-        historyRef.current = forgetUndoToast(historyRef.current, id);
-        update(dropToast(stackRef.current, id));
-      },
-      undoNewest: () => {
-        if (pruneUndo(historyRef.current, Date.now()).length === 0) return false;
-        const session = sessionRef.current;
-        void queue.push(async () => {
-          if (session !== sessionRef.current) return false;
-          const taken = takeUndo(historyRef.current, Date.now());
-          const entry = taken.entry;
-          if (!entry) return false;
-          historyRef.current = taken.history;
-          const toastEntry = entry.toast
-            ? stackRef.current.find((item) => item.key === entry.toast)
-            : undefined;
-          const wasUp = Boolean(toastEntry && !toastEntry.exiting);
-          if (entry.toast) dismissEntry(entry.toast);
-          return runEntry(entry, wasUp);
-        });
-        return true;
-      },
-      recordUndo: record,
-      forgetUndo: (key) => {
-        historyRef.current = forgetUndo(historyRef.current, key);
-      },
-    };
-  });
-
   return (
-    <ToastContext.Provider value={value}>
-      {children}
-      <section
-        aria-live="polite"
-        aria-label="Notifications"
-        style={
-          placement
-            ? ({
-                ...(placement.right !== null ? { right: placement.right } : {}),
-                ...(placement.bottom !== null ? { bottom: placement.bottom } : {}),
-              } satisfies CSSProperties)
-            : undefined
-        }
-        className={cn(
-          "pointer-events-none fixed right-[max(16px,env(safe-area-inset-right))] bottom-[max(16px,env(safe-area-inset-bottom))] left-auto z-[60] flex justify-end max-sm:left-[max(16px,env(safe-area-inset-left))] sm:max-w-md",
-          movingPlacement && "transition-[right,bottom] duration-[140ms] ease-[cubic-bezier(0.16,1,0.3,1)]",
-        )}
-      >
-        {shown && <ToastCard key={shown.key} entry={shown} onClose={close} onAction={runToastAction} />}
-      </section>
-    </ToastContext.Provider>
+    <section
+      aria-live="polite"
+      aria-label="Notifications"
+      style={
+        placement
+          ? ({
+              ...(placement.right !== null ? { right: placement.right } : {}),
+              ...(placement.bottom !== null ? { bottom: placement.bottom } : {}),
+            } satisfies CSSProperties)
+          : undefined
+      }
+      className={cn(
+        "pointer-events-none fixed right-[max(16px,env(safe-area-inset-right))] bottom-[max(16px,env(safe-area-inset-bottom))] left-auto z-[60] flex justify-end max-sm:left-[max(16px,env(safe-area-inset-left))] sm:max-w-md",
+        movingPlacement && "transition-[right,bottom] duration-[140ms] ease-[cubic-bezier(0.16,1,0.3,1)]",
+      )}
+    >
+      {shown && <ToastCard key={shown.key} entry={shown} onClose={store.close} onAction={store.runAction} />}
+    </section>
   );
 }
 
+/** Toasts of the workspace on screen, or outside every workspace of what is there. */
 export function useToast(): ToastContextValue {
   const ctx = useContext(ToastContext);
   if (!ctx) throw new Error("useToast must be used within ToastProvider");
   return ctx;
+}
+
+/** Toasts that stay while the workspace changes, for what is said about workspaces themselves. */
+export function useAccountToast(): ToastContextValue {
+  const host = useContext(ToastHostContext);
+  if (!host) throw new Error("useAccountToast must be used within ToastProvider");
+  return host.account;
 }

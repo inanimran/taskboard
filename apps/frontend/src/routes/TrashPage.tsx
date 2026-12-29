@@ -11,9 +11,9 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../api/client";
 import { useRestoreTrash, useSettings, useTrash } from "../api/hooks";
-import { useTopBar } from "../components/AppShell";
 import { describeActor } from "../components/board/TaskMeta";
 import { PageState } from "../components/states/PageState";
+import { useTopBar } from "../components/TopBar";
 import { cn } from "../lib/cn";
 import { formatDateTime, formatRelativeTime, safeTimezone, timeFormatOf } from "../lib/date";
 import { Badge, Button, Spinner, useToast } from "../ui";

@@ -18,7 +18,7 @@ import { type PersonRef, questionRecipient, reminderRecipient } from "../../lib/
 import { addDays, compareDueAt, dayKey, dueDay, dueState, isDateOnly, safeTimezone } from "../../lib/date";
 import { noteMotion } from "../../lib/motion";
 import { queryKeys } from "../keys";
-import type { Me } from "../me";
+import { viewerIn } from "../scope";
 
 /**
  * A task as any cache holds it: full tasks carry `notes`; board cards, Home rows and calendar rows
@@ -399,14 +399,14 @@ function homeGroupOf(task: CachedTask, tz: string, myUserId?: string): HomeGroup
 type Placing = {
   tz: string | undefined;
   boards: BoardListResult | undefined;
-  me: Me["user"] | undefined;
+  me: ReturnType<typeof viewerIn>;
   myUserId: string | undefined;
   users: UserListItem[];
 };
 
 function placingOf(qc: QueryClient): Placing {
   const settings = qc.getQueryData<Settings>(queryKeys.settings);
-  const me = qc.getQueryData<Me>(queryKeys.auth)?.user;
+  const me = viewerIn(qc);
   return {
     tz: settings && safeTimezone(settings.personal.timezone),
     boards: qc.getQueryData<BoardListResult>(queryKeys.boards()),

@@ -19,16 +19,19 @@ function FailedAdds({ quick }: { quick: QuickAdd }) {
     <ul aria-label="Not added" className="w-full space-y-0.5">
       {quick.failedAdds.map((add) => (
         <li key={add.id} title={add.message} className="flex min-w-0 items-center gap-1">
-          <span className="min-w-0 truncate">
-            <span className="text-danger">Not added:</span> {add.text}
+          <span className="min-w-0">
+            <span className="block truncate">
+              <span className="text-danger">Not added:</span> {add.text}
+            </span>
+            {add.existing && <span className="block">{add.message}</span>}
           </span>
           <button
             type="button"
             onMouseDown={keepFocus}
-            onClick={() => quick.retryAdd(add)}
-            className={cn("ml-auto font-medium", link)}
+            onClick={() => (add.existing ? quick.openTask(add.existing) : quick.retryAdd(add))}
+            className={cn("ml-auto shrink-0 font-medium", link)}
           >
-            Retry
+            {add.existing ? `Open ${add.existing}` : "Retry"}
           </button>
           {!quick.text && (
             <button type="button" onMouseDown={keepFocus} onClick={() => quick.editAdd(add)} className={link}>

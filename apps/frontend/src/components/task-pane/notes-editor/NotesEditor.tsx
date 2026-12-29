@@ -194,7 +194,7 @@ export default function NotesEditor(props: NotesEditorProps) {
       const view = viewRef.current;
       const trigger = mentionTrigger;
       if (!view || !trigger) return;
-      rememberMention(taskToMentionRef(task));
+      rememberMention(qc, taskToMentionRef(task));
       const insert = `@${task.identifier} `;
       dismissedAtRef.current = trigger.at;
       setDismissedAt(trigger.at);
@@ -209,7 +209,7 @@ export default function NotesEditor(props: NotesEditorProps) {
       });
       view.focus();
     },
-    [mentionTrigger],
+    [qc, mentionTrigger],
   );
 
   mentionKeyHandlerRef.current = (event: KeyboardEvent) => {
@@ -262,7 +262,7 @@ export default function NotesEditor(props: NotesEditorProps) {
       add(ref.text, ref);
       add(ref.identifier, ref);
     }
-    const picked = getPickedMentions();
+    const picked = getPickedMentions(qc);
     for (const [key, ref] of picked) {
       if (!refs.has(key)) add(key, ref);
     }

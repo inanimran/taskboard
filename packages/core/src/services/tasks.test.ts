@@ -27,6 +27,7 @@ import {
   listBoards,
   listComments,
   listProperties,
+  listStages,
   listSubtasks,
   listTasks,
   listTrash,
@@ -49,6 +50,7 @@ import {
   updateTask,
 } from "../index";
 import { createTestCtx, testDb } from "../testing";
+import type { TaskPatch, TaskPatchExpected } from "./tasks";
 
 const must = <T>(value: T | null | undefined): T => {
   if (value === null || value === undefined) throw new Error("expected a value");
@@ -520,6 +522,144 @@ describe("tasks", () => {
     // Omitting expected keeps the old behaviour.
     const unguarded = await updateTask(ctx, task.id, { notes: "Unguarded" });
     expect(unguarded.notes).toBe("Unguarded");
+  });
+
+  it("changes a task only while every field is what the change started from", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Guarded" });
+    const other = await createBoard(ctx, { name: "Other" });
+    const [stages, bug, later] = [
+      await listStages(ctx, board.id),
+      await createLabel(ctx, board.id, { name: "Bug" }),
+      await createLabel(ctx, board.id, { name: "Later" }),
+    ];
+    const [first, second, third] = stages.map(({ id }) => id);
+    const made = {
+      title: "Alpha",
+      priority: "high" as const,
+      dueAt: "2026-12-30T09:30",
+      recurrence: "weekly",
+      stageId: first,
+      labelIds: [bug.id],
+    };
+    // What the edit started from, what somebody changed since, and what the edit wants.
+    const cases: [keyof TaskPatchExpected, unknown, TaskPatch, unknown][] = [
+      ["title", "Alpha", { title: "Theirs" }, "Mine"],
+      ["priority", "high", { priority: "low" }, "normal"],
+      ["dueAt", made.dueAt, { dueAt: "2027-01-05" }, "2027-02-01"],
+      ["remindOffset", null, { remindOffset: 30 }, 60],
+      ["recurrence", "weekly", { recurrence: "daily" }, "monthly"],
+      ["stageId", first, { stageId: second }, third],
+      ["boardId", board.id, { boardId: other.id }, undefined],
+      ["assigneeId", null, { assigneeId: ctx.userId }, undefined],
+      ["labelIds", [bug.id], { labelIds: [bug.id, later.id] }, [later.id]],
+    ];
+    for (const [field, started, theirs, mine] of cases) {
+      const wanted = { notes: "Mine too", ...(mine === undefined ? {} : { [field]: mine }) };
+      const patch = { ...wanted, expected: { [field]: started } } as TaskPatch;
+      const free = await createTask(ctx, { boardId: board.id, ...made });
+      expect((await updateTask(ctx, free.id, patch)).notes, field).toBe("Mine too");
+
+      const taken = await createTask(ctx, { boardId: board.id, ...made });
+      const before = await updateTask(ctx, taken.id, theirs);
+      const error = { code: "stale_write", message: expect.any(String), details: { task: { id: taken.id } } };
+      await expect(updateTask(ctx, taken.id, patch), field).rejects.toMatchObject(error);
+      expect(await getTask(ctx, taken.id), field).toEqual(before);
+      if (mine === undefined) continue;
+      // Saying the same twice, such as after a lost answer, is not a conflict.
+      await updateTask(ctx, taken.id, { [field]: mine });
+      expect((await updateTask(ctx, taken.id, patch)).notes, field).toBe("Mine too");
+    }
+  });
+
+  it("takes what a change started from in any spelling", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Guarded", key: "BRD" });
+    const other = await createBoard(ctx, { name: "Other", key: "OTH" });
+    const [bug, later] = [
+      await createLabel(ctx, board.id, { name: "Bug" }),
+      await createLabel(ctx, board.id, { name: "Later" }),
+    ];
+    const make = (recurrence: string) =>
+      createTask(ctx, {
+        boardId: board.id,
+        title: "Alpha",
+        dueAt: "2026-12-30",
+        recurrence,
+        labelIds: [bug.id, later.id],
+      });
+    const task = await make("every 2 weeks");
+    const same: TaskPatchExpected[] = [
+      ...["BRD", "brd", " Brd ", board.id, board.id.toUpperCase()].map((boardId) => ({ boardId })),
+      { labelIds: [bug.id, later.id] },
+      { labelIds: [later.id, bug.id] },
+      { labelIds: [later.id, bug.id, later.id] },
+      ...["every 2 weeks", "Every 2 Weeks", " every  2 week "].map((recurrence) => ({ recurrence })),
+    ];
+    for (const [index, expected] of same.entries()) {
+      const notes = `Change ${index}`;
+      expect((await updateTask(ctx, task.id, { notes, expected })).notes, JSON.stringify(expected)).toBe(
+        notes,
+      );
+    }
+    const [daily, weekly] = [await make("daily"), await make("weekly")];
+    await updateTask(ctx, daily.id, { notes: "Mine", expected: { recurrence: "every 1 day" } });
+    await updateTask(ctx, weekly.id, { notes: "Mine", expected: { recurrence: "every 1 weeks" } });
+
+    // Another board, one that does not exist, and other values still are a conflict. The first two read alike.
+    const refusal = async (expected: TaskPatchExpected) => {
+      const error = await updateTask(ctx, task.id, { notes: "No", expected }).catch(
+        (err: ServiceError) => err,
+      );
+      expect(error, JSON.stringify(expected)).toMatchObject({ code: "stale_write" });
+      return JSON.stringify([(error as ServiceError).message, (error as ServiceError).details]);
+    };
+    expect(await refusal({ boardId: "OTH" })).toBe(await refusal({ boardId: "NOPE" }));
+    await refusal({ boardId: other.id });
+    await refusal({ labelIds: [bug.id, bug.id] });
+    await refusal({ recurrence: "every 3 weeks" });
+
+    // Already where the change wants it, also when that is said by key.
+    const moved = await updateTask(ctx, task.id, { boardId: "oth", expected: { boardId: "brd" } });
+    expect(moved.boardId).toBe(other.id);
+    const again = { notes: "Moved", boardId: "Oth", expected: { boardId: "BRD" } };
+    expect((await updateTask(ctx, task.id, again)).notes).toBe("Moved");
+  });
+
+  it("knows no board of another workspace by its key", async () => {
+    const ctx = await createTestCtx();
+    const foreign = await createTestCtx({
+      db: testDb(ctx),
+      workspace: { ...ctx.workspace, id: "another-workspace", slug: "another" },
+    });
+    await createBoard(foreign, { name: "Secret", key: "SEC" });
+    const task = await createTask(ctx, { title: "Alpha" });
+    const answers = ["SEC", "NOPE"].map((boardId) =>
+      updateTask(ctx, task.id, { notes: "No", expected: { boardId } }).catch((err: ServiceError) => [
+        err.code,
+        err.message,
+        err.details,
+      ]),
+    );
+    const [theirs, missing] = await Promise.all(answers);
+    expect(theirs).toEqual(missing);
+    expect(theirs).toMatchObject(["stale_write", "The task was changed since", { task: { id: task.id } }]);
+  });
+
+  it("moves a task to another board together with its labels there", async () => {
+    const ctx = await createTestCtx();
+    const [from, to] = [await createBoard(ctx, { name: "From" }), await createBoard(ctx, { name: "To" })];
+    const label = await createLabel(ctx, to.id, { name: "Bug" });
+    const task = await createTask(ctx, { boardId: from.id, title: "Alpha" });
+    const patch = { boardId: to.id, labelIds: [label.id] };
+    expect(await updateTask(ctx, task.id, patch)).toMatchObject({
+      boardId: to.id,
+      labels: [{ id: label.id }],
+    });
+    await expect(updateTask(ctx, task.id, { title: "Beta", labelIds: ["nothing"] })).rejects.toThrow(
+      "unknown label",
+    );
+    expect((await getTask(ctx, task.id))?.title).toBe("Alpha");
   });
 
   it("returns every count field as a JSON number", async () => {

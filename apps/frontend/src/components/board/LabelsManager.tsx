@@ -3,6 +3,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { type KeyboardEvent, useState } from "react";
 import { useBoardLabels, useCreateBoardLabel, useDeleteLabel, useUpdateLabel } from "../../api/board-hooks";
 import { errorMessage } from "../../api/client";
+import { useTypedText } from "../../lib/unsavedTexts";
 import {
   Button,
   Dialog,
@@ -27,6 +28,7 @@ export function LabelsDialog({
   const { data: labels = [] } = useBoardLabels(boardId);
   const [name, setName] = useState("");
   const [color, setColor] = useState<string | null>(PALETTE[6]?.value ?? null);
+  useTypedText("New label", open ? name : "");
   const create = useCreateBoardLabel(boardId);
   const { toast } = useToast();
 
@@ -119,6 +121,8 @@ function LabelRow({
   const update = useUpdateLabel(boardId);
   const remove = useDeleteLabel(boardId);
   const [picking, setPicking] = useState(false);
+  const [typed, setTyped] = useState(label.name);
+  useTypedText("Label name", typed === label.name ? "" : typed);
   const [confirming, setConfirming] = useState(false);
 
   const rename = (value: string) => {
@@ -138,6 +142,7 @@ function LabelRow({
       event.currentTarget.blur();
     } else if (event.key === "Escape") {
       event.currentTarget.value = label.name;
+      setTyped(label.name);
     }
   };
 
@@ -159,7 +164,11 @@ function LabelRow({
         <input
           defaultValue={label.name}
           key={label.name}
-          onBlur={(event) => rename(event.currentTarget.value)}
+          onChange={(event) => setTyped(event.target.value)}
+          onBlur={(event) => {
+            setTyped(label.name);
+            rename(event.currentTarget.value);
+          }}
           onKeyDown={onKeyDown}
           aria-label={`Label name: ${label.name}`}
           className="h-7 min-w-0 flex-1 rounded-[var(--radius-sm)] border border-transparent bg-transparent px-1.5 text-sm text-ink outline-none hover:border-border focus:border-accent focus:bg-surface pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-input)]"

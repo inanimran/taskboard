@@ -23,6 +23,7 @@ export type Refs = Record<
   | "task"
   | "task2"
   | "child"
+  | "child2"
   | "comment"
   | "ownComment"
   | "question"
@@ -39,6 +40,29 @@ export type Refs = Record<
 >;
 
 export const missing = new Proxy({} as Refs, { get: () => randomUUID() });
+
+/** The things a request names, in the order it names them. */
+export function namedIn(request: (r: Refs) => unknown): (keyof Refs)[] {
+  const named: (keyof Refs)[] = [];
+  request(
+    new Proxy({} as Refs, {
+      get: (_, key: keyof Refs) => {
+        named.push(key);
+        return key;
+      },
+    }),
+  );
+  return named;
+}
+
+/**
+ * All things from `refs`, except the one a request names at `place`, which is from `from`. For one
+ * request only. With several wrong things at once, the first one refused would hide the others.
+ */
+export function withOneFrom(refs: Refs, from: Refs, place: number): Refs {
+  let asked = 0;
+  return new Proxy(refs, { get: (_, key: keyof Refs) => (asked++ === place ? from[key] : refs[key]) });
+}
 
 async function fill(
   { app, db }: { app: App; db: Db },
@@ -81,6 +105,14 @@ async function fill(
     dueAt: "2026-12-30",
   });
   const task2 = await post("/tasks", { title: "Second", boardId: board.id, stageId: stage });
+  // Below the first task too, given to the member and waiting for the second one.
+  const child2 = await post("/tasks", {
+    title: "Other child",
+    parentTaskId: task.id,
+    assigneeId: member.id,
+    dependsOn: [task2.id],
+    dueAt: "2026-12-30",
+  });
   // Below the first task, given to the owner by the member, with a reminder that has fired.
   const child = await send(member.cookie, "POST", "/tasks", {
     title: "Child",
@@ -119,6 +151,7 @@ async function fill(
     task: task.id,
     task2: task2.id,
     child: child.id,
+    child2: child2.id,
     comment: commentId,
     ownComment: ownComment.id,
     question,
@@ -135,14 +168,20 @@ async function fill(
   return { refs, key: token.token };
 }
 
+/** The tables with rows of workspaces. They are the same for every call, and looking them up is slow. */
+let tables: string[] = [];
+
 /** Every row of a workspace, to see that nothing in it changed. */
 export async function contents(of: Db, workspaceId: string): Promise<string> {
-  const { rows } = await of.execute<{ name: string }>(
-    "select table_name as name from information_schema.columns where column_name = 'workspace_id' and table_schema = 'public' order by 1",
-  );
-  expect(rows.length).toBeGreaterThan(15);
-  const each = rows.map(
-    ({ name }) =>
+  if (!tables.length) {
+    const { rows } = await of.execute<{ name: string }>(
+      "select table_name as name from information_schema.columns where column_name = 'workspace_id' and table_schema = 'public' order by 1",
+    );
+    expect(rows.length).toBeGreaterThan(15);
+    tables = rows.map(({ name }) => name);
+  }
+  const each = tables.map(
+    (name) =>
       `select '${name}' as name, coalesce(jsonb_agg(to_jsonb(t) - 'last_used_at' order by to_jsonb(t)::text), '[]') as rows from "${name}" t where workspace_id = '${workspaceId}'`,
   );
   return JSON.stringify((await of.execute(each.join(" union all "))).rows);

@@ -1,10 +1,13 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { scopeOf } from "../../api/scope";
 import { cn } from "../../lib/cn";
 import { useFailedAdds } from "../quick-add/failedAdds";
 import { HighlightedInput } from "../quick-add/HighlightedInput";
 import { QuickAddHelp } from "../quick-add/QuickAddHelp";
 import { QuickAddSummary } from "../quick-add/QuickAddSummary";
+import { hasQuickAddText } from "../quick-add/quickAddField";
 import { useQuickAdd } from "../quick-add/useQuickAdd";
 
 export interface QuickAddProps {
@@ -23,11 +26,16 @@ export interface QuickAddProps {
 
 /**
  * Whether a stage's add field is open. The header plus, `C` and the line in an empty stage open it in
- * place; it stays while there is text in it, or an add that failed and would otherwise be out of sight.
+ * place; it stays while there is text in it, also after another page, or an add that failed and would
+ * otherwise be out of sight.
  */
 export function useQuickAddSlot(boardId: string, stageId: string | null) {
-  const [adding, setAdding] = useState(false);
-  const hasFailed = useFailedAdds(`${boardId}:${stageId ?? ""}`).length > 0;
+  const place = `${boardId}:${stageId ?? ""}`;
+  const scope = scopeOf(useQueryClient());
+  const [adding, setAdding] = useState(() => hasQuickAddText(scope, place));
+  const hasFailed = useFailedAdds(place).length > 0;
+  /** Only opening the field takes the focus, not coming back to one with text in it. */
+  const wantsFocus = useRef(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
@@ -38,11 +46,13 @@ export function useQuickAddSlot(boardId: string, stageId: string | null) {
   const start = useCallback(() => {
     const active = document.activeElement;
     if (active !== inputRef.current) openerRef.current = active instanceof HTMLElement ? active : null;
+    wantsFocus.current = true;
     setAdding(true);
     focusField();
   }, [focusField]);
   useLayoutEffect(() => {
-    if (adding) focusField();
+    if (adding && wantsFocus.current) focusField();
+    wantsFocus.current = false;
   }, [adding, focusField]);
 
   const cancel = useCallback(() => {

@@ -9,9 +9,10 @@ import type {
 } from "@taskboard/client";
 import { useToast } from "../../ui";
 import { invalidateBoardViews, useBoardLabels, useBoardStages } from "../board-hooks";
-import { api, errorMessage, isApiError, recoverInterval } from "../client";
+import { errorMessage, isApiError, recoverInterval } from "../client";
 import { queryKeys } from "../keys";
 import { boardQuery, boardsQuery } from "../queries";
+import { apiOf } from "../scope";
 import { resolveBoardKeys } from "./taskCaches";
 
 export function useBoards(query?: BoardListQuery) {
@@ -47,7 +48,7 @@ export function useCreateLabel() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ boardId, input }: { boardId: string; input: NewLabelInput }) =>
-      api.labels.create(boardId, input),
+      apiOf(qc).labels.create(boardId, input),
     // A new label isn't on any task yet, so only the board's list of labels changes. Also after an error:
     // the label may exist with only the answer lost, and this tab ignores events about its own changes.
     onSettled: (_label, _error, { boardId }) => {
@@ -62,7 +63,7 @@ export function useCreateBoard() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ idempotencyKey, ...input }: NewBoardInput & { idempotencyKey?: string }) =>
-      api.boards.create(input, { idempotencyKey }),
+      apiOf(qc).boards.create(input, { idempotencyKey }),
     onSuccess: (created) => {
       qc.setQueryData(queryKeys.board(created.id), created);
     },
@@ -76,7 +77,7 @@ export function useCreateBoard() {
 export function useUpdateBoard() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: BoardPatch }) => api.boards.update(id, patch),
+    mutationFn: ({ id, patch }: { id: string; patch: BoardPatch }) => apiOf(qc).boards.update(id, patch),
     onMutate: async ({ id, patch }) => {
       const starred = patch.starred;
       if (starred === undefined) return;
@@ -179,7 +180,7 @@ export function useReorderBoards() {
   const qc = useQueryClient();
   const { toast } = useToast();
   return useMutation({
-    mutationFn: (ids: string[]) => api.boards.reorder(ids),
+    mutationFn: (ids: string[]) => apiOf(qc).boards.reorder(ids),
     onMutate: async (ids) => {
       await qc.cancelQueries({ queryKey: queryKeys.boards() });
       const previous = qc.getQueryData<BoardListResult>(queryKeys.boards());
@@ -211,7 +212,7 @@ export function useReorderBoards() {
 export function useUnarchiveBoard() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.boards.unarchive(id),
+    mutationFn: (id: string) => apiOf(qc).boards.unarchive(id),
     onSuccess: (updated) => {
       qc.setQueryData(queryKeys.board(updated.id), updated);
     },

@@ -4,6 +4,7 @@ import { useMe, useUsers } from "../../../api/hooks";
 import { reminderRecipient } from "../../../lib/assigning";
 import type { TimeFormat } from "../../../lib/date";
 import { formatReminderOffset, reminderAllDayHint } from "../../../lib/reminder";
+import { useWorkspaceRole } from "../../../lib/workspace";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../../ui";
 import { type ChipMenuProps, FIELD_INLINE_TRIGGER_CLS } from "./Chip";
 
@@ -42,7 +43,8 @@ export function ReminderChip({
   const allDayHint = reminderAllDayHint(timeFormat, tz, sharedTz);
   const { data: users = [] } = useUsers();
   const { data: me } = useMe();
-  const viewer = me?.user ? { id: me.user.id, username: me.user.username, role: me.user.role } : null;
+  const role = useWorkspaceRole();
+  const viewer = me?.user ? { id: me.user.id, username: me.user.username, role } : null;
   const recipient = reminderRecipient(task, users, viewer);
   const showRecipient = Boolean(recipient && recipient.id !== viewer?.id);
 

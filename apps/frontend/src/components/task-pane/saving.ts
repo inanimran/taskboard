@@ -1,19 +1,15 @@
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { StaleWriteError, type Task, TaskboardApiError } from "@taskboard/client";
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import {
-  currentRequestGeneration,
-  currentWorkspaceId,
-  errorMessage,
-  isApiError,
-  queryClient,
-} from "../../api/client";
+import { currentRequestGeneration, errorMessage, isApiError } from "../../api/client";
 import { useUpdateTask } from "../../api/hooks";
 import { findTaskInCaches } from "../../api/hooks/taskCaches";
 import { queryKeys } from "../../api/keys";
+import { scopeOf } from "../../api/scope";
 import { useToast } from "../../ui";
 import { openSession } from "./autosave";
 import { moveCaret, titleUndoFrom } from "./draftState";
-import { pruneExpiredDraft } from "./drafts";
+import { pruneExpiredDraft, useDraftKey } from "./drafts";
 import { useTaskGone } from "./taskGone";
 
 export interface TaskTextOptions {
@@ -38,10 +34,13 @@ type TitleEdit = {
 };
 
 /** Writes the field as the page hides or closes, in a request the browser may finish after unload. */
-async function saveKeepalive(id: string, body: string): Promise<Task> {
+async function saveKeepalive(qc: QueryClient, id: string, body: string): Promise<Task> {
+  const scope = scopeOf(qc);
+  // Nothing goes to a workspace that is out of reach; the text stays as a draft.
+  if (scope.lost) return await new Promise<Task>(() => {});
   let response: Response;
   try {
-    response = await fetch(`/api/v1/workspaces/${currentWorkspaceId()}/tasks/${encodeURIComponent(id)}`, {
+    response = await fetch(`/api/v1/workspaces/${scope.id}/tasks/${encodeURIComponent(id)}`, {
       method: "PATCH",
       headers: {
         Accept: "application/json",
@@ -90,7 +89,12 @@ async function saveKeepalive(id: string, body: string): Promise<Task> {
  * Stores a keepalive answer only if the account did not change while it was in flight. A late answer
  * from the previous account must not land in the new account's cache; the saved text still counts.
  */
-export function storeKeepaliveResult(result: Task, field: "title" | "notes", generation: number): string {
+export function storeKeepaliveResult(
+  queryClient: QueryClient,
+  result: Task,
+  field: "title" | "notes",
+  generation: number,
+): string {
   const savedText = result[field] ?? "";
   if (currentRequestGeneration() !== generation) return savedText;
   queryClient.setQueryData(queryKeys.task(result.id), result);
@@ -103,11 +107,12 @@ export function storeKeepaliveResult(result: Task, field: "title" | "notes", gen
  * follows the server, also while focused; changed text is only saved over the value it started from.
  */
 export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions) {
+  const queryClient = useQueryClient();
   const updateTask = useUpdateTask();
   const gone = useTaskGone();
   const { toast, recordUndo, forgetUndo } = useToast();
   const serverValue = task[field] ?? "";
-  const draftKey = `${task.id}:${field}`;
+  const draftKey = useDraftKey(`${task.id}:${field}`);
   // The pane remounts per task, so a field never changes its key.
   const [session] = useState(() => {
     pruneExpiredDraft(draftKey);
@@ -194,8 +199,8 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
             const body = JSON.stringify({ [field]: next, expected: { [field]: expected } });
             if (new TextEncoder().encode(body).length < KEEPALIVE_MAX_BYTES) {
               const generation = currentRequestGeneration();
-              const result = await saveKeepalive(task.id, body);
-              savedText = storeKeepaliveResult(result, field, generation);
+              const result = await saveKeepalive(queryClient, task.id, body);
+              savedText = storeKeepaliveResult(queryClient, result, field, generation);
             } else {
               const result = await updateTask.mutateAsync({
                 idOrKey: task.id,

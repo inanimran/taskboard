@@ -9,13 +9,14 @@ import {
   useSettings,
   useUnseen,
 } from "../api/hooks";
-import { useTopBar } from "../components/AppShell";
 import { ActivityList, type ShownRange } from "../components/activity/ActivityList";
 import { NoActivity } from "../components/states/NoActivity";
 import { PageState } from "../components/states/PageState";
+import { useTopBar } from "../components/TopBar";
 import { seenTarget } from "../lib/activityFeed";
 import { cn } from "../lib/cn";
 import { safeTimezone, timeFormatOf } from "../lib/date";
+import { useWorkspaceParams } from "../lib/workspace";
 import type { ActivitySearch } from "../router";
 import { Button, Select, Skeleton } from "../ui";
 
@@ -174,6 +175,7 @@ export function ActivityPage() {
 
 /** Under the title: what is not seen yet, and what the sidebar number still counts but waits on Home. */
 function StatusLine({ hasUnseen, onMarkAll }: { hasUnseen: boolean; onMarkAll: (() => void) | null }) {
+  const params = useWorkspaceParams();
   const unseen = useUnseen();
   const waiting = [
     unseen?.questions ? `${unseen.questions} ${unseen.questions === 1 ? "question" : "questions"}` : "",
@@ -197,7 +199,7 @@ function StatusLine({ hasUnseen, onMarkAll }: { hasUnseen: boolean; onMarkAll: (
         </button>
       )}
       {waiting.length > 0 && (
-        <Link to="/" className={linkClass}>
+        <Link to="/$workspaceSlug" params={params} className={linkClass}>
           {waiting.join(" and ")} {isOne ? "waits" : "wait"} on Home
         </Link>
       )}

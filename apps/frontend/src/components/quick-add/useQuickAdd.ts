@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
-import type { Label, NewTask, Task } from "@taskboard/client";
-import { type KeyboardEvent, useMemo, useState } from "react";
+import { type Label, type NewTask, StaleWriteError, type Task } from "@taskboard/client";
+import { type KeyboardEvent, useCallback, useMemo, useState } from "react";
 import { errorMessage, isApiError } from "../../api/client";
 import {
   useArchivedBoards,
@@ -12,33 +12,25 @@ import {
   useUsers,
 } from "../../api/hooks";
 import { type QuickCreateVars, useLabelsOfBoards, useQuickCreateTask } from "../../api/hooks/quickAdd";
-import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
+import { IDEMPOTENCY_GONE_MESSAGE } from "../../api/idempotency";
 import { queryKeys } from "../../api/keys";
 import { randomId } from "../../api/ownEvents";
+import { apiOf } from "../../api/scope";
 import { isMultiUser } from "../../lib/assigning";
 import { safeTimezone, timeFormatOf } from "../../lib/date";
 import { parseQuickAdd } from "../../lib/quickAdd";
 import { useOpenTask } from "../../lib/useOpenTask";
 import { useToast } from "../../ui";
-import {
-  beginFailedAddSend,
-  endFailedAddSend,
-  type FailedAdd,
-  findFailedAdd,
-  keepFailedAdd,
-  resolveFailedAddOnSuccess,
-  retryVars,
-  setFailedAddKey,
-  takeFailedAdd,
-  useFailedAdds,
-} from "./failedAdds";
+import { type FailedAdd, retryVars, useFailedAddStore, useFailedAdds } from "./failedAdds";
 import { visibleFailedAdds } from "./failedAddsLogic";
+import { useQuickAddField } from "./quickAddField";
 import { archivedReason, listState, quickAddProblem } from "./quickAddProblem";
+import { type AddedChange, changeBack, sendAdd } from "./sendAdd";
 
 export type UseQuickAddOptions = {
-  /** Where the field is, to show the adds that failed there. A locked field is its own place. */
+  /** Where the field is, to keep its text and show the adds that failed there. A locked field is its own place. */
   place?: string;
-  /** Board used when the text names none. Falls back to the default board. */
+  /** Board used when neither the text nor the person names one. Falls back to the default board. */
   defaultBoardId?: string;
   /** Fixes board (and `stageId`) for a column's quick add; `+BOARD` tokens are ignored. */
   lockedBoardId?: string;
@@ -56,8 +48,6 @@ export type UseQuickAddOptions = {
   onCreated?: (task: Task) => void;
   /** Called right after Enter queues a task; `keepOpen` is true for Shift/Cmd/Ctrl+Enter. */
   onSubmitted?: (keepOpen: boolean) => void;
-  /** Chosen in the new-task dialog when the title names no `@person`. */
-  assigneeId?: string | null;
 };
 
 /**
@@ -77,7 +67,6 @@ export function useQuickAdd({
   quiet = false,
   onCreated,
   onSubmitted,
-  assigneeId: chosenAssigneeId,
 }: UseQuickAddOptions) {
   const qc = useQueryClient();
   const boardsQuery = useBoards();
@@ -99,20 +88,27 @@ export function useQuickAdd({
     () => (lockedBoardId ? [lockedBoardId] : boards.map((b) => b.id)),
     [lockedBoardId, boards],
   );
-  const labels = useLabelsOfBoards(boardIds, { enabled: labelsEnabled });
-  const [text, setText] = useState("");
+  const ownPlace = lockedBoardId ? `${lockedBoardId}:${stageId ?? ""}` : place;
+  const { field, values } = useQuickAddField(ownPlace);
+  const { text, failedId: editingFailedId } = values;
+  const setText = useCallback((next: string) => field.set({ text: next }), [field]);
+  const labels = useLabelsOfBoards(boardIds, { enabled: labelsEnabled || text !== "" });
   /** The text that Enter could not add for want of a board; an edit takes the reason away. */
   const [refusedText, setRefusedText] = useState<string | null>(null);
-  const [editingFailedId, setEditingFailedId] = useState<string | null>(null);
+  const stopEditing = (id: string | null) => {
+    if (id && field.get().failedId === id) field.set({ failedId: null });
+  };
   const create = useQuickCreateTask();
+  const adds = useFailedAddStore();
   const createLabel = useCreateLabel();
-  const failedPlace = lockedBoardId ? `${lockedBoardId}:${stageId ?? ""}` : place;
-  const storedFailedAdds = useFailedAdds(showAllFailedAdds ? null : failedPlace);
+  const storedFailedAdds = useFailedAdds(showAllFailedAdds ? null : ownPlace);
   const failedAdds = visibleFailedAdds(storedFailedAdds, { text, editingId: editingFailedId });
   const { openTask } = useOpenTask();
   const { toast } = useToast();
 
-  const fallbackBoardId = defaultBoardId ?? boards.find((b) => b.isDefault)?.id ?? boards[0]?.id;
+  const pickedBoardId = boards.some((b) => b.id === values.boardId) ? values.boardId : null;
+  const fallbackBoardId =
+    pickedBoardId ?? defaultBoardId ?? boards.find((b) => b.isDefault)?.id ?? boards[0]?.id;
   const parsed = useMemo(
     () =>
       parseQuickAdd(text, {
@@ -142,27 +138,44 @@ export function useQuickAdd({
   const board = boards.find((b) => b.id === (lockedBoardId ?? parsed.boardId ?? fallbackBoardId));
 
   const send = (typed: string, vars: QuickCreateVars, sourceId: string | null = null): boolean => {
-    if (sourceId && !beginFailedAddSend(sourceId)) return false;
+    if (sourceId && !adds.beginSend(sourceId)) return false;
     const finish = () => {
-      if (sourceId) endFailedAddSend(sourceId);
+      if (sourceId) adds.endSend(sourceId);
     };
-    let currentVars: QuickCreateVars = { ...vars, idempotencyKey: vars.idempotencyKey ?? randomId() };
-    void sendIdempotent(
-      currentVars.idempotencyKey ?? randomId(),
-      (nextKey) => {
+    let currentVars = { ...vars, idempotencyKey: vars.idempotencyKey ?? randomId() };
+    const source = sourceId ? adds.find(sourceId) : undefined;
+    // The same words can also mean something else by now, such as another board or day.
+    const isEdited =
+      source && (source.text !== typed || JSON.stringify(source.vars.input) !== JSON.stringify(vars.input));
+    if (sourceId && isEdited) {
+      adds.startSendingEdit(sourceId, { text: typed, vars: currentVars });
+    }
+    const keptId = sourceId ?? adds.startSending({ place: ownPlace, text: typed, vars: currentVars });
+    const kept = adds.find(keptId);
+    const earlier = kept?.vars.idempotencyKey === currentVars.idempotencyKey ? (kept.earlier ?? []) : [];
+    let change: AddedChange | undefined;
+    void sendAdd({
+      vars: currentVars,
+      earlier,
+      create: create.mutateAsync,
+      tasks: apiOf(qc).tasks,
+      onChangeKey: (nextKey) => {
         currentVars = { ...currentVars, idempotencyKey: nextKey };
-        if (sourceId) setFailedAddKey(sourceId, nextKey);
+        adds.setKey(keptId, nextKey);
       },
-      (idempotencyKey) => create.mutateAsync({ ...currentVars, idempotencyKey }),
-    ).then((result) => {
+      onChanged: (made) => {
+        change = made;
+      },
+    }).then((result) => {
       finish();
       if (result.ok) {
         const task = result.value;
-        if (sourceId) {
-          resolveFailedAddOnSuccess(sourceId, typed);
-          setEditingFailedId((current) => (current === sourceId ? null : current));
-        }
+        adds.resolve(keptId, typed);
+        // The task may be one that an earlier request made, which no cache knows with its new fields.
+        if (earlier.length > 0) void qc.invalidateQueries({ refetchType: "active" });
+        stopEditing(sourceId);
         onCreated?.(task);
+        if (change) return sayChanged(change);
         if (quiet) return;
         toast({
           title: `Created ${task.identifier}`,
@@ -171,12 +184,25 @@ export function useQuickAdd({
         });
         return;
       }
-      const message = result.gone
-        ? IDEMPOTENCY_GONE_MESSAGE
-        : errorMessage(result.error, "Something went wrong.");
-      const add = keepFailedAdd({ place: failedPlace, text: typed, message, vars: currentVars }, sourceId);
-      if (sourceId) setEditingFailedId((current) => (current === sourceId ? null : current));
+      const existing = result.error instanceof StaleWriteError ? result.error.task?.identifier : undefined;
+      const message = existing
+        ? `${existing} was already added and has been changed since. It was left as it is.`
+        : result.gone
+          ? IDEMPOTENCY_GONE_MESSAGE
+          : errorMessage(result.error, "Something went wrong.");
+      const kept = { place: ownPlace, text: typed, message, vars: currentVars, existing };
+      const add = adds.keep({ ...kept, earlier: adds.find(keptId)?.earlier }, keptId);
+      stopEditing(sourceId);
       if (quiet) return;
+      if (existing) {
+        toast({
+          title: `Could not add “${currentVars.input.title}”`,
+          description: message,
+          variant: "danger",
+          action: { label: `Open ${existing}`, onClick: () => openTask(existing) },
+        });
+        return;
+      }
       toast({
         title: `Could not add “${currentVars.input.title}”`,
         description: message,
@@ -185,7 +211,7 @@ export function useQuickAdd({
           ? {}
           : {
               group: {
-                key: `failed:add:${failedPlace}`,
+                key: `failed:add:${ownPlace}`,
                 title: (count: number) => `Could not add ${count} tasks`,
               },
             }),
@@ -195,15 +221,42 @@ export function useQuickAdd({
     return true;
   };
 
+  /** An edit that went into the task its first request had made, with Undo like any other edit. */
+  const sayChanged = ({ patch, before, after }: AddedChange) => {
+    const refresh = () => void qc.invalidateQueries({ refetchType: "active" });
+    toast({
+      title: `Updated ${after.identifier}`,
+      description: after.title ?? undefined,
+      undoMessage: `Restored ${before.title ?? before.identifier}`,
+      secondaryAction: { label: "Open", onClick: () => openTask(after.identifier) },
+      action: {
+        label: "Undo",
+        onClick: async () => {
+          try {
+            await apiOf(qc).tasks.update(after.id, changeBack(patch, before, after));
+            return true;
+          } catch (error) {
+            // Deleted, or changed again since.
+            if (isApiError(error) && (error.status === 404 || error.status === 409)) return false;
+            if (isApiError(error) && (error.status === 0 || error.status >= 500)) return "failed";
+            toast({ title: "Could not undo", description: errorMessage(error), variant: "danger" });
+            return false;
+          } finally {
+            refresh();
+          }
+        },
+      },
+    });
+  };
+
   const retryAdd = (add: FailedAdd) => {
-    if (!findFailedAdd(add.id)) return;
+    if (!adds.find(add.id)) return;
     send(add.text, retryVars(add), add.id);
   };
   /** Moves a failed text into an empty field; it stays in the failed list until it succeeds or is dropped. */
   const editAdd = (add: FailedAdd) => {
-    if (text || !findFailedAdd(add.id)) return;
-    setEditingFailedId(add.id);
-    setText(add.text);
+    if (text || !adds.find(add.id)) return;
+    field.set({ text: add.text, failedId: add.id });
   };
 
   const submit = (): boolean => {
@@ -214,7 +267,7 @@ export function useQuickAdd({
     }
     const position = nextPosition?.();
     const due = parsed.due ?? defaultDue;
-    const assigneeId = parsed.assigneeId ?? chosenAssigneeId ?? undefined;
+    const assigneeId = parsed.assigneeId ?? values.assigneeId ?? undefined;
     const input: NewTask & { boardId: string } = {
       title: parsed.title,
       boardId: board.id,
@@ -226,24 +279,17 @@ export function useQuickAdd({
       ...(assigneeId ? { assigneeId } : {}),
       ...(position !== undefined ? { position } : {}),
     };
-    const source = editingFailedId ? findFailedAdd(editingFailedId) : undefined;
+    const source = editingFailedId ? adds.find(editingFailedId) : undefined;
     const sourceId = editingFailedId && source ? editingFailedId : null;
     const taskLabels = labels.filter((l) => input.labelIds?.includes(l.id));
-    const sameFields =
-      source &&
-      source.text === text &&
-      source.vars.board.id === board.id &&
-      source.vars.tz === tz &&
-      JSON.stringify(source.vars.input) === JSON.stringify(input) &&
-      JSON.stringify(source.vars.labels.map((l) => l.id)) === JSON.stringify(taskLabels.map((l) => l.id));
-    const idempotencyKey =
-      sameFields && source?.vars.idempotencyKey
-        ? (retryVars(source).idempotencyKey ?? randomId())
-        : randomId();
+    // Also after an edit: see `sendAdd`. Whoever was told that the first one is a task by now and still
+    // sends this wants another one.
+    const isAnother = source?.existing !== undefined;
+    const idempotencyKey = (source && !isAnother && retryVars(source).idempotencyKey) || randomId();
     const started = send(text, { input, board, labels: taskLabels, tz, idempotencyKey }, sourceId);
     if (!started) return false;
-    setEditingFailedId(null);
-    setText("");
+    // It is among the adds from here on, until the server has taken it.
+    field.set({ text: "", failedId: null });
     return true;
   };
 
@@ -303,6 +349,11 @@ export function useQuickAdd({
   return {
     text,
     setText,
+    /** The board and person chosen next to the text, kept with it. */
+    picked: { boardId: pickedBoardId, assigneeId: values.assigneeId },
+    pick: field.set as (choice: { boardId?: string | null; assigneeId?: string | null }) => void,
+    /** Drops the text and the choices, as closing a dialog does. */
+    clear: field.clear,
     parsed,
     tz,
     timeFormat,
@@ -315,10 +366,11 @@ export function useQuickAdd({
     submit,
     failedAdds,
     retryAdd,
+    openTask,
     editAdd,
     dropAdd: (add: FailedAdd) => {
-      takeFailedAdd(add.id);
-      setEditingFailedId((current) => (current === add.id ? null : current));
+      adds.take(add.id);
+      stopEditing(add.id);
     },
     createUnknownLabel,
     onKeyDown,

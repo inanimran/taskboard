@@ -248,7 +248,7 @@ it("does not overwrite a newer live change when a write fails", () => {
   setup();
   const write = beginTaskWrite(qc, "t1");
   setupEdit(write, { title: "Edited" });
-  noteForeignChange("t1");
+  noteForeignChange(qc, "t1");
   qc.setQueryData(queryKeys.task("t1"), {
     ...(single("t1") as Task),
     title: "Live",

@@ -1,5 +1,5 @@
 import type { UserRole } from "@taskboard/client";
-import { canManageAccount } from "@taskboard/core/browser";
+import { canManageAccount, canManageMember } from "@taskboard/core/browser";
 
 export type PersonRole = UserRole;
 
@@ -7,25 +7,12 @@ export type PersonLike = {
   id: string;
   username: string;
   email: string;
+  /** The role that counts where the list is: in the workspace, or on the server. */
   role: PersonRole;
   disabled: boolean;
-  lastActivityAt?: string | null;
 };
 
 export type PeopleFilter = "all" | "active" | "off";
-
-export type PersonAction = "edit" | "role" | "password" | "resetLink" | "keys" | "turnOff" | "turnOn";
-
-export type PersonActions = {
-  edit: boolean;
-  role: boolean;
-  password: boolean;
-  resetLink: boolean;
-  resetLinkDisabledReason: string | null;
-  keys: boolean;
-  turnOff: boolean;
-  turnOn: boolean;
-};
 
 /** Active people first by role (owner, admins, members, each A-Z), then turned-off people A-Z. */
 export function sortPeople<T extends PersonLike>(users: readonly T[]): T[] {
@@ -61,33 +48,75 @@ export function filterPeople<T extends PersonLike>(
   });
 }
 
-/** Whether a row gets the menu at all: never yourself, never the owner, and only roles you manage. */
-export function canManagePerson(
-  actorRole: UserRole | null | undefined,
-  actorId: string | null | undefined,
-  target: Pick<PersonLike, "id" | "role">,
-): boolean {
-  if (!actorRole || !actorId || actorId === target.id) return false;
-  return canManageAccount(actorRole, target.role);
+export type MemberActions = {
+  role: boolean;
+  handOver: boolean;
+  keys: boolean;
+  remove: boolean;
+  /** Whether the person's account is also theirs to manage, on the server. */
+  account: boolean;
+};
+
+type MemberTarget = { id: string; role: UserRole; disabled: boolean; serverRole?: UserRole };
+
+/**
+ * What somebody can do about a member of their workspace; null when the row has no menu. Only the roles in
+ * the workspace count, except for the way to the person's account, which goes by those on the server.
+ */
+export function memberActions(
+  actor: { id: string; role: UserRole | null; serverRole: UserRole | null },
+  target: MemberTarget,
+): MemberActions | null {
+  if (actor.id === target.id || !canManageMember(actor.role, target.role)) return null;
+  return {
+    role: actor.role === "owner",
+    handOver: actor.role === "owner" && !target.disabled,
+    keys: true,
+    remove: true,
+    account: canManageAccount(actor.serverRole, target.serverRole ?? null),
+  };
 }
 
-/** Which actions a row's menu shows; null when the row has no menu. */
-export function personActions(
-  actorRole: UserRole | null | undefined,
-  actorId: string | null | undefined,
-  target: Pick<PersonLike, "id" | "role" | "disabled">,
-): PersonActions | null {
-  if (!canManagePerson(actorRole, actorId, target)) return null;
+export type AccountActions = {
+  role: boolean;
+  resetLinkDisabledReason: string | null;
+  turnOff: boolean;
+};
+
+/** What somebody can do about an account on the server; null when the row has no menu. */
+export function accountActions(
+  actor: { id: string; serverRole: UserRole | null },
+  target: { id: string; serverRole: UserRole; disabled: boolean },
+): AccountActions | null {
+  if (actor.id === target.id || !canManageAccount(actor.serverRole, target.serverRole)) return null;
   return {
-    edit: true,
-    role: canManageAccount(actorRole as UserRole, "admin"),
-    password: true,
-    resetLink: !target.disabled,
+    role: actor.serverRole === "owner",
     resetLinkDisabledReason: target.disabled ? "Turn on first" : null,
-    keys: true,
     turnOff: !target.disabled,
-    turnOn: target.disabled,
   };
+}
+
+/** One line about what somebody cannot do on the Members page, or null when they can do everything. */
+export function memberScope(role: UserRole | null, serverRole: UserRole | null): string | null {
+  const lines = [
+    ...(role === "admin" ? ["You can manage members. Only the workspace owner can manage admins."] : []),
+    ...(canManageAccount(serverRole, "member")
+      ? []
+      : ["Passwords and accounts are managed by a server admin."]),
+  ];
+  return lines.length ? lines.join(" ") : null;
+}
+
+/** The roles somebody may give: only an owner names admins, on the server as in a workspace. */
+export const canPickAdmin = (role: UserRole | null): boolean => canManageMember(role, "admin");
+
+/** What turning an account off means for the workspaces it owns. */
+export function ownedWorkspacesText(names: readonly string[]): string | null {
+  const [first] = names;
+  if (first === undefined) return null;
+  return names.length === 1
+    ? `They own ${first}. You can choose a new owner in Workspaces.`
+    : `They own ${names.length} workspaces. You can choose new owners in Workspaces.`;
 }
 
 export function roleLabel(role: PersonRole): string {

@@ -1,5 +1,6 @@
 import type { Task } from "@taskboard/client";
 import { useState } from "react";
+import { offSuffix } from "../../lib/assigning";
 import { Popover, PopoverContent, PopoverTrigger } from "../../ui";
 import { AssigneePicker } from "../AssigneePicker";
 import { Avatar } from "../Avatar";
@@ -22,8 +23,8 @@ export function SubtaskAssignee({
   const button = (
     <button
       type="button"
-      aria-label={`Assignee: ${assignee.username}${assignee.disabled ? " (turned off)" : ""}`}
-      title={`Assigned to ${assignee.username}${assignee.disabled ? " (turned off)" : ""}`}
+      aria-label={`Assignee: ${assignee.username}${offSuffix(assignee)}`}
+      title={`Assigned to ${assignee.username}${offSuffix(assignee)}`}
       onClick={(event) => {
         event.stopPropagation();
         if (coarse) onOpenTask();

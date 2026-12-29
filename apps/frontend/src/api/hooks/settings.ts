@@ -1,7 +1,14 @@
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  type QueryClient,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import type {
   CalendarQuery,
   HomeQuery,
+  OwnSettings,
   OwnSettingsPatch,
   Settings,
   SettingsPatch,
@@ -10,15 +17,43 @@ import type {
 } from "@taskboard/client";
 import { useEffect } from "react";
 import { invalidateBoardViews } from "../board-hooks";
-import { api } from "../client";
+import { api, queryClient } from "../client";
 import { withCachedDefaultStages } from "../defaultStages";
 import { queryKeys } from "../keys";
 import { calendarQuery, homeQuery, preloadAdjacentMonths, settingsQuery } from "../queries";
+import { apiOf } from "../scope";
 import { applySettingsPatch, restoredSettings, settingsInvalidation } from "../settingsOptimistic";
 import { invalidateTaskViews } from "./taskCaches";
 
-export function useSettings() {
-  return useQuery(settingsQuery);
+export function useSettings({ enabled = true } = {}) {
+  return useQuery({ ...settingsQuery, enabled });
+}
+
+/** One's own time zone and time format where there is no workspace; inside one `useSettings` has them. */
+export function useOwnSettings(enabled = true) {
+  return useQuery<OwnSettings>(
+    { queryKey: queryKeys.ownSettings, queryFn: () => api.ownSettings.get(), enabled },
+    queryClient,
+  );
+}
+
+export function useUpdateOwnSettings() {
+  return useMutation(
+    {
+      mutationFn: (patch: OwnSettingsPatch) => api.ownSettings.update(patch),
+      onMutate: (patch) => {
+        void queryClient.cancelQueries({ queryKey: queryKeys.ownSettings });
+        const previous = queryClient.getQueryData<OwnSettings>(queryKeys.ownSettings);
+        if (previous) queryClient.setQueryData(queryKeys.ownSettings, { ...previous, ...patch });
+        return { previous };
+      },
+      onSuccess: (updated) => queryClient.setQueryData(queryKeys.ownSettings, updated),
+      onError: (_error, _patch, context) => {
+        if (context?.previous) queryClient.setQueryData(queryKeys.ownSettings, context.previous);
+      },
+    },
+    queryClient,
+  );
 }
 
 /** A person's own time zone and format, their default board here, and the workspace's shared settings. */
@@ -27,10 +62,11 @@ export type ShownSettingsPatch = { personal?: SettingsPatch["personal"] & OwnSet
   "shared"
 >;
 
-async function saveSettings({ personal, shared }: ShownSettingsPatch): Promise<Settings> {
+async function saveSettings(qc: QueryClient, { personal, shared }: ShownSettingsPatch): Promise<Settings> {
   const { defaultBoardId, ...own } = personal ?? {};
-  if (Object.keys(own).length) await api.ownSettings.update(own);
-  return await api.settings.update({
+  if (Object.keys(own).length)
+    queryClient.setQueryData(queryKeys.ownSettings, await api.ownSettings.update(own));
+  return await apiOf(qc).settings.update({
     ...(defaultBoardId === undefined ? {} : { personal: { defaultBoardId } }),
     ...(shared === undefined ? {} : { shared }),
   });
@@ -39,7 +75,7 @@ async function saveSettings({ personal, shared }: ShownSettingsPatch): Promise<S
 export function useUpdateSettings() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: saveSettings,
+    mutationFn: (patch: ShownSettingsPatch) => saveSettings(qc, patch),
     onMutate: (patch) => {
       void qc.cancelQueries({ queryKey: queryKeys.settings });
       const previous = qc.getQueryData<Settings>(queryKeys.settings);
@@ -67,7 +103,9 @@ export function useUpdateSettings() {
 
 export function useHome(query?: HomeQuery) {
   return useQuery(
-    query ? { queryKey: queryKeys.home(query), queryFn: () => api.home.get(query) } : homeQuery,
+    query
+      ? { queryKey: queryKeys.home(query), queryFn: ({ client }) => apiOf(client).home.get(query) }
+      : homeQuery,
   );
 }
 
@@ -92,14 +130,14 @@ export function useCalendar(query: CalendarQuery) {
 export function useTrash(query?: TrashQuery) {
   return useQuery({
     queryKey: queryKeys.trash(query),
-    queryFn: () => api.trash.list(query),
+    queryFn: ({ client }) => apiOf(client).trash.list(query),
   });
 }
 
 export function useRestoreTrash() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (batchId: string) => api.trash.restore(batchId),
+    mutationFn: (batchId: string) => apiOf(qc).trash.restore(batchId),
     onSettled: () => {
       invalidateBoardViews(qc);
       void qc.invalidateQueries({ queryKey: queryKeys.trash() });
@@ -112,7 +150,7 @@ export function useTokens({ enabled = true } = {}) {
   return useQuery({
     enabled,
     queryKey: queryKeys.tokens,
-    queryFn: () => api.tokens.list(),
+    queryFn: ({ client }) => apiOf(client).tokens.list(),
   });
 }
 
@@ -120,7 +158,7 @@ export function useCreateToken() {
   const qc = useQueryClient();
   return useMutation({
     gcTime: 0,
-    mutationFn: (input: TokenCreateInput) => api.tokens.create(input),
+    mutationFn: (input: TokenCreateInput) => apiOf(qc).tokens.create(input),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.tokens });
     },
@@ -130,7 +168,7 @@ export function useCreateToken() {
 export function useRevokeToken() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.tokens.delete(id),
+    mutationFn: (id: string) => apiOf(qc).tokens.delete(id),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.tokens });
     },

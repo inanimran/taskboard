@@ -13,7 +13,6 @@ import {
   useTaskStages,
   useTokens,
 } from "../api/hooks";
-import { useTopBar } from "../components/AppShell";
 import { useNow } from "../components/board/useNow";
 import { DayRing } from "../components/DayRing";
 import { AgentReview, type AgentReviewHandle } from "../components/home/AgentReview";
@@ -38,6 +37,7 @@ import { HomeQuickAdd } from "../components/quick-add/HomeQuickAdd";
 import { FirstRun } from "../components/states/FirstRun";
 import { NothingDueToday } from "../components/states/NothingDueToday";
 import { PageState } from "../components/states/PageState";
+import { useTopBar } from "../components/TopBar";
 import { openTaskMenu } from "../components/task-keys/openTaskMenu";
 import { cn } from "../lib/cn";
 import { addDays, dayKey, formatDue, isDateOnly, quickDueDay, safeTimezone, timeFormatOf } from "../lib/date";

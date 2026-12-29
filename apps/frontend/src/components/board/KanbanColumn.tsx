@@ -8,6 +8,7 @@ import { errorMessage } from "../../api/client";
 import { cn } from "../../lib/cn";
 import type { DueOptions } from "../../lib/date";
 import type { Entry } from "../../lib/settling";
+import { useTypedText } from "../../lib/unsavedTexts";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -200,6 +201,8 @@ const ColumnTitle = memo(function ColumnTitle({
 }) {
   const unstaged = column.stageId === null;
   const [renaming, setRenaming] = useState(false);
+  const [typedName, setTypedName] = useState(column.name);
+  useTypedText("Stage name", renaming && typedName !== column.name ? typedName : "");
   const [menuOpen, setMenuOpen] = useState(false);
   const updateStage = useUpdateStage(boardId);
   const { toast } = useToast();
@@ -256,6 +259,8 @@ const ColumnTitle = memo(function ColumnTitle({
           // biome-ignore lint/a11y/noAutofocus: the field appears because the user chose Rename
           autoFocus
           defaultValue={column.name}
+          onFocus={() => setTypedName(column.name)}
+          onChange={(event) => setTypedName(event.target.value)}
           onBlur={(event) => saveName(event.currentTarget.value)}
           onKeyDown={onRenameKey}
           aria-label="Stage name"

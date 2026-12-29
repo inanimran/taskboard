@@ -52,6 +52,15 @@ function discardSessions(): void {
   sessions.clear();
 }
 
+/** Ends the fields of one workspace that is out of reach. Their text stays stored. */
+export function discardSessionsOf(scope: string): void {
+  for (const [key, session] of sessions) {
+    if (!key.startsWith(`${scope}:`)) continue;
+    session.discard();
+    sessions.delete(key);
+  }
+}
+
 onAccountChange(discardSessions);
 onSignOut((deliberate) => {
   if (deliberate) discardSessions();

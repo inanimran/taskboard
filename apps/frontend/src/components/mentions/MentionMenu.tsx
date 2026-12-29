@@ -4,6 +4,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { createPortal } from "react-dom";
 import { useBoards, useTasks } from "../../api/hooks";
 import { stagesQuery } from "../../api/queries";
+import { scopeOf } from "../../api/scope";
 import { cn } from "../../lib/cn";
 import { collectAllCachedTasks, readRecentTaskOrder } from "../../lib/mentionStore";
 import { rankMentionTasks } from "../../lib/mentions";
@@ -75,7 +76,10 @@ export function useMentionCandidates({
   );
 
   // Snapshot recents once per open so ranking doesn't jitter mid-typing.
-  const recentOrder = useMemo(() => (open ? readRecentTaskOrder() : new Map<string, number>()), [open]);
+  const recentOrder = useMemo(
+    () => (open ? readRecentTaskOrder(scopeOf(qc).key) : new Map<string, number>()),
+    [open, qc],
+  );
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: recompute when server results arrive
   const cachedTasks = useMemo(() => {

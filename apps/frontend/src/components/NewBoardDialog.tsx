@@ -5,6 +5,7 @@ import { errorMessage } from "../api/client";
 import { useCreateBoard } from "../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../api/idempotency";
 import { randomId } from "../api/ownEvents";
+import { useWorkspaceParams } from "../lib/workspace";
 import {
   Button,
   Dialog,
@@ -16,7 +17,7 @@ import {
   Input,
   useToast,
 } from "../ui";
-import { readDraft, useStoredDraft } from "./task-pane/drafts";
+import { readDraft, useDraftKey, useStoredDraft } from "./task-pane/drafts";
 
 export interface NewBoardDialogProps {
   open: boolean;
@@ -28,6 +29,7 @@ export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialog
   const [nameDraft, setNameDraft] = useStoredDraft("new-board:name");
   const [keyDraft, setKeyDraft] = useStoredDraft("new-board:key");
   const [, setRequestDraft] = useStoredDraft("new-board:request");
+  const requestKey = useDraftKey("new-board:request");
   const name = nameDraft ?? "";
   const key = keyDraft ?? "";
   const setName = (value: string) => {
@@ -41,6 +43,7 @@ export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialog
   const [error, setError] = useState<string | null>(null);
   const createBoard = useCreateBoard();
   const navigate = useNavigate();
+  const workspace = useWorkspaceParams();
   const { toast } = useToast();
 
   const reset = () => {
@@ -72,7 +75,7 @@ export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialog
     }
 
     try {
-      let idempotencyKey = readDraft("new-board:request");
+      let idempotencyKey = readDraft(requestKey);
       if (!idempotencyKey) {
         idempotencyKey = randomId();
         setRequestDraft(idempotencyKey);
@@ -94,7 +97,7 @@ export function NewBoardDialog({ open, onOpenChange, onCreated }: NewBoardDialog
       toast({ title: `Created board "${created.name}"`, description: `Key: ${created.key}` });
       handleOpenChange(false);
       onCreated?.(created);
-      void navigate({ to: "/boards/$boardId", params: { boardId: created.id } });
+      void navigate({ to: "/$workspaceSlug/boards/$boardId", params: { ...workspace, boardId: created.id } });
     } catch (err) {
       setError(errorMessage(err, "Could not create board."));
     }

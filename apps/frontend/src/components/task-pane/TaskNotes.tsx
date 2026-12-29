@@ -4,6 +4,7 @@ import { useActivity, useSettings } from "../../api/hooks";
 import { backgroundModule, useBackgroundModule } from "../../lib/backgroundModule";
 import { cn } from "../../lib/cn";
 import { useOpenTask } from "../../lib/useOpenTask";
+import { useScope } from "../../lib/workspace";
 import { Skeleton, useToast } from "../../ui";
 import { ConflictNotice, SaveError } from "./DraftNotices";
 import { HISTORY_PAGE } from "./HistorySection";
@@ -76,13 +77,14 @@ function EmptyNotes({ onEdit }: { onEdit?: () => void }) {
 
 /** The lines agents added since this task was last open here. They stay marked until it is closed. */
 function useNewNoteLines(taskId: string): NoteMarks | undefined {
-  const [lastVisit] = useState(() => notesSeenAt(taskId));
+  const { key: scope } = useScope();
+  const [lastVisit] = useState(() => notesSeenAt(scope, taskId));
   const { data: settings } = useSettings();
   const { data: entries } = useActivity({ taskId, limit: HISTORY_PAGE, offset: 0 });
   const latest = entries?.[0]?.at;
   useEffect(() => {
-    if (latest) markNotesSeen(taskId, latest);
-  }, [taskId, latest]);
+    if (latest) markNotesSeen(scope, taskId, latest);
+  }, [scope, taskId, latest]);
   // On a first visit, whatever the owner hasn't marked as seen yet is new.
   const since = lastVisit ?? settings?.personal.agentSeenAt;
   return useMemo(() => (entries && since ? agentNoteLines(entries, since) : undefined), [entries, since]);

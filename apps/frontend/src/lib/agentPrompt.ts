@@ -1,6 +1,7 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useCallback } from "react";
-import { api, errorMessage, onAccountChange, onSignOut } from "../api/client";
+import { errorMessage, onAccountChange, onSignOut } from "../api/client";
+import { apiOf } from "../api/scope";
 import { useToast } from "../ui";
 import { CopyBlockedError, copyText } from "./clipboard";
 
@@ -25,10 +26,10 @@ function whenSaved(qc: QueryClient): Promise<void> {
 
 const fetchPrompt = async (qc: QueryClient, idOrKey: string) => {
   await whenSaved(qc);
-  return (await api.tasks.agentPrompt(idOrKey)).prompt;
+  return (await apiOf(qc).tasks.agentPrompt(idOrKey)).prompt;
 };
 
-let warm: { idOrKey: string; at: number; text: string | null } | null = null;
+let warm: { qc: QueryClient; idOrKey: string; at: number; text: string | null } | null = null;
 const clearWarmPrompt = () => {
   warm = null;
 };
@@ -37,7 +38,7 @@ onSignOut(clearWarmPrompt);
 
 /** Loads the prompt when a menu that offers it opens, so choosing it can copy within the click itself. */
 export function warmAgentPrompt(qc: QueryClient, idOrKey: string): void {
-  const mine = { idOrKey, at: Date.now(), text: null as string | null };
+  const mine = { qc, idOrKey, at: Date.now(), text: null as string | null };
   warm = mine;
   void fetchPrompt(qc, idOrKey).then(
     (text) => {
@@ -58,7 +59,8 @@ export function useCopyForAgent() {
 
   return useCallback(
     (idOrKey: string, { warmed = false }: { warmed?: boolean } = {}) => {
-      const ready = warmed && warm?.idOrKey === idOrKey && Date.now() - warm.at < WARM_MS ? warm.text : null;
+      const isWarm = warm?.qc === qc && warm.idOrKey === idOrKey;
+      const ready = warmed && warm && isWarm && Date.now() - warm.at < WARM_MS ? warm.text : null;
       const showCopied = () => toast({ title: "Copied", variant: "success" });
       const showFailed = (error: unknown) =>
         toast({

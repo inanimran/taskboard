@@ -15,13 +15,13 @@ const token = { id: "t1", name: "agent", prefix: "tb_" };
 
 describe("session state", () => {
   it("treats a confirmed user or token as signed in", () => {
-    expect(classifySession({ user, token: null, workspace: null }, null)).toBe("authenticated");
-    expect(classifySession({ user: null, token, workspace: null }, null)).toBe("authenticated");
+    expect(classifySession({ user, token: null, workspaces: [] }, null)).toBe("authenticated");
+    expect(classifySession({ user: null, token, workspaces: [] }, null)).toBe("authenticated");
   });
 
   it("treats a local sign-out as signed out", () => {
     expect(classifySession(null, null)).toBe("signed-out");
-    expect(classifySession({ user: null, token: null, workspace: null }, null)).toBe("signed-out");
+    expect(classifySession({ user: null, token: null, workspaces: [] }, null)).toBe("signed-out");
   });
 
   it("shows login only for a real 401", () => {
@@ -43,7 +43,7 @@ describe("session state", () => {
 
   it("keeps a confirmed session when a refetch fails", () => {
     const offline = new TaskboardApiError(0, "network", "Failed to fetch");
-    expect(classifySession({ user, token: null, workspace: null }, offline)).toBe("authenticated");
+    expect(classifySession({ user, token: null, workspaces: [] }, offline)).toBe("authenticated");
   });
 
   it("is still checking before any answer", () => {

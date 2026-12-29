@@ -43,7 +43,7 @@ export type FilterOption = {
   /** Colour dot in front of the label; null is the neutral dot. */
   color?: string | null;
   /** A person shown with an initials avatar instead of a colour dot. */
-  user?: { id: string; username: string; disabled?: boolean } | null;
+  user?: { id: string; username: string; disabled?: boolean; removed?: boolean } | null;
   /** The dashed person outline for the Unassigned option. */
   unassigned?: boolean;
 };
@@ -160,7 +160,7 @@ export function boardFilterDefs({
       options.push({
         key: user.id,
         label: user.username,
-        user: { id: user.id, username: user.username, disabled: true },
+        user: { id: user.id, username: user.username, disabled: true, removed: "former" in user },
         checked: filters.assigneeIds.includes(user.id),
         patch: toggle(user.id),
       });

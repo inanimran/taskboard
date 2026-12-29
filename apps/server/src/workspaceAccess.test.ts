@@ -84,7 +84,7 @@ describe("two workspaces with different people", () => {
         (item) => item.username === name,
       );
     const forOwner = await person(cookies.robin, "other", "sky");
-    expect(forOwner).toMatchObject({ role: "member", joinedAt: expect.any(String), openTasks: 0 });
+    expect(forOwner).toMatchObject({ role: "member", joinedAt: expect.any(String), openTasks: 1 });
     for (const hidden of ["createdAt", "lastActivityAt", "serverRole"]) {
       expect(forOwner).not.toHaveProperty(hidden);
     }

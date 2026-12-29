@@ -1,9 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
 import { useCallback, useRef } from "react";
-import { api, errorMessage, isApiError, onAccountChange, onSignOut } from "../api/client";
+import { errorMessage, isApiError, onAccountChange, onSignOut } from "../api/client";
 import { useCompleteTask, useReopenTask } from "../api/hooks";
 import { findTaskInCaches } from "../api/hooks/taskCaches";
+import { apiOf } from "../api/scope";
 import { useToast } from "../ui";
 import { checkCompletionUndo } from "./completionUndo";
 
@@ -62,7 +63,7 @@ export function useTaskCompletion() {
             return false;
           }
           const check = await checkCompletionUndo(findTaskInCaches(qc, task.id), () =>
-            api.tasks.get(task.id),
+            apiOf(qc).tasks.get(task.id),
           );
           if (check.state === "skip") return false;
           if (check.state === "failed") return "failed";

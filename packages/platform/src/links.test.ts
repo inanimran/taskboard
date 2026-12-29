@@ -69,7 +69,13 @@ function disableOnTransaction(db: Db, userId: string, at: Date): Db {
   });
 }
 
-const INVITE = { kind: "invite", workspaceName: "Workspace", role: "member" };
+const INVITE = {
+  kind: "invite",
+  workspaceId: expect.any(String),
+  workspaceName: "Workspace",
+  archived: false,
+  role: "member",
+};
 
 /** Ids of the open links of both kinds that somebody sees. */
 async function openLinkIds(db: Db, actorId: string, now = T0): Promise<string[]> {

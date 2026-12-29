@@ -74,7 +74,14 @@ export function memberRoutes({ events, publish }: { events: EventHub; publish: P
     const ctx = c.get("ctx");
     const people = await listPeople(ctx);
     if (auth.kind !== "session" || !canManageMember(ctx.role, "member")) {
-      return c.json(people.map(({ id, username, disabled }) => ({ id, username, disabled })));
+      return c.json(
+        people.map(({ id, username, disabled, former }) => ({
+          id,
+          username,
+          disabled,
+          ...(former ? { former } : {}),
+        })),
+      );
     }
     const members = await listWorkspaceMembers(accountsDb(ctx), ctx.workspace.id);
     const managesAccounts = canManageAccount(auth.user.role, "member");

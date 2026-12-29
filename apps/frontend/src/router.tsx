@@ -6,14 +6,16 @@ import {
   Outlet,
   redirect,
 } from "@tanstack/react-router";
-import { queryClient } from "./api/client";
 import { preloadActivity } from "./api/hooks/activity";
-import { preloadBoard, preloadCalendar, preloadHome, whenSignedIn } from "./api/queries";
-import { AppShell } from "./components/AppShell";
+import { inWorkspace, restoreForSwitch } from "./api/preload";
+import { preloadBoard, preloadCalendar, preloadHome } from "./api/queries";
 import { RouteCrash } from "./components/states/RouteCrash";
 import { RouteNotFound } from "./components/states/RouteNotFound";
+import { WorkspaceRoute } from "./components/WorkspaceRoute";
 import { HomePage } from "./routes/HomePage";
 import { LoginPage } from "./routes/LoginPage";
+import { OutsideShell } from "./routes/OutsideShell";
+import { StartPage } from "./routes/StartPage";
 import { Spinner } from "./ui";
 
 const pages = {
@@ -30,8 +32,16 @@ const pages = {
   ),
   settingsKeys: lazyRouteComponent(() => import("./routes/settings/KeysPage"), "KeysPage"),
   settingsGeneral: lazyRouteComponent(() => import("./routes/settings/GeneralPage"), "GeneralPage"),
-  settingsPeople: lazyRouteComponent(() => import("./routes/settings/PeoplePage"), "PeoplePage"),
+  settingsMembers: lazyRouteComponent(() => import("./routes/settings/MembersPage"), "MembersPage"),
   settingsArchived: lazyRouteComponent(() => import("./routes/settings/ArchivedPage"), "ArchivedPage"),
+  serverAccounts: lazyRouteComponent(
+    () => import("./routes/settings/ServerAccountsPage"),
+    "ServerAccountsPage",
+  ),
+  serverWorkspaces: lazyRouteComponent(
+    () => import("./routes/settings/ServerWorkspacesPage"),
+    "ServerWorkspacesPage",
+  ),
 };
 
 /** Downloads the code of every page while the browser is idle, so opening one never waits for it. */
@@ -57,6 +67,11 @@ export type RootSearch = {
   comment?: string;
 };
 
+export type LoginSearch = {
+  /** The page to go on to after signing in. */
+  next?: string;
+};
+
 export type CalendarSearch = {
   month?: string;
 };
@@ -66,6 +81,11 @@ export type ActivitySearch = {
   actor?: "agents" | "me";
   /** A board's key. */
   board?: string;
+};
+
+export type AccountsSearch = {
+  /** What the list is searched for at first. */
+  q?: string;
 };
 
 const rootRoute = createRootRoute({
@@ -79,6 +99,9 @@ const rootRoute = createRootRoute({
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/login",
+  validateSearch: ({ next }: Record<string, unknown>): LoginSearch => ({
+    next: typeof next === "string" ? next : undefined,
+  }),
   component: LoginPage,
 });
 
@@ -88,29 +111,87 @@ const linkRoute = createRoute({
   component: pages.link,
 });
 
-const authedRoute = createRoute({
+/** Goes on to a workspace, or says that there is none. */
+const startRoute = createRoute({
   getParentRoute: () => rootRoute,
-  id: "authed",
-  component: AppShell,
+  path: "/",
+  component: StartPage,
+});
+
+const accountsSearch = ({ q }: Record<string, unknown>): AccountsSearch => ({
+  q: typeof q === "string" && q.trim() ? q.trim() : undefined,
+});
+
+/** Settings of somebody who is in no workspace: their own, and the server's for who looks after it. */
+const outsideRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: "outside",
+  component: OutsideShell,
+});
+
+const outsideSettingsRoute = createRoute({
+  getParentRoute: () => outsideRoute,
+  path: "/settings",
+  component: pages.settingsLayout,
+});
+
+const outsideSettingsRoutes = [
+  createRoute({
+    getParentRoute: () => outsideSettingsRoute,
+    path: "/",
+    beforeLoad: () => {
+      throw redirect({ to: "/settings/account", replace: true });
+    },
+  }),
+  createRoute({
+    getParentRoute: () => outsideSettingsRoute,
+    path: "account",
+    component: pages.settingsAccount,
+  }),
+  createRoute({
+    getParentRoute: () => outsideSettingsRoute,
+    path: "preferences",
+    component: pages.settingsPreferences,
+  }),
+  createRoute({
+    getParentRoute: () => outsideSettingsRoute,
+    path: "accounts",
+    validateSearch: accountsSearch,
+    component: pages.serverAccounts,
+  }),
+  createRoute({
+    getParentRoute: () => outsideSettingsRoute,
+    path: "workspaces",
+    component: pages.serverWorkspaces,
+  }),
+] as const;
+
+/** Everything in a workspace is below its address, which is the only thing that says which one it is. */
+const workspaceRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: "/$workspaceSlug",
+  beforeLoad: ({ params }) => restoreForSwitch(params.workspaceSlug),
+  component: WorkspaceRoute,
 });
 
 const homeRoute = createRoute({
-  getParentRoute: () => authedRoute,
+  getParentRoute: () => workspaceRoute,
   path: "/",
   component: HomePage,
-  loader: () => preloadHome(queryClient),
+  loader: ({ params }) => inWorkspace(params.workspaceSlug, preloadHome),
 });
 
 const boardRoute = createRoute({
-  getParentRoute: () => authedRoute,
-  path: "/boards/$boardId",
+  getParentRoute: () => workspaceRoute,
+  path: "boards/$boardId",
   component: pages.board,
-  loader: ({ params, location }) => preloadBoard(queryClient, params.boardId, location.search),
+  loader: ({ params, location }) =>
+    inWorkspace(params.workspaceSlug, (qc) => preloadBoard(qc, params.boardId, location.search)),
 });
 
 const calendarRoute = createRoute({
-  getParentRoute: () => authedRoute,
-  path: "/calendar",
+  getParentRoute: () => workspaceRoute,
+  path: "calendar",
   validateSearch: (search: Record<string, unknown>): CalendarSearch => ({
     month:
       typeof search.month === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(search.month)
@@ -118,79 +199,68 @@ const calendarRoute = createRoute({
         : undefined,
   }),
   component: pages.calendar,
-  loader: ({ location }) => preloadCalendar(queryClient, (location.search as CalendarSearch).month),
+  loader: ({ params, location }) =>
+    inWorkspace(params.workspaceSlug, (qc) => preloadCalendar(qc, (location.search as CalendarSearch).month)),
 });
 
 const activityRoute = createRoute({
-  getParentRoute: () => authedRoute,
-  path: "/activity",
+  getParentRoute: () => workspaceRoute,
+  path: "activity",
   validateSearch: ({ actor, board }: Record<string, unknown>): ActivitySearch => ({
     actor: actor === "agents" || actor === "me" ? actor : undefined,
     board: typeof board === "string" && board.trim() ? board.trim() : undefined,
   }),
   component: pages.activity,
-  loader: ({ location }) =>
-    whenSignedIn(queryClient, () => preloadActivity(queryClient, location.search as ActivitySearch)),
+  loader: ({ params, location }) =>
+    inWorkspace(params.workspaceSlug, (qc) => preloadActivity(qc, location.search as ActivitySearch)),
 });
 
 const trashRoute = createRoute({
-  getParentRoute: () => authedRoute,
-  path: "/trash",
+  getParentRoute: () => workspaceRoute,
+  path: "trash",
   component: pages.trash,
 });
 
 const settingsRoute = createRoute({
-  getParentRoute: () => authedRoute,
-  path: "/settings",
+  getParentRoute: () => workspaceRoute,
+  path: "settings",
   component: pages.settingsLayout,
 });
 
-const settingsIndexRoute = createRoute({
-  getParentRoute: () => settingsRoute,
-  path: "/",
-  beforeLoad: () => {
-    throw redirect({ to: "/settings/account", replace: true });
-  },
-});
-
-const settingsAccountRoute = createRoute({
-  getParentRoute: () => settingsRoute,
-  path: "account",
-  component: pages.settingsAccount,
-});
-
-const settingsPreferencesRoute = createRoute({
-  getParentRoute: () => settingsRoute,
-  path: "preferences",
-  component: pages.settingsPreferences,
-});
-
-const settingsKeysRoute = createRoute({
-  getParentRoute: () => settingsRoute,
-  path: "keys",
-  component: pages.settingsKeys,
-});
-
-const settingsGeneralRoute = createRoute({
-  getParentRoute: () => settingsRoute,
-  path: "general",
-  component: pages.settingsGeneral,
-});
-
-const settingsPeopleRoute = createRoute({
-  getParentRoute: () => settingsRoute,
-  path: "people",
-  component: pages.settingsPeople,
-});
-
-const settingsArchivedRoute = createRoute({
-  getParentRoute: () => settingsRoute,
-  path: "archived",
-  component: pages.settingsArchived,
-});
+const settingsRoutes = [
+  createRoute({
+    getParentRoute: () => settingsRoute,
+    path: "/",
+    beforeLoad: ({ params }) => {
+      const { workspaceSlug } = params as { workspaceSlug: string };
+      throw redirect({ to: "/$workspaceSlug/settings/account", params: { workspaceSlug }, replace: true });
+    },
+  }),
+  createRoute({ getParentRoute: () => settingsRoute, path: "account", component: pages.settingsAccount }),
+  createRoute({
+    getParentRoute: () => settingsRoute,
+    path: "preferences",
+    component: pages.settingsPreferences,
+  }),
+  createRoute({ getParentRoute: () => settingsRoute, path: "keys", component: pages.settingsKeys }),
+  createRoute({ getParentRoute: () => settingsRoute, path: "archived", component: pages.settingsArchived }),
+  createRoute({ getParentRoute: () => settingsRoute, path: "general", component: pages.settingsGeneral }),
+  createRoute({ getParentRoute: () => settingsRoute, path: "members", component: pages.settingsMembers }),
+  createRoute({
+    getParentRoute: () => settingsRoute,
+    path: "server/accounts",
+    validateSearch: accountsSearch,
+    component: pages.serverAccounts,
+  }),
+  createRoute({
+    getParentRoute: () => settingsRoute,
+    path: "server/workspaces",
+    component: pages.serverWorkspaces,
+  }),
+] as const;
 
 const notFoundRoute = createRoute({
-  getParentRoute: () => authedRoute,
+  getParentRoute: () => workspaceRoute,
   path: "$",
   component: RouteNotFound,
 });
@@ -198,21 +268,15 @@ const notFoundRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   loginRoute,
   linkRoute,
-  authedRoute.addChildren([
+  startRoute,
+  outsideRoute.addChildren([outsideSettingsRoute.addChildren(outsideSettingsRoutes)]),
+  workspaceRoute.addChildren([
     homeRoute,
     boardRoute,
     calendarRoute,
     activityRoute,
     trashRoute,
-    settingsRoute.addChildren([
-      settingsIndexRoute,
-      settingsAccountRoute,
-      settingsPreferencesRoute,
-      settingsKeysRoute,
-      settingsGeneralRoute,
-      settingsPeopleRoute,
-      settingsArchivedRoute,
-    ]),
+    settingsRoute.addChildren(settingsRoutes),
     notFoundRoute,
   ]),
 ]);

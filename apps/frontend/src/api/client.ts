@@ -2,7 +2,7 @@ import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
 import { createClient, TaskboardApiError } from "@taskboard/client";
 import { accountKeyOf } from "./accountKey";
 import { queryKeys } from "./keys";
-import { type Me, meOf } from "./me";
+import type { Me } from "./me";
 import { clientId } from "./ownEvents";
 
 /** Bumped whenever this browser switches account, so answers started before it are dropped. */
@@ -25,7 +25,7 @@ function neverAnswer<T>(): Promise<T> {
   return new Promise<T>(() => {});
 }
 
-async function accountFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+export async function accountFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const generation = requestGeneration;
   const url = urlOf(input);
   // The event stream stays open across requests and handles account changes on its own.
@@ -45,32 +45,109 @@ async function accountFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   }
 }
 
-const client = createClient({ baseUrl: "", clientId, fetch: accountFetch });
+/** Set while nobody is known to be signed in: what a page still asks for then could only be refused. */
+let held: { released: Promise<void>; release: () => void } | null = null;
 
-/** Asks who is signed in; the answer of every sign-in goes through `meOf` as well. */
-export const loadMe = async (): Promise<Me> => meOf(await client.auth.me());
-
-/** The id of the workspace this tab shows, once known, for what cannot wait. */
-export function currentWorkspaceId(): string | null {
-  return queryClient.getQueryData<Me | null>(queryKeys.auth)?.workspace?.id ?? null;
+/** Holds everything that needs a session: from signing out, or finding out, until somebody signs in. */
+export function holdRequests(): void {
+  if (held) return;
+  let release = () => {};
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  held = { released, release };
 }
 
-/** The same for every request; one that starts before anybody knows waits for the session. */
-async function workspaceRef(): Promise<string> {
-  const known = currentWorkspaceId();
-  if (known) return known;
-  const me = await queryClient.ensureQueryData<Me | null>({ queryKey: queryKeys.auth, queryFn: loadMe });
-  if (!me) throw new TaskboardApiError(401, "unauthorized", "Authentication required");
-  if (!me.workspace) throw new TaskboardApiError(404, "not_found", "Workspace not found");
-  return me.workspace.id;
+export function releaseRequests(): void {
+  held?.release();
+  held = null;
+  setRefusals(0);
 }
 
-/** The workspace this tab shows, with what belongs to no workspace beside it. */
+/** Waits until requests go out again. */
+export async function whenReleased(): Promise<void> {
+  while (held) await held.released;
+}
+
+const CONTENT = /\/workspaces\/[^/]+\/(tasks|comments|boards|stages|labels|properties)(\/|\?|$)/;
+const TEXTS = ["title", "notes", "body", "name", "description", "properties"];
+
+/** Whether a write saves something typed into the workspace's content, which is worth waiting for. */
+function savesText(url: string, { method, body }: RequestInit): boolean {
+  if ((method !== "POST" && method !== "PATCH") || typeof body !== "string" || !CONTENT.test(url))
+    return false;
+  let content: unknown;
+  try {
+    content = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (typeof content !== "object" || content === null) return false;
+  return TEXTS.some((field) => Object.hasOwn(content, field));
+}
+
+let refusals = 0;
+const refusalListeners = new Set<() => void>();
+
+/** How many actions were not carried out because the session was over, until somebody signs in. */
+export const refusedActions = (): number => refusals;
+export function onRefusedActions(listener: () => void): () => void {
+  refusalListeners.add(listener);
+  return () => {
+    refusalListeners.delete(listener);
+  };
+}
+
+function setRefusals(next: number): void {
+  if (next === refusals) return;
+  refusals = next;
+  for (const listener of refusalListeners) listener();
+}
+
+/**
+ * Like `accountFetch`, for what needs a session. It never goes out for another person than the one who asked.
+ * While requests are held, typed text and what is only read wait. Anything else, such as leaving a
+ * workspace, is refused: carried out after the next sign-in it would come as a surprise.
+ */
+export async function sessionFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  if (held) {
+    if ((init.method ?? "GET") !== "GET" && !savesText(urlOf(input), init)) {
+      setRefusals(refusals + 1);
+      throw new Error("You were signed out, so this was not done.");
+    }
+    const generation = requestGeneration;
+    await whenReleased();
+    if (generation !== requestGeneration) return await neverAnswer();
+  }
+  return await accountFetch(input, init);
+}
+
+/** A client with its own way to send, for a workspace that can close while requests are on their way. */
+export const makeClient = (send: typeof fetch = accountFetch) =>
+  createClient({ baseUrl: "", clientId, fetch: send });
+
+const client = makeClient();
+const sessionClient = makeClient(sessionFetch);
+
+/** Asks who is signed in, and which workspaces they are in. */
+export const loadMe = (): Promise<Me> => client.auth.me();
+
+/** Who is signed in, as last heard. A workspace's own query client does not know. */
+export const currentMe = (): Me | null => queryClient.getQueryData<Me | null>(queryKeys.auth) ?? null;
+
+/**
+ * What belongs to a person or the server, whatever workspace a tab shows. Everything inside a
+ * workspace goes through `apiOf`, so it can never be asked of another one.
+ */
 export const api = {
-  ...client.workspace(workspaceRef),
   auth: client.auth,
-  ownSettings: client.settings,
-  server: client.server,
+  ownSettings: sessionClient.settings,
+  server: sessionClient.server,
+  /** One workspace as a whole: bringing back, leaving. Nothing inside it. */
+  workspace: (id: string) => {
+    const { rename, archive, unarchive, handOver, leave } = sessionClient.workspace(id);
+    return { rename, archive, unarchive, handOver, leave };
+  },
 };
 
 type UnauthorizedHandler = () => void;
@@ -142,7 +219,45 @@ export function onSignOut(listener: SignOutListener): () => void {
   };
 }
 
+const sessionEndListeners = new Set<() => void>();
+
+/**
+ * Runs `listener` when a session turns out to be over without anybody signing out here, while everything
+ * of it is still in place.
+ */
+export function onSessionEnd(listener: () => void): () => void {
+  sessionEndListeners.add(listener);
+  return () => {
+    sessionEndListeners.delete(listener);
+  };
+}
+
 const ACCOUNT_MARKER_KEY = "taskboard-account";
+/** The account that was signed out here on purpose, in any tab, until somebody signs in again. */
+const SIGNED_OUT_KEY = "taskboard-signed-out";
+
+/** Whether an account was signed out on purpose, which also cleared what this browser kept of it. */
+export function wasSignedOut(account: string | null): boolean {
+  try {
+    return account !== null && localStorage.getItem(SIGNED_OUT_KEY) === account;
+  } catch {
+    return false;
+  }
+}
+
+/** Before the session goes, so no other tab takes it for one that ended by itself. */
+export const markSigningOut = (): void => markSignedOut(activeAccount);
+/** It did not go after all. */
+export const unmarkSigningOut = (): void => markSignedOut(null);
+
+function markSignedOut(account: string | null): void {
+  try {
+    if (account) localStorage.setItem(SIGNED_OUT_KEY, account);
+    else localStorage.removeItem(SIGNED_OUT_KEY);
+  } catch {
+    // Other tabs then only see that the session is over.
+  }
+}
 
 function readAccountMarker(): string | null {
   try {
@@ -163,6 +278,9 @@ function writeAccountMarker(key: string): void {
 /** The account whose data this browser last held; kept across sign-out to keep one person's drafts. */
 let activeAccount = readAccountMarker();
 
+/** The account signed in here last, as every tab knows it. */
+export const lastAccount = (): string | null => readAccountMarker() ?? activeAccount;
+
 /** The account this tab shows. Another tab may already know of a newer one. */
 export function currentAccount(): string | null {
   return activeAccount;
@@ -180,16 +298,22 @@ export function onAccountChange(listener: (previous: string) => void): () => voi
 
 /** Forgets everything loaded for the user, in memory and on disk. */
 export function signOutLocally(deliberate = false) {
+  holdRequests();
   if (deliberate) {
+    // First of all, so other tabs can tell texts that are cleared now from ones that were sent.
+    markSignedOut(activeAccount);
     requestGeneration += 1;
     queryClient.getMutationCache().clear();
+  } else if (currentMe()) {
+    for (const listener of sessionEndListeners) listener();
   }
   queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0] });
   queryClient.setQueryData(queryKeys.auth, null);
   for (const listener of signOutListeners) listener(deliberate);
 }
 
-function handleUnauthorized() {
+/** The server says that nobody is signed in here any more. */
+export function handleUnauthorized() {
   signOutLocally();
   unauthorizedHandler?.();
 }
@@ -204,32 +328,36 @@ export function setLiveUpdates(open: boolean) {
 /** Long enough that a page visited in the last day still opens from cache. */
 export const CACHE_GC_MS = 24 * 60 * 60_000;
 
-export const queryClient = new QueryClient({
-  queryCache: new QueryCache({
-    onError: (error) => {
-      if (isUnauthorized(error)) handleUnauthorized();
+export const makeQueryClient = () =>
+  new QueryClient({
+    queryCache: new QueryCache({
+      onError: (error) => {
+        if (isUnauthorized(error)) handleUnauthorized();
+      },
+    }),
+    mutationCache: new MutationCache({
+      onError: (error, _variables, _context, mutation) => {
+        if (mutation.options.meta?.ignoreUnauthorized) return;
+        if (isUnauthorized(error)) handleUnauthorized();
+      },
+    }),
+    defaultOptions: {
+      queries: {
+        staleTime: 60_000,
+        gcTime: CACHE_GC_MS,
+        retry: shouldRetry,
+        refetchOnWindowFocus: () => !liveUpdates,
+      },
+      mutations: {
+        retry: false,
+        // A write never waits for a connection: offline it fails at once so the text is kept and said so.
+        networkMode: "always",
+      },
     },
-  }),
-  mutationCache: new MutationCache({
-    onError: (error, _variables, _context, mutation) => {
-      if (mutation.options.meta?.ignoreUnauthorized) return;
-      if (isUnauthorized(error)) handleUnauthorized();
-    },
-  }),
-  defaultOptions: {
-    queries: {
-      staleTime: 60_000,
-      gcTime: CACHE_GC_MS,
-      retry: shouldRetry,
-      refetchOnWindowFocus: () => !liveUpdates,
-    },
-    mutations: {
-      retry: false,
-      // A write never waits for a connection: offline it fails at once so the text is kept and said so.
-      networkMode: "always",
-    },
-  },
-});
+  });
+
+/** Holds who is signed in and what the server's managers see. Each workspace has its own, see `scope.ts`. */
+export const queryClient = makeQueryClient();
 
 queryClient.getQueryCache().subscribe((event) => {
   if (event.type !== "updated" || event.query.queryKey[0] !== queryKeys.auth[0]) return;
@@ -248,6 +376,8 @@ queryClient.getQueryCache().subscribe((event) => {
     for (const listener of [...accountChangeListeners]) listener(previous);
   }
   writeAccountMarker(next);
+  markSignedOut(null);
+  releaseRequests();
 });
 
 declare module "@tanstack/react-query" {

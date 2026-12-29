@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
 import { type UserRole, users, workspaceMembers, workspaces } from "@taskboard/database/schema";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull, ne } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { initializePlatformAccount } from "./accountInit";
 import { ServiceError } from "./errors";
@@ -9,7 +9,7 @@ import { revokeInvitesBeyond } from "./invites";
 import { canManageAccount, canManageMember } from "./roles";
 import { slugFor, validateSlug } from "./slugs";
 import { platformTransaction } from "./transaction";
-import { type AdminWriteOptions, actorOf, lockUsers, type User } from "./users";
+import { type AdminWriteOptions, actorOf, getUser, lockUsers, type User } from "./users";
 import {
   assertServerManager,
   lockAccess,
@@ -77,8 +77,8 @@ export async function createFirstWorkspace(
   now: Date,
 ): Promise<string> {
   const name = validateWorkspaceName(input.name ?? DEFAULT_NAME);
-  // Nothing exists yet, so any name that is not reserved is free.
-  const slug = input.name === undefined ? "main" : slugFor(name);
+  // Nothing exists yet, so any valid address is free.
+  const slug = validateSlug(input.name === undefined ? "main" : slugFor(name));
   return (await insertWorkspace(db, { name, slug, ownerId: input.ownerId }, now)).id;
 }
 
@@ -259,12 +259,38 @@ function assertMayReplaceOwner(actor: User, owner: User, isMember: boolean): voi
   throw new ServiceError("forbidden", "Only the workspace's owner can do that");
 }
 
-/** Who could own a workspace whose owner is turned off, for the server's owner and admins. */
+/**
+ * Whether somebody who may replace the owner may also name an account from outside the workspace. The
+ * server's admins may not: one of them could turn off the last person in it and then read everything
+ * there, themselves or through a friend.
+ */
+const mayBringInOwner = (actor: User): boolean => actor.role === "owner";
+
+/** Whether the workspace has an enabled member other than its owner. */
+async function hasOtherMember(db: Db, workspaceId: string, ownerId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: users.id })
+    .from(workspaceMembers)
+    .innerJoin(users, eq(users.id, workspaceMembers.userId))
+    .where(
+      and(eq(workspaceMembers.workspaceId, workspaceId), ne(users.id, ownerId), isNull(users.disabledAt)),
+    )
+    .limit(1);
+  return row !== undefined;
+}
+
+export type OwnerCandidate = { id: string; username: string; member: boolean };
+
+/**
+ * Who could own a workspace whose owner is turned off, for the server's owner and admins: its enabled
+ * members. When there is none, nobody could reach it any more; then the server's owner may choose from
+ * every enabled account, and an admin gets an empty list.
+ */
 export async function listOwnerCandidates(
   db: Db,
   workspaceId: string,
   opts: WorkspaceActor,
-): Promise<{ id: string; username: string }[]> {
+): Promise<OwnerCandidate[]> {
   return await platformTransaction(db, async (tx) => {
     const ownerId = await ownerIdOf(tx, workspaceId);
     const locked = await lockUsers(tx, ownerId === null ? [opts.actorId] : [opts.actorId, ownerId]);
@@ -273,18 +299,28 @@ export async function listOwnerCandidates(
     if (!owner) throw workspaceNotFound();
     const isMember = (await rolesIn(tx, workspaceId, [actor.id])).has(actor.id);
     assertMayReplaceOwner(actor, owner, isMember);
-    return await tx
+    if (mayBringInOwner(actor) && !(await hasOtherMember(tx, workspaceId, owner.id))) {
+      const accounts = await tx
+        .select({ id: users.id, username: users.username })
+        .from(users)
+        .where(isNull(users.disabledAt))
+        .orderBy(asc(users.username));
+      return accounts.map((account) => ({ ...account, member: false }));
+    }
+    const members = await tx
       .select({ id: users.id, username: users.username })
       .from(workspaceMembers)
       .innerJoin(users, eq(users.id, workspaceMembers.userId))
       .where(and(eq(workspaceMembers.workspaceId, workspaceId), isNull(users.disabledAt)))
       .orderBy(asc(users.username));
+    return members.map((member) => ({ ...member, member: true }));
   });
 }
 
 /**
  * Hands a workspace to one of its members; the owner so far becomes an admin. The owner does this,
- * or the server's owner or an admin when the owner's account is turned off.
+ * or the server's owner or an admin when the owner's account is turned off. Then, with no other enabled
+ * member left, the server's owner can also name any other enabled account, which joins with that.
  */
 export async function transferWorkspace(
   db: Db,
@@ -296,10 +332,11 @@ export async function transferWorkspace(
   return await platformTransaction(db, async (tx) => {
     const seenOwnerId = await ownerIdOf(tx, workspaceId);
     const isMember = (await rolesIn(tx, workspaceId, [toUserId])).has(toUserId);
+    const managesAccounts = canManageAccount((await getUser(tx, opts.actorId))?.role ?? null, "member");
     const locked = await lockUsers(tx, [
       opts.actorId,
       ...(seenOwnerId === null ? [] : [seenOwnerId]),
-      ...(isMember ? [toUserId] : []),
+      ...(isMember || managesAccounts ? [toUserId] : []),
     ]);
     const actor = actorOf(locked, opts.actorId);
     const workspace = await lockWorkspace(tx, workspaceId, "change");
@@ -315,7 +352,17 @@ export async function transferWorkspace(
       assertMayReplaceOwner(actor, owner, roles.has(actor.id));
     }
     const target = locked.get(toUserId);
-    if (!target || !roles.has(toUserId)) throw personNotFound();
+    const joins = !roles.has(toUserId);
+    if (!target) throw personNotFound();
+    if (joins && (ownerId === actor.id || (await hasOtherMember(tx, workspaceId, ownerId)))) {
+      throw personNotFound();
+    }
+    if (joins && !mayBringInOwner(actor)) {
+      throw new ServiceError(
+        "forbidden",
+        "Only the server's owner can give a workspace to somebody who is not in it",
+      );
+    }
     if (toUserId === ownerId) throw new ServiceError("conflict", "That person already owns the workspace");
     if (target.disabledAt !== null) throw new ServiceError("conflict", "That account is disabled");
     const setRole = (userId: string, role: UserRole) =>
@@ -325,7 +372,12 @@ export async function transferWorkspace(
         .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)));
     // One owner at any moment, so the old one steps down first.
     await setRole(ownerId, "admin");
-    await setRole(toUserId, "owner");
+    if (joins) {
+      await addWorkspaceMember(tx, { workspaceId, userId: toUserId, role: "owner" }, now);
+      await initializePlatformAccount(tx, { userId: toUserId, workspaceId }, now, { timezone: null });
+    } else {
+      await setRole(toUserId, "owner");
+    }
     await revokeInvitesBeyond(tx, { workspaceId, userId: ownerId, role: "admin" }, now);
     return { ownerId: toUserId, previousOwnerId: ownerId };
   });

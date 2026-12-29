@@ -415,7 +415,8 @@ function nameOf(value: unknown, lookup: (id: string) => string | undefined): str
   if (typeof value === "string") return lookup(value);
   if (!value || typeof value !== "object") return undefined;
   const { id, identifier, name, title } = value as Record<string, unknown>;
-  const known = [identifier, name, title].find((text) => typeof text === "string" && text);
+  // Somebody who left the workspace has only an id there, which says nothing to anybody.
+  const known = [identifier, name, title].find((text) => typeof text === "string" && text && text !== id);
   return (known as string | undefined) ?? (typeof id === "string" ? lookup(id) : undefined);
 }
 

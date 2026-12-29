@@ -8,10 +8,12 @@ import type {
   Task,
   TaskListResult,
 } from "@taskboard/client";
+import { canManageAccount } from "@taskboard/core/browser";
 import {
   Activity,
   ArrowLeft,
   ArrowRight,
+  ArrowRightLeft,
   Bot,
   Calendar,
   Check,
@@ -30,7 +32,16 @@ import {
   Trash2,
   User,
 } from "lucide-react";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { errorMessage, isApiError } from "../api/client";
 import {
   useArchivedBoards,
@@ -58,33 +69,32 @@ import {
   type TimeFormat,
   timeFormatOf,
 } from "../lib/date";
+import { activeWorkspaces } from "../lib/places";
 import { parseQuickAdd } from "../lib/quickAdd";
 import { keyOf, TASK_KEYS, type TaskAction } from "../lib/taskKeys";
-import { onTaskStorageCleared, RECENT_TASKS_KEY } from "../lib/taskStorage";
+import { onTaskStorageCleared, recentTasksKey } from "../lib/taskStorage";
 import { useTheme } from "../lib/theme";
 import { useOpenTask } from "../lib/useOpenTask";
 import { useTaskActions } from "../lib/useTaskActions";
+import { useScope, useWorkspace, useWorkspaceParams } from "../lib/workspace";
+import { filterWorkspaces, sameNamed, sortWorkspaces } from "../lib/workspaceLogic";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, Kbd, useToast } from "../ui";
 import { Avatar, UnassignedIcon } from "./Avatar";
 import { matchRanges, rankBoards, rankTasks, topBoards } from "./paletteRanking";
-import {
-  beginFailedAddSend,
-  endFailedAddSend,
-  keepFailedAdd,
-  resolveFailedAddOnSuccess,
-  retryVars,
-  setFailedAddKey,
-} from "./quick-add/failedAdds";
+import { retryVars, useFailedAddStore } from "./quick-add/failedAdds";
 import { archivedReason, listState, quickAddProblem } from "./quick-add/quickAddProblem";
 import { StageIcon } from "./StageIcon";
+import { WorkspaceMark } from "./WorkspaceMark";
+import { WorkspaceName } from "./WorkspaceName";
 
 export interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onNewTask: () => void;
   onNewBoard: () => void;
-  /** False while the server cannot be reached; new boards cannot be made then. */
-  canCreateBoard?: boolean;
+  onNewWorkspace: () => void;
+  /** The page it opens on; the others are reached from the first. */
+  firstPage?: "root" | "workspace";
   activeTask?: Task | null;
   consumeBufferedQuery?: () => string;
   bufferedTick?: number;
@@ -93,7 +103,7 @@ export interface CommandPaletteProps {
   onClosed?: () => void;
 }
 
-type PalettePage = "root" | "task" | "priority" | "due" | "stage" | "assignee";
+type PalettePage = "root" | "workspace" | "task" | "priority" | "due" | "stage" | "assignee";
 
 type PaletteTask = {
   id: string;
@@ -208,9 +218,9 @@ function pickPaletteTask(task: PaletteTask): PaletteTask {
   };
 }
 
-function readRecents(): PaletteTask[] {
+function readRecents(scope: string): PaletteTask[] {
   try {
-    const raw = localStorage.getItem(RECENT_TASKS_KEY);
+    const raw = localStorage.getItem(recentTasksKey(scope));
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -237,9 +247,9 @@ function sameTaskSnapshot(a: PaletteTask, b: PaletteTask): boolean {
   );
 }
 
-function writeRecents(tasks: PaletteTask[]): void {
+function writeRecents(scope: string, tasks: PaletteTask[]): void {
   try {
-    localStorage.setItem(RECENT_TASKS_KEY, JSON.stringify(tasks));
+    localStorage.setItem(recentTasksKey(scope), JSON.stringify(tasks));
   } catch {
     // Ignore storage errors.
   }
@@ -319,6 +329,9 @@ function PaletteItem({
   );
 }
 
+/** For a workspace with its address below. */
+const TALL_ROW = "min-h-10 py-1 pointer-coarse:h-auto! pointer-coarse:min-h-[var(--tb-row-h)]";
+
 function GroupHeading({ children }: { children: ReactNode }) {
   return (
     <div className="px-2 pb-1 pt-2 text-xs font-medium text-ink-muted pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-secondary)]">
@@ -350,7 +363,8 @@ export function CommandPalette({
   onOpenChange,
   onNewTask,
   onNewBoard,
-  canCreateBoard = true,
+  onNewWorkspace,
+  firstPage = "root",
   activeTask,
   consumeBufferedQuery,
   bufferedTick,
@@ -358,6 +372,7 @@ export function CommandPalette({
   onClosed,
 }: CommandPaletteProps) {
   const qc = useQueryClient();
+  const { key: scope } = useScope();
   const boardsQuery = useBoards();
   const { data: boards = [] } = boardsQuery;
   const archivedBoards = useArchivedBoards({ enabled: open });
@@ -386,13 +401,22 @@ export function CommandPalette({
   const copyForAgent = useCopyForAgent();
 
   const createTask = useQuickCreateTask();
+  const adds = useFailedAddStore();
 
-  const [page, setPage] = useState<PalettePage>("root");
+  const current = useWorkspace();
+  const params = useWorkspaceParams();
+  const managesServer = canManageAccount(me?.user?.serverRole ?? null, "member");
+  const workspaces = useMemo(() => sortWorkspaces(activeWorkspaces(me?.workspaces)), [me?.workspaces]);
+  const several = workspaces.length > 1;
+  const clashing = useMemo(() => sameNamed(workspaces), [workspaces]);
+
+  const [page, setPage] = useState<PalettePage>(firstPage);
+  const firstPageRef = useRef(firstPage);
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [selected, setSelected] = useState("");
   const [actionTask, setActionTask] = useState<PaletteTask | null>(null);
-  const [recents, setRecents] = useState<PaletteTask[]>(() => readRecents());
+  const [recents, setRecents] = useState<PaletteTask[]>(() => readRecents(scope));
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const prevContextRef = useRef("");
@@ -417,15 +441,18 @@ export function CommandPalette({
   const defaultBoardId = useMemo(() => boards.find((b) => b.isDefault)?.id ?? boards[0]?.id, [boards]);
   const { data: defaultLabels = [] } = useLabels(defaultBoardId);
 
-  const recordRecent = useCallback((task: PaletteTask) => {
-    const snapshot = pickPaletteTask(task);
-    setRecents((prev) => {
-      if (prev[0] && sameTaskSnapshot(prev[0], snapshot)) return prev;
-      const next = [snapshot, ...prev.filter((item) => item.id !== snapshot.id)].slice(0, MAX_RECENTS);
-      writeRecents(next);
-      return next;
-    });
-  }, []);
+  const recordRecent = useCallback(
+    (task: PaletteTask) => {
+      const snapshot = pickPaletteTask(task);
+      setRecents((prev) => {
+        if (prev[0] && sameTaskSnapshot(prev[0], snapshot)) return prev;
+        const next = [snapshot, ...prev.filter((item) => item.id !== snapshot.id)].slice(0, MAX_RECENTS);
+        writeRecents(scope, next);
+        return next;
+      });
+    },
+    [scope],
+  );
 
   // Opening a task anywhere in the app updates the recent list; the palette stays mounted.
   useEffect(() => {
@@ -448,6 +475,12 @@ export function CommandPalette({
       onInputReady?.();
     }
   }, [open, bufferedTick, consumeBufferedQuery, onInputReady]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    firstPageRef.current = firstPage;
+    setPage(firstPage);
+  }, [open, firstPage]);
 
   useEffect(() => {
     if (!open) {
@@ -513,6 +546,11 @@ export function CommandPalette({
     if (page !== "root" || !trimmedQuery) return [];
     return rankBoards(boards, trimmedQuery);
   }, [page, trimmedQuery, boards]);
+
+  const matchedWorkspaces = useMemo(() => {
+    if (page !== "root" || !trimmedQuery || !several) return [];
+    return filterWorkspaces(workspaces, trimmedQuery).filter((workspace) => workspace.id !== current.id);
+  }, [page, trimmedQuery, several, workspaces, current.id]);
 
   const topMatchedBoards = useMemo(() => {
     if (page !== "root" || !trimmedQuery) return [];
@@ -604,8 +642,8 @@ export function CommandPalette({
   );
 
   const back = useCallback(() => {
-    if (page === "root") return;
-    if (page === "task") {
+    if (page === "root" || page === firstPageRef.current) return;
+    if (page === "task" || page === "workspace") {
       setActionTask(null);
       setPage("root");
       setQuery(savedRootQueryRef.current);
@@ -678,26 +716,28 @@ export function CommandPalette({
     const vars = { input, board, labels, tz, idempotencyKey: randomId() };
     run(() => {
       const send = (sourceId: string | null = null, sendVars: QuickCreateVars = vars) => {
-        if (sourceId && !beginFailedAddSend(sourceId)) return;
+        if (sourceId && !adds.beginSend(sourceId)) return;
         const finish = () => {
-          if (sourceId) endFailedAddSend(sourceId);
+          if (sourceId) adds.endSend(sourceId);
         };
         let currentVars: QuickCreateVars = {
           ...sendVars,
           idempotencyKey: sendVars.idempotencyKey ?? randomId(),
         };
+        // Kept from the moment it leaves the palette, for when the page closes before the answer.
+        const keptId = sourceId ?? adds.startSending({ place: "palette", text: rawQuery, vars: currentVars });
         void sendIdempotent(
           currentVars.idempotencyKey ?? randomId(),
           (nextKey) => {
             currentVars = { ...currentVars, idempotencyKey: nextKey };
-            if (sourceId) setFailedAddKey(sourceId, nextKey);
+            adds.setKey(keptId, nextKey);
           },
           (idempotencyKey) => createTask.mutateAsync({ ...currentVars, idempotencyKey }),
         ).then((result) => {
           finish();
           if (result.ok) {
             const created = result.value;
-            if (sourceId) resolveFailedAddOnSuccess(sourceId, rawQuery);
+            adds.resolve(keptId, rawQuery);
             recordRecent(created as PaletteTask);
             toast({
               title: `Created ${created.identifier}`,
@@ -709,10 +749,7 @@ export function CommandPalette({
           const message = result.gone
             ? IDEMPOTENCY_GONE_MESSAGE
             : errorMessage(result.error, "Failed to create task.");
-          const add = keepFailedAdd(
-            { place: "palette", text: rawQuery, message, vars: currentVars },
-            sourceId,
-          );
+          const add = adds.keep({ place: "palette", text: rawQuery, message, vars: currentVars }, keptId);
           toast({
             title: `Could not add “${rawQuery}”`,
             description: message,
@@ -768,7 +805,17 @@ export function CommandPalette({
   };
 
   const rootGroups: Array<{ title: string; ids: string[] }> = [];
-  const pageRows: Array<{ id: string; label: string; icon: ReactNode; hint?: ReactNode }> = [];
+  const pageRows: Array<{
+    id: string;
+    label: string;
+    icon: ReactNode;
+    hint?: ReactNode;
+    /** Shown instead of the label. */
+    body?: ReactNode;
+    className?: string;
+    /** A line above sets it off from the rows before. */
+    isApart?: boolean;
+  }> = [];
 
   if (page === "root") {
     if (!trimmedQuery) {
@@ -777,7 +824,12 @@ export function CommandPalette({
       }
       rootGroups.push({
         title: "Actions",
-        ids: ["action:new-task", ...(canCreateBoard ? ["action:new-board"] : []), "action:theme"],
+        ids: [
+          "action:new-task",
+          "action:new-board",
+          ...(several ? ["action:switch-workspace"] : []),
+          "action:theme",
+        ],
       });
     } else {
       if (keyJumpIdentifier) rootGroups.push({ title: "Direct jump", ids: [`jump:${keyJumpIdentifier}`] });
@@ -796,10 +848,21 @@ export function CommandPalette({
           ids: lowerMatchedBoards.map((board) => `board:${board.id}`),
         });
       }
+      if (matchedWorkspaces.length > 0) {
+        rootGroups.push({
+          title: "Workspaces",
+          ids: matchedWorkspaces.map((workspace) => `workspace:${workspace.id}`),
+        });
+      }
       const matchingActions: string[] = [];
       if (labelMatchesQuery("New task", trimmedQuery)) matchingActions.push("action:new-task");
-      if (canCreateBoard && labelMatchesQuery("New board", trimmedQuery))
-        matchingActions.push("action:new-board");
+      if (labelMatchesQuery("New board", trimmedQuery)) matchingActions.push("action:new-board");
+      if (several && labelMatchesQuery("Switch workspace", trimmedQuery)) {
+        matchingActions.push("action:switch-workspace");
+      }
+      if (managesServer && labelMatchesQuery("New workspace", trimmedQuery)) {
+        matchingActions.push("action:new-workspace");
+      }
       if (labelMatchesQuery("Toggle theme", trimmedQuery)) matchingActions.push("action:theme");
       if (matchingActions.length > 0) rootGroups.push({ title: "Actions", ids: matchingActions });
       const goToEntries: Array<{ id: string; label: string }> = [
@@ -808,12 +871,39 @@ export function CommandPalette({
         { id: "goto:activity", label: "Go to Activity" },
         { id: "goto:trash", label: "Go to Trash" },
         { id: "goto:settings", label: "Go to Settings" },
+        ...(managesServer
+          ? [
+              { id: "goto:server-accounts", label: "Go to Server accounts" },
+              { id: "goto:server-workspaces", label: "Go to Server workspaces" },
+            ]
+          : []),
       ];
       const matchingGoTo = goToEntries.filter((entry) => labelMatchesQuery(entry.label, trimmedQuery));
       if (matchingGoTo.length > 0) {
         rootGroups.push({ title: "Go to", ids: matchingGoTo.map((entry) => entry.id) });
       }
       if (canAddFromQuery) rootGroups.push({ title: "", ids: [`add:${trimmedQuery}`] });
+    }
+  } else if (page === "workspace") {
+    for (const workspace of filterWorkspaces(workspaces, trimmedQuery)) {
+      pageRows.push({
+        id: `workspace:${workspace.id}`,
+        label: workspace.name,
+        body: <WorkspaceName workspace={workspace} isClashing={clashing.has(workspace.id)} />,
+        className: clashing.has(workspace.id) ? TALL_ROW : undefined,
+        icon: <WorkspaceMark workspace={workspace} size="xs" />,
+        hint: workspace.id === current.id && (
+          <Check className="h-3.5 w-3.5 shrink-0 text-accent" aria-label="On screen now" />
+        ),
+      });
+    }
+    if (managesServer && (!trimmedQuery || labelMatchesQuery("New workspace", trimmedQuery))) {
+      pageRows.push({
+        id: "action:new-workspace",
+        label: "New workspace",
+        isApart: pageRows.length > 0,
+        icon: <Plus className="h-3.5 w-3.5 shrink-0 text-ink-secondary" aria-hidden="true" />,
+      });
     }
   } else if (page === "task" && actionTask) {
     pageRows.push(
@@ -1033,6 +1123,8 @@ export function CommandPalette({
         setSelected(`task:${matchingTasks[0].id}`);
       } else if (lowerMatchedBoards[0]) {
         setSelected(`board:${lowerMatchedBoards[0].id}`);
+      } else if (matchedWorkspaces[0]) {
+        setSelected(`workspace:${matchedWorkspaces[0].id}`);
       } else if (canAddFromQuery) {
         setSelected(`add:${trimmedQuery}`);
       } else {
@@ -1051,6 +1143,7 @@ export function CommandPalette({
     matchingTasks,
     topMatchedBoards,
     lowerMatchedBoards,
+    matchedWorkspaces,
     canAddFromQuery,
   ]);
 
@@ -1075,9 +1168,19 @@ export function CommandPalette({
       openTaskPane(jumpedTask?.identifier ?? id.slice(5));
       return;
     }
+    if (id.startsWith("workspace:")) {
+      const workspace = workspaces.find((item) => item.id === id.slice(10));
+      if (!workspace) return;
+      const isHere = workspace.id === current.id;
+      run(() => {
+        if (isHere) return;
+        void navigate({ to: "/$workspaceSlug", params: { workspaceSlug: workspace.slug }, search: {} });
+      });
+      return;
+    }
     if (id.startsWith("board:")) {
       const boardId = id.slice(6);
-      run(() => void navigate({ to: "/boards/$boardId", params: { boardId } }));
+      run(() => void navigate({ to: "/$workspaceSlug/boards/$boardId", params: { ...params, boardId } }));
       return;
     }
     if (id.startsWith("add:")) {
@@ -1089,7 +1192,16 @@ export function CommandPalette({
       return;
     }
     if (id === "action:new-board") {
-      if (canCreateBoard) run(onNewBoard);
+      run(onNewBoard);
+      return;
+    }
+    if (id === "action:switch-workspace") {
+      savedRootQueryRef.current = query;
+      enterSubPage("workspace");
+      return;
+    }
+    if (id === "action:new-workspace") {
+      run(onNewWorkspace);
       return;
     }
     if (id === "action:theme") {
@@ -1097,23 +1209,31 @@ export function CommandPalette({
       return;
     }
     if (id === "goto:home") {
-      run(() => void navigate({ to: "/" }));
+      run(() => void navigate({ to: "/$workspaceSlug", params }));
       return;
     }
     if (id === "goto:calendar") {
-      run(() => void navigate({ to: "/calendar" }));
+      run(() => void navigate({ to: "/$workspaceSlug/calendar", params }));
       return;
     }
     if (id === "goto:activity") {
-      run(() => void navigate({ to: "/activity" }));
+      run(() => void navigate({ to: "/$workspaceSlug/activity", params }));
       return;
     }
     if (id === "goto:trash") {
-      run(() => void navigate({ to: "/trash" }));
+      run(() => void navigate({ to: "/$workspaceSlug/trash", params }));
       return;
     }
     if (id === "goto:settings") {
-      run(() => void navigate({ to: "/settings" }));
+      run(() => void navigate({ to: "/$workspaceSlug/settings", params }));
+      return;
+    }
+    if (id === "goto:server-accounts") {
+      run(() => void navigate({ to: "/$workspaceSlug/settings/server/accounts", params }));
+      return;
+    }
+    if (id === "goto:server-workspaces") {
+      run(() => void navigate({ to: "/$workspaceSlug/settings/server/workspaces", params }));
       return;
     }
     if (page === "task" && actionTask) {
@@ -1185,6 +1305,7 @@ export function CommandPalette({
 
   const placeholderByPage: Record<PalettePage, string> = {
     root: "Search tasks, KEY-12, or commands…",
+    workspace: "Switch workspace…",
     task: "Filter actions…",
     priority: "Set priority…",
     due: "Set due date (e.g. tomorrow, fri)…",
@@ -1254,7 +1375,7 @@ export function CommandPalette({
         scrollable={false}
         bodyClassName="flex min-h-0 flex-1 flex-col overflow-hidden"
         onEscapeKeyDown={(event) => {
-          if (page !== "root") {
+          if (page !== "root" && page !== "workspace") {
             event.preventDefault();
             back();
           }
@@ -1271,7 +1392,7 @@ export function CommandPalette({
         </DialogDescription>
         <div className="flex min-h-0 flex-1 flex-col text-ink">
           <div className="flex h-9 items-center gap-2 border-b border-border px-3 pointer-coarse:h-[var(--tb-bar-h)] pointer-coarse:px-2">
-            {page !== "root" ? (
+            {page !== "root" && page !== firstPageRef.current ? (
               <button
                 type="button"
                 aria-label="Back"
@@ -1327,9 +1448,11 @@ export function CommandPalette({
               <div className="py-8 text-center text-sm text-ink-muted">
                 {page === "task"
                   ? "No matching actions."
-                  : page === "assignee"
-                    ? "No matching people."
-                    : "No matching tasks, boards, or commands."}
+                  : page === "workspace"
+                    ? `No workspaces match “${trimmedQuery}”.`
+                    : page === "assignee"
+                      ? "No matching people."
+                      : "No matching tasks, boards, or commands."}
               </div>
             )}
 
@@ -1410,6 +1533,55 @@ export function CommandPalette({
                         </PaletteItem>
                       );
                     }
+                    if (id.startsWith("workspace:")) {
+                      const workspace = workspaces.find((item) => `workspace:${item.id}` === id);
+                      if (!workspace) return null;
+                      return (
+                        <PaletteItem
+                          key={id}
+                          id={id}
+                          active={active}
+                          onActivate={activate}
+                          onHover={selectByUser}
+                          rowRef={setRef}
+                          className={clashing.has(workspace.id) ? TALL_ROW : undefined}
+                        >
+                          <WorkspaceMark workspace={workspace} size="xs" />
+                          <WorkspaceName workspace={workspace} isClashing={clashing.has(workspace.id)}>
+                            <Highlighted text={workspace.name} query={trimmedQuery} />
+                          </WorkspaceName>
+                          <span className="ml-auto shrink-0 text-xs text-ink-muted">Switch</span>
+                        </PaletteItem>
+                      );
+                    }
+                    if (id === "action:switch-workspace" || id === "action:new-workspace") {
+                      const isSwitch = id === "action:switch-workspace";
+                      return (
+                        <PaletteItem
+                          key={id}
+                          id={id}
+                          active={active}
+                          onActivate={activate}
+                          onHover={selectByUser}
+                          rowRef={setRef}
+                        >
+                          {isSwitch ? (
+                            <ArrowRightLeft
+                              className="h-3.5 w-3.5 shrink-0 text-ink-secondary"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Plus className="h-3.5 w-3.5 shrink-0 text-ink-secondary" aria-hidden="true" />
+                          )}
+                          <span>{isSwitch ? "Switch workspace" : "New workspace"}</span>
+                          {isSwitch && (
+                            <span className="ml-auto flex items-center gap-1 text-2xs text-ink-muted pointer-coarse:hidden">
+                              <Kbd variant="plain">G</Kbd> then <Kbd variant="plain">W</Kbd>
+                            </span>
+                          )}
+                        </PaletteItem>
+                      );
+                    }
                     if (id.startsWith("add:")) {
                       return (
                         <PaletteItem
@@ -1447,7 +1619,6 @@ export function CommandPalette({
                       );
                     }
                     if (id === "action:new-board") {
-                      if (!canCreateBoard) return null;
                       return (
                         <PaletteItem
                           key={id}
@@ -1487,6 +1658,8 @@ export function CommandPalette({
                       "goto:activity": { label: "Go to Activity", icon: Activity },
                       "goto:trash": { label: "Go to Trash", icon: Trash2 },
                       "goto:settings": { label: "Go to Settings", icon: Settings },
+                      "goto:server-accounts": { label: "Go to Server accounts", icon: Settings },
+                      "goto:server-workspaces": { label: "Go to Server workspaces", icon: Settings },
                     }[id];
                     if (!goTo) return null;
                     const Icon = goTo.icon;
@@ -1509,23 +1682,27 @@ export function CommandPalette({
 
             {page !== "root" && filteredPageRows.length > 0 && (
               // biome-ignore lint/a11y/useSemanticElements: a group of listbox options, not a form fieldset
-              <div role="group" aria-label="Actions">
+              <div role="group" aria-label={page === "workspace" ? "Switch workspace" : "Actions"}>
+                {page === "workspace" && <GroupHeading>Switch workspace</GroupHeading>}
                 {filteredPageRows.map((row) => (
-                  <PaletteItem
-                    key={row.id}
-                    id={row.id}
-                    active={row.id === activeId}
-                    onActivate={activate}
-                    onHover={selectByUser}
-                    rowRef={(el) => {
-                      if (el) rowRefs.current.set(row.id, el);
-                      else rowRefs.current.delete(row.id);
-                    }}
-                  >
-                    {row.icon}
-                    <span className="min-w-0 flex-1 truncate">{row.label}</span>
-                    {row.hint}
-                  </PaletteItem>
+                  <Fragment key={row.id}>
+                    {row.isApart && <div aria-hidden="true" className="my-1 border-t border-border" />}
+                    <PaletteItem
+                      id={row.id}
+                      active={row.id === activeId}
+                      onActivate={activate}
+                      onHover={selectByUser}
+                      className={row.className}
+                      rowRef={(el) => {
+                        if (el) rowRefs.current.set(row.id, el);
+                        else rowRefs.current.delete(row.id);
+                      }}
+                    >
+                      {row.icon}
+                      {row.body ?? <span className="min-w-0 flex-1 truncate">{row.label}</span>}
+                      {row.hint}
+                    </PaletteItem>
+                  </Fragment>
                 ))}
               </div>
             )}
@@ -1535,15 +1712,15 @@ export function CommandPalette({
               <Kbd variant="plain" className="mr-0.5 text-ink-secondary!">
                 arrowup+arrowdown
               </Kbd>{" "}
-              move
+              {page === "workspace" ? "Move" : "move"}
             </span>
             <span>
               <Kbd variant="plain" className="mr-0.5 text-ink-secondary!">
                 enter
               </Kbd>{" "}
-              open
+              {page === "workspace" ? "Switch" : "open"}
             </span>
-            {page === "root" ? (
+            {page === firstPageRef.current && page !== "root" ? null : page === "root" ? (
               <span>
                 <Kbd variant="plain" className="mr-0.5 text-ink-secondary!">
                   arrowright
@@ -1555,7 +1732,12 @@ export function CommandPalette({
                 <Kbd variant="plain" className="mr-0.5 text-ink-secondary!">
                   arrowleft
                 </Kbd>{" "}
-                back
+                {page === "workspace" ? "Back" : "back"}
+              </span>
+            )}
+            {page === "workspace" && (
+              <span className="ml-auto flex items-center gap-1">
+                Shortcut: <Kbd>G</Kbd> then <Kbd>W</Kbd>
               </span>
             )}
             {canAddFromQuery && page === "root" && (

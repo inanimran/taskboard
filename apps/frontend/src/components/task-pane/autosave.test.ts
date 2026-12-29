@@ -247,27 +247,16 @@ it("gives merged failed text a new key when another tab replaced the draft", () 
 });
 
 it("keeps a running save and its text when the session expires for the same person", async () => {
-  const { queryClient, signOutLocally } = await import("../../api/client");
-  const { queryKeys } = await import("../../api/keys");
-  const auth = {
-    user: {
-      id: "account-a",
-      username: "alex",
-      email: "alex@example.com",
-      role: "member" as const,
-      disabledAt: null,
-      createdAt: "2026-01-01T00:00:00.000Z",
-    },
-    token: null,
-  };
-  queryClient.setQueryData(queryKeys.auth, auth);
+  const { signOutLocally } = await import("../../api/client");
+  const { hearMe, meOf } = await import("../../testing");
+  hearMe(meOf("alex"));
   const { session, close } = field("old");
   session.type("mine");
   void session.commit();
   expect(session.getView()).toMatchObject({ saving: true });
 
   signOutLocally();
-  queryClient.setQueryData(queryKeys.auth, auth);
+  hearMe(meOf("alex"));
   answers[0]?.resolve("mine");
   await settle();
   expect(session.getView()).toMatchObject({ text: "mine", saving: false, unsaved: false });

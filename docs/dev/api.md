@@ -28,6 +28,14 @@ the sign-in, in one query, and makes the `ctx` for it.
 `GET /auth/me` and `GET /workspaces` list archived ones too, with `archivedAt` and `owner`, so the web app can say whom to
 ask.
 
+`GET /workspaces/:workspace/members` lists people who left with open tasks too, marked `former`, and a task's `assignee`
+is then marked `removed`. A link into an archived workspace is still found by `/auth/link`, marked `archived`, but cannot
+be used until the workspace is back.
+
+A workspace whose owner is turned off gets a new one through `/server/workspaces/:id/owner`. `owner-candidates` lists
+its enabled members. When there is no other one left, the server's owner gets every enabled account (`member: false`)
+and an admin gets nothing: giving a workspace to somebody who is not in it is up to the server's owner.
+
 ## Live events
 
 `GET /workspaces/:workspace/events` is one stream for one workspace. It carries ids, never contents:
@@ -51,9 +59,18 @@ Send an `Idempotency-Key` with a create. Keys count per person or agent key, and
 kept apart. The same key with the same request gives the first result again. For links, whose secret is shown only
 once, it replaces the first link.
 
+## Changing what somebody else may have changed
+
+`PATCH /tasks/:id` takes `expected`: what the fields held that the change started from. When one of them holds something
+else by now, and not what the change wants either, nothing is changed and the answer is 409 `stale_write` with the task as
+it is. It works for the title, notes, priority, dates, board, stage, assignee and labels.
+
 ## Whether an account exists
 
 Nobody may find out from outside who has an account here. Unknown and foreign ids get the same answer, and a taken
 username or email is refused without saying which. Each link and each account has 10 such refusals an hour of its own, so
-nobody's tries count against somebody else. What bounds them all together is the number of links: a person can make 50 in
-24 hours, with at most 20 open in one workspace. Only the server's owner and admins are told exactly what is taken.
+nobody's tries count against somebody else. There is no limit for all of them together: every account made through a link
+has its own 10 an hour from then on, so somebody who makes many accounts can try more. What slows that down is the number
+of links: each makes one account at most, and a person can make 50 in 24 hours, with at most 20 open in one workspace.
+The refusals are counted in memory, so a restart forgets them. Only the server's owner and admins are told exactly what
+is taken.

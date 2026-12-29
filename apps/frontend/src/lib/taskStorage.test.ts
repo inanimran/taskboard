@@ -38,10 +38,10 @@ describe("task-derived storage on sign-out", () => {
     onTaskStorageCleared(cleared);
 
     const taskKeys = [
-      "taskboard-recent-tasks",
-      "taskboard-notes-seen",
-      "taskboard:list-open:board-1",
-      "taskboard:list-open:board-2",
+      "taskboard-recent-tasks:user:alex:w1",
+      "taskboard-notes-seen:user:alex:w1",
+      "taskboard:list-open:user:alex:w1:board-1",
+      "taskboard:list-open:user:alex:w1:board-2",
     ];
     const keptKeys = [
       "taskboard-theme",
@@ -52,7 +52,9 @@ describe("task-derived storage on sign-out", () => {
       "taskboard-draft:new-board:name",
     ];
     for (const key of [...taskKeys, ...keptKeys]) storage.setItem(key, "value");
-    rememberMention({
+    const { openWorkspaceFor } = await import("../testing");
+    const { qc } = openWorkspaceFor("alex");
+    rememberMention(qc, {
       text: "WEB-1",
       id: "t1",
       identifier: "WEB-1",
@@ -67,23 +69,37 @@ describe("task-derived storage on sign-out", () => {
 
     for (const key of taskKeys) expect(storage.getItem(key)).toBeNull();
     for (const key of keptKeys) expect(storage.getItem(key)).toBe("value");
-    expect(getPickedMentions().size).toBe(0);
+    expect(getPickedMentions(qc).size).toBe(0);
     expect(cleared).toHaveBeenCalledTimes(1);
   });
 
   it("also clears task keys when the session expired", async () => {
     const { signOutLocally } = await import("../api/client");
     await import("./taskStorage");
-    storage.setItem("taskboard-recent-tasks", "value");
-    storage.setItem("taskboard-notes-seen", "value");
-    storage.setItem("taskboard:list-open:board-1", "value");
+    storage.setItem("taskboard-recent-tasks:user:alex:w1", "value");
+    storage.setItem("taskboard-notes-seen:user:alex:w1", "value");
+    storage.setItem("taskboard:list-open:user:alex:w1:board-1", "value");
     storage.setItem("taskboard-draft:t1:notes", "value");
 
     signOutLocally(false);
 
-    expect(storage.getItem("taskboard-recent-tasks")).toBeNull();
-    expect(storage.getItem("taskboard-notes-seen")).toBeNull();
-    expect(storage.getItem("taskboard:list-open:board-1")).toBeNull();
+    expect(storage.getItem("taskboard-recent-tasks:user:alex:w1")).toBeNull();
+    expect(storage.getItem("taskboard-notes-seen:user:alex:w1")).toBeNull();
+    expect(storage.getItem("taskboard:list-open:user:alex:w1:board-1")).toBeNull();
     expect(storage.getItem("taskboard-draft:t1:notes")).toBe("value");
+  });
+
+  it("clears only the workspace the person lost", async () => {
+    const { hearMe, meOf, workspaceOf } = await import("../testing");
+    const { openScope } = await import("../api/scope");
+    const { listOpenKey, notesSeenKey, recentTasksKey } = await import("./taskStorage");
+    const [work, home] = [workspaceOf("w1"), workspaceOf("w2")];
+    hearMe(meOf("alex", [work, home]));
+    const keysOf = (scope: string) => [recentTasksKey(scope), notesSeenKey(scope), listOpenKey(scope, "b1")];
+    const [lost, kept] = [openScope("user:alex", "w1").key, openScope("user:alex", "w2").key];
+    for (const key of [...keysOf(lost), ...keysOf(kept)]) storage.setItem(key, "value");
+    hearMe(meOf("alex", [home]));
+    expect(keysOf(lost).map((key) => storage.getItem(key))).toEqual([null, null, null]);
+    expect(keysOf(kept).map((key) => storage.getItem(key))).toEqual(["value", "value", "value"]);
   });
 });

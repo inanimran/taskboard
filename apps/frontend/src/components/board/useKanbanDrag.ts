@@ -4,9 +4,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { BoardCards, Task, TaskMove } from "@taskboard/client";
 import { type RefObject, startTransition, useCallback, useEffect, useRef, useState } from "react";
 import { useMoveCard, useReorderStages } from "../../api/board-hooks";
-import { api, errorMessage, isApiError } from "../../api/client";
+import { errorMessage, isApiError } from "../../api/client";
 import { useMoveTask } from "../../api/hooks";
 import { findTaskInCaches } from "../../api/hooks/taskCaches";
+import { apiOf } from "../../api/scope";
 import { useCoarsePointer } from "../../lib/useMediaQuery";
 import { useToast } from "../../ui";
 import type { CardFilter } from "./filters";
@@ -309,7 +310,7 @@ export function useKanbanDrag(input: KanbanDragInput, snapshot: RefObject<Kanban
       let current: Task;
       try {
         // From the server: the lists on screen may not have caught up with an earlier undo yet.
-        current = await api.tasks.get(task.id);
+        current = await apiOf(qc).tasks.get(task.id);
       } catch (error) {
         if (undoFailed(error)) return "failed";
         return false;

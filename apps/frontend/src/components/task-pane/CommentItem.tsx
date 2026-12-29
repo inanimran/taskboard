@@ -26,7 +26,7 @@ import { useTextareaMentions } from "../mentions/useTextareaMentions";
 import { canSaveCommentEdit, commentEditEscapeAction } from "./commentEdit";
 import { ConflictNotice } from "./DraftNotices";
 import { isDirty, openDraft } from "./draftState";
-import { readDraft, useStoredDraftRecord, writeDraftRecord } from "./drafts";
+import { readDraft, useDraftKey, useStoredDraftRecord, writeDraftRecord } from "./drafts";
 import { MarkdownView } from "./MarkdownView";
 import { useTaskGone } from "./taskGone";
 
@@ -67,8 +67,9 @@ export const CommentItem = memo(function CommentItem({
   const restoreComment = useRestoreComment();
   const { toast, dismiss } = useToast();
 
-  const draftKey = `${taskId}:comment-edit:${comment.id}`;
-  const stored = useStoredDraftRecord(draftKey);
+  const draftName = `${taskId}:comment-edit:${comment.id}`;
+  const draftKey = useDraftKey(draftName);
+  const stored = useStoredDraftRecord(draftName);
   const [editing, setEditing] = useState(stored !== null);
   // Text not changed since editing began follows the comment; changed text conflicts with a new one.
   const draft = stored ? openDraft(comment.body, stored) : null;
@@ -296,7 +297,7 @@ export const CommentItem = memo(function CommentItem({
             )}
             <Textarea
               ref={editFieldRef}
-              data-draft-key={draftKey}
+              data-draft-key={draftName}
               rows={2}
               aria-label="Edit comment"
               value={edit.text}

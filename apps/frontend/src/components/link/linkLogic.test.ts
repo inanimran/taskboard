@@ -1,13 +1,14 @@
 import { TaskboardApiError } from "@taskboard/client";
 import { describe, expect, it } from "vitest";
+import { meOf, workspaceOf } from "../../testing";
 import {
   classifyLinkError,
-  gateLink,
   initialLinkRequest,
   initialLinkState,
   isInvalidLinkError,
   linkAddress,
   linkAnswerIsCurrent,
+  linkView,
   nextLinkRequest,
   retryAfterSecondsFrom,
   tokenFromHash,
@@ -52,36 +53,6 @@ describe("link page states", () => {
     );
   });
 
-  const invite = { kind: "invite", workspaceName: "Work", role: "member" } as const;
-
-  it("checks the link before the signed-in gate", () => {
-    expect(gateLink(null, "inan")).toEqual({ kind: "invalid" });
-    expect(gateLink(invite, null)).toEqual({ kind: "invite" });
-    expect(gateLink({ kind: "reset", username: "alex" }, null)).toEqual({
-      kind: "reset",
-      username: "alex",
-    });
-  });
-
-  it("sends an already signed-in person to the right gate or form", () => {
-    expect(gateLink(invite, "inan")).toEqual({
-      kind: "signout",
-      signedInAs: "inan",
-      target: null,
-      linkKind: "invite",
-    });
-    expect(gateLink({ kind: "reset", username: "alex" }, "inan")).toEqual({
-      kind: "signout",
-      signedInAs: "inan",
-      target: "alex",
-      linkKind: "reset",
-    });
-    expect(gateLink({ kind: "reset", username: "alex" }, "alex")).toEqual({
-      kind: "reset",
-      username: "alex",
-    });
-  });
-
   it("reads the token from the hash and builds the link from the page origin", () => {
     expect(tokenFromHash("#abc_123")).toBe("abc_123");
     expect(tokenFromHash("abc_123")).toBe("abc_123");
@@ -99,6 +70,54 @@ describe("link page states", () => {
       retryAfterSecondsFrom(new TaskboardApiError(429, "throttled", "Too many", { retryAfterSeconds: 12.2 })),
     ).toBe(13);
     expect(retryAfterSecondsFrom(new TaskboardApiError(429, "throttled", "Too many"))).toBe(60);
+  });
+});
+
+describe("what the link page shows", () => {
+  const invite = {
+    kind: "invite",
+    workspaceId: "w2",
+    workspaceName: "Work",
+    archived: false,
+    role: "member",
+  } as const;
+  const reset = { kind: "reset", username: "alex" } as const;
+  const outsider = meOf("carol", [workspaceOf("w1")]);
+  const work = workspaceOf("w2");
+
+  it("says that a link does not work whoever is signed in", () => {
+    for (const me of [null, outsider]) expect(linkView(null, me, null)).toEqual({ kind: "invalid" });
+  });
+
+  it("offers a new account to a visitor, and signing in to who has one", () => {
+    expect(linkView(invite, null, null)).toEqual({ kind: "new", link: invite });
+    expect(linkView(invite, null, "sign-in")).toEqual({ kind: "sign-in", link: invite });
+  });
+
+  it("joins with the account that is signed in, unless they want another one", () => {
+    expect(linkView(invite, outsider, null)).toEqual({ kind: "join", link: invite });
+    expect(linkView(invite, outsider, "other-account")).toEqual({ kind: "switch", link: invite });
+  });
+
+  it("tells a member that they are in it already, also right after they signed in here", () => {
+    const member = meOf("carol", [workspaceOf("w1"), work]);
+    expect(linkView(invite, member, null)).toEqual({ kind: "member", workspace: work });
+    expect(linkView(invite, member, "sign-in")).toEqual({ kind: "member", workspace: work });
+    expect(linkView(invite, member, "other-account").kind).toBe("switch");
+  });
+
+  it("explains an archived workspace before anything else about it", () => {
+    const archived = { ...invite, archived: true };
+    const member = meOf("carol", [{ ...work, archivedAt: "2026-02-01T00:00:00.000Z" }]);
+    for (const me of [null, outsider, member]) {
+      expect(linkView(archived, me, null)).toEqual({ kind: "archived", workspaceName: "Work" });
+    }
+  });
+
+  it("lets only the person it is for use a password link while somebody is signed in", () => {
+    expect(linkView(reset, null, null)).toEqual({ kind: "reset", username: "alex" });
+    expect(linkView(reset, meOf("alex"), null)).toEqual({ kind: "reset", username: "alex" });
+    expect(linkView(reset, outsider, null)).toEqual({ kind: "wrong-person", username: "alex" });
   });
 });
 

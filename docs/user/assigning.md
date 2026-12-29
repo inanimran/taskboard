@@ -38,9 +38,10 @@ are turned off too, the owner. The reminder picker says who will get it only whe
 A question from an agent goes to the assignee; if they are turned off or there is no assignee, the agent's owner; if
 they are turned off too, the server owner. Anyone can answer it.
 
-Turning an account off keeps its tasks, comments and history. Those tasks still show the person muted with
-**(turned off)**, and they cannot be picked for new assignments. The turn-off dialog says how many open tasks the
-person still has, and the People list shows that count on a turned-off person's row. Click the count to see those
-tasks and reassign all of them at once, with Undo.
+Turning an account off, or removing somebody from the workspace, keeps their tasks, comments and history. Those tasks
+still show the person muted with **(turned off)** or **(removed)**, and they cannot be picked for new assignments. The
+dialog that removes somebody says how many open tasks they still have. Settings → Members shows that count too, beside a
+turned-off person or under **Former members**. Click it to see the tasks and reassign all of them at once.
+That can be undone for somebody who is turned off, but not for a former member: tasks never go back to somebody who left.
 
-Everyone can see all boards for now.
+Everyone in a workspace can see all of its boards for now.

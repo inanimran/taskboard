@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
 import {
   type FocusEvent,
@@ -28,6 +29,7 @@ export function useTextareaMentions({
   currentBoardId?: string;
   currentTaskId?: string;
 }) {
+  const qc = useQueryClient();
   const listId = useId();
   const [trigger, setTrigger] = useState<MentionTrigger | null>(null);
   const [dismissedAt, setDismissedAt] = useState<number | null>(null);
@@ -120,7 +122,7 @@ export function useTextareaMentions({
     (task: Task) => {
       const el = ref.current;
       if (!el || !trigger) return;
-      rememberMention(taskToMentionRef(task));
+      rememberMention(qc, taskToMentionRef(task));
       const { at, end } = trigger;
       dismissedAtRef.current = at;
       setDismissedAt(at);
@@ -128,7 +130,7 @@ export function useTextareaMentions({
       setActiveTaskId(null);
       insertTextareaMention(el, at, end, `@${task.identifier} `, onChangeValue);
     },
-    [ref, trigger, onChangeValue],
+    [ref, trigger, onChangeValue, qc],
   );
 
   const handleKeyDown = useCallback(

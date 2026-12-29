@@ -1,8 +1,10 @@
 import { AppearanceSection } from "../../components/settings/AppearanceSection";
 import { DefaultBoardSection } from "../../components/settings/DefaultBoardSection";
 import { ProfileSection } from "../../components/settings/ProfileSection";
+import { useOptionalWorkspace } from "../../lib/workspace";
 
 export function PreferencesPage() {
+  const workspace = useOptionalWorkspace();
   return (
     <div className="space-y-4 pb-6">
       <div>
@@ -15,7 +17,7 @@ export function PreferencesPage() {
       </div>
       <ProfileSection />
       <AppearanceSection />
-      <DefaultBoardSection />
+      {workspace && <DefaultBoardSection />}
     </div>
   );
 }

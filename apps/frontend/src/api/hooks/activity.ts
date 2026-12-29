@@ -7,9 +7,10 @@ import {
 } from "@tanstack/react-query";
 import { useCallback, useRef, useState } from "react";
 import { appendPage, type Feed, mergeNewest, toFeed } from "../../lib/activityFeed";
-import { api, recoverInterval } from "../client";
+import { recoverInterval } from "../client";
 import { queryKeys } from "../keys";
 import { boardsQuery, settingsQuery } from "../queries";
+import { apiOf } from "../scope";
 
 export type ActivityFilter = { actor?: "agents" | "me"; board?: string };
 
@@ -17,8 +18,8 @@ const PAGE = 40;
 /** Pages to catch up with before the list starts over instead. */
 const CATCH_UP_PAGES = 5;
 
-const fetchPage = async ({ actor, board }: ActivityFilter, limit: number, cursor?: string) =>
-  toFeed(await api.activity.feed({ actor, boardId: board, limit, cursor }));
+const fetchPage = async (qc: QueryClient, { actor, board }: ActivityFilter, limit: number, cursor?: string) =>
+  toFeed(await apiOf(qc).activity.feed({ actor, boardId: board, limit, cursor }));
 
 /**
  * One query holds all loaded pages. Every change refreshes it, which only asks for the newest page and
@@ -29,14 +30,14 @@ export const feedQuery = (qc: QueryClient, filter: ActivityFilter) => {
   return queryOptions({
     queryKey,
     queryFn: async (): Promise<Feed & { filter: ActivityFilter }> => {
-      let page = await fetchPage(filter, PAGE);
+      let page = await fetchPage(qc, filter, PAGE);
       const first = page;
       for (let extra = 0; ; extra += 1) {
         // Read at the last moment: more pages may have been added meanwhile.
         const merged = mergeNewest(qc.getQueryData<Feed>(queryKey), page);
         if (merged) return { ...merged, filter };
         if (extra === CATCH_UP_PAGES || page.nextCursor === null) return { ...first, filter };
-        const next = await fetchPage(filter, 100, page.nextCursor);
+        const next = await fetchPage(qc, filter, 100, page.nextCursor);
         page = { entries: [...page.entries, ...next.entries], nextCursor: next.nextCursor };
       }
     },
@@ -65,7 +66,7 @@ export function useActivityFeed(filter: ActivityFilter) {
     loadingRef.current = cursor;
     setFailedCursor(null);
     try {
-      const page = await fetchPage(filter, PAGE, cursor);
+      const page = await fetchPage(qc, filter, PAGE, cursor);
       qc.setQueryData<Feed & { filter: ActivityFilter }>(
         queryKeys.activityFeed(filter),
         (feed) => feed && { ...feed, ...appendPage(feed, cursor, page) },
@@ -87,7 +88,7 @@ export function useActivityFeed(filter: ActivityFilter) {
 
 export const unseenQuery = queryOptions({
   queryKey: queryKeys.activityUnseen,
-  queryFn: () => api.activity.unseen(),
+  queryFn: ({ client }) => apiOf(client).activity.unseen(),
 });
 
 /** What waits for the owner's eyes: changes by agents, their open questions, and missed reminders. */

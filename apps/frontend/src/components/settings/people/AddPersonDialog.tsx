@@ -1,12 +1,9 @@
-import type { AdminUser, UserRole } from "@taskboard/client";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../../../api/client";
-import { useCreateUser } from "../../../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../../api/idempotency";
 import { randomId } from "../../../api/ownEvents";
 import { focusField } from "../../../lib/focusField";
 import { useRequestGuard } from "../../../lib/requestGuard";
-import { canPickAdminRole } from "../../../lib/settingsSections";
 import {
   Button,
   Dialog,
@@ -16,7 +13,6 @@ import {
   DialogHeader,
   DialogTitle,
   Input,
-  Select,
   useToast,
 } from "../../../ui";
 import { FormAlert } from "../../FormAlert";
@@ -27,18 +23,33 @@ type Field = "username" | "email" | "password";
 type FieldErrors = Partial<Record<Field, string>>;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function AddPersonDialog({
+export type NewAccount = { username: string; email: string; password: string };
+
+/** Types in an account for somebody else: their details, and below them what the page adds about roles. */
+export function AddPersonDialog<Created extends { username: string }>({
   open,
   onOpenChange,
-  actorRole,
+  title,
+  description,
+  submitLabel,
+  children,
+  choices,
+  create,
   onAdded,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  actorRole: UserRole | null;
-  onAdded: (user: AdminUser) => void;
+  title: string;
+  description: string;
+  submitLabel: string;
+  /** The fields for roles; told whether the form is being sent. */
+  children: (busy: boolean) => ReactNode;
+  /** What those fields say, so a changed choice counts as another request. */
+  choices: string;
+  create: (input: NewAccount, idempotencyKey: string) => Promise<Created>;
+  onAdded: (created: Created) => void;
 }) {
-  const createUser = useCreateUser();
+  const [busy, setBusy] = useState(false);
   const { toast } = useToast();
   const keyRef = useRef<{ signature: string; key: string } | null>(null);
   const usernameRef = useRef<HTMLInputElement>(null);
@@ -49,17 +60,14 @@ export function AddPersonDialog({
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<"member" | "admin">("member");
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
-  const canPick = canPickAdminRole(actorRole);
 
   useEffect(() => {
     if (!open) return;
     setUsername("");
     setEmail("");
     setPassword("");
-    setRole("member");
     setErrors({});
     setFormError(null);
     keyRef.current = null;
@@ -73,7 +81,7 @@ export function AddPersonDialog({
 
   const close = () => {
     guard.cancel();
-    createUser.reset();
+    setBusy(false);
     setPassword("");
     setErrors({});
     setFormError(null);
@@ -101,12 +109,12 @@ export function AddPersonDialog({
         return;
       }
     }
-    setFormError(errorMessage(err, "Could not add the person."));
+    setFormError(errorMessage(err, "Could not add the account."));
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (createUser.isPending) return;
+    if (busy) return;
     setErrors({});
     setFormError(null);
     if (!username.trim()) return fail("username", "Enter a username.");
@@ -118,11 +126,11 @@ export function AddPersonDialog({
       username: username.trim(),
       email: email.trim(),
       password,
-      role: canPick ? role : ("member" as const),
     };
     const claim = guard.begin();
     if (!claim) return;
-    const signature = JSON.stringify(input);
+    setBusy(true);
+    const signature = JSON.stringify([input, choices]);
     const key = keyRef.current?.signature === signature ? keyRef.current.key : randomId();
     keyRef.current = { signature, key };
     try {
@@ -131,7 +139,7 @@ export function AddPersonDialog({
         (nextKey) => {
           if (claim.current()) keyRef.current = { signature, key: nextKey };
         },
-        (idempotencyKey) => createUser.mutateAsync({ ...input, idempotencyKey }),
+        (idempotencyKey) => create(input, idempotencyKey),
       );
       if (!claim.current()) return;
       if (!result.ok) {
@@ -146,7 +154,7 @@ export function AddPersonDialog({
     } catch (err) {
       if (claim.current()) handleError(err, false);
     } finally {
-      if (claim.current()) createUser.reset();
+      if (claim.current()) setBusy(false);
       claim.end();
     }
   };
@@ -155,16 +163,14 @@ export function AddPersonDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && createUser.isPending) return;
+        if (!next && busy) return;
         if (!next) close();
       }}
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Add person</DialogTitle>
-          <DialogDescription>
-            Share their password yourself — taskboard does not send email.
-          </DialogDescription>
+          <DialogTitle className="break-words">{title}</DialogTitle>
+          <DialogDescription>{description}</DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className={DIALOG_FORM} noValidate>
           <div>
@@ -183,7 +189,7 @@ export function AddPersonDialog({
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               invalid={Boolean(errors.username)}
-              disabled={createUser.isPending}
+              disabled={busy}
             />
             {errors.username && (
               <p role="alert" className={FIELD_ERROR}>
@@ -207,7 +213,7 @@ export function AddPersonDialog({
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               invalid={Boolean(errors.email)}
-              disabled={createUser.isPending}
+              disabled={busy}
             />
             {errors.email && (
               <p role="alert" className={FIELD_ERROR}>
@@ -228,7 +234,7 @@ export function AddPersonDialog({
               onChange={(e) => setPassword(e.target.value)}
               invalid={Boolean(errors.password)}
               aria-describedby="add-person-password-hint"
-              disabled={createUser.isPending}
+              disabled={busy}
             />
             <p id="add-person-password-hint" className={FIELD_HINT}>
               At least 8 characters
@@ -239,34 +245,14 @@ export function AddPersonDialog({
               </p>
             )}
           </div>
-          {canPick ? (
-            <div>
-              <label htmlFor="add-person-role" className={FIELD_LABEL}>
-                Role
-              </label>
-              <Select
-                id="add-person-role"
-                value={role}
-                onValueChange={(next) => setRole(next as "member" | "admin")}
-                options={[
-                  { value: "member", label: "Member" },
-                  { value: "admin", label: "Admin" },
-                ]}
-                disabled={createUser.isPending}
-              />
-            </div>
-          ) : (
-            <p className="text-sm text-ink-secondary pointer-coarse:text-[length:var(--tb-text-body)]">
-              Role: Member <span className="text-ink-muted">· Only the owner can add admins.</span>
-            </p>
-          )}
+          {children(busy)}
           {formError && <FormAlert>{formError}</FormAlert>}
           <DialogFooter>
-            <Button variant="ghost" disabled={createUser.isPending} onClick={close}>
+            <Button variant="ghost" disabled={busy} onClick={close}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" loading={createUser.isPending}>
-              Add person
+            <Button type="submit" variant="primary" loading={busy}>
+              {submitLabel}
             </Button>
           </DialogFooter>
         </form>

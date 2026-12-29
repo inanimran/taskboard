@@ -30,6 +30,7 @@ import { errorMessage } from "../../api/client";
 import { useMoveTask, useMultiUser } from "../../api/hooks";
 import { useReorderProperties, useUpdateProperty } from "../../api/hooks/properties";
 import { subtasksQuery } from "../../api/queries";
+import { offSuffix } from "../../lib/assigning";
 import { cn } from "../../lib/cn";
 import { type DueOptions, formatDue } from "../../lib/date";
 import { useHotkey } from "../../lib/hotkeys";
@@ -38,11 +39,12 @@ import { LIST_INDENT, listLayout, stackedRowEstimate, stackedRowHasMeta } from "
 import type { Entry, SettledView } from "../../lib/settling";
 import { type Direction, restoreRowFocus, useKeptFocus, useTaskSurface } from "../../lib/taskFocus";
 import { ariaKeysFor } from "../../lib/taskKeys";
-import { LIST_OPEN_PREFIX, onTaskStorageCleared } from "../../lib/taskStorage";
+import { listOpenKey, onTaskStorageCleared } from "../../lib/taskStorage";
 import { useCoarsePointer, useViewportWidth } from "../../lib/useMediaQuery";
 import { useSettling } from "../../lib/useSettling";
 import { useTaskActions } from "../../lib/useTaskActions";
 import { useStableTaskCompletion } from "../../lib/useTaskCompletion";
+import { useScope } from "../../lib/workspace";
 import {
   Checkbox,
   DropdownMenu,
@@ -146,9 +148,9 @@ function removeId(prev: Set<string>, id: string): Set<string> {
   return next;
 }
 
-function readOpenIds(boardId: string): Set<string> {
+function readOpenIds(key: string): Set<string> {
   try {
-    const raw = localStorage.getItem(`${LIST_OPEN_PREFIX}${boardId}`);
+    const raw = localStorage.getItem(key);
     const parsed: unknown = raw ? JSON.parse(raw) : [];
     return new Set(Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === "string") : []);
   } catch {
@@ -156,9 +158,8 @@ function readOpenIds(boardId: string): Set<string> {
   }
 }
 
-function writeOpenIds(boardId: string, ids: ReadonlySet<string>): void {
+function writeOpenIds(key: string, ids: ReadonlySet<string>): void {
   try {
-    const key = `${LIST_OPEN_PREFIX}${boardId}`;
     if (ids.size === 0) localStorage.removeItem(key);
     else localStorage.setItem(key, JSON.stringify([...ids]));
   } catch {
@@ -313,7 +314,8 @@ export const ListView = memo(function ListView({
 
   const reducedMotion = useReducedMotion();
   const qc = useQueryClient();
-  const [openIds, setOpenIds] = useState<Set<string>>(() => readOpenIds(boardId));
+  const openKey = listOpenKey(useScope().key, boardId);
+  const [openIds, setOpenIds] = useState<Set<string>>(() => readOpenIds(openKey));
   const [closingIds, setClosingIds] = useState<Set<string>>(() => new Set());
   const [openingIds, setOpeningIds] = useState<Set<string>>(() => new Set());
   const openIdsRef = useRef(openIds);
@@ -328,18 +330,18 @@ export const ListView = memo(function ListView({
     if (loadedBoardRef.current === boardId) return;
     loadedBoardRef.current = boardId;
     skipSaveRef.current = true;
-    setOpenIds(readOpenIds(boardId));
+    setOpenIds(readOpenIds(openKey));
     setClosingIds(new Set());
     setOpeningIds(new Set());
-  }, [boardId]);
+  }, [boardId, openKey]);
 
   useEffect(() => {
     if (skipSaveRef.current) {
       skipSaveRef.current = false;
       return;
     }
-    writeOpenIds(boardId, openIds);
-  }, [boardId, openIds]);
+    writeOpenIds(openKey, openIds);
+  }, [openKey, openIds]);
 
   useEffect(
     () =>
@@ -1684,7 +1686,7 @@ const ListRow = memo(function ListRow({
   const keys = ariaKeysFor("list", multiUser);
   const assigneeText = multiUser
     ? task.assignee
-      ? `, assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`
+      ? `, assigned to ${task.assignee.username}${offSuffix(task.assignee)}`
       : ", unassigned"
     : "";
   const animation = reducedMotion
@@ -1818,8 +1820,8 @@ const ListRow = memo(function ListRow({
                 {multiUser && task.assignee && (
                   <button
                     type="button"
-                    aria-label={`Assignee: ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
-                    title={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+                    aria-label={`Assignee: ${task.assignee.username}${offSuffix(task.assignee)}`}
+                    title={`Assigned to ${task.assignee.username}${offSuffix(task.assignee)}`}
                     onClick={(event) => {
                       event.stopPropagation();
                       onOpenMenu("assignee", task, event.currentTarget);
@@ -1829,7 +1831,7 @@ const ListRow = memo(function ListRow({
                     <Avatar
                       user={task.assignee}
                       size="md"
-                      label={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+                      label={`Assigned to ${task.assignee.username}${offSuffix(task.assignee)}`}
                     />
                   </button>
                 )}
@@ -1999,13 +2001,11 @@ const ListRow = memo(function ListRow({
                 <button
                   type="button"
                   aria-label={`Assignee: ${
-                    task.assignee
-                      ? `${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`
-                      : "empty"
+                    task.assignee ? `${task.assignee.username}${offSuffix(task.assignee)}` : "empty"
                   }`}
                   title={
                     task.assignee
-                      ? `Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`
+                      ? `Assigned to ${task.assignee.username}${offSuffix(task.assignee)}`
                       : "Unassigned"
                   }
                   onClick={(event) => {
@@ -2021,7 +2021,7 @@ const ListRow = memo(function ListRow({
                     <Avatar
                       user={task.assignee}
                       size="md"
-                      label={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+                      label={`Assigned to ${task.assignee.username}${offSuffix(task.assignee)}`}
                     />
                   ) : (
                     <ListCellEmpty />

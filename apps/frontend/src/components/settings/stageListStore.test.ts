@@ -20,7 +20,7 @@ class FakeStorage {
   }
 }
 
-const PREFIX = "taskboard-draft:nobody:default-stage:";
+const PREFIX = "taskboard-draft:user:alex:w1:default-stage:";
 const list = (...names: string[]): DefaultStage[] => names.map((name) => ({ name, color: null }));
 let storage: FakeStorage;
 /** Every change to the storage, in order. */
@@ -38,12 +38,14 @@ async function openTab(...stages: string[]) {
     },
   });
   vi.resetModules();
-  const { api, queryClient: qc } = await import("../../api/client");
+  const { openWorkspaceFor, hearMe, meOf } = await import("../../testing");
   const { cachedDefaultStages } = await import("../../api/defaultStages");
   const { queryKeys } = await import("../../api/keys");
   const drafts = await import("../task-pane/drafts");
   const logic = await import("./defaultStages");
-  const store = await import("./stageListStore");
+  const { stageListOf } = await import("./stageListStore");
+  const { api, qc } = openWorkspaceFor("alex");
+  const store = stageListOf(qc);
 
   const answers: { answer: () => void; fail: () => void }[] = [];
   const settingsOf = (defaultStages: DefaultStage[]): Settings => ({
@@ -62,28 +64,30 @@ async function openTab(...stages: string[]) {
   );
   qc.setQueryData(queryKeys.settings, settingsOf(list(...stages)));
   const saved = () => cachedDefaultStages(qc) ?? [];
-  store.openStageList(saved());
+  store.open(saved());
 
   return {
     ...logic,
-    ...store,
     ...drafts,
+    store,
+    hearMe,
+    meOf,
     answers,
     qc,
     keys: queryKeys,
     hear: (event: StorageChange) => hear(event),
     /** Opens Settings, also again after leaving it. */
-    open: () => store.openStageList(saved()),
-    send: (next: Parameters<typeof store.sendStageList>[1]) => store.sendStageList(qc, next),
+    open: () => store.open(saved()),
+    send: (next: Parameters<typeof store.send>[0]) => store.send(next),
     saved: () => saved().map((stage) => stage.name),
-    names: () => store.readStageList().rows.map((row) => row.stage.name),
-    drafts: () => store.readStageList().rows.map((row) => row.draft),
-    newNames: () => store.readStageList().newNames,
-    idAt: (index: number) => store.readStageList().rows[index]?.id ?? "",
-    type: (id: string, text: string) => store.setStageList(logic.setText(store.readStageList(), id, text)),
+    names: () => store.read().rows.map((row) => row.stage.name),
+    drafts: () => store.read().rows.map((row) => row.draft),
+    newNames: () => store.read().newNames,
+    idAt: (index: number) => store.read().rows[index]?.id ?? "",
+    type: (id: string, text: string) => store.set(logic.setText(store.read(), id, text)),
     typeNew: (id: string, text: string) => {
-      const now = store.readStageList();
-      store.setStageList({ ...now, newNames: [...now.newNames, { id, text, failed: false }] });
+      const now = store.read();
+      store.set({ ...now, newNames: [...now.newNames, { id, text, failed: false }] });
     },
   };
 }
@@ -138,7 +142,7 @@ describe("saving the list", () => {
     const tab = await openTab("A", "B");
     const id = tab.idAt(1);
     tab.type(id, "Mine");
-    const saving = tab.send(tab.applyNames(tab.readStageList(), id));
+    const saving = tab.send(tab.applyNames(tab.store.read(), id));
     expect(draftOf(id)).toMatchObject({ value: "Mine", sent: "Mine" });
     tab.answers[0]?.answer();
     await saving;
@@ -149,7 +153,7 @@ describe("saving the list", () => {
   it("shows a new stage once after leaving Settings and coming back during its save", async () => {
     const tab = await openTab("A", "B");
     tab.typeNew("N", "Review");
-    const saving = tab.send(tab.applyNames(tab.readStageList(), "N"));
+    const saving = tab.send(tab.applyNames(tab.store.read(), "N"));
     tab.open();
     expect(tab.names()).toEqual(["A", "B", "Review"]);
     tab.answers[0]?.answer();
@@ -162,7 +166,7 @@ describe("saving the list", () => {
   it("offers a new stage once when its save fails after leaving Settings and coming back", async () => {
     const tab = await openTab("A", "B");
     tab.typeNew("N", "Review");
-    const saving = tab.send(tab.applyNames(tab.readStageList(), "N"));
+    const saving = tab.send(tab.applyNames(tab.store.read(), "N"));
     tab.open();
     tab.answers[0]?.fail();
     await expect(saving).rejects.toThrow("offline");
@@ -180,28 +184,28 @@ describe("following another tab", () => {
     const id = first.idAt(1);
     first.type(id, "Mine");
     const second = await openTab("B", "A");
-    first.followStoredText(id, () => false);
+    first.store.follow(id, () => false);
     return { first, second, id };
   }
 
   it("shows its text without writing back a place that only differs here", async () => {
     const { first, second, id } = await twoTabs();
-    second.followStoredText(id, () => false);
+    second.store.follow(id, () => false);
     writes = [];
     first.type(id, "Mine 2");
     expect(writes).toHaveLength(1);
     for (const change of [...writes]) second.hear(change);
     expect(second.drafts()).toEqual(["Mine 2", null]);
-    expect(second.readStageList().rows[0]?.failed).toBe(true);
-    second.setStageList({ ...second.readStageList() });
+    expect(second.store.read().rows[0]?.failed).toBe(true);
+    second.store.set({ ...second.store.read() });
     expect(writes).toHaveLength(1);
   });
 
   it("drops the text when the other tab saved it, but not while it is edited here", async () => {
     const { first, second, id } = await twoTabs();
     let editing = true;
-    second.followStoredText(id, () => editing);
-    first.setStageList(first.setText(first.readStageList(), id, null));
+    second.store.follow(id, () => editing);
+    first.store.set(first.setText(first.store.read(), id, null));
     const removed = { key: `${PREFIX}${id}`, newValue: null };
     second.hear(removed);
     expect(second.drafts()).toEqual(["Mine", null]);
@@ -213,17 +217,8 @@ describe("following another tab", () => {
 });
 
 describe("changing accounts", () => {
-  it("drops the previous account's stages and unsaved names when another account signs in", async () => {
+  it("drops the previous account's unsaved names when another account signs in", async () => {
     const tab = await openTab("A", "B");
-    const user = (userId: string) => ({
-      id: userId,
-      username: userId,
-      email: `${userId}@example.com`,
-      role: "member",
-      disabledAt: null,
-      createdAt: "2026-01-01T00:00:00.000Z",
-    });
-    tab.qc.setQueryData(tab.keys.auth, { user: user("alex"), token: null });
     const stored = () => Object.keys(storage).filter((key) => key.includes(":default-stage:"));
     const id = tab.idAt(1);
     tab.type(id, "Mine");
@@ -231,10 +226,8 @@ describe("changing accounts", () => {
     expect(tab.names()).toEqual(["A", "B"]);
     expect(stored().length).toBeGreaterThan(0);
 
-    tab.qc.setQueryData(tab.keys.auth, { user: user("blair"), token: null });
+    tab.hearMe(tab.meOf("blair"));
 
-    expect(tab.names()).toEqual([]);
-    expect(tab.newNames()).toEqual([]);
     expect(stored()).toEqual([]);
   });
 });

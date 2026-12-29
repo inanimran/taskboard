@@ -9,6 +9,10 @@ import type {
   TrashQuery,
 } from "@taskboard/client";
 
+/**
+ * Keys inside one query client. Every workspace has a client of its own (`scope.ts`), so the keys of a
+ * workspace's data don't name it; `auth`, `setup` and the ones at the end live in the client beside them.
+ */
 export const queryKeys = {
   auth: ["auth", "me"] as const,
   setup: ["auth", "setup"] as const,
@@ -41,5 +45,11 @@ export const queryKeys = {
   tokens: ["tokens"] as const,
   tokensAll: ["tokens", "all"] as const,
   users: ["users"] as const,
-  userLinks: ["user-links"] as const,
+  invites: ["invites"] as const,
+  // Beside the session, in the client that belongs to no workspace.
+  ownSettings: ["own-settings"] as const,
+  accounts: ["server", "accounts"] as const,
+  resetLinks: ["server", "reset-links"] as const,
+  serverWorkspaces: ["server", "workspaces"] as const,
+  ownerCandidates: (workspaceId: string) => ["server", "owner-candidates", workspaceId] as const,
 };

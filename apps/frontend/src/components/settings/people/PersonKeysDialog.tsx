@@ -1,4 +1,4 @@
-import type { AdminUser, ListedApiToken } from "@taskboard/client";
+import type { ListedApiToken, PublicUser } from "@taskboard/client";
 import { useState } from "react";
 import { errorMessage } from "../../../api/client";
 import { useRevokeToken } from "../../../api/hooks";
@@ -25,7 +25,7 @@ export function PersonKeysDialog({
   onRetry,
   onClose,
 }: {
-  user: AdminUser | null;
+  user: Pick<PublicUser, "id" | "username"> | null;
   tokens: ListedApiToken[] | undefined;
   loading: boolean;
   failed: boolean;

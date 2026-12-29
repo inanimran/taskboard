@@ -1,6 +1,8 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useDeleteStage } from "../../api/board-hooks";
-import { api, errorMessage } from "../../api/client";
+import { errorMessage } from "../../api/client";
+import { apiOf } from "../../api/scope";
 import {
   Button,
   Dialog,
@@ -34,6 +36,7 @@ export function DeleteStageDialog({
   const [moveTo, setMoveTo] = useState<string>(() => others[0]?.id ?? "");
   const deleteStage = useDeleteStage(boardId);
   const { toast } = useToast();
+  const qc = useQueryClient();
   const undoToast = useUndoToast();
 
   if (!stage) return null;
@@ -53,7 +56,7 @@ export function DeleteStageDialog({
                 ? `${result.movedTasks} ${result.movedTasks === 1 ? "task" : "tasks"} moved to ${target ?? "another stage"}`
                 : undefined,
             undoMessage: `${stage.name} is back`,
-            undo: () => api.tasks.undoBatch(result.batchId),
+            undo: () => apiOf(qc).tasks.undoBatch(result.batchId),
           });
         },
         onError: (error) =>

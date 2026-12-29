@@ -27,8 +27,8 @@ const inviteColumns = {
 /** Links one person may have open in one workspace. */
 export const MAX_OPEN_INVITES = 20;
 /**
- * Links one person may make in 24 hours, in all workspaces together. A link allows some tries at
- * usernames that are taken, and an account made with it some more; this bounds both.
+ * Links one person may make in 24 hours, in all workspaces together. Each link allows some tries at
+ * usernames that are taken, and makes at most one account, which has its own tries from then on.
  */
 export const MAX_INVITES_A_DAY = 50;
 const DAY_MS = 24 * 60 * 60 * 1000;

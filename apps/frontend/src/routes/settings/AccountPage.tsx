@@ -5,7 +5,10 @@ import { ChangePasswordDialog } from "../../components/settings/account/ChangePa
 import { ChangeUsernameDialog } from "../../components/settings/account/ChangeUsernameDialog";
 import { CARD_CLASS } from "../../components/settings/formStyles";
 import { SessionSection } from "../../components/settings/SessionSection";
-import { roleLabel } from "../../lib/peopleLogic";
+import { OwnWorkspacesSection } from "../../components/settings/workspaces/OwnWorkspacesSection";
+import { activeWorkspaces } from "../../lib/places";
+import { useOptionalWorkspace } from "../../lib/workspace";
+import { roleBadges } from "../../lib/workspaceLogic";
 import { Badge, Button } from "../../ui";
 
 type AccountDialog = "username" | "email" | "password" | null;
@@ -13,6 +16,15 @@ type AccountDialog = "username" | "email" | "password" | null;
 export function AccountPage() {
   const { data: me } = useMe();
   const user = me?.user;
+  const workspace = useOptionalWorkspace();
+  const badges = user
+    ? roleBadges({
+        serverRole: user.serverRole,
+        workspaceRole: workspace?.role ?? null,
+        workspaceName: workspace?.name ?? null,
+        several: activeWorkspaces(me?.workspaces).length > 1,
+      })
+    : [];
   const [dialog, setDialog] = useState<AccountDialog>(null);
   const username = user?.username ?? "";
   const email = user?.email ?? "";
@@ -29,14 +41,18 @@ export function AccountPage() {
       </div>
 
       <section className={CARD_CLASS}>
-        <div className="flex min-w-0 items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
           <h2
             className="truncate text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6"
             title={username}
           >
             {username}
           </h2>
-          {user && <Badge variant="neutral">{roleLabel(user.role)}</Badge>}
+          {badges.map((badge) => (
+            <Badge key={badge} variant="neutral" className="min-w-0 shrink">
+              <span className="truncate">{badge}</span>
+            </Badge>
+          ))}
         </div>
         <ul className="mt-3 divide-y divide-border border-t border-border">
           <li className="flex items-center justify-between gap-3 py-2 pointer-coarse:min-h-[var(--tb-row-h)]">
@@ -102,6 +118,7 @@ export function AccountPage() {
         </ul>
       </section>
 
+      <OwnWorkspacesSection />
       <SessionSection />
 
       <ChangeUsernameDialog

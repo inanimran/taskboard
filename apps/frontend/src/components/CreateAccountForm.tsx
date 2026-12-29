@@ -1,4 +1,3 @@
-import { useNavigate } from "@tanstack/react-router";
 import { AlertCircle } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../api/client";
@@ -6,7 +5,11 @@ import { useSetupAccount } from "../api/hooks";
 import { focusField } from "../lib/focusField";
 import { Button, Input } from "../ui";
 
-type FieldErrors = Partial<Record<"code" | "username" | "email" | "password" | "repeat", string>>;
+type FieldErrors = Partial<
+  Record<"code" | "username" | "email" | "password" | "repeat" | "workspaceName", string>
+>;
+
+const FIELDS = ["code", "username", "email", "password", "repeat", "workspaceName"] as const;
 
 const LABEL = "mb-1 block text-sm font-medium text-ink pointer-coarse:text-[length:var(--tb-text-body)]";
 const HINT = "mt-1 text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]";
@@ -14,13 +17,13 @@ const FIELD_ERROR = "mt-1 text-xs text-danger pointer-coarse:text-[length:var(--
 
 export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: string) => void }) {
   const setup = useSetupAccount();
-  const navigate = useNavigate();
 
   const [code, setCode] = useState("");
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [repeat, setRepeat] = useState("");
+  const [workspaceName, setWorkspaceName] = useState("Workspace");
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [retryAfter, setRetryAfter] = useState(0);
@@ -29,12 +32,14 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const repeatRef = useRef<HTMLInputElement>(null);
+  const workspaceNameRef = useRef<HTMLInputElement>(null);
   const refs = {
     code: codeRef,
     username: usernameRef,
     email: emailRef,
     password: passwordRef,
     repeat: repeatRef,
+    workspaceName: workspaceNameRef,
   };
 
   const fail = (field: keyof FieldErrors, message: string) => {
@@ -63,9 +68,8 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
       nextErrors.email = "Enter a valid email address.";
     if (password.length < 8) nextErrors.password = "Password must be at least 8 characters.";
     if (repeat !== password) nextErrors.repeat = "Passwords do not match.";
-    const first = (["code", "username", "email", "password", "repeat"] as Array<keyof FieldErrors>).find(
-      (field) => nextErrors[field],
-    );
+    if (!workspaceName.trim()) nextErrors.workspaceName = "Enter a workspace name.";
+    const first = FIELDS.find((field) => nextErrors[field]);
     if (first) {
       setErrors(nextErrors);
       focusField(refs[first].current);
@@ -79,9 +83,9 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
         username,
         email,
         password,
+        workspaceName: workspaceName.trim(),
         ...(timezone ? { timezone } : {}),
       });
-      void navigate({ to: "/", replace: true });
     } catch (err) {
       if (isApiError(err)) {
         if (err.code === "setup_done") {
@@ -104,6 +108,11 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
         }
         if (err.code === "invalid") {
           const message = err.message.toLowerCase();
+          // About the workspace: "Enter a name", or how long one may be.
+          if (/\bname\b/.test(message)) {
+            fail("workspaceName", err.message);
+            return;
+          }
           if (message.includes("username") || message.includes("letters a to z")) {
             fail("username", err.message);
             return;
@@ -260,6 +269,32 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
         {errors.repeat && (
           <p role="alert" className={FIELD_ERROR}>
             {errors.repeat}
+          </p>
+        )}
+      </div>
+
+      <div>
+        <label htmlFor="setup-workspace-name" className={LABEL}>
+          Workspace name
+        </label>
+        <Input
+          ref={workspaceNameRef}
+          id="setup-workspace-name"
+          name="workspace-name"
+          autoComplete="off"
+          maxLength={100}
+          value={workspaceName}
+          onChange={(e) => setWorkspaceName(e.target.value)}
+          invalid={Boolean(errors.workspaceName)}
+          aria-describedby="setup-workspace-name-hint"
+          disabled={disabled}
+        />
+        <p id="setup-workspace-name-hint" className={HINT}>
+          You can rename it any time.
+        </p>
+        {errors.workspaceName && (
+          <p role="alert" className={FIELD_ERROR}>
+            {errors.workspaceName}
           </p>
         )}
       </div>

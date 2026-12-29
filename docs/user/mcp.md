@@ -3,7 +3,7 @@
 Any agent that supports MCP over HTTP can work with your tasks. You can also let the agent do this itself; see
 [Set up taskboard with an agent](agents.md).
 
-In taskboard, open Settings and create an agent key. Give each agent its own, because its name shows on everything the
+In taskboard, open Settings in the workspace it is for and create an agent key. Give each agent its own, because its name shows on everything the
 agent does. Then add taskboard to the agent, with your server's address and the key.
 
 **Claude Code**

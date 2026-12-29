@@ -1,7 +1,7 @@
-import { avatarInitials, avatarTone } from "../lib/assigning";
+import { avatarInitials, avatarTone, offSuffix } from "../lib/assigning";
 import { cn } from "../lib/cn";
 
-export type AvatarUser = { id: string; username: string; disabled?: boolean };
+export type AvatarUser = { id: string; username: string; disabled?: boolean; removed?: boolean };
 
 const SIZES = { sm: "h-4 w-4", md: "h-5 w-5" } as const;
 
@@ -10,7 +10,7 @@ export function avatarToneClass(user: AvatarUser): string {
   return cn("border", `tb-avatar-tone-${avatarTone(user.id)}`);
 }
 
-/** A calm initials badge. Degrades to a dashed muted circle for turned-off people. */
+/** A calm initials badge. Degrades to a dashed muted circle for people who are turned off or left. */
 export function Avatar({
   user,
   size = "md",
@@ -26,7 +26,7 @@ export function Avatar({
   className?: string;
 }) {
   const text = avatarInitials(user.username);
-  const name = title ?? `${user.username}${user.disabled ? " (turned off)" : ""}`;
+  const name = title ?? `${user.username}${offSuffix(user)}`;
   return (
     <span
       role="img"

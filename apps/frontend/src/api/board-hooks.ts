@@ -15,7 +15,7 @@ import type {
 } from "@taskboard/client";
 import { useCallback } from "react";
 import { noteMotion } from "../lib/motion";
-import { api, recoverInterval } from "./client";
+import { recoverInterval } from "./client";
 import { resolveBoardKeys } from "./hooks/taskCaches";
 import {
   beginTaskWrite,
@@ -26,6 +26,7 @@ import {
 } from "./hooks/taskWrites";
 import { queryKeys } from "./keys";
 import { cardsQuery, labelsQuery, stagesQuery } from "./queries";
+import { apiOf } from "./scope";
 
 /** Everything a board edit can make stale: the board's own caches plus the cross-board views. */
 export function invalidateBoardViews(qc: QueryClient, boardId?: string) {
@@ -90,11 +91,11 @@ export function useBoardAction() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async ({ id, action }: { id: string; action: BoardAction }) => {
-      if (action === "archive") await api.boards.archive(id);
-      else if (action === "unarchive") await api.boards.unarchive(id);
-      else if (action === "setDefault") await api.boards.setDefault(id);
-      else if (action === "delete") await api.boards.delete(id);
-      else await api.boards.restore(id);
+      if (action === "archive") await apiOf(qc).boards.archive(id);
+      else if (action === "unarchive") await apiOf(qc).boards.unarchive(id);
+      else if (action === "setDefault") await apiOf(qc).boards.setDefault(id);
+      else if (action === "delete") await apiOf(qc).boards.delete(id);
+      else await apiOf(qc).boards.restore(id);
     },
     onMutate: async ({ id, action }) => {
       if (action !== "setDefault") return;
@@ -178,7 +179,8 @@ type MoveCardCallbacks = { onError?: (error: unknown) => void };
 export function useMoveCard() {
   const qc = useQueryClient();
   const mutation = useMutation({
-    mutationFn: ({ idOrKey, move }: MoveCardVars & { write: TaskWrite }) => api.tasks.move(idOrKey, move),
+    mutationFn: ({ idOrKey, move }: MoveCardVars & { write: TaskWrite }) =>
+      apiOf(qc).tasks.move(idOrKey, move),
     onSuccess: (task, { onSuccess }) => onSuccess?.(task),
     onError: (error, { write }) => rollBackTaskWrite(qc, write, error),
     onSettled: (task, _error, { write }) => endTaskWrite(qc, write, !(task && commitTask(qc, task, write))),
@@ -200,7 +202,7 @@ export function useMoveCard() {
 export function useBulkTasks() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: TaskBulkInput) => api.tasks.bulk(input),
+    mutationFn: (input: TaskBulkInput) => apiOf(qc).tasks.bulk(input),
     onSettled: (_result, _error, { ids, complete }) => {
       noteMotion(ids, complete ? "complete" : "move");
       invalidateBoardViews(qc);
@@ -220,7 +222,7 @@ export function useCreateStage(boardId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ boardId: targetBoardId, idempotencyKey, ...input }: CreateStageVars) =>
-      api.stages.create(targetBoardId ?? boardId, input, { idempotencyKey }),
+      apiOf(qc).stages.create(targetBoardId ?? boardId, input, { idempotencyKey }),
     onSettled: (_data, _error, vars) => invalidateBoardViews(qc, vars?.boardId ?? boardId),
   });
 }
@@ -228,7 +230,7 @@ export function useCreateStage(boardId: string) {
 export function useUpdateStage(boardId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: StagePatch }) => api.stages.update(id, patch),
+    mutationFn: ({ id, patch }: { id: string; patch: StagePatch }) => apiOf(qc).stages.update(id, patch),
     onMutate: async ({ id, patch }) => {
       await qc.cancelQueries({ queryKey: queryKeys.boardCards(boardId) });
       const previous = qc.getQueriesData<BoardCards>({ queryKey: queryKeys.boardCards(boardId) });
@@ -261,7 +263,7 @@ export function useDeleteStage(boardId: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ id, moveTo }: { id: string; moveTo?: string | null }) =>
-      api.stages.delete(id, moveTo ? { moveTo } : {}),
+      apiOf(qc).stages.delete(id, moveTo ? { moveTo } : {}),
     onSettled: () => invalidateBoardViews(qc, boardId),
   });
 }
@@ -269,7 +271,7 @@ export function useDeleteStage(boardId: string) {
 export function useReorderStages(boardId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (ids: string[]) => api.stages.reorder(boardId, ids),
+    mutationFn: (ids: string[]) => apiOf(qc).stages.reorder(boardId, ids),
     onMutate: async (ids) => {
       await qc.cancelQueries({ queryKey: queryKeys.boardCards(boardId) });
       const previous = qc.getQueriesData<BoardCards>({ queryKey: queryKeys.boardCards(boardId) });
@@ -302,7 +304,7 @@ export function useReorderStages(boardId: string) {
 export function useCreateBoardLabel(boardId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (input: NewLabelInput) => api.labels.create(boardId, input),
+    mutationFn: (input: NewLabelInput) => apiOf(qc).labels.create(boardId, input),
     onSettled: () => invalidateBoardViews(qc, boardId),
   });
 }
@@ -310,7 +312,7 @@ export function useCreateBoardLabel(boardId: string) {
 export function useUpdateLabel(boardId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: LabelPatch }) => api.labels.update(id, patch),
+    mutationFn: ({ id, patch }: { id: string; patch: LabelPatch }) => apiOf(qc).labels.update(id, patch),
     onSettled: () => invalidateBoardViews(qc, boardId),
   });
 }
@@ -318,7 +320,7 @@ export function useUpdateLabel(boardId: string) {
 export function useDeleteLabel(boardId: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.labels.delete(id),
+    mutationFn: (id: string) => apiOf(qc).labels.delete(id),
     onSettled: () => invalidateBoardViews(qc, boardId),
   });
 }

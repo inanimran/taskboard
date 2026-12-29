@@ -3,6 +3,7 @@ import { forwardRef, type KeyboardEvent, memo, useEffect, useRef, useState } fro
 import { useCreateStage } from "../../api/board-hooks";
 import { errorMessage } from "../../api/client";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
+import { useTypedText } from "../../lib/unsavedTexts";
 import { useToast } from "../../ui";
 import {
   claimStageAttempt,
@@ -34,6 +35,7 @@ export const AddStageColumn = memo(
     }, []);
 
     const name = names.get(boardId) ?? "";
+    useTypedText("New stage", name);
 
     const setNameFor = (targetBoardId: string, value: string) => {
       const next = new Map(namesRef.current);

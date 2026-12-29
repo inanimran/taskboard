@@ -1,25 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { keptAccountKey } from "./accountKey";
+import { expect, it } from "vitest";
+import { meOf } from "../testing";
+import { accountKeyOf } from "./accountKey";
 
-const me = (id: string) => ({
-  user: {
-    id,
-    username: id,
-    email: `${id}@example.com`,
-    role: "member" as const,
-    serverRole: "member" as const,
-    createdAt: "2026-01-01T00:00:00.000Z",
-  },
-  token: null,
-  workspace: null,
-});
-
-describe("signed-in tree key", () => {
-  it("changes for another account but stays the same across an expired-session gap", () => {
-    const first = keptAccountKey(null, me("alex"));
-    expect(first).toBe("user:alex");
-    expect(keptAccountKey(first, null)).toBe("user:alex");
-    expect(keptAccountKey(keptAccountKey(first, null), me("alex"))).toBe("user:alex");
-    expect(keptAccountKey(first, me("blair"))).toBe("user:blair");
-  });
+it("names a person or a key, and nobody without either", () => {
+  expect(accountKeyOf(meOf("alex"))).toBe("user:alex");
+  const token = { id: "t1", name: "agent", prefix: "tb_" };
+  expect(accountKeyOf({ user: null, token, workspaces: [] })).toBe("token:t1");
+  expect(accountKeyOf({ user: null, token: null, workspaces: [] })).toBeNull();
+  expect(accountKeyOf(null)).toBeNull();
 });

@@ -33,6 +33,20 @@ uses the Postgres from `compose.dev.yaml`.
 
 [AGENTS.md](../../AGENTS.md) says what belongs where. Read the [design guide](design.md) before changing a screen.
 
+## The web app and workspaces
+
+The address alone says which workspace a tab shows: everything in one is below `/<slug>/…`, and `WorkspaceRoute` turns
+the address into a workspace, a new address, an archived one, a lost one or "There is no page here".
+
+- `api/scope.ts` gives every person and workspace a scope with its own API client and its own query client. `useQueryClient()`
+  below a workspace is that one, and `apiOf(qc)` sends to it, so a late answer always lands where it was asked for.
+- `api/client.ts` holds what is outside all workspaces: who is signed in, accounts, and the list of workspaces.
+- Whatever is kept in the browser is filed under `scope.key`: drafts, failed adds, recent tasks, the saved copy in
+  IndexedDB. Toasts and Undo have a store per workspace; `useAccountToast` is for news about workspaces themselves.
+- When a workspace is lost its scope is marked `lost`: it sends nothing more and gives no answers, and
+  `lib/unsavedTexts.ts` collects what was not saved. A field whose text is stored nowhere else calls `useTypedText`.
+- `useWorkspaceRole` is the role in the workspace, `useServerRole` the one on the server.
+
 ## Checks
 
 ```bash

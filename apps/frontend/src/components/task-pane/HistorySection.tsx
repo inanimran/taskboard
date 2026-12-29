@@ -15,6 +15,7 @@ import {
 import { findTaskInCaches } from "../../api/hooks/taskCaches";
 import { formatDateTime, safeTimezone, timeFormatOf } from "../../lib/date";
 import { useOpenTask } from "../../lib/useOpenTask";
+import { useWorkspaceRole } from "../../lib/workspace";
 import { Button } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
 import { useNow } from "../board/useNow";
@@ -72,6 +73,7 @@ export function HistorySection({
   const { data: board } = useBoard(task.boardId);
   const boardArchived = Boolean(board?.archivedAt);
   const { data: me } = useMe();
+  const ownRole = useWorkspaceRole();
   const { data: directory = [] } = useUsers();
   const rolesByUser = useMemo(
     () =>
@@ -297,7 +299,7 @@ export function HistorySection({
               boardArchived={boardArchived}
               ownUsername={me?.user?.username}
               ownUserId={me?.user?.id}
-              ownRole={me?.user?.role ?? null}
+              ownRole={ownRole}
               assignee={task.assignee}
               users={directory}
               authorRole={

@@ -274,7 +274,7 @@ function MultiSelectChip({ task, property, open, onOpenChange: setOpen }: Editor
     const name = trimmedQuery;
     if (!name || exactExists || property.options.length >= PROPERTY_OPTIONS_MAX) return;
     try {
-      const latest = (await fetchFreshProperty(property)) ?? property;
+      const latest = (await fetchFreshProperty(qc, property)) ?? property;
       if (
         latest.options.length >= PROPERTY_OPTIONS_MAX ||
         latest.options.some((option) => option.name.toLowerCase() === name.toLowerCase())

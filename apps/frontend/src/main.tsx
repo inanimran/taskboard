@@ -3,9 +3,12 @@ import { RouterProvider } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { queryClient, setUnauthorizedHandler } from "./api/client";
-import { persistCache, restoreCache } from "./api/persist";
+import { persistCaches, restoreScope } from "./api/persist";
+import { scopeAt } from "./api/preload";
 import { meQuery } from "./api/queries";
 import { HotkeyProvider } from "./lib/hotkeys";
+import { nextFromHere } from "./lib/places";
+import "./lib/signedOutTexts";
 import "./lib/taskStorage";
 import { ThemeProvider } from "./lib/theme";
 import { preloadPages, router } from "./router";
@@ -15,7 +18,7 @@ import { ToastProvider, TooltipProvider } from "./ui";
 
 setUnauthorizedHandler(() => {
   if (window.location.pathname !== "/login" && window.location.pathname !== "/link") {
-    void router.navigate({ to: "/login", replace: true });
+    void router.navigate({ to: "/login", search: { next: nextFromHere() }, replace: true });
   }
 });
 
@@ -24,7 +27,7 @@ if (!rootEl) throw new Error("Root element not found");
 
 // The entry file's name carries a content hash, so data saved by another build is never read.
 const build = import.meta.url;
-persistCache(queryClient, build);
+persistCaches(build);
 
 /** How long the first paint may wait; after that the app shows its own loading states. */
 const BOOT_LIMIT_MS = 1500;
@@ -37,7 +40,11 @@ const BOOT_LIMIT_MS = 1500;
 async function boot() {
   const session = queryClient.prefetchQuery(meQuery);
   const ready = Promise.all([
-    session.then(() => restoreCache(queryClient, build)),
+    session.then(() => {
+      const [, slug = ""] = window.location.pathname.split("/");
+      const scope = scopeAt(slug);
+      return scope ? restoreScope(scope) : undefined;
+    }),
     router.load(),
     document.fonts.load('13px "Inter Variable"').catch(() => []),
   ]);

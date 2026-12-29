@@ -1,16 +1,9 @@
-import type { AdminUser, UserRole } from "@taskboard/client";
-import { useSettings } from "../../../api/hooks";
+import type { UserRole } from "@taskboard/client";
+import type { ReactNode } from "react";
 import { cn } from "../../../lib/cn";
-import { formatDateTime, formatRelativeTime, safeTimezone, timeFormatOf } from "../../../lib/date";
-import { type PersonActions, roleLabel } from "../../../lib/peopleLogic";
+import { type PersonLike, roleLabel } from "../../../lib/peopleLogic";
 import { Badge, Tooltip } from "../../../ui";
-import { PersonMenu, type PersonMenuHandlers } from "./PersonMenu";
-
-/** Empty when the server leaves it out: only who manages accounts sees when one was last used. */
-function lastActiveText(lastActivityAt: string | null | undefined): string {
-  if (lastActivityAt === undefined) return "";
-  return lastActivityAt ? formatRelativeTime(lastActivityAt) : "Never";
-}
+import type { RowTime } from "./PeopleRoster";
 
 function RoleText({ role, className }: { role: UserRole; className?: string }) {
   if (role === "owner") {
@@ -28,20 +21,20 @@ function RoleText({ role, className }: { role: UserRole; className?: string }) {
 }
 
 function OpenTasksCount({
-  user,
-  canOpen,
+  username,
+  count,
   onOpen,
   className,
 }: {
-  user: AdminUser;
-  canOpen: boolean;
-  onOpen: () => void;
+  username: string;
+  count: number;
+  /** Null for who may not reassign them. */
+  onOpen: (() => void) | null;
   className?: string;
 }) {
-  const count = user.openTasks ?? 0;
   const label = `${count} open ${count === 1 ? "task" : "tasks"}`;
-  const title = `${user.username} still has ${count} open ${count === 1 ? "task" : "tasks"}. They stay with ${user.username} until someone reassigns them.`;
-  if (!canOpen) {
+  const title = `${username} still has ${count} open ${count === 1 ? "task" : "tasks"}. They stay with ${username} until someone reassigns them.`;
+  if (!onOpen) {
     return (
       <span
         className={cn(
@@ -70,26 +63,24 @@ function OpenTasksCount({
 }
 
 export function PersonRow({
-  user,
+  person: user,
   isSelf,
-  actions,
-  keyCount,
-  handlers,
+  wideRole,
+  time,
+  openTasks,
+  menuOf,
   highlighted,
 }: {
-  user: AdminUser;
+  person: PersonLike;
   isSelf: boolean;
-  actions: PersonActions | null;
-  keyCount: number;
-  handlers: PersonMenuHandlers;
+  wideRole: boolean;
+  time: RowTime;
+  openTasks: { count: number; onOpen: (() => void) | null } | null;
+  /** The row's menu, or nothing for a person one cannot manage. */
+  menuOf: (className?: string) => ReactNode;
   highlighted: boolean;
 }) {
-  const { data: settings } = useSettings();
-  const tz = safeTimezone(settings?.personal.timezone);
-  const timeFormat = timeFormatOf(settings?.personal.timeFormat);
-  const exact = user.lastActivityAt ? formatDateTime(user.lastActivityAt, tz, timeFormat) : undefined;
-  const relatable = lastActiveText(user.lastActivityAt);
-
+  const tasks = user.disabled && openTasks && openTasks.count > 0 ? openTasks : null;
   return (
     <li className={cn("relative", highlighted && "tb-row-settled")}>
       {/* Desktop / tablet row */}
@@ -111,13 +102,7 @@ export function PersonRow({
               </span>
             )}
             {user.disabled && <Badge variant="neutral">Turned off</Badge>}
-            {user.disabled && (user.openTasks ?? 0) > 0 && (
-              <OpenTasksCount
-                user={user}
-                canOpen={Boolean(actions && handlers.onOpenTasks)}
-                onOpen={() => handlers.onOpenTasks?.(user)}
-              />
-            )}
+            {tasks && <OpenTasksCount username={user.username} {...tasks} />}
           </div>
           <div
             className="truncate text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]"
@@ -126,21 +111,19 @@ export function PersonRow({
             {user.email}
           </div>
         </div>
-        <div className="w-20 shrink-0">
+        <div className={cn("shrink-0", wideRole ? "w-24" : "w-20")}>
           <RoleText role={user.role} />
         </div>
         <div className="w-24 shrink-0 text-right text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
-          {exact ? (
-            <Tooltip content={exact}>
-              <span>{relatable}</span>
+          {time.exact ? (
+            <Tooltip content={time.exact}>
+              <span>{time.short}</span>
             </Tooltip>
           ) : (
-            relatable
+            time.short
           )}
         </div>
-        <div className="flex w-7 shrink-0 justify-end pointer-coarse:w-11">
-          {actions && <PersonMenu user={user} actions={actions} keyCount={keyCount} handlers={handlers} />}
-        </div>
+        <div className="flex w-7 shrink-0 justify-end pointer-coarse:w-11">{menuOf()}</div>
       </div>
 
       {/* Phone row */}
@@ -163,15 +146,7 @@ export function PersonRow({
             )}
             {user.disabled && <Badge variant="neutral">Turned off</Badge>}
           </div>
-          {actions && (
-            <PersonMenu
-              user={user}
-              actions={actions}
-              keyCount={keyCount}
-              handlers={handlers}
-              className="-mr-2"
-            />
-          )}
+          {menuOf("-mr-2")}
         </div>
         <div
           className="truncate text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]"
@@ -180,27 +155,15 @@ export function PersonRow({
           {user.email}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
-          {user.role === "owner" ? (
-            <span className="font-medium text-ink">Owner</span>
-          ) : (
-            <span>{roleLabel(user.role)}</span>
-          )}
-          {user.lastActivityAt !== undefined && (
+          <span className={user.role === "owner" ? "font-medium text-ink" : undefined}>
+            {roleLabel(user.role)}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className="tabular-nums">{time.phone}</span>
+          {tasks && (
             <>
               <span aria-hidden="true">·</span>
-              <span className="tabular-nums">
-                {user.lastActivityAt ? `Active ${relatable}` : "Never active"}
-              </span>
-            </>
-          )}
-          {user.disabled && (user.openTasks ?? 0) > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <OpenTasksCount
-                user={user}
-                canOpen={Boolean(actions && handlers.onOpenTasks)}
-                onOpen={() => handlers.onOpenTasks?.(user)}
-              />
+              <OpenTasksCount username={user.username} {...tasks} />
             </>
           )}
         </div>

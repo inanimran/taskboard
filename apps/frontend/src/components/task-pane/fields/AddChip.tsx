@@ -4,6 +4,7 @@ import { type LucideIcon, Plus, SlidersHorizontal } from "lucide-react";
 import { type FormEvent, type RefObject, useRef, useState } from "react";
 import { errorMessage } from "../../../api/client";
 import { PROPERTY_TYPE_OPTIONS, useCreateProperty } from "../../../api/hooks/properties";
+import { useTypedText } from "../../../lib/unsavedTexts";
 import {
   Button,
   DropdownMenu,
@@ -123,6 +124,7 @@ function NewPropertyForm({ boardId, onCreated }: { boardId: string; onCreated: (
   const [name, setName] = useState("");
   const [type, setType] = useState<PropertyType>("text");
   const [options, setOptions] = useState("");
+  useTypedText("New property", [name, options].filter((part) => part.trim()).join(": "));
   const create = useCreateProperty();
   const { toast } = useToast();
 

@@ -1,12 +1,13 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { openWorkspaceFor } from "../../testing";
 import { api } from "../client";
 import { queryKeys } from "../keys";
 import { useChangeEmail, useChangeUsername } from "./auth";
 import { useNextDatedTask } from "./home";
-import { useSetUserPassword, useUpdateUser } from "./people";
+import { useSetAccountPassword, useUpdateAccount } from "./server";
 
 function Caller({ call }: { call: () => void }) {
   call();
@@ -28,7 +29,7 @@ afterEach(() => vi.restoreAllMocks());
 describe("the tab that changed an account", () => {
   const account = {
     users: queryKeys.users,
-    userLinks: queryKeys.userLinks,
+    invites: queryKeys.invites,
     tokens: queryKeys.tokensAll,
   };
   const onTasks = {
@@ -43,24 +44,24 @@ describe("the tab that changed an account", () => {
 
   /** The names of the cached queries that `change` marks for a refresh. */
   async function refreshedBy(change: (qc: QueryClient) => Promise<unknown>): Promise<string[]> {
-    const qc = new QueryClient();
+    const { qc } = openWorkspaceFor("u1");
     const all = { ...account, ...onTasks, ...others };
     for (const key of Object.values(all)) qc.setQueryData(key, []);
     await change(qc);
     return Object.entries(all).flatMap(([name, key]) => (qc.getQueryState(key)?.isInvalidated ? [name] : []));
   }
 
-  it("refreshes People and every task view after a rename, a role change or turning somebody off", async () => {
+  it("refreshes the people and every task view after a rename, a role change or turning somebody off", async () => {
     const everything = [...Object.keys(account), ...Object.keys(onTasks)];
     vi.spyOn(api.server.accounts, "update").mockResolvedValue({} as never);
     vi.spyOn(api.auth, "changeUsername").mockResolvedValue({
       user: { id: "u1" },
       token: null,
-      workspaces: [],
+      workspaces: [{ id: "w1", archivedAt: null }],
     } as never);
     expect(
       await refreshedBy((qc) =>
-        callHook(qc, useUpdateUser).mutateAsync({ id: "u2", patch: { disabled: true } }),
+        callHook(qc, useUpdateAccount).mutateAsync({ id: "u2", patch: { disabled: true } }),
       ),
     ).toEqual(everything);
     expect(
@@ -75,13 +76,14 @@ describe("the tab that changed an account", () => {
     vi.spyOn(api.auth, "changeEmail").mockResolvedValue({
       user: { id: "u1" },
       token: null,
-      workspaces: [],
+      workspaces: [{ id: "w1", archivedAt: null }],
     } as never);
+    // Somebody else's password shows nowhere in the workspace.
     expect(
       await refreshedBy((qc) =>
-        callHook(qc, useSetUserPassword).mutateAsync({ id: "u2", password: "new password" }),
+        callHook(qc, useSetAccountPassword).mutateAsync({ id: "u2", password: "new password" }),
       ),
-    ).toEqual(Object.keys(account));
+    ).toEqual([]);
     expect(
       await refreshedBy((qc) =>
         callHook(qc, useChangeEmail).mutateAsync({ current: "secret", email: "a@example.com" }),
@@ -91,8 +93,9 @@ describe("the tab that changed an account", () => {
 });
 
 it("asks only for my own or unassigned tasks for Next up on Home", async () => {
-  const qc = new QueryClient();
-  const list = vi.spyOn(api.tasks, "list").mockResolvedValue({ tasks: [], total: 0 });
+  const { api: workspaceApi, qc } = openWorkspaceFor("u1");
+  qc.clear();
+  const list = vi.spyOn(workspaceApi.tasks, "list").mockResolvedValue({ tasks: [], total: 0 });
   callHook(qc, () => useNextDatedTask("2026-03-03", true));
   await qc.getQueryCache().find({ queryKey: queryKeys.tasks(), exact: false })?.fetch();
   expect(list).toHaveBeenCalledWith({

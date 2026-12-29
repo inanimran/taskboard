@@ -1,14 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const workspace = {
-  id: "w1",
-  slug: "main",
-  name: "Main",
-  role: "member",
-  archivedAt: null,
-  createdAt: "2026-01-01T00:00:00.000Z",
-};
-
 const stored = new Map<string, string>();
 const storage = {
   getItem: (key: string) => stored.get(key) ?? null,
@@ -20,14 +11,6 @@ const storage = {
   },
 };
 
-const user = (id: string) => ({
-  id,
-  username: id,
-  email: `${id}@example.com`,
-  role: "member" as const,
-  disabledAt: null,
-  createdAt: "2026-01-01T00:00:00.000Z",
-});
 const settings = (label: string) => ({
   personal: {
     timezone: "UTC",
@@ -65,9 +48,10 @@ describe("answers that arrive after the account changed", () => {
     );
     vi.stubGlobal("fetch", fetchSpy);
 
-    const { api, queryClient } = await import("./client");
+    const { queryClient: account } = await import("./client");
+    const { meOf, openWorkspaceFor } = await import("../testing");
     const { queryKeys } = await import("./keys");
-    queryClient.setQueryData(queryKeys.auth, { user: user("alex"), token: null, workspace });
+    const { api, qc: queryClient } = openWorkspaceFor("alex");
     const alexSettings = settings("alex");
     queryClient.setQueryData(queryKeys.settings, alexSettings);
 
@@ -84,7 +68,7 @@ describe("answers that arrive after the account changed", () => {
     });
     await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
 
-    queryClient.setQueryData(queryKeys.auth, { user: user("blair"), token: null, workspace });
+    account.setQueryData(queryKeys.auth, meOf("blair"));
     const blairSettings = settings("blair");
     queryClient.setQueryData(queryKeys.settings, blairSettings);
     expect(queryClient.isMutating()).toBe(0);
@@ -108,9 +92,10 @@ describe("answers that arrive after the account changed", () => {
     );
     vi.stubGlobal("fetch", fetchSpy);
 
-    const { api, queryClient, signOutLocally } = await import("./client");
+    const { queryClient: account, signOutLocally } = await import("./client");
+    const { meOf, openWorkspaceFor } = await import("../testing");
     const { queryKeys } = await import("./keys");
-    queryClient.setQueryData(queryKeys.auth, { user: user("alex"), token: null, workspace });
+    const { api } = openWorkspaceFor("alex");
 
     let settled = false;
     let failed = false;
@@ -123,7 +108,7 @@ describe("answers that arrive after the account changed", () => {
       },
     );
     signOutLocally();
-    queryClient.setQueryData(queryKeys.auth, { user: user("blair"), token: null, workspace });
+    account.setQueryData(queryKeys.auth, meOf("blair"));
     fail(new Error("offline"));
     await flush();
     await flush();
@@ -137,7 +122,7 @@ describe("answers that arrive after the account changed", () => {
         headers: { "content-type": "application/json" },
       }),
     );
-    await expect(api.settings.get()).resolves.toEqual(settings("blair"));
+    await expect(openWorkspaceFor("blair").api.settings.get()).resolves.toEqual(settings("blair"));
   });
 
   it("keeps pending work when the same person signs in again after an expired session", async () => {
@@ -150,10 +135,10 @@ describe("answers that arrive after the account changed", () => {
     );
     vi.stubGlobal("fetch", fetchSpy);
 
-    const { api, queryClient, signOutLocally } = await import("./client");
+    const { queryClient: account, signOutLocally } = await import("./client");
+    const { meOf, openWorkspaceFor } = await import("../testing");
     const { queryKeys } = await import("./keys");
-    const alex = { user: user("alex"), token: null, workspace };
-    queryClient.setQueryData(queryKeys.auth, alex);
+    const { api, qc: queryClient } = openWorkspaceFor("alex");
     const pendingMutation = queryClient.getMutationCache().build(queryClient, {
       mutationFn: () => new Promise<string>(() => {}),
     });
@@ -167,7 +152,7 @@ describe("answers that arrive after the account changed", () => {
 
     await flush();
     signOutLocally();
-    queryClient.setQueryData(queryKeys.auth, alex);
+    account.setQueryData(queryKeys.auth, meOf("alex"));
     expect(queryClient.isMutating()).toBe(1);
     expect(queryClient.getMutationCache().getAll()).toContain(pendingMutation);
 

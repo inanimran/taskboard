@@ -4,11 +4,20 @@ import type { BoardProperty, SubscribeStatus, TaskboardEvent } from "@taskboard/
 import { useEffect, useRef, useState } from "react";
 import { retryUnsavedDrafts } from "../components/task-pane/autosave";
 import { noteMotion } from "../lib/motion";
+import { useWorkspace } from "../lib/workspace";
 import { useToast } from "../ui";
-import { api, errorMessage, loadMe, setLiveUpdates, signOutLocally } from "./client";
+import {
+  currentMe,
+  errorMessage,
+  handleUnauthorized,
+  loadMe,
+  queryClient,
+  setLiveUpdates,
+  whenReleased,
+} from "./client";
 import { eventFlushDelay } from "./eventBatching";
 import {
-  accountEventQueryKeys,
+  accountEventPlan,
   boardEventChangesDefault,
   boardEventPlan,
   type EventQueryPlan,
@@ -22,6 +31,7 @@ import { dropDeletedTask, findTaskInCaches, mentionsTask, resolveBoardKeys } fro
 import { noteForeignChange } from "./hooks/taskWrites";
 import { queryKeys } from "./keys";
 import { isOwnEcho } from "./ownEvents";
+import { apiOf, scopeOf } from "./scope";
 
 /** A stream that took longer than this to open may have missed changes made after the first load. */
 const SLOW_OPEN_MS = 2000;
@@ -34,6 +44,8 @@ export function useEventStream(enabled = true): EventStreamStatus {
   const { toast } = useToast();
   const toastRef = useRef(toast);
   toastRef.current = toast;
+  const slugRef = useRef("");
+  slugRef.current = useWorkspace().slug;
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
   const [status, setStatus] = useState<EventStreamStatus>("open");
@@ -126,16 +138,6 @@ export function useEventStream(enabled = true): EventStreamStatus {
       if (plan.keys.length === 0) scheduleFlush();
     };
 
-    const handleSignedOut = () => {
-      signOutLocally();
-      toastRef.current({
-        title: "Session expired",
-        description: "Please sign in again.",
-        variant: "danger",
-      });
-      void navigateRef.current({ to: "/login", replace: true });
-    };
-
     const handleStatus = (nextStatus: SubscribeStatus) => {
       setStatus(nextStatus);
       setLiveUpdates(nextStatus === "open");
@@ -154,7 +156,7 @@ export function useEventStream(enabled = true): EventStreamStatus {
       if ("type" in event) {
         if (event.type === "resync") {
           pendingResync = true;
-          noteForeignChange();
+          noteForeignChange(qc);
           scheduleFlush();
           return;
         }
@@ -187,8 +189,8 @@ export function useEventStream(enabled = true): EventStreamStatus {
               label: "Open",
               onClick: () => {
                 void navigateRef.current({
-                  to: "/boards/$boardId",
-                  params: { boardId: task.boardId },
+                  to: "/$workspaceSlug/boards/$boardId",
+                  params: { workspaceSlug: slugRef.current, boardId: task.boardId },
                   search: { task: task.identifier },
                 });
               },
@@ -201,9 +203,11 @@ export function useEventStream(enabled = true): EventStreamStatus {
       if (isOwnEcho(event)) return;
 
       const { entity, id, action, boardId, fromBoardId } = event;
-      const accountKeys = accountEventQueryKeys(entity);
-      if (accountKeys) {
-        enqueue(...accountKeys);
+      const plan = accountEventPlan(entity, id === currentMe()?.user?.id);
+      if (plan) {
+        // Never batched with the rest: whether this workspace is still theirs comes first.
+        for (const queryKey of plan.account) void queryClient.invalidateQueries({ queryKey });
+        if (plan.workspace.length > 0) enqueue(...plan.workspace);
         if (entity === "user") {
           const extra = userEventQueryKeys(action);
           if (extra) enqueue(...extra);
@@ -245,7 +249,7 @@ export function useEventStream(enabled = true): EventStreamStatus {
       }
 
       // Only an edit of one task leaves the others alone; anything else can change their fields.
-      noteForeignChange(entity === "task" && action === "updated" ? id : undefined);
+      noteForeignChange(qc, entity === "task" && action === "updated" ? id : undefined);
       const boardKeys = [...new Set([entity === "board" ? id : boardId, fromBoardId])].flatMap((key) =>
         key ? resolveBoardKeys(qc, key) : [],
       );
@@ -265,11 +269,11 @@ export function useEventStream(enabled = true): EventStreamStatus {
         }
         enqueue(queryKeys.tasks(), queryKeys.home(), queryKeys.calendar(), queryKeys.activityUnseen);
         enqueue(...boardKeys.map((key) => queryKeys.boardCards(key)));
-        // Open-task counts on People stay fresh while that page is open, elsewhere they just turn stale.
+        // Open-task counts on Members stay fresh while that page is open, elsewhere they just turn stale.
         void qc.invalidateQueries({
           queryKey: queryKeys.users,
           refetchType:
-            typeof window !== "undefined" && window.location.pathname === "/settings/people"
+            typeof window !== "undefined" && window.location.pathname.endsWith("/settings/members")
               ? "active"
               : "none",
         });
@@ -305,13 +309,17 @@ export function useEventStream(enabled = true): EventStreamStatus {
     const onOnline = () => retryUnsavedDrafts("notes");
     window.addEventListener("online", onOnline);
     const stopStream = startEventStream({
-      subscribe: api.subscribe,
-      me: loadMe,
+      subscribe: apiOf(qc).subscribe,
+      isLost: () => scopeOf(qc).lost,
+      me: async () => {
+        await whenReleased();
+        return await loadMe();
+      },
       onEvent: handleEvent,
       onStatus: handleStatus,
       // Another person's answer also clears what was loaded for the previous one.
-      onSession: (me) => qc.setQueryData(queryKeys.auth, me),
-      onSignedOut: handleSignedOut,
+      onSession: (me) => queryClient.setQueryData(queryKeys.auth, me),
+      onSignedOut: handleUnauthorized,
     });
     return () => {
       window.removeEventListener("online", onOnline);

@@ -1,10 +1,10 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { Task, TaskPatch } from "@taskboard/client";
 import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { afterEach, expect, it, vi } from "vitest";
-import { api } from "../api/client";
 import { queryKeys } from "../api/keys";
+import { openWorkspaceFor } from "../testing";
 import { ToastProvider, useToast } from "../ui";
 import { type TaskActions, useTaskActions } from "./useTaskActions";
 
@@ -34,6 +34,7 @@ it("undoes several assignee changes in a row, each naming the person it takes th
     progress: { done: 0, total: 0 },
   } as unknown as Task;
   const sent: TaskPatch[] = [];
+  const { api, qc } = openWorkspaceFor("dora");
   vi.spyOn(api.tasks, "get").mockImplementation(async () => stored);
   vi.spyOn(api.tasks, "update").mockImplementation(async (_id, patch) => {
     // The server's rule: whoever the undone change set must still have the task.
@@ -43,7 +44,6 @@ it("undoes several assignee changes in a row, each naming the person it takes th
     stored = { ...stored, assigneeId: patch.assigneeId ?? null, assignee };
     return stored;
   });
-  const qc = new QueryClient();
   qc.setQueryData(queryKeys.users, people);
   qc.setQueryData(queryKeys.task("t1"), stored);
   renderToString(

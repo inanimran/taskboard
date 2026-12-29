@@ -1,6 +1,7 @@
 // Browser-safe subset of core: pure date, recurrence and identifier helpers with no database or Node imports.
 
 export { canManageAccount, canManageMember } from "@taskboard/platform/roles";
+export { slugFor, validateSlug } from "@taskboard/platform/slugs";
 export * from "./constants";
 export * from "./identifiers";
 export * from "./mentions";

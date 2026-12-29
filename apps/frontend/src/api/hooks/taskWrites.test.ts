@@ -93,7 +93,7 @@ it("shows the current task when the server refuses a stale write", () => {
 
 it("does not let an older answer replace a change fetched while the write was in flight", () => {
   const saving = write({ title: "A" });
-  noteForeignChange("t1");
+  noteForeignChange(qc, "t1");
   qc.setQueryData(KEY, { ...onServer, title: "A", notes: "agent", updatedAt: "2026-01-03T00:00:00.000Z" });
   succeed(saving, { ...onServer, title: "A", updatedAt: "2026-01-02T00:00:00.000Z" });
   expect(shown()).toMatchObject({ title: "A", notes: "agent" });
@@ -108,7 +108,7 @@ it("refetches after a write only when its own task changed meanwhile", () => {
   ] as const) {
     qc.setQueryData(KEY, onServer);
     const saving = write({ title: "A" });
-    noteForeignChange(changed);
+    noteForeignChange(qc, changed);
     succeed(saving, { ...onServer, title: "A" });
     expect(qc.getQueryState(KEY)?.isInvalidated).toBe(refetches);
   }

@@ -1,4 +1,4 @@
-import type { InspectedLink } from "@taskboard/client";
+import type { InspectedLink, MeResponse, Workspace } from "@taskboard/client";
 import { isApiError } from "../../api/client";
 
 export function tokenFromHash(hash: string): string {
@@ -46,25 +46,42 @@ export function isInvalidLinkError(error: unknown): boolean {
   );
 }
 
-export type LinkGate =
-  | { kind: "invalid" }
-  | { kind: "invite" }
-  | { kind: "reset"; username: string }
-  | { kind: "signout"; signedInAs: string; target: string | null; linkKind: "invite" | "reset" };
+/** What somebody chose on the page, where there is more than one way on. */
+export type LinkChoice = "other-account" | "sign-in" | null;
 
-/** What the link asks for once we know the link and who is signed in here. */
-export function gateLink(link: InspectedLink | null, signedInAs: string | null): LinkGate {
+export type LinkView =
+  | { kind: "invalid" }
+  | { kind: "archived"; workspaceName: string }
+  /** Signed in and already in the workspace; the link stays unused. */
+  | { kind: "member"; workspace: Workspace }
+  /** Signed in: joins with that account. */
+  | { kind: "join"; link: Invite }
+  /** Asks before signing out to use another account. */
+  | { kind: "switch"; link: Invite }
+  | { kind: "wrong-person"; username: string }
+  | { kind: "new"; link: Invite }
+  | { kind: "sign-in"; link: Invite }
+  | { kind: "reset"; username: string };
+
+type Invite = Extract<InspectedLink, { kind: "invite" }>;
+
+/** What the page shows once we know the link and who is signed in here. */
+export function linkView(
+  link: InspectedLink | null,
+  me: Pick<MeResponse, "user" | "workspaces"> | null,
+  choice: LinkChoice,
+): LinkView {
   if (!link) return { kind: "invalid" };
-  if (signedInAs) {
-    if (link.kind === "invite") {
-      return { kind: "signout", signedInAs, target: null, linkKind: "invite" };
-    }
-    if (signedInAs !== link.username) {
-      return { kind: "signout", signedInAs, target: link.username, linkKind: "reset" };
-    }
+  const user = me?.user ?? null;
+  if (link.kind === "reset") {
+    const isOther = user !== null && user.username !== link.username;
+    return { kind: isOther ? "wrong-person" : "reset", username: link.username };
   }
-  if (link.kind === "invite") return { kind: "invite" };
-  return { kind: "reset", username: link.username };
+  if (link.archived) return { kind: "archived", workspaceName: link.workspaceName };
+  if (!user) return { kind: choice === "sign-in" ? "sign-in" : "new", link };
+  if (choice === "other-account") return { kind: "switch", link };
+  const workspace = me?.workspaces.find((item) => item.id === link.workspaceId);
+  return workspace ? { kind: "member", workspace } : { kind: "join", link };
 }
 
 export function initialLinkState(token: string): "invalid" | "checking" {

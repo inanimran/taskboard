@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import type { BoardProperty, PropertyValue, Task } from "@taskboard/client";
 import {
   type KeyboardEvent,
@@ -7,7 +8,6 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
-import { queryClient } from "../../api/client";
 import { useUpdateTask } from "../../api/hooks";
 import { parsePropertyNumber, parsePropertyUrl, propertyInputValue } from "../../api/hooks/properties";
 import { findTaskInCaches } from "../../api/hooks/taskCaches";
@@ -15,7 +15,7 @@ import { useTaskActions } from "../../lib/useTaskActions";
 import { useToast } from "../../ui";
 import { type AutosaveSession, openSession } from "../task-pane/autosave";
 import { moveCaret } from "../task-pane/draftState";
-import { pruneExpiredDraft } from "../task-pane/drafts";
+import { pruneExpiredDraft, useDraftKey } from "../task-pane/drafts";
 import { useTaskGone } from "../task-pane/taskGone";
 
 export type ScalarProperty = BoardProperty & { type: "text" | "number" | "url" };
@@ -55,7 +55,8 @@ export function useScalarEditor({
 
   const raw = task.properties?.[property.id] as PropertyValue | undefined;
   const serverText = propertyInputValue(property, raw);
-  const draftKey = `${task.id}:property:${property.id}`;
+  const queryClient = useQueryClient();
+  const draftKey = useDraftKey(`${task.id}:property:${property.id}`);
   const [session] = useState<AutosaveSession>(() => {
     pruneExpiredDraft(draftKey);
     return openSession(draftKey, serverText);

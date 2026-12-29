@@ -109,7 +109,9 @@ describe("account creates with Idempotency-Key", () => {
     expect((await publicLink(app, firstToken)).status).toBe(400);
     expect(await json(await publicLink(app, secondToken))).toEqual({
       kind: "invite",
+      workspaceId: expect.any(String),
       workspaceName: "Workspace",
+      archived: false,
       role: "member",
     });
 
@@ -283,6 +285,7 @@ describe("idempotency checks on account writes", () => {
       requestHashOf("account", {
         username: input.username,
         email: input.email,
+        serverRole: "member",
         workspace: "main",
         role: input.role,
       }),

@@ -4,7 +4,15 @@ import { setWorkspaceArchived } from "@taskboard/platform";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app";
 import { EventHub } from "./events";
-import { contents, missing, type Refs, type TwoWorkspaces, twoWorkspaces } from "./test-two-workspaces";
+import {
+  contents,
+  missing,
+  namedIn,
+  type Refs,
+  type TwoWorkspaces,
+  twoWorkspaces,
+  withOneFrom,
+} from "./test-two-workspaces";
 import { addAccount, sessionInit } from "./test-util";
 
 /**
@@ -21,6 +29,10 @@ type Case = {
   id?: keyof Refs;
   query?: (r: Refs) => string;
   body?: (r: Refs) => unknown;
+  /** Other requests to the same address, for things that do not fit into one. */
+  also?: Pick<Case, "query" | "body" | "quiet">[];
+  /** Takes things away, where one that is not there is no mistake and gives the same answer. */
+  quiet?: true;
   /** Works for a member's session only, not for a key. */
   sessionOnly?: true;
   /** What still works while the workspace is archived. */
@@ -60,12 +72,20 @@ const CASES: Record<string, Case> = {
   "POST /boards/:id/unarchive": { id: "archivedBoard" },
   "POST /boards/:id/default": own({ id: "board2" }),
   "POST /boards/:id/star": own({ id: "board", body: () => ({ starred: true }) }),
-  "GET /boards/:id/cards": { id: "board" },
+  "GET /boards/:id/cards": {
+    id: "board",
+    query: (r) => `labelId=${r.label}`,
+    also: [
+      { query: (r) => `includeSubtasks=true&assigneeId=${r.member}` },
+      { query: (r) => `property=${r.property}&propertyOp=is_empty` },
+      { query: (r) => `sortByProperty=${r.property}` },
+    ],
+  },
   "GET /boards/:id/stages": { id: "board" },
   "POST /boards/:id/stages": { id: "board", body: () => ({ name: "New" }) },
   "POST /boards/:id/stages/reorder": { id: "board", body: (r) => ({ ids: [r.stage2, r.stage, r.stage3] }) },
   "PATCH /stages/:id": { id: "stage", body: () => ({ name: "Renamed" }) },
-  "DELETE /stages/:id": { id: "stage2", body: () => ({}) },
+  "DELETE /stages/:id": { id: "stage", body: (r) => ({ moveTo: r.stage2 }) },
   "POST /stages/:id/restore": { id: "goneStage" },
   "GET /boards/:id/labels": { id: "board" },
   "POST /boards/:id/labels": { id: "board", body: () => ({ name: "New" }) },
@@ -76,7 +96,15 @@ const CASES: Record<string, Case> = {
   "POST /boards/:id/properties/reorder": { id: "board", body: (r) => ({ ids: [r.property] }) },
   "PATCH /properties/:id": { id: "property", body: () => ({ name: "Renamed" }) },
   "DELETE /properties/:id": { id: "property" },
-  "GET /tasks": { query: (r) => `boardId=${r.board}&labelId=${r.label}` },
+  "GET /tasks": {
+    query: (r) => `boardId=${r.board}&stageId=${r.stage}&labelId=${r.label}`,
+    also: [
+      { query: (r) => `assigneeId=${r.member}` },
+      { query: (r) => `parentTaskId=${r.task}` },
+      { query: (r) => `boardId=${r.board}&property=${r.property}&propertyOp=is_empty` },
+      { query: (r) => `boardId=${r.board}&sortByProperty=${r.property}` },
+    ],
+  },
   "POST /tasks": {
     body: (r) => ({
       title: "New",
@@ -84,15 +112,57 @@ const CASES: Record<string, Case> = {
       stageId: r.stage,
       labelIds: [r.label],
       assigneeId: r.member,
+      properties: { [r.property]: "L" },
       dependsOn: [r.task],
     }),
+    also: [{ body: (r) => ({ title: "New", parentTaskId: r.task }) }],
   },
-  "POST /tasks/reorder": { body: (r) => ({ ids: [r.task2, r.task] }) },
-  "POST /tasks/bulk": { body: (r) => ({ ids: [r.task, r.task2], priority: "low" }) },
+  "POST /tasks/reorder": {
+    body: (r) => ({ ids: [r.task2, r.task], stageId: r.stage }),
+    also: [{ body: (r) => ({ ids: [r.child2, r.child], parentTaskId: r.task }) }],
+  },
+  "POST /tasks/bulk": {
+    body: (r) => ({
+      ids: [r.task, r.child],
+      stageId: r.stage2,
+      assigneeId: r.member,
+      addLabelIds: [r.label],
+      dependsOn: [r.task2],
+    }),
+    also: [
+      { body: (r) => ({ ids: [r.task2], boardId: r.board2 }) },
+      { body: (r) => ({ ids: [r.task2], addDependsOn: [r.task] }) },
+      { body: (r) => ({ ids: [r.task], removeLabelIds: [r.label] }), quiet: true },
+      { body: (r) => ({ ids: [r.child2], removeDependsOn: [r.task2] }), quiet: true },
+    ],
+  },
   "GET /tasks/:idOrKey": { id: "task" },
-  "PATCH /tasks/:idOrKey": { id: "task", body: (r) => ({ title: "Renamed", assigneeId: r.member }) },
+  "PATCH /tasks/:idOrKey": {
+    id: "child2",
+    body: (r) => ({
+      assigneeId: r.member,
+      parentTaskId: r.task2,
+      properties: { [r.property]: "L" },
+      dependsOn: [r.child],
+    }),
+    also: [
+      { body: (r) => ({ addDependsOn: [r.child] }) },
+      { body: (r) => ({ removeDependsOn: [r.task2] }) },
+      { body: (r) => ({ parentTaskId: null, boardId: r.board, stageId: r.stage2 }) },
+      { body: (r) => ({ assigneeId: null, undo: { assigneeId: r.member } }) },
+      { body: (r) => ({ labelIds: [r.label] }) },
+      { body: (r) => ({ title: "Renamed", expected: { boardId: r.board, assigneeId: r.member } }) },
+    ],
+  },
   "DELETE /tasks/:idOrKey": { id: "task" },
-  "POST /tasks/:idOrKey/move": { id: "task", body: (r) => ({ stageId: r.stage2 }) },
+  "POST /tasks/:idOrKey/move": {
+    id: "task",
+    body: (r) => ({ boardId: r.board, stageId: r.stage, afterId: r.task2 }),
+    also: [
+      { body: (r) => ({ stageId: r.stage, beforeId: r.task2 }) },
+      { body: (r) => ({ parentTaskId: r.task2 }) },
+    ],
+  },
   "POST /tasks/:idOrKey/move-to-day": { id: "task", body: () => ({ day: "2026-12-30" }) },
   "PUT /tasks/:idOrKey/labels": { id: "task", body: (r) => ({ labelIds: [r.label] }) },
   "GET /tasks/:idOrKey/agent-prompt": { id: "task" },
@@ -100,7 +170,7 @@ const CASES: Record<string, Case> = {
   "GET /tasks/:idOrKey/tree": { id: "task" },
   "GET /tasks/:idOrKey/breadcrumb": { id: "child" },
   "POST /tasks/:idOrKey/complete": { id: "task", body: () => ({}) },
-  "POST /tasks/:idOrKey/reopen": { id: "task", body: () => ({}) },
+  "POST /tasks/:idOrKey/reopen": { id: "task", body: (r) => ({ ids: [r.child] }) },
   "POST /tasks/:idOrKey/duplicate": { id: "task" },
   "POST /tasks/:idOrKey/restore": { id: "gone" },
   "GET /tasks/:idOrKey/comments": { id: "task" },
@@ -113,9 +183,12 @@ const CASES: Record<string, Case> = {
   "POST /reminders/confirm": own({ body: (r) => ({ ids: [r.child] }) }),
   "POST /assignments/seen": own({ body: (r) => ({ ids: [r.child] }) }),
   "POST /batches/:id/undo": { id: "batch" },
-  "GET /activity": { query: (r) => `taskId=${r.task}` },
+  "GET /activity": {
+    query: (r) => `taskId=${r.task}`,
+    also: [{ query: (r) => `boardId=${r.board}` }],
+  },
   "GET /activity/unseen": {},
-  "GET /calendar": { query: () => "from=2026-12-01&to=2026-12-31" },
+  "GET /calendar": { query: (r) => `from=2026-12-01&to=2026-12-31&assigneeId=${r.member}` },
   "GET /home": {},
   "GET /agent-changes": {},
   "POST /agent-changes/seen": own({ body: () => ({ at: "2026-12-29T00:00:00.000Z" }) }),
@@ -140,7 +213,6 @@ const TAKE_NOTHING = new Set([
   "GET /boards",
   "POST /boards",
   "GET /activity/unseen",
-  "GET /calendar",
   "GET /home",
   "GET /agent-changes",
   "POST /agent-changes/seen",
@@ -238,35 +310,47 @@ const plain = ({ status, text }: { status: number; text: string }) =>
   `${status} ${text
     .replace(/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}/g, "#")
     .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "@")
+    .replace(/\(request [0-9a-f]+\)/g, "(request)")
     .replace(/tb_[\w-]+|#[\w-]{43}|"prefix":"[^"]*"/g, "§")}`;
 
 const takenBack = (run: (app: App, db: Db) => Promise<void>) => world.takenBack(run);
 
 vi.setConfig({ testTimeout: 40_000 });
 
+/** Every request of a case: the first one, and the others to the same address. */
+const requestsOf = (item: Case): Case[] => [
+  item,
+  ...(item.also ?? []).map((more) => ({ id: item.id, ...more })),
+];
+
+/** What a request names, in the order in which `call` asks for it. */
+const thingsIn = (item: Case) => namedIn((r) => [item.id && r[item.id], item.query?.(r), item.body?.(r)]);
+
 /** Why a case would prove nothing: it names no thing of a workspace, or naming one changes no answer. */
 async function emptyBecause(name: string, item: Case): Promise<string[]> {
   const problems: string[] = [];
-  const named = new Set<string>(item.id ? [item.id] : []);
-  const watched = new Proxy(other, {
-    get: (refs, key: keyof Refs) => {
-      named.add(key);
-      return refs[key];
-    },
-  });
-  item.query?.(watched);
-  item.body?.(watched);
   if (/:/.test(name) && !item.id) problems.push(`${name}: does not say what the id is`);
   if (TAKE_NOTHING.has(name)) return problems;
-  if (!named.size) return [...problems, `${name}: names nothing of the workspace`];
-  const answers: string[] = [];
-  for (const refs of [other, missing]) {
-    await takenBack(async (app) => {
-      answers.push(plain(await call(app, { cookie: cookies.robin }, "other", name, refs, item)));
-    });
+  for (const request of requestsOf(item)) {
+    const things = thingsIn(request);
+    if (!things.length) {
+      problems.push(`${name}: names nothing of the workspace`);
+      continue;
+    }
+    const answers: string[] = [];
+    for (const refs of [other, ...things.map((_, place) => withOneFrom(other, missing, place))]) {
+      await takenBack(async (app) => {
+        answers.push(plain(await call(app, { cookie: cookies.robin }, "other", name, refs, request)));
+      });
+    }
+    const [right, ...wrong] = answers;
+    if (!right?.startsWith("2")) problems.push(`${name}: is refused with everything right: ${right}`);
+    if (request.quiet) continue;
+    for (const [place, answer] of wrong.entries()) {
+      if (answer === right)
+        problems.push(`${name}: answers the same for a missing ${things[place]}: ${right}`);
+    }
   }
-  if (answers[0] === answers[1])
-    problems.push(`${name}: answers the same for a missing thing: ${answers[0]}`);
   return problems;
 }
 
@@ -326,39 +410,38 @@ describe("the addresses of the API", () => {
     expect(await contents(db, ids.main)).toBe(before);
   });
 
-  it("treat things of another workspace like things that do not exist", async () => {
-    const wrong: string[] = [];
-    await takenBack(async (app, db) => {
+  it.each(["person", "key"])(
+    "treat each thing of another workspace like one that does not exist, next to things that are right: for a %s",
+    async (kind) => {
+      const who = kind === "key" ? { key: keys.other } : { cookie: cookies.robin };
+      const wrong: string[] = [];
       const before = await contents(db, ids.main);
       for (const [name, item] of Object.entries(CASES)) {
-        if (!item.id && !item.body && !item.query) continue;
-        for (const who of [{ cookie: cookies.robin }, { key: keys.other }]) {
-          let foreign = "";
-          let none = "";
-          for (const refs of [main, missing]) {
-            // Each from the same state, since some of them go through.
-            const undo = new Error("undo");
-            await db
-              .transaction(async (tx) => {
-                const inside = await createApp({ db: world.asDb(tx), events: new EventHub() });
-                const answer = plain(await call(inside, who, "other", name, refs));
-                if (refs === main) foreign = answer;
-                else none = answer;
-                if ((await contents(world.asDb(tx), ids.main)) !== before) wrong.push(`${name} changes main`);
-                throw undo;
-              })
-              .catch((err) => {
-                if (err !== undo) throw err;
+        // A key is refused before anything is looked at.
+        if (item.sessionOnly && kind === "key") continue;
+        for (const request of requestsOf(item)) {
+          for (const [place, thing] of thingsIn(request).entries()) {
+            const at = `${name} with another ${thing}`;
+            const answers: string[] = [];
+            for (const from of [main, missing]) {
+              // Each from the same state, since some of them go through.
+              await takenBack(async (app, db) => {
+                const refs = withOneFrom(other, from, place);
+                answers.push(plain(await call(app, who, "other", name, refs, request)));
+                if ((await contents(db, ids.main)) !== before) wrong.push(`${at} changes main`);
               });
+            }
+            const [foreign = "", none] = answers;
+            if (foreign !== none) wrong.push(`${at}: ${foreign} / ${none}`);
+            // The database refuses both alike when nothing before it does; that is a missing check.
+            if (foreign.startsWith("5")) wrong.push(`${at} is not checked: ${foreign}`);
+            if (/of main|Web main/.test(foreign)) wrong.push(`${at} shows something: ${foreign}`);
           }
-          if (foreign !== none) wrong.push(`${name}: ${foreign} / ${none}`);
-          if (/of main|Web main/.test(foreign)) wrong.push(`${name} shows something: ${foreign}`);
         }
       }
-      void app;
-    });
-    expect(wrong).toEqual([]);
-  });
+      expect(wrong).toEqual([]);
+    },
+  );
 
   it("work for the people and keys of the workspace, by its address and its id", async () => {
     const wrong: string[] = [];

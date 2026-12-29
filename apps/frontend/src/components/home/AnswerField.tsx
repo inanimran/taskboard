@@ -1,11 +1,12 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import type { TaskComment } from "@taskboard/client";
 import { SendHorizontal } from "lucide-react";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
-import { api, errorMessage, isApiError, onAccountChange, onSignOut } from "../../api/client";
+import { errorMessage, isApiError, onAccountChange, onSignOut } from "../../api/client";
 import { useCreateComment, useDeleteComment } from "../../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { randomId } from "../../api/ownEvents";
+import { apiOf } from "../../api/scope";
 import { cn } from "../../lib/cn";
 import { Button, Kbd, useToast } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
@@ -24,10 +25,10 @@ onAccountChange(clearSuggestionKeys);
 
 const undoFailure = (error: unknown) => !isApiError(error) || error.status === 0 || error.status >= 500;
 
-async function freshComments(taskId: string): Promise<TaskComment[]> {
-  const first = await api.comments.list(taskId, { limit: 500, offset: 0 });
+async function freshComments(qc: QueryClient, taskId: string): Promise<TaskComment[]> {
+  const first = await apiOf(qc).comments.list(taskId, { limit: 500, offset: 0 });
   if (first.total <= first.comments.length) return first.comments;
-  const latest = await api.comments.list(taskId, {
+  const latest = await apiOf(qc).comments.list(taskId, {
     limit: 500,
     offset: Math.max(0, first.total - 500),
   });
@@ -86,7 +87,7 @@ export function useSendSuggestedAnswer(taskId: string, questionId?: string) {
       });
     let comments: TaskComment[];
     try {
-      comments = await freshComments(taskId);
+      comments = await freshComments(qc, taskId);
     } catch (error) {
       if (isApiError(error) && error.status === 404) return false;
       if (undoFailure(error)) return "failed";

@@ -14,7 +14,7 @@ export type CalendarFilterOption = {
   value: CalendarAssigneeFilter;
   label: string;
   kind: "everyone" | "mine" | "me" | "unassigned" | "person";
-  user?: { id: string; username: string; disabled?: boolean };
+  user?: { id: string; username: string; disabled?: boolean; removed?: boolean };
 };
 
 /** The filter button's options, without an "Assignee:" prefix: Everyone, Mine & unassigned, Me, Unassigned, people. */
@@ -49,7 +49,12 @@ export function calendarAssigneeOptions(
         value: kept.id,
         label: kept.username,
         kind: "person",
-        user: { id: kept.id, username: kept.username, disabled: kept.disabled },
+        user: {
+          id: kept.id,
+          username: kept.username,
+          disabled: kept.disabled,
+          removed: "former" in kept,
+        },
       });
     }
   }

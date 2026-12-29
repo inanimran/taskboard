@@ -53,7 +53,7 @@ it("shows the tasks of somebody who was removed like those of a turned-off perso
   const comment = await createComment(sam, task.id, "From Sam");
   await remove();
 
-  const assignee = { id: samId, username: "sam", disabled: true };
+  const assignee = { id: samId, username: "sam", disabled: true, removed: true };
   expect(await getTask(owner, task.id)).toMatchObject({ assigneeId: samId, assignee });
   expect((await listTasks(owner, { assigneeId: samId })).tasks.map((item) => item.id)).toEqual([task.id]);
   const former = { id: samId, username: "sam", disabled: true, former: true, role: null, openTasks: 1 };

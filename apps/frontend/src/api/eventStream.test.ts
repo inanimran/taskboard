@@ -9,7 +9,7 @@ afterEach(() => vi.useRealTimers());
 
 const erin = { user: { id: "erin" }, token: null } as unknown as Me;
 
-function start(me: () => Promise<Me>) {
+function start(me: () => Promise<Me>, isLost = () => false) {
   const report: Array<(status: SubscribeStatus) => void> = [];
   /** The streams that are open now, by when they started. */
   const live = new Set<number>();
@@ -21,6 +21,7 @@ function start(me: () => Promise<Me>) {
       return () => live.delete(stream);
     },
     me,
+    isLost,
     ...calls,
   });
   return { report, live, stop, ...calls };
@@ -82,4 +83,15 @@ it("signs out when nobody is signed in, but not when the server can't be reached
   expect(offline.onSignedOut).not.toHaveBeenCalled();
   expect(offline.report).toHaveLength(2);
   offline.stop();
+});
+
+it("ends for good once the workspace is out of reach, after saying who is signed in", async () => {
+  const lost = start(
+    async () => erin,
+    () => true,
+  );
+  lost.report[0]?.("closed");
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(lost.onSession).toHaveBeenCalledWith(erin);
+  expect(lost.report).toHaveLength(1);
 });

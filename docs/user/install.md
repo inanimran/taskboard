@@ -45,11 +45,12 @@ useful behind a reverse proxy.
 
 ## Accounts
 
-The first account is the owner. The setup code for creating it is in the log until the account exists, and changes
+The first account is the server's owner, and setup makes its first workspace. The setup code for creating it is in the log until the account exists, and changes
 with every restart. For automated installs, set `TASKBOARD_USERNAME`, `TASKBOARD_EMAIL` and `TASKBOARD_PASSWORD` in
-`.env` before the first start. There is exactly one owner; the owner can add admins and members, and admins can add
-members. Sign in with a username or an email address. You can change your own username, email and password in
-Settings. [People and accounts](people.md) covers adding people, invite and reset links, roles and turning accounts off.
+`.env` before the first start. The server has exactly one owner; the owner can add server admins and members, and
+admins can add members. Sign in with a username or an email address. You can change your own username, email and password in
+Settings. [People, workspaces and accounts](people.md) covers workspaces, roles, invite and reset links, and turning
+accounts off.
 
 If you forgot your password, or need to get back in when no owner or admin can sign in:
 

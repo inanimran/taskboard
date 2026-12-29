@@ -3,8 +3,19 @@ import { HighlightedInput } from "../quick-add/HighlightedInput";
 import { QuickAddSummary } from "../quick-add/QuickAddSummary";
 import { useQuickAdd } from "../quick-add/useQuickAdd";
 
-/** Inline quick add with the clicked day already filled in as a date token. */
-export function CalendarQuickAdd({ day, onDone }: { day: string; onDone: () => void }) {
+/** Inline quick add for one day. It stays open while there is text in it. */
+export function CalendarQuickAdd({
+  day,
+  isPicked,
+  onFocus,
+  onDone,
+}: {
+  day: string;
+  /** The day was just chosen, so the field takes the focus. */
+  isPicked: boolean;
+  onFocus: () => void;
+  onDone: () => void;
+}) {
   const inputRef = useRef<HTMLInputElement>(null);
   const quick = useQuickAdd({
     place: `calendar:${day}`,
@@ -12,21 +23,17 @@ export function CalendarQuickAdd({ day, onDone }: { day: string; onDone: () => v
     defaultDue: day,
     onSubmitted: () => onDone(),
   });
-  const { setText } = quick;
-  const initialisedRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (initialisedRef.current === day) return;
-    initialisedRef.current = day;
-    setText("");
+    if (!isPicked) return;
     const frame = requestAnimationFrame(() => {
       const input = inputRef.current;
-      if (!input) return;
+      if (!input || input === document.activeElement) return;
       input.focus();
-      input.setSelectionRange(0, 0);
+      input.setSelectionRange(input.value.length, input.value.length);
     });
     return () => cancelAnimationFrame(frame);
-  }, [day, setText]);
+  }, [isPicked]);
 
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: stops a click in the editor from opening another quick add
@@ -40,10 +47,12 @@ export function CalendarQuickAdd({ day, onDone }: { day: string; onDone: () => v
           ref={inputRef}
           value={quick.text}
           onValueChange={quick.setText}
+          onFocus={onFocus}
           onKeyDown={(event) => {
             if (event.key === "Escape") {
               event.preventDefault();
               event.stopPropagation();
+              quick.setText("");
               onDone();
               return;
             }

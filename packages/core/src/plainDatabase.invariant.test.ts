@@ -34,6 +34,7 @@ const ALLOWED = new Map<string, string[] | undefined>([
   ["@taskboard/platform/errors", undefined],
   ["@taskboard/platform/timezone", undefined],
   ["@taskboard/platform/roles", undefined],
+  ["@taskboard/platform/slugs", undefined],
   ["ctx", ["type Ctx", "tx", "snapshot", "emitChange", "StartOver", "txLocks", "lockAccounts"]],
   ["workspaceDb", ["type NewRow"]],
 ]);

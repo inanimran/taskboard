@@ -1,7 +1,7 @@
-import type { AdminUser } from "@taskboard/client";
+import type { Account } from "@taskboard/client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../../../api/client";
-import { useSetUserPassword } from "../../../api/hooks";
+import { useSetAccountPassword } from "../../../api/hooks";
 import { focusField } from "../../../lib/focusField";
 import { useRequestGuard } from "../../../lib/requestGuard";
 import {
@@ -18,8 +18,8 @@ import { FormAlert } from "../../FormAlert";
 import { DIALOG_FORM, FIELD_ERROR, FIELD_HINT, FIELD_LABEL } from "../formStyles";
 import { PasswordInput } from "../PasswordInput";
 
-export function SetPasswordDialog({ user, onClose }: { user: AdminUser | null; onClose: () => void }) {
-  const setPasswordMutation = useSetUserPassword();
+export function SetPasswordDialog({ user, onClose }: { user: Account | null; onClose: () => void }) {
+  const setPasswordMutation = useSetAccountPassword();
   const guard = useRequestGuard();
   const { toast } = useToast();
   const passwordRef = useRef<HTMLInputElement>(null);

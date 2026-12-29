@@ -1,11 +1,14 @@
 import { useState } from "react";
 import { errorMessage } from "../../api/client";
-import { useSettings, useUpdateSettings } from "../../api/hooks";
+import { useMe, useSettings, useUpdateSettings } from "../../api/hooks";
+import { activeWorkspaces } from "../../lib/places";
 import { Spinner } from "../../ui";
 import { CARD_CLASS, CARD_SUBTITLE_CLASS, CARD_TITLE_CLASS, FIELD_LABEL } from "./formStyles";
 import { TimezoneSelect } from "./TimezoneSelect";
 
 export function SharedTimezoneSection() {
+  const { data: me } = useMe();
+  const title = activeWorkspaces(me?.workspaces).length > 1 ? "Workspace time zone" : "Shared time zone";
   const { data: settings, isLoading } = useSettings();
   const updateSettings = useUpdateSettings();
   const [error, setError] = useState<string | null>(null);
@@ -25,9 +28,9 @@ export function SharedTimezoneSection() {
 
   return (
     <section className={CARD_CLASS}>
-      <h2 className={CARD_TITLE_CLASS}>Shared time zone</h2>
+      <h2 className={CARD_TITLE_CLASS}>{title}</h2>
       <p className={CARD_SUBTITLE_CLASS}>
-        Controls when reminders fire and repeating tasks roll over for everyone.
+        Controls when reminders fire and repeating tasks roll over in this workspace.
       </p>
       {isLoading || !settings ? (
         <div className="mt-2 flex items-center gap-2 text-sm text-ink-secondary pointer-coarse:mt-3.5">
@@ -37,7 +40,7 @@ export function SharedTimezoneSection() {
       ) : (
         <div className="mt-4">
           <label htmlFor="general-timezone" className={`${FIELD_LABEL} sr-only`}>
-            Shared time zone
+            {title}
           </label>
           <TimezoneSelect
             id="general-timezone"

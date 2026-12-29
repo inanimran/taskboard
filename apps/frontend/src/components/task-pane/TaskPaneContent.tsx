@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useBulkTasks } from "../../api/board-hooks";
-import { api, errorMessage } from "../../api/client";
+import { errorMessage } from "../../api/client";
 import {
   markAssignmentsSeen,
   useBoard,
@@ -18,6 +18,7 @@ import {
   type IdempotentAttempt,
   sendIdempotent,
 } from "../../api/idempotency";
+import { apiOf } from "../../api/scope";
 import { noteMotion } from "../../lib/motion";
 import { useOpenTask } from "../../lib/useOpenTask";
 import { useTaskActions } from "../../lib/useTaskActions";
@@ -191,7 +192,9 @@ export function TaskPaneContent({
       // The bulk edit moves one task the same way, and can be undone with its old number, stage and labels.
       const { batchId } = await bulk.mutateAsync({ ids: [task.id], boardId: targetBoardId });
       // Moved either way; without this answer only its new number is unknown.
-      const moved = await api.tasks.get(task.id).catch(() => null);
+      const moved = await apiOf(qc)
+        .tasks.get(task.id)
+        .catch(() => null);
       setMoveOpen(false);
       const board = otherBoards.find(({ id }) => id === targetBoardId);
       const title = `Moved to ${moved?.identifier ?? board?.name ?? "another board"}`;
@@ -199,7 +202,10 @@ export function TaskPaneContent({
         undoToast({
           title,
           undoMessage: `Moved ${task.identifier} back`,
-          undo: () => api.tasks.undoBatch(batchId).finally(() => noteMotion(task.id, "move")),
+          undo: () =>
+            apiOf(qc)
+              .tasks.undoBatch(batchId)
+              .finally(() => noteMotion(task.id, "move")),
           onUndone: () => openTask(task.identifier),
         });
       } else toast({ title, variant: "success" });

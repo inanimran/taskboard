@@ -52,10 +52,10 @@ import type {
   NewPropertyInput,
   NewStageInput,
   NewTask,
+  OwnerCandidate,
   OwnSettings,
   OwnSettingsPatch,
   PropertyPatch,
-  PublicUser,
   ReminderConfirmResult,
   ResetLink,
   RestoreResult,
@@ -782,7 +782,7 @@ export function createClient(options: ClientOptions) {
           request<ServerWorkspace>(`/server/workspaces/${enc(id)}`, { method: "PATCH", body: { slug } }),
         /** Who could take over a workspace whose owner is turned off. */
         ownerCandidates: (id: string) =>
-          request<Pick<PublicUser, "id" | "username">[]>(`/server/workspaces/${enc(id)}/owner-candidates`),
+          request<OwnerCandidate[]>(`/server/workspaces/${enc(id)}/owner-candidates`),
         setOwner: (id: string, userId: string) =>
           request<ServerWorkspace>(`/server/workspaces/${enc(id)}/owner`, {
             method: "POST",

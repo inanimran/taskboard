@@ -6,6 +6,7 @@ import { useCreateToken, useRevokeToken, useTokens } from "../../api/hooks";
 import { copyText } from "../../lib/clipboard";
 import { formatRelativeTime } from "../../lib/date";
 import { useRequestGuard } from "../../lib/requestGuard";
+import { useTypedText } from "../../lib/unsavedTexts";
 import {
   Badge,
   Button,
@@ -38,6 +39,7 @@ export function TokensSection({
   const { toast } = useToast();
 
   const [tokenName, setTokenName] = useState("");
+  useTypedText("New agent key", tokenName);
   const [copiedToken, setCopiedToken] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<ApiTokenRecord | null>(null);
   const seenCreatedIdRef = useRef<string | null>(null);

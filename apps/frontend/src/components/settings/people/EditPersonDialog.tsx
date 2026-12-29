@@ -1,7 +1,7 @@
-import type { AdminUser } from "@taskboard/client";
+import type { Account } from "@taskboard/client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../../../api/client";
-import { useUpdateUser } from "../../../api/hooks";
+import { useUpdateAccount } from "../../../api/hooks";
 import { focusField } from "../../../lib/focusField";
 import { useRequestGuard } from "../../../lib/requestGuard";
 import {
@@ -17,8 +17,8 @@ import {
 import { FormAlert } from "../../FormAlert";
 import { DIALOG_FORM, FIELD_ERROR, FIELD_LABEL } from "../formStyles";
 
-export function EditPersonDialog({ user, onClose }: { user: AdminUser | null; onClose: () => void }) {
-  const updateUser = useUpdateUser();
+export function EditPersonDialog({ user, onClose }: { user: Account | null; onClose: () => void }) {
+  const updateUser = useUpdateAccount();
   const guard = useRequestGuard();
   const { toast } = useToast();
   const usernameRef = useRef<HTMLInputElement>(null);

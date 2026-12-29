@@ -6,6 +6,7 @@ import { useBoards, useMe, useMultiUser, useStages } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import { useIsMobile } from "../../lib/useMediaQuery";
 import { useOpenTask } from "../../lib/useOpenTask";
+import { useScope } from "../../lib/workspace";
 import { Button, Select } from "../../ui";
 import { HighlightedInput } from "./HighlightedInput";
 import { QuickAddHelp } from "./QuickAddHelp";
@@ -14,13 +15,10 @@ import { useQuickAdd } from "./useQuickAdd";
 
 const RECEIPT_MS = 4000;
 
-/** The board picked last, until the page is closed. */
-let lastBoardId = "";
-const clearLastBoard = () => {
-  lastBoardId = "";
-};
-onAccountChange(clearLastBoard);
-onSignOut(clearLastBoard);
+/** The board picked last in each workspace, until the page is closed. */
+const lastBoards = new Map<string, string>();
+onAccountChange(() => lastBoards.clear());
+onSignOut(() => lastBoards.clear());
 
 /**
  * The Home page's always-visible quick add, with a board picker for tasks that name no board. The line
@@ -29,7 +27,8 @@ onSignOut(clearLastBoard);
 export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }) {
   const { data: boards = [] } = useBoards();
   const multiUser = useMultiUser();
-  const [boardId, setBoardId] = useState(lastBoardId);
+  const { key: scope } = useScope();
+  const lastBoardId = lastBoards.get(scope);
   const [labelsActive, setLabelsActive] = useState(false);
   const [focused, setFocused] = useState(false);
   const [receipt, setReceipt] = useState<Task | null>(null);
@@ -37,7 +36,7 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
   const isMobile = useIsMobile();
   const quick = useQuickAdd({
     place: "home",
-    defaultBoardId: boards.some((b) => b.id === boardId) ? boardId : undefined,
+    defaultBoardId: boards.some((b) => b.id === lastBoardId) ? lastBoardId : undefined,
     labelsEnabled: labelsActive,
     showAllFailedAdds: true,
     quiet: true,
@@ -96,8 +95,8 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
               aria-label="Board for new task"
               value={quick.board?.id ?? ""}
               onValueChange={(id) => {
-                lastBoardId = id;
-                setBoardId(id);
+                lastBoards.set(scope, id);
+                quick.pick({ boardId: id });
               }}
               disabled={Boolean(quick.parsed.boardId)}
               options={boards.map((b) => ({ value: b.id, label: b.name }))}

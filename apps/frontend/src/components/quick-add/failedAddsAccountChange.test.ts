@@ -21,15 +21,6 @@ const vars = {
   tz: "UTC",
 } as unknown as QuickCreateVars;
 
-const user = (id: string) => ({
-  id,
-  username: id,
-  email: `${id}@example.com`,
-  role: "member" as const,
-  disabledAt: null,
-  createdAt: "2026-01-01T00:00:00.000Z",
-});
-
 beforeEach(() => {
   vi.stubGlobal("sessionStorage", new FakeStorage());
   vi.stubGlobal("localStorage", new FakeStorage());
@@ -41,19 +32,63 @@ afterEach(() => {
   vi.resetModules();
 });
 
-describe("failed adds on account change", () => {
-  it("drops the previous account's failed adds when another account signs in here", async () => {
-    const { queryClient } = await import("../../api/client");
-    const { queryKeys } = await import("../../api/keys");
-    const failedAdds = await import("./failedAdds");
+describe("failed adds", () => {
+  const keep = { place: "home", text: "Buy milk", message: "offline", vars };
 
-    failedAdds.keepFailedAdd({ place: "home", text: "Buy milk", message: "offline", vars });
-    expect(failedAdds.hasFailedAdds()).toBe(true);
+  it("of the previous account go when another account signs in here", async () => {
+    const { hearMe, meOf } = await import("../../testing");
+    const { failedAddsOf, hasFailedAdds } = await import("./failedAdds");
+    hearMe(meOf("alex"));
+    failedAddsOf("user:alex:w1").keep(keep);
+    expect(hasFailedAdds()).toBe(true);
+    hearMe(meOf("blair"));
+    expect(hasFailedAdds()).toBe(false);
+    expect(hasFailedAdds("user:alex")).toBe(false);
+  });
 
-    queryClient.setQueryData(queryKeys.auth, { user: user("alex"), token: null });
-    queryClient.setQueryData(queryKeys.auth, { user: user("blair"), token: null });
+  it("hold a text from the moment it is sent, and show it when the answer never came", async () => {
+    const { failedAddsOf } = await import("./failedAdds");
+    const store = failedAddsOf("user:alex:w1");
+    const sent = { place: "home", text: "Buy milk", vars: { ...vars, idempotencyKey: "k1" } };
+    const id = store.startSending(sent);
+    expect(store.all()).toMatchObject([{ id, sending: true }]);
+    store.resolve(id, "Buy milk");
+    expect(store.all()).toEqual([]);
 
-    expect(failedAdds.hasFailedAdds()).toBe(false);
-    expect(sessionStorage.getItem("taskboard-failed-adds")).toBe("[]");
+    store.startSending(sent);
+    vi.resetModules();
+    const [again] = (await import("./failedAdds")).failedAddsOf("user:alex:w1").all();
+    // Under the same key, so an add that did arrive is not made twice.
+    expect(again).toMatchObject({ text: "Buy milk", vars: { idempotencyKey: "k1" } });
+    expect(again).not.toHaveProperty("sending");
+    expect(again?.message).toMatch(/had not answered/);
+  });
+
+  it("can be tried again after their workspace was lost, since no answer comes any more", async () => {
+    const { hearMe, meOf, openWorkspaceFor } = await import("../../testing");
+    const { failedAddsOf } = await import("./failedAdds");
+    const { key } = openWorkspaceFor("alex");
+    const store = failedAddsOf(key);
+    const failed = store.keep(keep);
+    store.startSending({ place: "home", text: "Call Sam", vars });
+    expect(store.beginSend(failed.id)).toBe(true);
+    expect(store.beginSend(failed.id)).toBe(false);
+    hearMe(meOf("alex", []));
+    expect(store.beginSend(failed.id)).toBe(true);
+    expect(store.all().map(({ text, sending }) => [text, sending])).toEqual([
+      ["Buy milk", undefined],
+      ["Call Sam", undefined],
+    ]);
+  });
+
+  it("stay in the workspace they were typed in, also over a reload", async () => {
+    const { failedAddsOf, scopesWithFailedAdds } = await import("./failedAdds");
+    failedAddsOf("user:alex:w1").keep(keep);
+    expect(failedAddsOf("user:alex:w2").all()).toEqual([]);
+    vi.resetModules();
+    const again = await import("./failedAdds");
+    expect(again.failedAddsOf("user:alex:w1").all()).toMatchObject([{ text: "Buy milk" }]);
+    expect(again.failedAddsOf("user:alex:w2").all()).toEqual([]);
+    expect(scopesWithFailedAdds("user:alex")).toEqual(["user:alex:w1"]);
   });
 });

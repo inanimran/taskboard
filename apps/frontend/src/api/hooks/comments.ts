@@ -13,8 +13,8 @@ import {
   StaleWriteError,
   type TaskComment,
 } from "@taskboard/client";
-import { api } from "../client";
 import { queryKeys } from "../keys";
+import { apiOf } from "../scope";
 import { closeQuestions } from "./home";
 import { invalidateTaskViews } from "./taskCaches";
 
@@ -22,10 +22,10 @@ export function useTaskComments(idOrKey: string | null | undefined, query?: Comm
   return useQuery({
     queryKey: queryKeys.taskComments(idOrKey ?? "", query),
     queryFn: async ({ client, queryKey }) => {
-      const page = await api.comments.list(idOrKey as string, query);
+      const page = await apiOf(client).comments.list(idOrKey as string, query);
       // A deleted task answers with an empty list. Failing instead keeps the comments, and an edit of one, open.
       if (page.total === 0 && client.getQueryData<CommentListResult>(queryKey)?.total) {
-        await api.tasks.get(idOrKey as string);
+        await apiOf(client).tasks.get(idOrKey as string);
       }
       return page;
     },
@@ -97,7 +97,7 @@ export function useCreateComment() {
       suggestedAnswers?: string[];
       idempotencyKey?: string;
     }) =>
-      api.comments.create(taskIdOrKey, body, {
+      apiOf(qc).comments.create(taskIdOrKey, body, {
         ...(suggestedAnswers !== undefined ? { suggestedAnswers } : {}),
         ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
       }),
@@ -135,7 +135,7 @@ export function useUpdateComment() {
       comments: page.comments.map((c) => (c.id === current.id ? { ...c, ...current } : c)),
     }));
   return useMutation({
-    mutationFn: ({ id, patch }: { id: string; patch: CommentPatch }) => api.comments.update(id, patch),
+    mutationFn: ({ id, patch }: { id: string; patch: CommentPatch }) => apiOf(qc).comments.update(id, patch),
     onSuccess: place,
     onError: (error) => {
       // Refused because the comment changed: show the current one at once, so the editor can ask.
@@ -155,7 +155,7 @@ export function useDismissComment() {
     }));
   return useMutation({
     mutationFn: ({ id, dismissed }: { id: string; dismissed: boolean }) =>
-      dismissed ? api.comments.dismiss(id) : api.comments.undismiss(id),
+      dismissed ? apiOf(qc).comments.dismiss(id) : apiOf(qc).comments.undismiss(id),
     onMutate: ({ id, dismissed }) => {
       let previous: string | null | undefined;
       for (const [, page] of qc.getQueriesData<CommentListResult>({
@@ -194,7 +194,7 @@ export function applyCommentDeleted(qc: QueryClient, id: string): void {
 export function useDeleteComment() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.comments.delete(id),
+    mutationFn: (id: string) => apiOf(qc).comments.delete(id),
     onSuccess: (_data, id) => applyCommentDeleted(qc, id),
     onError: () => refetchComments(qc),
   });
@@ -203,7 +203,7 @@ export function useDeleteComment() {
 export function useRestoreComment() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => api.comments.restore(id),
+    mutationFn: (id: string) => apiOf(qc).comments.restore(id),
     onSettled: () => {
       refetchComments(qc);
       invalidateTaskViews(qc);
@@ -214,7 +214,7 @@ export function useRestoreComment() {
 export function useActivity(query: ActivityListQuery, enabled = true) {
   return useQuery({
     queryKey: queryKeys.activity(query),
-    queryFn: () => api.activity.list(query),
+    queryFn: ({ client }) => apiOf(client).activity.list(query),
     enabled: enabled && Boolean(query.taskId || query.boardId),
     // A longer list replaces the shorter one without a gap. Callers remount for another task.
     placeholderData: keepPreviousData,
