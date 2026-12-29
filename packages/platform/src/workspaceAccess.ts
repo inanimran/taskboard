@@ -24,7 +24,7 @@ export function personNotFound(): ServiceError {
 }
 
 export function workspaceArchived(): ServiceError {
-  return new ServiceError("conflict", "This workspace is archived");
+  return new ServiceError("workspace_archived", "This workspace is archived");
 }
 
 /** The roles these accounts have in the workspace; somebody who is not in it is left out. */

@@ -22,7 +22,7 @@ export async function run(args: string[]): Promise<void> {
   if (!boardRef) throw new UsageError("props requires a board key or name");
   if (positionals.length > 1) throw new UsageError("props takes one board key or name");
   const ctx = await createContext(flags);
-  const resolver = createResolver(ctx.client);
+  const resolver = createResolver(ctx);
   const board = await resolveBoard(resolver, boardRef);
   const properties = await ctx.client.properties.list(board.id);
   if (ctx.json) {

@@ -42,13 +42,13 @@ export type BootstrapUserInput = {
   /** Name of the workspace that comes with the first account. */
   workspaceName?: string;
 };
-/** `role` is the one in the workspace; on the server every new account starts as a member. */
+/** On the server every new account starts as a member; `role` is the one in the workspace. */
 export type CreateUserInput = {
   username: string;
   email: string;
   password: string;
-  workspaceId: string;
-  role: string;
+  /** Without one the account is in no workspace, for example to make it the owner of a new one. */
+  workspace?: { id: string; role: string };
 };
 export type CredentialUpdate = { username?: string; email?: string; password?: string };
 export type AdminUserPatch = {
@@ -232,6 +232,24 @@ function assertPasswordBytes(password: string): void {
   }
 }
 
+/**
+ * A name or email somebody else has, for people who may not know which accounts there are. It does
+ * not say which of the two it was; callers count these, so trying them out leads nowhere.
+ */
+export class NameNotFreeError extends ServiceError {
+  constructor(hint = "") {
+    super("conflict", `That username or email can't be used.${hint}`);
+    this.name = "NameNotFreeError";
+  }
+}
+
+/** Whether the database refused an account because its username or email is in use. */
+export function isNameTaken(err: unknown): boolean {
+  const constraint = dbErrorCode(err) === "23505" ? dbErrorConstraint(err) : undefined;
+  return constraint === "users_username_unique" || constraint === "users_email_unique";
+}
+
+/** Says exactly what is taken: only for who sees all accounts anyway. */
 export function mapUserUniqueError(err: unknown): never {
   if (dbErrorCode(err) === "23505") {
     const constraint = dbErrorConstraint(err);
@@ -399,29 +417,33 @@ export async function bootstrapUserWithSession(
 }
 
 /**
- * Creates an account in a workspace. That takes both rights: managing accounts on the server, and
- * managing people with this role in the workspace.
+ * Creates an account as somebody who manages accounts on the server. Putting it in a workspace also
+ * takes the right to manage people with that role there.
  */
 export async function createUser(db: Db, input: CreateUserInput, opts: AdminWriteOptions): Promise<User> {
   const username = validateUsername(input.username);
   const email = validateEmail(input.email);
-  const role = validateRole(input.role);
+  const role = input.workspace ? validateRole(input.workspace.role) : null;
   const passwordHash = await hashPassword(input.password, opts.cost);
   try {
     return await platformTransaction(db, async (tx) => {
       const txDb = tx as unknown as Db;
-      const { workspaceId } = input;
       const actor = actorOf(await lockUsers(txDb, [opts.actorId]), opts.actorId);
       assertCanManage(actor, "member");
-      const { actorRole } = await lockAccess(txDb, { workspaceId, actorId: actor.id });
-      assertCanManageMember(actorRole, role);
+      const workspaceId = input.workspace?.id ?? null;
+      if (workspaceId !== null) {
+        const { actorRole } = await lockAccess(txDb, { workspaceId, actorId: actor.id });
+        assertCanManageMember(actorRole, role);
+      }
       const [row] = await tx
         .insert(users)
         .values({ id: randomUUID(), username, email, passwordHash, role: "member" })
         .returning();
       if (!row) throw new ServiceError("not_found", "user not found");
       const now = opts.now ?? new Date();
-      await addWorkspaceMember(txDb, { workspaceId, userId: row.id, role }, now);
+      if (workspaceId !== null && role) {
+        await addWorkspaceMember(txDb, { workspaceId, userId: row.id, role }, now);
+      }
       await initializePlatformAccount(txDb, { userId: row.id, workspaceId }, now, { timezone: null });
       return userFromRow(row);
     });
@@ -445,6 +467,12 @@ export async function listAccounts(db: Db, actorId: string): Promise<UserWithAct
   assertCanManage(actor, "member");
   const rows = await db.select().from(users).orderBy(asc(users.createdAt), asc(users.id));
   return rows.map((row) => ({ ...userFromRow(row), lastActivityAt: row.lastActiveAt }));
+}
+
+/** One account with its last activity, for whoever manages it; the caller has checked that. */
+export async function getAccount(db: Db, id: string): Promise<UserWithActivity | null> {
+  const [row] = await db.select().from(users).where(eq(users.id, id)).limit(1);
+  return row ? { ...userFromRow(row), lastActivityAt: row.lastActiveAt } : null;
 }
 
 /** Updates one account's own username, email and/or password; a new password ends sessions and reset links. */
@@ -488,6 +516,7 @@ export async function setUserCredentials(
       });
     });
   } catch (err) {
+    if (opts.expectedPasswordHash !== undefined && isNameTaken(err)) throw new NameNotFreeError();
     mapUserUniqueError(err);
   }
 }

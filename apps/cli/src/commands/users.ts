@@ -11,7 +11,9 @@ Options:
   --all             Include turned-off people
   --json            Output raw JSON
   --url <url>       Server URL
-  --token <token>   API token
+  --token <token>   Agent key
+  -w, --workspace <name>
+                    A saved workspace
   -h, --help        Show help`;
 
 const usersOptions = {
@@ -25,7 +27,7 @@ export async function run(args: string[]): Promise<void> {
   if (flags.help) return printHelp(help);
   if (positionals.length > 0) throw new UsageError("users takes no positional arguments");
   const ctx = await createContext(flags);
-  const all = await ctx.client.users.list();
+  const all = await ctx.client.members.list();
   const users = values.all === true ? all : all.filter((user) => !user.disabled);
   if (ctx.json) {
     writeJson(users);

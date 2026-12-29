@@ -35,7 +35,7 @@ export async function run(args: string[]): Promise<void> {
   const boardRef = flagString(values, "board");
   const ctx = await createContext(flags);
   const task = await ctx.client.tasks.get(key);
-  const resolver = createResolver(ctx.client);
+  const resolver = createResolver(ctx);
   let targetBoardId: string | undefined;
   let stage: BoardStage;
   if (boardRef) {

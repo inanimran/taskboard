@@ -65,13 +65,10 @@ describe("ls --due overdue", () => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       calls.push(`${init?.method ?? "GET"} ${url}`);
       if (url.endsWith("/api/v1/settings")) {
-        return jsonResponse({
-          personal: { timezone: "UTC", timeFormat: "24h" },
-          shared: { timezone: "UTC" },
-        });
+        return jsonResponse({ timezone: "UTC", timeFormat: "24h" });
       }
-      if (url.endsWith("/api/v1/boards/b1/stages")) return jsonResponse([]);
-      if (url.includes("/api/v1/tasks?")) return jsonResponse(respond(new URL(url)));
+      if (url.endsWith("/api/v1/workspaces/_self/boards/b1/stages")) return jsonResponse([]);
+      if (url.includes("/api/v1/workspaces/_self/tasks?")) return jsonResponse(respond(new URL(url)));
       throw new Error(`Unexpected request: ${url}`);
     }) as typeof fetch;
   }
@@ -88,7 +85,7 @@ describe("ls --due overdue", () => {
 
     await run(["--status", "all", "--due", "overdue", "--limit", "1"]);
 
-    const listCall = calls.find((call) => call.includes("/api/v1/tasks?")) ?? "";
+    const listCall = calls.find((call) => call.includes("/api/v1/workspaces/_self/tasks?")) ?? "";
     const query = new URL(listCall.slice(listCall.indexOf("http"))).searchParams;
     expect(query.get("dueTo")).toBe("2026-12-23");
     const text = out.join("");
@@ -112,7 +109,7 @@ describe("ls --due overdue", () => {
 
     await run(["--due", "overdue", "--limit", "2"]);
 
-    const listCalls = calls.filter((call) => call.includes("/api/v1/tasks?"));
+    const listCalls = calls.filter((call) => call.includes("/api/v1/workspaces/_self/tasks?"));
     expect(listCalls).toHaveLength(2);
     expect(new URL(listCalls[1]?.slice(listCalls[1].indexOf("http")) ?? "").searchParams.get("offset")).toBe(
       "2",

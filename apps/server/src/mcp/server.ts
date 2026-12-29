@@ -2,12 +2,12 @@ import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
-import { type Db, requestScopeOf, requestScopeSql } from "@taskboard/core";
+import { type CtxWorkspace, type Db, requestScopeOf, requestScopeSql } from "@taskboard/core";
 import { verifyApiToken } from "@taskboard/platform";
 import { bearerToken, createRequestCtx, requestOrigin } from "../auth";
 import type { EventHub } from "../events";
 import { databaseErrorInfo } from "../http";
-import { log, setActor, withRequestId } from "../log";
+import { log, setActor, setWorkspace, withRequestId } from "../log";
 import { registerTools } from "./tools";
 
 export const MCP_PATH = "/mcp";
@@ -29,10 +29,13 @@ function serverVersion(): string {
 
 const SERVER_INFO = { name: "taskboard", version: serverVersion() };
 
-const INSTRUCTIONS =
-  "Task manager for people and their AI agents. Boards (projects) hold stages (kanban columns) and tasks with " +
+/** What every agent reads first. The key decides the workspace, so no tool asks for one. */
+const instructionsFor = ({ name, slug }: CtxWorkspace): string =>
+  "Task manager for people and their AI agents. " +
+  `Your key works in one workspace, ${JSON.stringify(name)} (address ${slug}); you see nothing of any other. ` +
+  "Boards (projects) hold stages (kanban columns) and tasks with " +
   "identifiers like WEB-12; board keys look like WEB. Start with list_boards and list_tasks; " +
-  "list_boards and home return today (YYYY-MM-DD) and your owner's time zone. Use get_task for notes, " +
+  "list_boards and home return the workspace, today (YYYY-MM-DD) and the time zone of your key's owner. Use get_task for notes, " +
   "subtasks, dependencies, comments and activity, and get_agent_prompt to hand a task to another agent. " +
   'When choosing work, list open tasks that are not waiting (status="open", waiting=false) and finish ' +
   "open dependencies first. Write @WEB-12 in notes or a comment to link another task. Labels are per " +
@@ -86,7 +89,7 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
   try {
     token = raw
       ? await verifyApiToken(deps.db, raw, deps.now(), {
-          scopeSql: requestScopeSql,
+          scopeSql: requestScopeSql(null),
           parseScope: requestScopeOf,
         })
       : null;
@@ -117,7 +120,7 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
       deps,
       `token:${token.name}`,
       token.userId,
-      { tz: token.tz, workspace: token.workspace, role: null },
+      { tz: token.tz, workspace: token.workspace, role: null, archived: token.archived },
       undefined,
       requestOrigin(req.url, req.headers, deps.trustProxy),
       `token:${token.id}`,
@@ -125,7 +128,8 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
   } catch (err) {
     return setupFailure(err);
   }
-  const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS });
+  setWorkspace(ctx.workspace.id);
+  const server = new McpServer(SERVER_INFO, { instructions: instructionsFor(ctx.workspace) });
   registerTools(server, ctx);
   // Stateless endpoint: tools never change during a session, so do not advertise listChanged.
   server.server.registerCapabilities({ tools: { listChanged: false } });

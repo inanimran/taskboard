@@ -18,6 +18,8 @@ export function accountEventQueryKeys(entity: string): readonly (readonly unknow
   if (entity === "user") {
     return [queryKeys.users, queryKeys.userLinks, queryKeys.auth, queryKeys.tokens];
   }
+  // A person's own place in a workspace, or its name or address: the session says which it shows now.
+  if (entity === "workspace") return [queryKeys.auth];
   if (entity === "user_link") return [queryKeys.users, queryKeys.userLinks];
   if (entity === "token") return [queryKeys.tokens];
   return null;

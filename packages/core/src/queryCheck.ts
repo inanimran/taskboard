@@ -20,6 +20,22 @@ const PEOPLE = new Map([
   ["user_settings", "user_id"],
 ]);
 
+/** Words with brackets behind them that are SQL itself, not a call. */
+const BEFORE_BRACKETS = new Set(
+  (
+    "and any array as between by case conflict distinct else except exists filter from having in " +
+    "intersect is join lateral limit not offset on or over returning select set then union using values when where"
+  ).split(" "),
+);
+
+/** The functions this package calls. One that takes SQL or a table's name as text must never be here. */
+const FUNCTIONS = new Set(
+  (
+    "coalesce count extract json_each json_typeof jsonb_array_elements jsonb_array_elements_text " +
+    "jsonb_to_recordset left lower max min nullif pg_advisory_xact_lock string_agg sum to_char"
+  ).split(" "),
+);
+
 type Token = { kind: "word" | "name" | "param" | "text" | "sign"; value: string } | Group;
 type Group = { kind: "group"; value: "(" | "case"; tokens: Token[] };
 
@@ -144,6 +160,10 @@ class Checker {
   readonly ctes = new Set<string>();
   /** The words that name a table which has been held to the workspace, or refused. */
   private readonly seen = new Set<Token>();
+  /** What tables and derived tables are called in the statement; only these may stand before a dot. */
+  private readonly aliases = new Set<string>();
+  /** Names with a list of columns in brackets behind them, which looks like a call of a function. */
+  private readonly listed = new Set<Token>();
   constructor(
     readonly params: unknown[],
     readonly workspaceId: string,
@@ -162,17 +182,35 @@ class Checker {
   /**
    * Refuses every form of SQL the rest does not read, such as `(table tasks)`: a table's name is only
    * all right where it was seen as a table, in front of a column, or as the name something is given.
+   * Functions can read tables from a text they are handed, so only the ones listed above may be called.
    */
   private leavesNothingOut(tokens: Token[]): void {
     let locks = false;
     tokens.forEach((token, index) => {
-      if (isGroup(token)) this.leavesNothingOut(token.tokens);
+      if (isGroup(token)) {
+        this.leavesNothingOut(token.tokens);
+        return;
+      }
       const before = tokens[index - 1];
+      const after = tokens[index + 1];
       // The names after `for update of`, which are those of tables seen before.
       locks = isWord(before, "of") || (locks && (isSign(token, ",") || isSign(before, ",")));
-      if (!isName(token) || !ALL.has(token.value) || this.seen.has(token)) return;
+      if (!isName(token)) return;
+      const afterDot = isSign(before, ".");
+      const owner = tokens[index - 2];
+      if (afterDot && !(isName(owner) && this.aliases.has(owner.value))) {
+        refuse(`it reads something of ${isName(owner) ? owner.value : "a value"}, which is no table here`);
+      }
+      if (isGroup(after) && after.value === "(" && !this.listed.has(token)) {
+        const known = token.kind === "word" && !afterDot;
+        if (!known || !(BEFORE_BRACKETS.has(token.value) || FUNCTIONS.has(token.value))) {
+          refuse(`it calls ${token.value}, which is not in the list of functions this check knows`);
+        }
+      }
+      if (isWord(token, "table")) refuse("it uses `table`; write `select … from`");
+      if (!ALL.has(token.value) || this.seen.has(token) || afterDot) return;
       if (locks || isWord(before, "as")) return;
-      if (isSign(before, ".") || isSign(tokens[index + 1], ".")) return;
+      if (isSign(after, ".") && this.aliases.has(token.value)) return;
       refuse(`it names ${token.value} where this check does not expect a table`);
     });
   }
@@ -195,6 +233,7 @@ class Checker {
     for (;;) {
       const name = tokens[i++];
       if (!isName(name)) refuse("its `with` cannot be read");
+      this.listed.add(name);
       if (ALL.has(name.value)) refuse(`it calls something else ${name.value}`);
       this.ctes.add(name.value);
       if (isGroup(tokens[i])) i += 1;
@@ -238,7 +277,13 @@ class Checker {
       const next = tokens[i];
       const named = next?.kind === "name" || (next?.kind === "word" && !this.ends(next));
       const alias = named ? (next as { value: string }).value : isGroup(token) ? "" : token.value;
-      if (named) i += 1;
+      if (alias) this.aliases.add(alias);
+      if (named) {
+        this.listed.add(next as Token);
+        // A derived table may be called like a real one; it hides that here.
+        if (isGroup(token) || isFunction) this.seen.add(next as Token);
+        i += 1;
+      }
       if (isGroup(tokens[i])) i += 1;
       if (derived.has(alias) || sources.some((source) => source.alias === alias)) {
         refuse(`it uses the name ${alias} twice`);
@@ -350,6 +395,7 @@ class Checker {
   }
 
   private select(tokens: Token[], outer: Outer): void {
+    if (tokens.some((token) => isWord(token, "into"))) refuse("it makes a table with `select … into`");
     const from = this.indexOfFrom(tokens);
     const names = from < 0 ? outer : this.sources(tokens, from + 1, [], outer);
     this.inside(tokens, names);
@@ -373,6 +419,7 @@ class Checker {
     const next = tokens[i];
     const named = next?.kind === "name" || (next?.kind === "word" && !this.ends(next));
     const first = { table: target.value, alias: named ? (next as { value: string }).value : target.value };
+    this.aliases.add(first.alias);
     if (named) i += 1;
     if (isUpdate) {
       if (!isWord(tokens[i], "set")) refuse("the table it changes cannot be read");
@@ -403,6 +450,8 @@ class Checker {
     if (!isWord(into, "into") || !isName(table) || !SCOPED.has(table.value))
       refuse("it adds to an unknown table");
     this.seen.add(table);
+    this.listed.add(table);
+    this.aliases.add(table.value).add("excluded");
     if (!isGroup(columns)) refuse(`it does not name the columns of ${table.value}`);
     const at = byComma(columns.tokens).findIndex(
       ([column, more]) => isName(column) && column.value === "workspace_id" && !more,

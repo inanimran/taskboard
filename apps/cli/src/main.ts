@@ -17,6 +17,7 @@ import * as reopen from "./commands/reopen";
 import * as rm from "./commands/rm";
 import * as show from "./commands/show";
 import * as users from "./commands/users";
+import * as workspaces from "./commands/workspaces";
 import { describeError, UsageError } from "./errors";
 
 type Command = {
@@ -41,12 +42,14 @@ const COMMANDS: Record<string, Command> = {
   prompt,
   home,
   users,
+  workspaces,
 };
 
 const GLOBAL_HELP = `Usage: taskboard <command> [options]
 
 Commands:
-  login      Verify and save server URL and API token
+  login      Save an agent key for a workspace
+  workspaces List the saved workspaces, or choose one
   boards     List boards
   props      List a board's custom properties
   ls         List tasks
@@ -64,14 +67,16 @@ Commands:
   users      List people who can be assigned tasks
 
 Global options:
+  -w, --workspace <name>
+                    A saved workspace; with a key given directly, the address it must be for
   --json            Output raw JSON (for scripts and agents)
   --url <url>       Server URL (overrides TASKBOARD_URL and config)
-  --token <token>   API token (overrides TASKBOARD_TOKEN and config)
+  --token <token>   Agent key (overrides TASKBOARD_TOKEN and config)
   -h, --help        Show help (also per command)
   --version         Show version
 
 Environment:
-  TASKBOARD_URL, TASKBOARD_TOKEN
+  TASKBOARD_URL, TASKBOARD_TOKEN, TASKBOARD_WORKSPACE
   Config file: $XDG_CONFIG_HOME/taskboard/config.json (default ~/.config/taskboard/config.json)
 
 Run 'taskboard <command> --help' for command options.`;
@@ -118,14 +123,14 @@ function splitArgv(argv: string[]): {
       index += 1;
       continue;
     }
-    if (arg === "--url" || arg === "--token") {
+    if (arg === "--url" || arg === "--token" || arg === "--workspace" || arg === "-w") {
       const value = argv[index + 1];
       if (value === undefined) throw new UsageError(`Option ${arg} requires a value`);
       prefix.push(arg, value);
       index += 2;
       continue;
     }
-    if (arg.startsWith("--url=") || arg.startsWith("--token=")) {
+    if (/^--(url|token|workspace)=/.test(arg)) {
       prefix.push(arg);
       index += 1;
       continue;

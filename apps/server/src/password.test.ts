@@ -46,7 +46,10 @@ describe("password change", () => {
   it("refuses a bearer token", async () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
-    const created = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "agent" }));
+    const created = await app.request(
+      "/api/v1/workspaces/main/tokens",
+      sessionInit(cookie, "POST", { name: "agent" }),
+    );
     const { token } = await json<{ token: string }>(created);
 
     const res = await app.request("/api/v1/auth/password", {
@@ -62,7 +65,10 @@ describe("password change", () => {
     const { cookie: oldCookie } = await login();
     const { cookie: otherCookie } = await login();
 
-    const created = await app.request("/api/v1/tokens", sessionInit(oldCookie, "POST", { name: "agent" }));
+    const created = await app.request(
+      "/api/v1/workspaces/main/tokens",
+      sessionInit(oldCookie, "POST", { name: "agent" }),
+    );
     const { token } = await json<{ token: string }>(created);
 
     let closedStreams = 0;
@@ -102,7 +108,7 @@ describe("password change", () => {
     expect((await login(TEST_USER.username, TEST_USER.password)).res.status).toBe(401);
     expect((await login(TEST_USER.username, NEW_PASSWORD)).res.status).toBe(200);
 
-    const boards = await app.request("/api/v1/boards", {
+    const boards = await app.request("/api/v1/workspaces/main/boards", {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(boards.status).toBe(200);
@@ -276,7 +282,7 @@ describe("username change", () => {
     const takenBody = await json<{ error: { code: string; message: string } }>(taken);
     expect(takenBody.error).toMatchObject({
       code: "conflict",
-      message: "That username is already taken",
+      message: "That username or email can't be used.",
     });
 
     const res = await app.request(
@@ -295,7 +301,10 @@ describe("username change", () => {
       throttle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
     });
     const { cookie } = await login();
-    const created = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "agent" }));
+    const created = await app.request(
+      "/api/v1/workspaces/main/tokens",
+      sessionInit(cookie, "POST", { name: "agent" }),
+    );
     const { token } = await json<{ token: string }>(created);
 
     const withToken = await app.request("/api/v1/auth/username", {
@@ -347,7 +356,7 @@ describe("username change", () => {
       );
       expect(taken.status).toBe(409);
       expect(await json(taken)).toMatchObject({
-        error: { code: "conflict", message: "That email is already taken" },
+        error: { code: "conflict", message: "That username or email can't be used." },
       });
 
       const res = await app.request(
@@ -357,7 +366,7 @@ describe("username change", () => {
       expect(res.status).toBe(200);
       expect((await json<{ user: { email: string; role: string } }>(res)).user).toMatchObject({
         email: "new@example.com",
-        role: "owner",
+        serverRole: "owner",
       });
       expect((await login(TEST_USER.username, TEST_USER.password)).res.status).toBe(200);
       expect((await login("new@example.com", TEST_USER.password)).res.status).toBe(200);

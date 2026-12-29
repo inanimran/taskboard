@@ -7,7 +7,7 @@ import {
   listAllWorkspaces,
   purgeTrash,
 } from "@taskboard/core";
-import { purgeExpiredSessions, purgeOldLinks } from "@taskboard/platform";
+import { purgeExpiredSessions, purgeOldLinks, purgeServerIdempotencyKeys } from "@taskboard/platform";
 import type { EventHub } from "./events";
 import { log } from "./log";
 
@@ -103,6 +103,7 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
       const at = now();
       const purged = await purgeExpiredSessions(db, at);
       const links = await purgeOldLinks(db, at);
+      await purgeServerIdempotencyKeys(db, at);
       if (purged > 0 || links > 0) {
         log.info({ component: "sessions" }, `purged ${purged} expired, ${links} old links`);
       }

@@ -1,7 +1,7 @@
-import type { UserLink } from "@taskboard/client";
 import { useState } from "react";
 import { errorMessage, isApiError } from "../../../api/client";
 import { useRevokeUserLink } from "../../../api/hooks";
+import type { UserLink } from "../../../api/hooks/people";
 import { formatLinkExpiry, roleLabel } from "../../../lib/peopleLogic";
 import { useRequestGuard } from "../../../lib/requestGuard";
 import { Badge, Button, useToast } from "../../../ui";
@@ -19,12 +19,12 @@ export function OpenLinksSection({
   const { toast } = useToast();
   const [revokingId, setRevokingId] = useState<string | null>(null);
 
-  const handleRevoke = async (id: string) => {
+  const handleRevoke = async (link: UserLink) => {
     const claim = guard.begin();
     if (!claim) return;
-    setRevokingId(id);
+    setRevokingId(link.id);
     try {
-      await revoke.mutateAsync(id);
+      await revoke.mutateAsync(link);
       if (!claim.current()) return;
       toast({ title: "Revoked open link" });
     } catch (err) {
@@ -96,7 +96,7 @@ export function OpenLinksSection({
                 aria-label={revokeName}
                 className="text-danger! hover:bg-danger-soft! hover:text-danger!"
                 loading={revokingId === link.id}
-                onClick={() => void handleRevoke(link.id)}
+                onClick={() => void handleRevoke(link)}
               >
                 Revoke
               </Button>

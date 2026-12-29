@@ -1,17 +1,17 @@
 import { type Ctx, dbErrorCode, ServiceError } from "@taskboard/core";
-import type { ApiTokenRecord, RequestScope, User } from "@taskboard/platform";
+import type { ApiTokenRecord, User } from "@taskboard/platform";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
 
 export type AuthInfo =
-  { kind: "session"; user: User; sessionToken: string } | { kind: "token"; token: ApiTokenRecord };
+  | { kind: "session"; user: User; sessionToken: string }
+  | { kind: "token"; token: ApiTokenRecord & { workspaceId: string } };
 
 export type AppEnv = {
   Variables: {
-    /** Missing only under /auth, for somebody who is in no workspace. */
+    /** Only below /workspaces/:workspace; elsewhere there is none. */
     ctx: Ctx;
-    scope: RequestScope;
     auth: AuthInfo;
   };
 };
@@ -108,6 +108,7 @@ export function mapError(err: unknown): ErrorMapping {
         : err.code === "invalid_credentials"
           ? 401
           : err.code === "conflict" ||
+              err.code === "workspace_archived" ||
               err.code === "stale_write" ||
               err.code === "idempotency_conflict" ||
               err.code === "idempotency_gone"

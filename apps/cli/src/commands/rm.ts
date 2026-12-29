@@ -12,7 +12,9 @@ Options:
   --yes, -y         Skip confirmation
   --json            Output raw JSON
   --url <url>       Server URL
-  --token <token>   API token
+  --token <token>   Agent key
+  -w, --workspace <name>
+                    A saved workspace
   -h, --help        Show help`;
 
 const rmOptions = {

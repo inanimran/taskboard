@@ -15,16 +15,29 @@ export function normalizeTimezone(value: string): string | null {
 }
 
 /** The workspace a request works in, with its time zone. */
-export type RequestWorkspace = { id: string; slug: string; timezone: string };
-export type StoredWorkspace = { id: string; slug: string; timezone: string | null; role: UserRole };
+export type RequestWorkspace = { id: string; slug: string; name: string; timezone: string };
+export type StoredWorkspace = Omit<RequestWorkspace, "timezone"> & {
+  timezone: string | null;
+  role: UserRole;
+  archived: boolean;
+};
 
-/** `role` is the caller's in that workspace; both are null for an account that is in none. */
-export type RequestScope = { tz: string; workspace: RequestWorkspace | null; role: UserRole | null };
+/**
+ * `workspace` is null when a request names none, or one its caller is not in; `role` is the caller's
+ * in it. In an archived one nobody works, not even its owner.
+ */
+export type RequestScope = {
+  tz: string;
+  workspace: RequestWorkspace | null;
+  role: UserRole | null;
+  archived: boolean;
+};
 
 export type RequestScopeOptions = {
   /** SQL columns owned by core, added to the one authentication lookup query. */
   scopeSql?: (
     userId: SQLWrapper,
+    /** The workspace a key is for; without one it is the one the request names. */
     keyWorkspaceId?: SQLWrapper,
   ) => {
     personal: SQL<string | null>;
@@ -40,5 +53,5 @@ export type RequestScopeOptions = {
 /** Fallback when core did not supply a parser (platform-only callers). */
 export function defaultRequestScope(personal: string | null | undefined): RequestScope {
   const tz = typeof personal === "string" ? (normalizeTimezone(personal) ?? "UTC") : "UTC";
-  return { tz, workspace: null, role: null };
+  return { tz, workspace: null, role: null, archived: false };
 }

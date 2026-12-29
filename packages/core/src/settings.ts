@@ -1,19 +1,12 @@
-import { userSettings } from "@taskboard/database/schema";
 import { canManageMember } from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { z } from "zod";
 import { type Ctx, lockAccounts, tx } from "./ctx";
 import { defaultBoardIdSql } from "./services/boardDefaults";
 import { writeDefaultBoard } from "./services/boards";
 import { memberRole } from "./services/memberRole";
-import {
-  defaultStagesField,
-  getSharedSettings,
-  type SharedSettings,
-  sharedSettingsOf,
-  timezoneSchema,
-} from "./sharedSettings";
+import { defaultStagesField, type SharedSettings, sharedSettingsOf, timezoneSchema } from "./sharedSettings";
 import { TIME_FORMATS, type TimeFormat } from "./time";
 
 export { type AgentSeenCursor, getAgentSeenCursor, storeAgentSeenCursor } from "./agentSeen";
@@ -29,8 +22,6 @@ const timeFormatField = z.enum(TIME_FORMATS);
 
 const personalPatchSchema = z
   .object({
-    timezone: timezoneSchema.optional(),
-    timeFormat: timeFormatField.optional(),
     defaultBoardId: z.string().min(1).max(64).nullable().optional(),
   })
   .strict();
@@ -65,7 +56,10 @@ export type PersonalSettingsPatch = z.infer<typeof personalPatchSchema>;
 export type SharedSettingsPatch = z.infer<typeof sharedPatchSchema>;
 export type SettingsPatch = z.input<typeof settingsPatchSchema>;
 
-/** All settings: the caller's personal ones and the shared ones, in one query. */
+/**
+ * Everything a screen of the workspace needs, in one query: the caller's personal settings, with their
+ * own time zone and time format to read, and the shared ones.
+ */
 export async function getSettings(ctx: Ctx): Promise<Settings> {
   const result = await ctx.ws.execute<{
     shared_timezone: string | null;
@@ -110,8 +104,8 @@ export async function getSettings(ctx: Ctx): Promise<Settings> {
 }
 
 /**
- * Applies a settings patch. Personal settings belong to the signed-in person and never to an API
- * key; shared settings belong to the workspace's owner and admins, re-checked under lock inside the transaction.
+ * Changes settings of this workspace; for a person's own time zone see `ownSettings.ts`. Personal ones
+ * belong to the signed-in person and never to an API key; shared settings belong to the workspace's owner and admins, re-checked under lock inside the transaction.
  */
 export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Settings> {
   const parsed = settingsPatchSchema.safeParse(patch);
@@ -155,27 +149,6 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Se
     if (!role) throw new ServiceError("not_found", "Workspace not found");
     if (changesShared && !canManageMember(role, "member")) {
       throw new ServiceError("forbidden", "Only owners and admins can change shared settings");
-    }
-    const hasTimezone = personal.timezone !== undefined;
-    const hasTimeFormat = personal.timeFormat !== undefined;
-    if (hasTimezone || hasTimeFormat) {
-      let existing: { timezone: string; timeFormat: TimeFormat } | undefined;
-      if (!hasTimezone || !hasTimeFormat) {
-        [existing] = await ctx.server
-          .select({ timezone: userSettings.timezone, timeFormat: userSettings.timeFormat })
-          .from(userSettings)
-          .where(eq(userSettings.userId, userId))
-          .limit(1);
-      }
-      const timezone = personal.timezone ?? existing?.timezone ?? (await getSharedSettings(ctx)).timezone;
-      const timeFormat = personal.timeFormat ?? existing?.timeFormat ?? "auto";
-      await ctx.server
-        .insert(userSettings)
-        .values({ userId, timezone, timeFormat, updatedAt: nowIso })
-        .onConflictDoUpdate({
-          target: userSettings.userId,
-          set: { timezone, timeFormat, updatedAt: nowIso },
-        });
     }
     if (personal.defaultBoardId !== undefined) {
       await writeDefaultBoard(ctx, personal.defaultBoardId);

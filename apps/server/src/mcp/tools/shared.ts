@@ -1,5 +1,5 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { ServiceError } from "@taskboard/core";
+import { type Ctx, ServiceError } from "@taskboard/core";
 import { z } from "zod";
 import { databaseErrorInfo } from "../../http";
 import { log, withRequestId } from "../../log";
@@ -31,6 +31,11 @@ function compact(value: unknown, path: string[] = [], keepEmpty = false): unknow
     return out;
   }
   return value;
+}
+
+/** The workspace the key works in, for an agent that has several keys. */
+export function workspaceOf({ workspace: { name, slug } }: Ctx) {
+  return { name, slug };
 }
 
 export function textResult(value: unknown): CallToolResult {

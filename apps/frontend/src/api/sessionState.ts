@@ -1,5 +1,5 @@
-import type { MeResponse } from "@taskboard/client";
 import { isApiError } from "./client";
+import type { Me } from "./me";
 
 /**
  * Where the app stands before it can render a signed-in page:
@@ -19,7 +19,7 @@ export function isServerUnreachable(error: unknown): boolean {
   return Boolean(error) && !isUnauthorizedError(error);
 }
 
-export function classifySession(me: MeResponse | null | undefined, error: unknown): SessionState {
+export function classifySession(me: Me | null | undefined, error: unknown): SessionState {
   if (me && (me.user || me.token)) return "authenticated";
   if (me === null || (me && !me.user && !me.token)) return "signed-out";
   if (isUnauthorizedError(error)) return "unauthorized";

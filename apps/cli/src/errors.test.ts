@@ -13,7 +13,7 @@ describe("error reporting", () => {
     });
     let caught: unknown;
     try {
-      await client.tasks.list();
+      await client.workspace("main").tasks.list();
     } catch (err) {
       caught = err;
     }

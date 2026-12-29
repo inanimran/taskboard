@@ -5,17 +5,10 @@ import {
   useQueries,
   useQueryClient,
 } from "@tanstack/react-query";
-import type {
-  BoardCards,
-  BoardStage,
-  Label,
-  MeResponse,
-  NewTask,
-  Task,
-  UserListItem,
-} from "@taskboard/client";
+import type { BoardCards, BoardStage, Label, NewTask, Task, UserListItem } from "@taskboard/client";
 import { api } from "../client";
 import { queryKeys } from "../keys";
+import type { Me } from "../me";
 import { randomId } from "../ownEvents";
 import { labelsQuery } from "../queries";
 import { removeTask, resolveBoardKeys } from "./taskCaches";
@@ -118,7 +111,7 @@ export function useQuickCreateTask() {
       const assigneeId = vars.input.assigneeId ?? null;
       const users = qc.getQueryData<UserListItem[]>(queryKeys.users) ?? [];
       const listed = assigneeId ? users.find((user) => user.id === assigneeId) : undefined;
-      const me = qc.getQueryData<MeResponse>(queryKeys.auth)?.user;
+      const me = qc.getQueryData<Me>(queryKeys.auth)?.user;
       const nowIso = new Date().toISOString();
       const assignment: AssignmentFields = assigneeId
         ? {

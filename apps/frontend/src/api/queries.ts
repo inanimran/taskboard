@@ -5,7 +5,6 @@ import type {
   BoardListQuery,
   BoardListResult,
   CalendarQuery,
-  MeResponse,
   Settings,
   Task,
 } from "@taskboard/client";
@@ -13,17 +12,18 @@ import { cardsQueryFor } from "../components/board/filters";
 import { parseBoardSearch } from "../components/board/search";
 import { buildMondayMonthGrid, dayKey, safeTimezone, stepYearMonth } from "../lib/date";
 import { fetchAllOpenTasks } from "../lib/reassignTasks";
-import { api, recoverInterval } from "./client";
+import { api, loadMe, recoverInterval } from "./client";
 import { withPendingDefaultStages } from "./defaultStages";
 import { queryKeys } from "./keys";
+import type { Me } from "./me";
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** Query options shared by the hooks and the code that loads data before a page renders. */
 
-export const meQuery = queryOptions<MeResponse | null>({
+export const meQuery = queryOptions<Me | null>({
   queryKey: queryKeys.auth,
-  queryFn: () => api.auth.me(),
+  queryFn: loadMe,
   retry: false,
   // A missing server is tried again in the background; a 401 is final and goes to login.
   refetchInterval: recoverInterval,
@@ -119,7 +119,7 @@ export const calendarQuery = (query: CalendarQuery) =>
 // same queries, finished or not, and fresh ones aren't requested again.
 // ---------------------------------------------------------------------------
 
-function isSignedIn(me: MeResponse | null | undefined): boolean {
+function isSignedIn(me: Me | null | undefined): boolean {
   return Boolean(me && (me.user || me.token));
 }
 
@@ -128,7 +128,7 @@ function isSignedIn(me: MeResponse | null | undefined): boolean {
  * logged as 401) before login. It never starts another session request when one already failed.
  */
 export function whenSignedIn(qc: QueryClient, load: () => void): void {
-  const cached = qc.getQueryData<MeResponse | null>(queryKeys.auth);
+  const cached = qc.getQueryData<Me | null>(queryKeys.auth);
   if (isSignedIn(cached)) {
     load();
     return;
@@ -137,12 +137,12 @@ export function whenSignedIn(qc: QueryClient, load: () => void): void {
   const state = qc.getQueryState(queryKeys.auth);
   if (!state) {
     void qc.prefetchQuery(meQuery).then(() => {
-      if (isSignedIn(qc.getQueryData<MeResponse | null>(queryKeys.auth))) load();
+      if (isSignedIn(qc.getQueryData<Me | null>(queryKeys.auth))) load();
     });
     return;
   }
   if (state.status !== "pending") return;
-  const pending = qc.getQueryCache().find<MeResponse | null>({ queryKey: queryKeys.auth })?.promise;
+  const pending = qc.getQueryCache().find<Me | null>({ queryKey: queryKeys.auth })?.promise;
   if (!pending) return;
   void pending.then(
     (me) => {

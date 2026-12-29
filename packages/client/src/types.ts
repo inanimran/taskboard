@@ -36,6 +36,8 @@ import type {
   NewPropertyInput,
   NewStageInput,
   NewTask,
+  OwnSettings,
+  OwnSettingsPatch,
   PropertyOption,
   PropertyPatch,
   PropertyType,
@@ -95,9 +97,27 @@ export type StageDeleteInput = DeleteStageOptions;
 export type TokenCreateInput = { name: string };
 export type CreateTokenResponse = { token: string; record: ApiTokenRecord };
 export type ListedApiToken = ApiTokenRecord & { username: string };
-/** The signed-in person: `role` is theirs in the workspace they work in, `serverRole` on the server. */
-export type SignedInUser = User & { serverRole: User["role"] };
-export type LoginResponse = { user: SignedInUser };
+/** The account that is signed in. Its role in a workspace comes with the workspace. */
+export type SignedInUser = {
+  id: string;
+  username: string;
+  email: string;
+  serverRole: UserRole;
+  createdAt: string;
+};
+/** A workspace somebody is in, with their role there. */
+export type Workspace = {
+  id: string;
+  /** Its address: `/<slug>` in the web app. */
+  slug: string;
+  name: string;
+  /** When it was archived; nobody can work in it until its owner brings it back. */
+  archivedAt: string | null;
+  createdAt: string;
+  role: UserRole;
+  /** Whom to ask, for example to bring an archived one back. */
+  owner: { id: string; username: string };
+};
 export type SetupStatus = { needed: boolean };
 export type SetupAccountInput = {
   code: string;
@@ -119,35 +139,62 @@ export type AdminUser = PublicUser & {
   /** The role in the workspace. */
   role: UserRole;
   disabledAt: string | null;
-  createdAt: string;
-  /** This and `serverRole` are only there for who manages accounts on the server. */
+  joinedAt: string;
+  /** These three are only there for who manages accounts on the server. */
+  createdAt?: string;
   lastActivityAt?: string | null;
   serverRole?: UserRole;
   /** Only in the admin answer of GET /users: open live tasks assigned to this person. */
   openTasks?: number;
 };
 export type UserListItem = PublicUser | FormerUser | AdminUser;
-export type CreateUserInput = { username: string; email: string; password: string; role: UserRole };
-export type UpdateUserInput = {
+/** An account as the server's owner and admins see it, whatever workspaces it is in. */
+export type Account = {
+  id: string;
+  username: string;
+  email: string;
+  serverRole: UserRole;
+  disabled: boolean;
+  disabledAt: string | null;
+  createdAt: string;
+  lastActivityAt: string | null;
+};
+export type CreateAccountInput = {
+  username: string;
+  email: string;
+  password: string;
+  /** Address or id of a workspace to put the person in, with their role there. */
+  workspace?: string;
   role?: UserRole;
+};
+export type UpdateAccountInput = {
   serverRole?: UserRole;
   disabled?: boolean;
   username?: string;
   email?: string;
 };
-export type UserLink = {
+type OpenLink = {
   id: string;
-  kind: "invite" | "reset";
-  role: UserRole | null;
-  userId: string | null;
   createdByUserId: string;
   createdAt: string;
   expiresAt: string;
   usedAt: string | null;
   revokedAt: string | null;
 };
-export type CreateUserLinkInput = { kind: "invite"; role: UserRole } | { kind: "reset"; userId: string };
-export type CreatedUserLink = { link: UserLink; path: string };
+/** A link into a workspace. */
+export type Invite = OpenLink & { role: UserRole };
+/** A link to set a new password. */
+export type ResetLink = OpenLink & { userId: string };
+/** A new link; `path` holds its secret, which is shown only this once. */
+export type Created<Link> = { link: Link; path: string };
+/** A workspace as the server's owner and admins see it, without anything from inside. */
+export type ServerWorkspace = Omit<Workspace, "role" | "owner"> & { owner: PublicUser };
+export type CreateWorkspaceInput = {
+  name: string;
+  slug: string;
+  /** Who owns it, when that is not whoever creates it. */
+  ownerId?: string;
+};
 export type InspectedLink =
   { kind: "invite"; workspaceName: string; role: UserRole } | { kind: "reset"; username: string };
 export type AcceptLinkInput = {
@@ -157,10 +204,14 @@ export type AcceptLinkInput = {
   email?: string;
   timezone?: string;
 };
+/** Who asks, and the workspaces they are in, by when they joined; for a key only the one it is for. */
 export type MeResponse = {
   user: SignedInUser | null;
   token: (Pick<ApiTokenRecord, "id" | "name" | "prefix"> & { userId?: string }) | null;
+  workspaces: Workspace[];
 };
+/** Signing in, setup, links and changes to one's own account all answer who is signed in now. */
+export type LoginResponse = MeResponse;
 export type TrashListResult = { items: TrashItem[]; total: number };
 export type CommentListResult = { comments: TaskComment[]; total: number };
 
@@ -216,6 +267,8 @@ export type {
   NewPropertyInput,
   NewStageInput,
   NewTask,
+  OwnSettings,
+  OwnSettingsPatch,
   PropertyOption,
   PropertyPatch,
   PropertyType,

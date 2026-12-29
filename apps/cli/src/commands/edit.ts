@@ -117,14 +117,14 @@ export async function run(args: string[]): Promise<void> {
   if (title !== undefined) patch.title = title;
   if (priority !== undefined) patch.priority = priority;
   if (assignee !== undefined) {
-    const resolved = await resolveAssignee(createResolver(ctx.client), assignee, {
+    const resolved = await resolveAssignee(createResolver(ctx), assignee, {
       allowNone: true,
       allowUnassigned: true,
     });
     patch.assigneeId = resolved === "unassigned" ? null : resolved;
   }
   if (due !== undefined) {
-    const tz = dueNeedsTimezone(due) ? await getTimezone(ctx.client) : "";
+    const tz = dueNeedsTimezone(due) ? await getTimezone(ctx.server) : "";
     patch.dueAt = dueValue(due, tz, ctx.now);
   }
   if (notesInput !== undefined) patch.notes = (await resolveNotes(notesInput)) ?? null;
@@ -138,7 +138,7 @@ export async function run(args: string[]): Promise<void> {
   let addLabelIds: string[] = [];
   let removeLabelIds: string[] = [];
   if (current && (labels.length > 0 || unlabels.length > 0)) {
-    const boardLabels = await createResolver(ctx.client).labels(current.boardId);
+    const boardLabels = await createResolver(ctx).labels(current.boardId);
     addLabelIds = [...new Set(labels.map((ref) => pickLabel(boardLabels, ref).id))];
     removeLabelIds = [...new Set(unlabels.map((ref) => pickLabel(boardLabels, ref).id))];
   }

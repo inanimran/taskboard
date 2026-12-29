@@ -1,7 +1,8 @@
-import type { Settings, SettingsPatch } from "@taskboard/client";
+import type { Settings } from "@taskboard/client";
+import type { ShownSettingsPatch } from "./hooks/settings";
 
 /** The settings shown while a change is on its way, leaving the previous value untouched. */
-export function applySettingsPatch(settings: Settings, patch: SettingsPatch): Settings {
+export function applySettingsPatch(settings: Settings, patch: ShownSettingsPatch): Settings {
   const next: Settings = {
     personal: { ...settings.personal },
     shared: { ...settings.shared },
@@ -34,7 +35,7 @@ export type SettingsInvalidation = {
 };
 
 /** Which caches a settings change can affect; a personal format change only updates settings. */
-export function settingsInvalidation(patch: SettingsPatch): SettingsInvalidation {
+export function settingsInvalidation(patch: ShownSettingsPatch): SettingsInvalidation {
   const timezoneChanged = patch.personal?.timezone !== undefined || patch.shared?.timezone !== undefined;
   const defaultBoardChanged = patch.personal?.defaultBoardId !== undefined;
   return {

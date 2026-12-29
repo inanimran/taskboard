@@ -146,7 +146,7 @@ it("knows nothing about people of another workspace", async () => {
   const kim = await createTestCtx({
     db,
     actor: "kim",
-    workspace: { id: other.id, slug: "other", timezone: "UTC" },
+    workspace: { id: other.id, slug: "other", name: "Other", timezone: "UTC" },
   });
   const inOther = createCtx({ ...kim, db });
   await addWorkspaceMember(db, { workspaceId: other.id, userId: samId, role: "member" }, NOW);

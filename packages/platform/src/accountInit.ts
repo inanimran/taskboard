@@ -7,9 +7,12 @@ export type AccountInitOptions = {
   firstShared?: boolean;
 };
 
+/** `workspaceId` is null for an account that is in no workspace yet. */
+export type NewAccount = { userId: string; workspaceId: string | null };
+
 export type AccountInitializer = (
   db: Db,
-  account: { userId: string; workspaceId: string },
+  account: NewAccount,
   now: Date,
   opts: AccountInitOptions,
 ) => Promise<void>;
@@ -24,7 +27,7 @@ export function configureAccountInit(next: AccountInitializer | null): void {
 /** Runs the configured account initializer, if any, inside the caller's transaction. */
 export async function initializePlatformAccount(
   db: Db,
-  account: { userId: string; workspaceId: string },
+  account: NewAccount,
   now: Date,
   opts: AccountInitOptions,
 ): Promise<void> {

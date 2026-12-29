@@ -14,20 +14,22 @@ describe("auth", () => {
     expect(setCookie).toContain("SameSite=Lax");
     expect(setCookie).toContain("Path=/");
     expect(setCookie).toContain("Max-Age=2592000");
-    const body = await json<{ user: { username: string; email: string; role: string } }>(res);
+    const body = await json<{ user: { username: string; email: string; serverRole: string } }>(res);
     expect(body.user).toMatchObject({
       username: TEST_USER.username,
       email: TEST_USER.email,
-      role: "owner",
+      serverRole: "owner",
     });
 
     const me = await app.request("/api/v1/auth/me", { headers: { Cookie: cookie } });
     expect(me.status).toBe(200);
-    const meBody = await json<{ user: { username: string; email: string; role: string }; token: null }>(me);
+    const meBody = await json<{ user: { username: string; email: string; serverRole: string }; token: null }>(
+      me,
+    );
     expect(meBody.user).toMatchObject({
       username: TEST_USER.username,
       email: TEST_USER.email,
-      role: "owner",
+      serverRole: "owner",
     });
     expect(meBody.token).toBeNull();
   });
@@ -62,7 +64,10 @@ describe("auth", () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
 
-    const created = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "agent" }));
+    const created = await app.request(
+      "/api/v1/workspaces/main/tokens",
+      sessionInit(cookie, "POST", { name: "agent" }),
+    );
     expect(created.status).toBe(201);
     const { token, record } = await json<{ token: string; record: { id: string; name: string } }>(created);
     expect(token.startsWith("tb_")).toBe(true);
@@ -75,7 +80,7 @@ describe("auth", () => {
     const me = await json<{ user: null; token: { name: string } }>(beam);
     expect(me.token.name).toBe("agent");
 
-    const board = await app.request("/api/v1/boards", {
+    const board = await app.request("/api/v1/workspaces/main/boards", {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ name: "Agent board" }),
@@ -87,13 +92,19 @@ describe("auth", () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
 
-    const created = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "agent" }));
+    const created = await app.request(
+      "/api/v1/workspaces/main/tokens",
+      sessionInit(cookie, "POST", { name: "agent" }),
+    );
     const { token, record } = await json<{ token: string; record: { id: string } }>(created);
 
-    const revoked = await app.request(`/api/v1/tokens/${record.id}`, sessionInit(cookie, "DELETE"));
+    const revoked = await app.request(
+      `/api/v1/workspaces/main/tokens/${record.id}`,
+      sessionInit(cookie, "DELETE"),
+    );
     expect(revoked.status).toBe(204);
 
-    const res = await app.request("/api/v1/boards", {
+    const res = await app.request("/api/v1/workspaces/main/boards", {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(401);
@@ -108,11 +119,11 @@ describe("auth", () => {
     const { cookie: blairCookie } = await login("blair", "blair password");
 
     const alexTokenRes = await app.request(
-      "/api/v1/tokens",
+      "/api/v1/workspaces/main/tokens",
       sessionInit(alexCookie, "POST", { name: "helper" }),
     );
     const blairTokenRes = await app.request(
-      "/api/v1/tokens",
+      "/api/v1/workspaces/main/tokens",
       sessionInit(blairCookie, "POST", { name: "helper" }),
     );
     expect(alexTokenRes.status).toBe(201);
@@ -121,65 +132,73 @@ describe("auth", () => {
     const blairToken = await json<{ token: string; record: { id: string } }>(blairTokenRes);
 
     const alexList = await json<{ id: string }[]>(
-      await app.request("/api/v1/tokens", { headers: { Cookie: alexCookie } }),
+      await app.request("/api/v1/workspaces/main/tokens", { headers: { Cookie: alexCookie } }),
     );
     const blairList = await json<{ id: string }[]>(
-      await app.request("/api/v1/tokens", { headers: { Cookie: blairCookie } }),
+      await app.request("/api/v1/workspaces/main/tokens", { headers: { Cookie: blairCookie } }),
     );
     expect(alexList.map((item) => item.id)).toEqual([alexToken.record.id]);
     expect(blairList.map((item) => item.id)).toEqual([blairToken.record.id]);
 
     const crossRevoke = await app.request(
-      `/api/v1/tokens/${alexToken.record.id}`,
+      `/api/v1/workspaces/main/tokens/${alexToken.record.id}`,
       sessionInit(blairCookie, "DELETE"),
     );
     expect(crossRevoke.status).toBe(403);
     expect(
       (
         await json<{ id: string }[]>(
-          await app.request("/api/v1/tokens", { headers: { Cookie: blairCookie } }),
+          await app.request("/api/v1/workspaces/main/tokens", { headers: { Cookie: blairCookie } }),
         )
       ).map((item) => item.id),
     ).toEqual([blairToken.record.id]);
 
     const board = await json<{ id: string }>(
-      await app.request("/api/v1/boards", sessionInit(alexCookie, "POST", { name: "Agent keys" })),
+      await app.request(
+        "/api/v1/workspaces/main/boards",
+        sessionInit(alexCookie, "POST", { name: "Agent keys" }),
+      ),
     );
     const task = await json<{ id: string; identifier: string }>(
       await app.request(
-        "/api/v1/tasks",
+        "/api/v1/workspaces/main/tasks",
         sessionInit(alexCookie, "POST", { title: "Keyed", boardId: board.id }),
       ),
     );
-    const asked = await app.request(`/api/v1/tasks/${task.identifier}/comments`, {
+    const asked = await app.request(`/api/v1/workspaces/main/tasks/${task.identifier}/comments`, {
       method: "POST",
       headers: { Authorization: `Bearer ${alexToken.token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ body: "Which one?", needsAnswer: true }),
     });
     expect(asked.status).toBe(201);
     const answer = await app.request(
-      `/api/v1/tasks/${task.id}/comments`,
+      `/api/v1/workspaces/main/tasks/${task.id}/comments`,
       sessionInit(alexCookie, "POST", { body: "This one" }),
     );
     expect(answer.status).toBe(201);
 
     expect(
-      (await app.request(`/api/v1/tokens/${alexToken.record.id}`, sessionInit(alexCookie, "DELETE"))).status,
+      (
+        await app.request(
+          `/api/v1/workspaces/main/tokens/${alexToken.record.id}`,
+          sessionInit(alexCookie, "DELETE"),
+        )
+      ).status,
     ).toBe(204);
     const replacedRes = await app.request(
-      "/api/v1/tokens",
+      "/api/v1/workspaces/main/tokens",
       sessionInit(alexCookie, "POST", { name: "helper" }),
     );
     expect(replacedRes.status).toBe(201);
     const replaced = await json<{ token: string }>(replacedRes);
 
     const answered = await json<{ tasks: { id: string }[] }>(
-      await app.request("/api/v1/tasks?answered=true", {
+      await app.request("/api/v1/workspaces/main/tasks?answered=true", {
         headers: { Authorization: `Bearer ${replaced.token}` },
       }),
     );
     expect(answered.tasks.map((item) => item.id)).toEqual([task.id]);
-    const otherOwner = await app.request("/api/v1/tasks?answered=true", {
+    const otherOwner = await app.request("/api/v1/workspaces/main/tasks?answered=true", {
       headers: { Authorization: `Bearer ${blairToken.token}` },
     });
     expect((await json<{ tasks: unknown[] }>(otherOwner)).tasks).toEqual([]);
@@ -292,17 +311,20 @@ describe("auth", () => {
     expect(wrongType.status).toBe(415);
 
     const blocked = await app.request(
-      "/api/v1/boards",
+      "/api/v1/workspaces/main/boards",
       sessionInit(cookie, "POST", { name: "Blocked" }, { csrf: false }),
     );
     expect(blocked.status).toBe(403);
     const body = await json<{ error: { code: string } }>(blocked);
     expect(body.error.code).toBe("csrf_failed");
 
-    const allowed = await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Allowed" }));
+    const allowed = await app.request(
+      "/api/v1/workspaces/main/boards",
+      sessionInit(cookie, "POST", { name: "Allowed" }),
+    );
     expect(allowed.status).toBe(201);
 
-    const read = await app.request("/api/v1/boards", { headers: { Cookie: cookie } });
+    const read = await app.request("/api/v1/workspaces/main/boards", { headers: { Cookie: cookie } });
     expect(read.status).toBe(200);
   });
 
@@ -476,11 +498,14 @@ describe("auth", () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
 
-    const created = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "agent" }));
+    const created = await app.request(
+      "/api/v1/workspaces/main/tokens",
+      sessionInit(cookie, "POST", { name: "agent" }),
+    );
     expect(created.status).toBe(201);
     const { token, record } = await json<{ token: string; record: { id: string } }>(created);
 
-    const createWithToken = await app.request("/api/v1/tokens", {
+    const createWithToken = await app.request("/api/v1/workspaces/main/tokens", {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ name: "nested" }),
@@ -488,28 +513,36 @@ describe("auth", () => {
     expect(createWithToken.status).toBe(403);
     expect((await json<{ error: { code: string } }>(createWithToken)).error.code).toBe("forbidden");
 
-    const listWithToken = await app.request("/api/v1/tokens", {
+    const listWithToken = await app.request("/api/v1/workspaces/main/tokens", {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(listWithToken.status).toBe(403);
-    const patchSettings = await app.request("/api/v1/settings", {
+    const patchSettings = await app.request("/api/v1/workspaces/main/settings", {
       method: "PATCH",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ displayName: "Nope" }),
     });
     expect(patchSettings.status).toBe(403);
 
-    const revoked = await app.request(`/api/v1/tokens/${record.id}`, sessionInit(cookie, "DELETE"));
+    const revoked = await app.request(
+      `/api/v1/workspaces/main/tokens/${record.id}`,
+      sessionInit(cookie, "DELETE"),
+    );
     expect(revoked.status).toBe(204);
-    const missing = await app.request(`/api/v1/tokens/${record.id}`, sessionInit(cookie, "DELETE"));
+    const missing = await app.request(
+      `/api/v1/workspaces/main/tokens/${record.id}`,
+      sessionInit(cookie, "DELETE"),
+    );
     expect(missing.status).toBe(404);
 
     const active = await json<{ id: string }[]>(
-      await app.request("/api/v1/tokens", { headers: { Cookie: cookie } }),
+      await app.request("/api/v1/workspaces/main/tokens", { headers: { Cookie: cookie } }),
     );
     expect(active).toEqual([]);
     const all = await json<{ id: string }[]>(
-      await app.request("/api/v1/tokens?includeRevoked=true", { headers: { Cookie: cookie } }),
+      await app.request("/api/v1/workspaces/main/tokens?includeRevoked=true", {
+        headers: { Cookie: cookie },
+      }),
     );
     expect(all.map((item) => item.id)).toEqual([record.id]);
   });
@@ -519,7 +552,7 @@ describe("auth", () => {
     const { cookie } = await login();
     const { cookie: otherCookie } = await login();
     const openStream = async (sessionCookie: string) => {
-      const res = await app.request("/api/v1/events", { headers: { Cookie: sessionCookie } });
+      const res = await app.request("/api/v1/workspaces/main/events", { headers: { Cookie: sessionCookie } });
       if (!res.body) throw new Error("expected an SSE stream body");
       return res.body.getReader();
     };
@@ -533,7 +566,10 @@ describe("auth", () => {
     await readToEnd(stream);
 
     expect((await app.request("/api/v1/auth/me", { headers: { Cookie: otherCookie } })).status).toBe(200);
-    await app.request("/api/v1/boards", sessionInit(otherCookie, "POST", { name: "Still live" }));
+    await app.request(
+      "/api/v1/workspaces/main/boards",
+      sessionInit(otherCookie, "POST", { name: "Still live" }),
+    );
     await otherStream.read(); // The greeting sent on connect.
     const update = await otherStream.read();
     expect(new TextDecoder().decode(update.value)).toContain('"entity":"board"');
@@ -568,18 +604,24 @@ describe("auth", () => {
       app.request("/api/v1/auth/setup"),
       app.request("/api/v1/auth/me", { headers: { Cookie: cookie } }),
       app.request("/api/v1/auth/me"),
-      app.request("/api/v1/tokens", { headers: { Cookie: cookie } }),
-      app.request("/api/v1/tokens"),
+      app.request("/api/v1/workspaces/main/tokens", { headers: { Cookie: cookie } }),
+      app.request("/api/v1/workspaces/main/tokens"),
     ];
     for (const res of await Promise.all(requests)) {
       expect(res.headers.get("cache-control")).toBe("no-store");
     }
 
-    const created = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "cache" }));
+    const created = await app.request(
+      "/api/v1/workspaces/main/tokens",
+      sessionInit(cookie, "POST", { name: "cache" }),
+    );
     expect(created.status).toBe(201);
     expect(created.headers.get("cache-control")).toBe("no-store");
     const { record } = await json<{ record: { id: string } }>(created);
-    const deleted = await app.request(`/api/v1/tokens/${record.id}`, sessionInit(cookie, "DELETE"));
+    const deleted = await app.request(
+      `/api/v1/workspaces/main/tokens/${record.id}`,
+      sessionInit(cookie, "DELETE"),
+    );
     expect(deleted.status).toBe(204);
     expect(deleted.headers.get("cache-control")).toBe("no-store");
   });
@@ -665,10 +707,10 @@ describe("setup mode", () => {
     });
     expect(res.status).toBe(200);
     expect(res.headers.get("set-cookie")).toContain("tb_session=");
-    const body = await json<{ user: { username: string; email: string; role: string } }>(res);
+    const body = await json<{ user: { username: string; email: string; serverRole: string } }>(res);
     expect(body.user.username).toBe("alex");
     expect(body.user.email).toBe("alex@example.com");
-    expect(body.user.role).toBe("owner");
+    expect(body.user.serverRole).toBe("owner");
     expect(body.user).not.toHaveProperty("passwordHash");
     const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
 
@@ -751,10 +793,10 @@ describe("setup mode", () => {
 
   it("answers 401 for other API routes and MCP but keeps healthz", async () => {
     const { app } = await setupSetupApp();
-    expect((await app.request("/api/v1/boards")).status).toBe(401);
+    expect((await app.request("/api/v1/workspaces/main/boards")).status).toBe(401);
     expect(
       (
-        await app.request("/api/v1/boards", {
+        await app.request("/api/v1/workspaces/main/boards", {
           method: "POST",
           headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
           body: JSON.stringify({ name: "First" }),

@@ -1,9 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { BoardListResult, BoardStage, Label } from "@taskboard/client";
 import { describe, expect, it } from "vitest";
-import { resolveConnection, writeConfig } from "./config";
 import { CliError } from "./errors";
 import { pickBoard, pickLabel, pickStage, type Resolver, resolveAssignee } from "./resolve";
 
@@ -120,7 +116,11 @@ describe("assignee resolution", () => {
     stages: async () => stages,
     labels: async () => labels,
     users: async () => users,
-    me: async () => ({ user: null, token: { id: "t1", name: "agent", prefix: "tb_x", userId: "u0" } }),
+    me: async () => ({
+      user: null,
+      token: { id: "t1", name: "agent", prefix: "tb_x", userId: "u0" },
+      workspaces: [],
+    }),
   } as Resolver;
 
   it("resolves usernames, @names, ids, me, none and unassigned", async () => {
@@ -148,50 +148,5 @@ describe("assignee resolution", () => {
       }),
     } as unknown as Resolver;
     expect(await resolveAssignee(session, "me")).toBe("u9");
-  });
-});
-
-describe("resolveConnection token scoping", () => {
-  it("never sends a stored token to a different origin", () => {
-    const dir = mkdtempSync(join(tmpdir(), "taskboard-cli-"));
-    const oldXdg = process.env.XDG_CONFIG_HOME;
-    const oldUrl = process.env.TASKBOARD_URL;
-    const oldToken = process.env.TASKBOARD_TOKEN;
-    try {
-      process.env.XDG_CONFIG_HOME = dir;
-      delete process.env.TASKBOARD_URL;
-      delete process.env.TASKBOARD_TOKEN;
-      writeConfig({ url: "http://one.example:4820", token: "stored-token" });
-
-      expect(resolveConnection()).toEqual({
-        url: "http://one.example:4820",
-        token: "stored-token",
-      });
-      expect(resolveConnection({ url: "http://one.example:4820/" })).toEqual({
-        url: "http://one.example:4820",
-        token: "stored-token",
-      });
-      expect(() => resolveConnection({ url: "http://two.example:4820" })).toThrowError(CliError);
-      expect(resolveConnection({ url: "http://two.example:4820", token: "flag-token" })).toEqual({
-        url: "http://two.example:4820",
-        token: "flag-token",
-      });
-
-      process.env.TASKBOARD_URL = "http://two.example:4820";
-      expect(() => resolveConnection()).toThrowError(CliError);
-      process.env.TASKBOARD_TOKEN = "env-token";
-      expect(resolveConnection()).toEqual({
-        url: "http://two.example:4820",
-        token: "env-token",
-      });
-    } finally {
-      if (oldXdg === undefined) delete process.env.XDG_CONFIG_HOME;
-      else process.env.XDG_CONFIG_HOME = oldXdg;
-      if (oldUrl === undefined) delete process.env.TASKBOARD_URL;
-      else process.env.TASKBOARD_URL = oldUrl;
-      if (oldToken === undefined) delete process.env.TASKBOARD_TOKEN;
-      else process.env.TASKBOARD_TOKEN = oldToken;
-      rmSync(dir, { recursive: true, force: true });
-    }
   });
 });

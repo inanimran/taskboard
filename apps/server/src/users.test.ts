@@ -1,7 +1,17 @@
 import * as schema from "@taskboard/database/schema";
 import { LoginThrottle } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
-import { addAccount, json, readToEnd, sessionInit, setupApp, streamsClosed, TEST_USER } from "./test-util";
+import {
+  addAccount,
+  json,
+  linkRequest,
+  type NewLink,
+  readToEnd,
+  sessionInit,
+  setupApp,
+  streamsClosed,
+  TEST_USER,
+} from "./test-util";
 
 type App = Awaited<ReturnType<typeof setupApp>>["app"];
 
@@ -16,13 +26,13 @@ async function signIn(app: App, username: string, password: string) {
 }
 
 async function createToken(app: App, cookie: string, name: string) {
-  const res = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name }));
+  const res = await app.request("/api/v1/workspaces/main/tokens", sessionInit(cookie, "POST", { name }));
   expect(res.status).toBe(201);
   return await json<{ token: string; record: { id: string; name: string } }>(res);
 }
 
 async function openStream(app: App, headers: Record<string, string>) {
-  const res = await app.request("/api/v1/events", { headers });
+  const res = await app.request("/api/v1/workspaces/main/events", { headers });
   expect(res.status).toBe(200);
   const reader = res.body?.getReader();
   if (!reader) throw new Error("expected an SSE stream body");
@@ -51,8 +61,9 @@ function linkTokenOfPath(path: string): string {
   return path.slice(hash + 1);
 }
 
-async function createLink(app: App, cookie: string, body: Record<string, unknown>) {
-  const res = await app.request("/api/v1/users/links", sessionInit(cookie, "POST", body));
+async function createLink(app: App, cookie: string, link: NewLink) {
+  const [path, body] = linkRequest(link);
+  const res = await app.request(path, sessionInit(cookie, "POST", body));
   expect(res.status).toBe(201);
   const created = await json<{ link: { id: string }; path: string }>(res);
   return { id: created.link.id, token: linkTokenOfPath(created.path), created };
@@ -68,11 +79,12 @@ describe("users", () => {
     });
 
     const createdRes = await app.request(
-      "/api/v1/users",
+      "/api/v1/server/accounts",
       sessionInit(adminCookie, "POST", {
         username: "Blair",
         email: "Blair@Example.com",
         password: "blair password",
+        workspace: "main",
         role: "member",
       }),
     );
@@ -87,7 +99,7 @@ describe("users", () => {
     expect(created).toMatchObject({
       username: "blair",
       email: "blair@example.com",
-      role: "member",
+      serverRole: "member",
       disabled: false,
     });
 
@@ -96,7 +108,7 @@ describe("users", () => {
     const me = await json<{ user: { email: string; role: string } }>(
       await app.request("/api/v1/auth/me", { headers: { Cookie: blairCookie } }),
     );
-    expect(me.user).toMatchObject({ email: "blair@example.com", role: "member" });
+    expect(me.user).toMatchObject({ email: "blair@example.com", serverRole: "member" });
 
     const { token: blairToken, record: blairTokenRecord } = await createToken(app, blairCookie, "blair-key");
     const resetLink = await createLink(app, adminCookie, { kind: "reset", userId: created.id });
@@ -104,7 +116,7 @@ describe("users", () => {
     const tokenStream = await openStream(app, { Authorization: `Bearer ${blairToken}` });
 
     const disabledRes = await app.request(
-      `/api/v1/users/${created.id}`,
+      `/api/v1/server/accounts/${created.id}`,
       sessionInit(adminCookie, "PATCH", { disabled: true }),
     );
     expect(disabledRes.status).toBe(200);
@@ -113,7 +125,11 @@ describe("users", () => {
     await readToEnd(tokenStream);
     expect((await app.request("/api/v1/auth/me", { headers: { Cookie: blairCookie } })).status).toBe(401);
     expect(
-      (await app.request("/api/v1/boards", { headers: { Authorization: `Bearer ${blairToken}` } })).status,
+      (
+        await app.request("/api/v1/workspaces/main/boards", {
+          headers: { Authorization: `Bearer ${blairToken}` },
+        })
+      ).status,
     ).toBe(401);
 
     const wrong = await signIn(app, "blair", "wrong password");
@@ -129,23 +145,27 @@ describe("users", () => {
     expect((await publicLink(app, resetLink.token)).status).toBe(400);
 
     const allTokens = await json<Array<{ id: string; userId: string; revokedAt: string | null }>>(
-      await app.request("/api/v1/tokens?all=true", { headers: { Cookie: adminCookie } }),
+      await app.request("/api/v1/workspaces/main/tokens?all=true", { headers: { Cookie: adminCookie } }),
     );
     expect(allTokens.find((item) => item.id === blairTokenRecord.id)?.revokedAt).toBeNull();
 
     const enabledRes = await app.request(
-      `/api/v1/users/${created.id}`,
+      `/api/v1/server/accounts/${created.id}`,
       sessionInit(adminCookie, "PATCH", { disabled: false }),
     );
     expect(enabledRes.status).toBe(200);
     expect(
-      (await app.request("/api/v1/boards", { headers: { Authorization: `Bearer ${blairToken}` } })).status,
+      (
+        await app.request("/api/v1/workspaces/main/boards", {
+          headers: { Authorization: `Bearer ${blairToken}` },
+        })
+      ).status,
     ).toBe(200);
     expect((await signIn(app, "blair@example.com", "blair password")).res.status).toBe(200);
     expect((await publicLink(app, resetLink.token)).status).toBe(400);
 
     const updatedRes = await app.request(
-      `/api/v1/users/${created.id}`,
+      `/api/v1/server/accounts/${created.id}`,
       sessionInit(adminCookie, "PATCH", { username: "Casey", email: "casey@example.com" }),
     );
     expect(updatedRes.status).toBe(200);
@@ -157,7 +177,7 @@ describe("users", () => {
     const caseyReset = await createLink(app, adminCookie, { kind: "reset", userId: created.id });
     const caseyStream = await openStream(app, { Cookie: caseyCookie });
     const passwordRes = await app.request(
-      `/api/v1/users/${created.id}/password`,
+      `/api/v1/server/accounts/${created.id}/password`,
       sessionInit(adminCookie, "POST", { password: "new blair password" }),
     );
     expect(passwordRes.status).toBe(200);
@@ -167,7 +187,11 @@ describe("users", () => {
     expect((await signIn(app, "casey@example.com", "new blair password")).res.status).toBe(200);
     expect((await publicLink(app, caseyReset.token)).status).toBe(400);
     expect(
-      (await app.request("/api/v1/boards", { headers: { Authorization: `Bearer ${caseyToken}` } })).status,
+      (
+        await app.request("/api/v1/workspaces/main/boards", {
+          headers: { Authorization: `Bearer ${caseyToken}` },
+        })
+      ).status,
     ).toBe(200);
 
     expect(userEvents.length).toBeGreaterThan(0);
@@ -187,11 +211,12 @@ it("returns disabledAt and activity to managers and keeps activity through disab
   const { app, db, login } = await setupApp();
   const { cookie: ownerCookie } = await login();
   const createdRes = await app.request(
-    "/api/v1/users",
+    "/api/v1/server/accounts",
     sessionInit(ownerCookie, "POST", {
       username: "blair",
       email: "blair@example.com",
       password: "blair password",
+      workspace: "main",
       role: "member",
     }),
   );
@@ -204,13 +229,13 @@ it("returns disabledAt and activity to managers and keeps activity through disab
   const activity = "2001-01-01T00:00:00.000Z";
   await db.update(schema.users).set({ lastActiveAt: activity });
   const before = await json<Array<Record<string, unknown>>>(
-    await app.request("/api/v1/users", { headers: { Cookie: ownerCookie } }),
+    await app.request("/api/v1/workspaces/main/members", { headers: { Cookie: ownerCookie } }),
   );
   const beforeBlair = before.find((user) => user.id === blair.id);
   expect(beforeBlair).toMatchObject({ disabled: false, disabledAt: null, lastActivityAt: activity });
 
   const disabledRes = await app.request(
-    `/api/v1/users/${blair.id}`,
+    `/api/v1/server/accounts/${blair.id}`,
     sessionInit(ownerCookie, "PATCH", { disabled: true }),
   );
   expect(disabledRes.status).toBe(200);
@@ -219,7 +244,7 @@ it("returns disabledAt and activity to managers and keeps activity through disab
   expect(disabled.lastActivityAt).toBe(activity);
 
   const passwordRes = await app.request(
-    `/api/v1/users/${blair.id}/password`,
+    `/api/v1/server/accounts/${blair.id}/password`,
     sessionInit(ownerCookie, "POST", { password: "new blair password" }),
   );
   expect(passwordRes.status).toBe(200);
@@ -228,13 +253,15 @@ it("returns disabledAt and activity to managers and keeps activity through disab
   expect(afterPassword.lastActivityAt).toBe(activity);
 
   const listed = await json<Array<Record<string, unknown>>>(
-    await app.request("/api/v1/users", { headers: { Cookie: ownerCookie } }),
+    await app.request("/api/v1/workspaces/main/members", { headers: { Cookie: ownerCookie } }),
   );
   const after = listed.find((user) => user.id === blair.id);
   expect(after).toMatchObject({ disabled: true, disabledAt: disabled.disabledAt });
   expect(after?.lastActivityAt).toBe(activity);
 
-  const publicRes = await app.request("/api/v1/users", { headers: { Cookie: blairCookie } });
+  const publicRes = await app.request("/api/v1/workspaces/main/members", {
+    headers: { Cookie: blairCookie },
+  });
   expect(publicRes.status).toBe(401);
 });
 
@@ -243,8 +270,8 @@ describe("user links API", () => {
     const { app, login } = await setupApp({ trustProxy: 1 });
     const { cookie } = await login();
     const createdRes = await app.request(
-      "/api/v1/users/links",
-      sessionInit(cookie, "POST", { kind: "invite", role: "member" }),
+      "/api/v1/workspaces/main/invites",
+      sessionInit(cookie, "POST", { role: "member" }),
     );
     expect(createdRes.status).toBe(201);
     const created = await json<{ link: Record<string, unknown>; path: string }>(createdRes);
@@ -252,11 +279,11 @@ describe("user links API", () => {
     const token = linkTokenOfPath(created.path);
     expect(token).toMatch(/^[A-Za-z0-9_-]+$/);
     expect(created.path).toBe(`/link#${token}`);
-    expect(created.link).toMatchObject({ kind: "invite", role: "member" });
+    expect(created.link).toMatchObject({ role: "member" });
     expect(created.link).not.toHaveProperty("tokenHash");
     const createdId = created.link.id as string;
 
-    const listedRes = await app.request("/api/v1/users/links", { headers: { Cookie: cookie } });
+    const listedRes = await app.request("/api/v1/workspaces/main/invites", { headers: { Cookie: cookie } });
     expect(listedRes.status).toBe(200);
     const listed = await json<Array<Record<string, unknown>>>(listedRes);
     expect(listed.map((item) => item.id)).toEqual([createdId]);
@@ -277,10 +304,15 @@ describe("user links API", () => {
     expect(inspect.headers.get("cache-control")).toBe("no-store");
     expect(await json(inspect)).toEqual({ kind: "invite", workspaceName: "Workspace", role: "member" });
 
-    const revoked = await app.request(`/api/v1/users/links/${createdId}`, sessionInit(cookie, "DELETE"));
+    const revoked = await app.request(
+      `/api/v1/workspaces/main/invites/${createdId}`,
+      sessionInit(cookie, "DELETE"),
+    );
     expect(revoked.status).toBe(204);
     expect(
-      await json<unknown[]>(await app.request("/api/v1/users/links", { headers: { Cookie: cookie } })),
+      await json<unknown[]>(
+        await app.request("/api/v1/workspaces/main/invites", { headers: { Cookie: cookie } }),
+      ),
     ).toEqual([]);
   });
 
@@ -292,7 +324,7 @@ describe("user links API", () => {
     const makeLink = async () => await createLink(app, cookie, { kind: "invite", role: "member" });
     const expired = await makeLink();
     const revoked = await makeLink();
-    await app.request(`/api/v1/users/links/${revoked.id}`, sessionInit(cookie, "DELETE"));
+    await app.request(`/api/v1/workspaces/main/invites/${revoked.id}`, sessionInit(cookie, "DELETE"));
     const used = await makeLink();
     const accepted = await acceptLink(app, {
       token: used.token,
@@ -344,7 +376,11 @@ describe("user links API", () => {
       password: "correct horse",
     });
     expect(taken.status).toBe(409);
-    expect(await json(taken)).toMatchObject({ error: { message: "That username is already taken" } });
+    expect(await json(taken)).toMatchObject({
+      error: {
+        message: "That username or email can't be used. If you already have an account, sign in instead.",
+      },
+    });
     expect(await json(await publicLink(app, link.token))).toEqual({
       kind: "invite",
       workspaceName: "Workspace",
@@ -368,15 +404,19 @@ describe("user links API", () => {
     expect(raced.map((res) => res.status).sort()).toEqual([200, 400]);
     const winner = raced.find((res) => res.status === 200);
     if (!winner) throw new Error("expected one winner");
-    const accepted = await json<{ user: { username: string; email: string; role: string } }>(winner);
-    expect(accepted.user.role).toBe("admin");
+    const accepted = await json<{
+      user: { username: string; email: string; serverRole: string };
+      workspaces: { slug: string; role: string }[];
+    }>(winner);
+    expect(accepted.user.serverRole).toBe("member");
+    expect(accepted.workspaces).toMatchObject([{ slug: "main", role: "admin" }]);
     expect(["first", "second"]).toContain(accepted.user.username);
     const sessionCookie = (winner.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
     expect(sessionCookie).toContain("tb_session=");
     expect((await app.request("/api/v1/auth/me", { headers: { Cookie: sessionCookie } })).status).toBe(200);
 
     const accounts = await json<Array<{ username: string }>>(
-      await app.request("/api/v1/users", { headers: { Cookie: cookie } }),
+      await app.request("/api/v1/workspaces/main/members", { headers: { Cookie: cookie } }),
     );
     expect(
       accounts.map((account) => account.username).filter((name) => ["first", "second"].includes(name)),
@@ -458,11 +498,12 @@ describe("user links API", () => {
     const { cookie: adminCookie } = await login();
     const dana = await json<{ id: string }>(
       await app.request(
-        "/api/v1/users",
+        "/api/v1/server/accounts",
         sessionInit(adminCookie, "POST", {
           username: "dana",
           email: "dana@example.com",
           password: "dana password",
+          workspace: "main",
           role: "admin",
         }),
       ),
@@ -471,8 +512,12 @@ describe("user links API", () => {
     const link = await createLink(app, danaCookie, { kind: "invite", role: "member" });
     expect((await publicLink(app, link.token)).status).toBe(200);
     expect(
-      (await app.request(`/api/v1/users/${dana.id}`, sessionInit(adminCookie, "PATCH", { role: "member" })))
-        .status,
+      (
+        await app.request(
+          `/api/v1/workspaces/main/members/${dana.id}`,
+          sessionInit(adminCookie, "PATCH", { role: "member" }),
+        )
+      ).status,
     ).toBe(200);
     expect((await publicLink(app, link.token)).status).toBe(400);
   });
@@ -635,11 +680,12 @@ describe("user links API", () => {
     const { cookie: ownerCookie } = await login();
     const member = await json<{ id: string }>(
       await app.request(
-        "/api/v1/users",
+        "/api/v1/server/accounts",
         sessionInit(ownerCookie, "POST", {
           username: "member",
           email: "member@example.com",
           password: "member password",
+          workspace: "main",
           role: "member",
         }),
       ),
@@ -649,7 +695,7 @@ describe("user links API", () => {
     expect(
       (
         await app.request(
-          `/api/v1/users/${member.id}`,
+          `/api/v1/server/accounts/${member.id}`,
           sessionInit(ownerCookie, "PATCH", { serverRole: "admin" }),
         )
       ).status,
@@ -658,7 +704,7 @@ describe("user links API", () => {
     expect(
       (
         await app.request(
-          `/api/v1/users/${member.id}`,
+          `/api/v1/server/accounts/${member.id}`,
           sessionInit(ownerCookie, "PATCH", { serverRole: "member" }),
         )
       ).status,
@@ -713,25 +759,29 @@ describe("user links API", () => {
       const { cookie: adminCookie } = await login();
       const created = await json<{ id: string }>(
         await app.request(
-          "/api/v1/users",
+          "/api/v1/server/accounts",
           sessionInit(adminCookie, "POST", {
             username: "blair",
             email: "blair@example.com",
             password: "blair password",
+            workspace: "main",
             role: "member",
           }),
         ),
       );
       for (let round = 0; round < 30; round++) {
         const enabled = await app.request(
-          `/api/v1/users/${created.id}`,
+          `/api/v1/server/accounts/${created.id}`,
           sessionInit(adminCookie, "PATCH", { disabled: false }),
         );
         expect(enabled.status, `enable round ${round}`).toBe(200);
         const link = await createLink(app, adminCookie, { kind: "reset", userId: created.id });
         const [accepted, disabled] = await Promise.all([
           acceptLink(app, { token: link.token, password: `new blair password ${round}` }),
-          app.request(`/api/v1/users/${created.id}`, sessionInit(adminCookie, "PATCH", { disabled: true })),
+          app.request(
+            `/api/v1/server/accounts/${created.id}`,
+            sessionInit(adminCookie, "PATCH", { disabled: true }),
+          ),
         ]);
         expect(accepted.status, `accept round ${round}`).not.toBe(503);
         expect(disabled.status, `disable round ${round}`).toBe(200);
@@ -746,11 +796,12 @@ describe("user links API", () => {
       const { cookie: adminCookie } = await login();
       const created = await json<{ id: string }>(
         await app.request(
-          "/api/v1/users",
+          "/api/v1/server/accounts",
           sessionInit(adminCookie, "POST", {
             username: "dana",
             email: "dana@example.com",
             password: "dana password",
+            workspace: "main",
             role: "admin",
           }),
         ),
@@ -758,16 +809,16 @@ describe("user links API", () => {
       const { cookie: danaCookie } = await signIn(app, "dana", "dana password");
       for (let round = 0; round < 30; round++) {
         const promoted = await app.request(
-          `/api/v1/users/${created.id}`,
+          `/api/v1/workspaces/main/members/${created.id}`,
           sessionInit(adminCookie, "PATCH", { role: "admin" }),
         );
         expect(promoted.status, `promote round ${round}`).toBe(200);
         const [made, demoted] = await Promise.all([
+          app.request("/api/v1/workspaces/main/invites", sessionInit(danaCookie, "POST", { role: "member" })),
           app.request(
-            "/api/v1/users/links",
-            sessionInit(danaCookie, "POST", { kind: "invite", role: "member" }),
+            `/api/v1/workspaces/main/members/${created.id}`,
+            sessionInit(adminCookie, "PATCH", { role: "member" }),
           ),
-          app.request(`/api/v1/users/${created.id}`, sessionInit(adminCookie, "PATCH", { role: "member" })),
         ]);
         expect(demoted.status, `demote round ${round}`).toBe(200);
         expect([201, 403], `create round ${round}`).toContain(made.status);

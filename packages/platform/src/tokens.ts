@@ -201,7 +201,7 @@ export async function verifyApiToken(
   raw: string,
   now: Date,
   opts: RequestScopeOptions = {},
-): Promise<(ApiTokenRecord & RequestScope) | null> {
+): Promise<(ApiTokenRecord & { workspaceId: string } & RequestScope) | null> {
   const scopeCols = opts.scopeSql?.(apiTokens.userId, apiTokens.workspaceId);
   const [row] = await db
     .select({
@@ -232,6 +232,7 @@ export async function verifyApiToken(
 
   return {
     id: token.id,
+    workspaceId: token.workspaceId,
     userId: token.userId,
     name: token.name,
     prefix: token.prefix,

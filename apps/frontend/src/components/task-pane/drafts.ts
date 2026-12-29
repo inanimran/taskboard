@@ -1,7 +1,7 @@
-import type { MeResponse } from "@taskboard/client";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
 import { currentAccount, onAccountChange, onSignOut, queryClient } from "../../api/client";
 import { queryKeys } from "../../api/keys";
+import type { Me } from "../../api/me";
 import { randomId } from "../../api/ownEvents";
 
 const ROOT = "taskboard-draft:";
@@ -485,7 +485,7 @@ if (typeof window !== "undefined") {
         draftBlock = draftBlockAfterSignOut(draftBlock, true);
         clearDrafts(account);
       } else if (event.data === "signed-in") {
-        const me = queryClient.getQueryData<MeResponse | null>(queryKeys.auth);
+        const me = queryClient.getQueryData<Me | null>(queryKeys.auth);
         if (draftBlock.blocked || (!me?.user && !me?.token))
           void queryClient.refetchQueries({ queryKey: queryKeys.auth });
       }
@@ -511,7 +511,7 @@ if (typeof window !== "undefined") {
       return;
     }
     if (action.type !== "success") return;
-    const data = event.query.state.data as MeResponse | null | undefined;
+    const data = event.query.state.data as Me | null | undefined;
     if (!data?.user && !data?.token) return;
     const startedEpoch = action.manual ? draftBlock.epoch : draftBlock.fetch;
     if (startedEpoch !== draftBlock.epoch) return;

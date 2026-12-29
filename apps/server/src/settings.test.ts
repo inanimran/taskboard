@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addAccount, json, sessionInit, setupApp } from "./test-util";
+import { addAccount, json, sessionInit, setupApp, WS } from "./test-util";
 
 describe("settings events", () => {
   it("publishes personal and shared change events only after a real change", async () => {
@@ -12,27 +12,25 @@ describe("settings events", () => {
     try {
       const changed = await app.request(
         "/api/v1/settings",
-        sessionInit(cookie, "PATCH", { personal: { timezone: "Europe/Berlin" } }),
+        sessionInit(cookie, "PATCH", { timezone: "Europe/Berlin" }),
       );
       expect(changed.status).toBe(200);
-      const body = await json<{ personal: { timezone: string }; shared: { timezone: string } }>(changed);
-      expect(body.personal.timezone).toBe("Europe/Berlin");
-      expect(body.shared.timezone).toBe("UTC");
+      expect(await json(changed)).toEqual({ timezone: "Europe/Berlin", timeFormat: "auto" });
       expect(observed).toEqual([{ entity: "setting", id: "personal", boardId: null, action: "updated" }]);
 
       const same = await app.request(
         "/api/v1/settings",
-        sessionInit(cookie, "PATCH", { personal: { timezone: "Europe/Berlin" } }),
+        sessionInit(cookie, "PATCH", { timezone: "Europe/Berlin" }),
       );
       expect(same.status).toBe(200);
       expect(observed).toHaveLength(1);
 
-      const empty = await app.request("/api/v1/settings", sessionInit(cookie, "PATCH", {}));
+      const empty = await app.request("/api/v1/workspaces/main/settings", sessionInit(cookie, "PATCH", {}));
       expect(empty.status).toBe(200);
       expect(observed).toHaveLength(1);
 
       const shared = await app.request(
-        "/api/v1/settings",
+        "/api/v1/workspaces/main/settings",
         sessionInit(cookie, "PATCH", { shared: { timezone: "Asia/Tokyo" } }),
       );
       expect(shared.status).toBe(200);
@@ -49,7 +47,7 @@ describe("settings events", () => {
     await addAccount(db, "member", "member password");
     const memberLogin = await login("member", "member password");
     const denied = await app.request(
-      "/api/v1/settings",
+      "/api/v1/workspaces/main/settings",
       sessionInit(memberLogin.cookie, "PATCH", {
         shared: { defaultStages: [{ name: "Todo", color: null }] },
       }),
@@ -57,11 +55,13 @@ describe("settings events", () => {
     expect(denied.status).toBe(403);
     const own = await app.request(
       "/api/v1/settings",
-      sessionInit(memberLogin.cookie, "PATCH", { personal: { timeFormat: "24h" } }),
+      sessionInit(memberLogin.cookie, "PATCH", { timeFormat: "24h" }),
     );
     expect(own.status).toBe(200);
-    expect((await json<{ personal: { timeFormat: string } }>(own)).personal.timeFormat).toBe("24h");
-    const sharedRead = await app.request("/api/v1/settings", { headers: { Cookie: ownerCookie } });
+    expect(await json(own)).toMatchObject({ timeFormat: "24h" });
+    const sharedRead = await app.request("/api/v1/workspaces/main/settings", {
+      headers: { Cookie: ownerCookie },
+    });
     expect(
       (await json<{ shared: { defaultStages: unknown[] } }>(sharedRead)).shared.defaultStages,
     ).toHaveLength(3);
@@ -71,17 +71,21 @@ describe("settings events", () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
     const { token } = await json<{ token: string }>(
-      await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "key" })),
+      await app.request("/api/v1/workspaces/main/tokens", sessionInit(cookie, "POST", { name: "key" })),
     );
-    for (const body of [{ personal: { timezone: "Asia/Tokyo" } }, { shared: { timezone: "Asia/Tokyo" } }]) {
-      const res = await app.request("/api/v1/settings", {
+    for (const [path, body] of [
+      ["/api/v1/settings", { timezone: "Asia/Tokyo" }],
+      [`${WS}/settings`, { personal: { defaultBoardId: null } }],
+      [`${WS}/settings`, { shared: { timezone: "Asia/Tokyo" } }],
+    ] as const) {
+      const res = await app.request(path, {
         method: "PATCH",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
       expect(res.status).toBe(403);
     }
-    const read = await app.request("/api/v1/settings", {
+    const read = await app.request("/api/v1/workspaces/main/settings", {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(read.status).toBe(200);
@@ -98,10 +102,13 @@ describe("default stages", () => {
       { name: "Shipped", color: "#3e9e5f" },
     ];
     const patch = (stages: unknown) =>
-      app.request("/api/v1/settings", sessionInit(cookie, "PATCH", { shared: { defaultStages: stages } }));
+      app.request(
+        "/api/v1/workspaces/main/settings",
+        sessionInit(cookie, "PATCH", { shared: { defaultStages: stages } }),
+      );
     const create = () => {
       const init = sessionInit(cookie, "POST", { name: "Fresh" });
-      return app.request("/api/v1/boards", {
+      return app.request("/api/v1/workspaces/main/boards", {
         ...init,
         headers: { ...(init.headers as Record<string, string>), "Idempotency-Key": "fresh-1" },
       });
@@ -111,7 +118,7 @@ describe("default stages", () => {
     const patched = await patch(defaultStages);
     expect(patched.status).toBe(200);
     expect(await json<{ shared: object }>(patched)).toMatchObject({ shared: { defaultStages } });
-    const read = await app.request("/api/v1/settings", { headers: { Cookie: cookie } });
+    const read = await app.request("/api/v1/workspaces/main/settings", { headers: { Cookie: cookie } });
     expect(await json<{ shared: object }>(read)).toMatchObject({ shared: { defaultStages } });
 
     const created = await create();
@@ -129,9 +136,9 @@ describe("default stages", () => {
 it("labels personal time format and default board setting events", async () => {
   const { app, events, login } = await setupApp();
   const { cookie } = await login();
-  await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "First" }));
+  await app.request("/api/v1/workspaces/main/boards", sessionInit(cookie, "POST", { name: "First" }));
   const second = await json<{ id: string }>(
-    await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Second" })),
+    await app.request("/api/v1/workspaces/main/boards", sessionInit(cookie, "POST", { name: "Second" })),
   );
   const observed: string[] = [];
   const unsubscribe = events.subscribe((event) => {
@@ -141,17 +148,12 @@ it("labels personal time format and default board setting events", async () => {
   });
   try {
     expect(
-      (
-        await app.request(
-          "/api/v1/settings",
-          sessionInit(cookie, "PATCH", { personal: { timeFormat: "24h" } }),
-        )
-      ).status,
+      (await app.request("/api/v1/settings", sessionInit(cookie, "PATCH", { timeFormat: "24h" }))).status,
     ).toBe(200);
     expect(
       (
         await app.request(
-          "/api/v1/settings",
+          "/api/v1/workspaces/main/settings",
           sessionInit(cookie, "PATCH", { personal: { defaultBoardId: second.id } }),
         )
       ).status,

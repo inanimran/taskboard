@@ -1,6 +1,12 @@
 import { StaleWriteError, type Task, TaskboardApiError } from "@taskboard/client";
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { currentRequestGeneration, errorMessage, isApiError, queryClient } from "../../api/client";
+import {
+  currentRequestGeneration,
+  currentWorkspaceId,
+  errorMessage,
+  isApiError,
+  queryClient,
+} from "../../api/client";
 import { useUpdateTask } from "../../api/hooks";
 import { findTaskInCaches } from "../../api/hooks/taskCaches";
 import { queryKeys } from "../../api/keys";
@@ -35,7 +41,7 @@ type TitleEdit = {
 async function saveKeepalive(id: string, body: string): Promise<Task> {
   let response: Response;
   try {
-    response = await fetch(`/api/v1/tasks/${encodeURIComponent(id)}`, {
+    response = await fetch(`/api/v1/workspaces/${currentWorkspaceId()}/tasks/${encodeURIComponent(id)}`, {
       method: "PATCH",
       headers: {
         Accept: "application/json",

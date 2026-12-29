@@ -18,6 +18,7 @@ export const commonOptions = {
   json: { type: "boolean" },
   url: { type: "string" },
   token: { type: "string" },
+  workspace: { type: "string", short: "w" },
   help: { type: "boolean", short: "h" },
 } as const satisfies CliOptions;
 
@@ -25,6 +26,7 @@ export type CommonFlags = {
   json?: boolean;
   url?: string;
   token?: string;
+  workspace?: string;
   help?: boolean;
 };
 
@@ -79,6 +81,7 @@ export function commonFlags(values: Record<string, FlagValue>): CommonFlags {
     json: flagBool(values, "json"),
     url: flagString(values, "url"),
     token: flagString(values, "token"),
+    workspace: flagString(values, "workspace"),
     help: flagBool(values, "help"),
   };
 }

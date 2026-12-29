@@ -1,12 +1,14 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { LogFormat, LogLevel } from "@taskboard/config";
+import { RESERVED_SLUGS } from "@taskboard/platform";
 import pino, { type Logger } from "pino";
 
 // Fixed field names: requestId, actor, userId, method, path, status, ms, tool, ok, ip, reason, err,
-// component, workspaceId. requestId and actor come from the request context; userId names the target account
-// for user and link logs. Never log passwords, tokens, cookies, search text, task titles or notes.
+// component, workspaceId. requestId, actor and workspaceId come from the request context; userId names the target account
+// for user and link logs, fromUserId and toUserId the owners when a workspace is handed over. Never log passwords, tokens, cookies, search text, task titles or notes, or a
+// workspace's name or address.
 
-type RequestLog = { requestId: string; actor?: string };
+type RequestLog = { requestId: string; actor?: string; workspaceId?: string };
 type ErrorValue = {
   type: string;
   message: string;
@@ -200,7 +202,9 @@ function buildLogger(level: LogLevel, format: LogFormat, write?: LogOutput): Log
     formatters: { level: (label) => ({ level: label }) },
     mixin: () => {
       const store = requestLog.getStore();
-      return store ? { requestId: store.requestId, ...(store.actor ? { actor: store.actor } : {}) } : {};
+      if (!store) return {};
+      const { requestId, actor, workspaceId } = store;
+      return { requestId, ...(actor ? { actor } : {}), ...(workspaceId ? { workspaceId } : {}) };
     },
     serializers: { err: (value: unknown) => serializeError(value) },
   };
@@ -233,6 +237,22 @@ export function withoutRequest<T>(fn: () => T): T {
 export function setActor(actor: string): void {
   const store = requestLog.getStore();
   if (store) store.actor = actor;
+}
+
+/** The workspace of the request, by id: a name or address would say whose log this is. */
+export function setWorkspace(workspaceId: string): void {
+  const store = requestLog.getStore();
+  if (store) store.workspaceId = workspaceId;
+}
+
+/** A path for the log, without the address of the workspace in it. */
+export function loggedPath(path: string): string {
+  if (path.startsWith("/api/")) {
+    return path.replace(/^(\/api\/v1\/workspaces\/)[^/]+/, "$1:workspace");
+  }
+  const [, first = ""] = path.split("/");
+  const isOwn = !first || RESERVED_SLUGS.has(first) || first.includes(".");
+  return isOwn ? path : path.replace(/^\/[^/]+/, "/:workspace");
 }
 
 export function withRequestId(message: string): string {

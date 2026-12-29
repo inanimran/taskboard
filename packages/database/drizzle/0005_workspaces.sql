@@ -262,4 +262,15 @@ ALTER TABLE "workspace_invites" ADD CONSTRAINT "workspace_invites_created_by_use
 ALTER TABLE "workspace_invites" ADD CONSTRAINT "workspace_invites_used_by_user_id_users_id_fk" FOREIGN KEY ("used_by_user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "password_reset_links_user_open_idx" ON "password_reset_links" USING btree ("user_id") WHERE "password_reset_links"."used_at" is null and "password_reset_links"."revoked_at" is null;--> statement-breakpoint
 CREATE INDEX "password_reset_links_created_by_open_idx" ON "password_reset_links" USING btree ("created_by_user_id") WHERE "password_reset_links"."used_at" is null and "password_reset_links"."revoked_at" is null;--> statement-breakpoint
-CREATE INDEX "workspace_invites_created_by_open_idx" ON "workspace_invites" USING btree ("workspace_id","created_by_user_id") WHERE "workspace_invites"."used_at" is null and "workspace_invites"."revoked_at" is null;
+CREATE INDEX "workspace_invites_created_by_open_idx" ON "workspace_invites" USING btree ("workspace_id","created_by_user_id") WHERE "workspace_invites"."used_at" is null and "workspace_invites"."revoked_at" is null;--> statement-breakpoint
+CREATE TABLE "server_idempotency_keys" (
+	"actor" text NOT NULL,
+	"key" text NOT NULL,
+	"kind" text NOT NULL,
+	"row_id" text NOT NULL,
+	"request_hash" text NOT NULL,
+	"created_at" timestamptz(3) DEFAULT now() NOT NULL,
+	CONSTRAINT "server_idempotency_keys_actor_key_pk" PRIMARY KEY("actor","key")
+);
+--> statement-breakpoint
+CREATE INDEX "server_idempotency_keys_created_at_idx" ON "server_idempotency_keys" USING btree ("created_at");

@@ -5,10 +5,10 @@ import {
   type Query,
   type QueryClient,
 } from "@tanstack/react-query";
-import type { MeResponse } from "@taskboard/client";
 import { accountKeyOf } from "./accountKey";
 import { onAccountChange, onSignOut } from "./client";
 import { queryKeys } from "./keys";
+import type { Me } from "./me";
 
 /**
  * Keeps the query cache in IndexedDB so a reload starts from the last known data. It only holds data
@@ -77,7 +77,7 @@ function clearSaved(): void {
 /** Loads the saved cache. Everything restored is marked stale, so pages refetch it when they mount. */
 export async function restoreCache(qc: QueryClient, build: string): Promise<void> {
   const startedAt = signOuts;
-  const owner = accountKeyOf(qc.getQueryData<MeResponse>(queryKeys.auth));
+  const owner = accountKeyOf(qc.getQueryData<Me>(queryKeys.auth));
   if (!owner) return;
   const saved = await run<SavedCache | undefined>("readonly", (store) => store.get(RECORD));
   if (!saved || signOuts !== startedAt) return;
@@ -110,7 +110,7 @@ export function persistCache(qc: QueryClient, build: string): void {
 
   const save = () => {
     saveTimer = undefined;
-    const me = qc.getQueryData<MeResponse | null>(queryKeys.auth);
+    const me = qc.getQueryData<Me | null>(queryKeys.auth);
     const owner = accountKeyOf(me);
     if (!owner) return;
     const state = dehydrate(qc, { shouldDehydrateQuery: isSaved, shouldDehydrateMutation: () => false });

@@ -1,5 +1,6 @@
 import type {
   AcceptLinkInput,
+  Account,
   ActivityFeedQuery,
   ActivityFeedResult,
   ActivityListQuery,
@@ -30,16 +31,17 @@ import type {
   CommentUpdateInput,
   CompleteOptions,
   CompleteResult,
-  CreatedUserLink,
+  CreateAccountInput,
+  Created,
   CreateTokenResponse,
-  CreateUserInput,
-  CreateUserLinkInput,
+  CreateWorkspaceInput,
   DeleteStageResult,
   DuplicateTaskResult,
   EmailChangeInput,
   HomeQuery,
   HomeTaskGroups,
   InspectedLink,
+  Invite,
   Label,
   LabelPatch,
   ListedApiToken,
@@ -50,9 +52,14 @@ import type {
   NewPropertyInput,
   NewStageInput,
   NewTask,
+  OwnSettings,
+  OwnSettingsPatch,
   PropertyPatch,
+  PublicUser,
   ReminderConfirmResult,
+  ResetLink,
   RestoreResult,
+  ServerWorkspace,
   Settings,
   SettingsPatch,
   SetupAccountInput,
@@ -78,10 +85,11 @@ import type {
   TokenListQuery,
   TrashListResult,
   TrashQuery,
-  UpdateUserInput,
-  UserLink,
+  UpdateAccountInput,
   UserListItem,
   UsernameChangeInput,
+  UserRole,
+  Workspace,
 } from "./types";
 
 export type * from "./types";
@@ -160,6 +168,13 @@ function buildQuery(query?: object): string {
   return serialized ? `?${serialized}` : "";
 }
 
+type RequestOptions = { method?: string; body?: unknown; query?: object; idempotencyKey?: string };
+
+/** What a key may call the workspace it is for, so it can start without asking for the address. */
+export const OWN_WORKSPACE = "_self";
+export type WorkspaceRef = string | (() => string | Promise<string>);
+type WorkspaceBase = () => Promise<string>;
+
 const enc = encodeURIComponent;
 const DEFAULT_TIMEOUT_MS = 30_000;
 
@@ -173,10 +188,7 @@ export function createClient(options: ClientOptions) {
   const clientId = options.clientId;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
-  async function request<T>(
-    path: string,
-    opts: { method?: string; body?: unknown; query?: object; idempotencyKey?: string } = {},
-  ): Promise<T> {
+  async function request<T>(path: string, opts: RequestOptions = {}): Promise<T> {
     const method = opts.method ?? "GET";
     const headers: Record<string, string> = { Accept: "application/json" };
     if (method !== "GET" && method !== "HEAD") headers["X-Taskboard"] = "1";
@@ -249,7 +261,15 @@ export function createClient(options: ClientOptions) {
     }
   }
 
-  function subscribe(onEvent: (event: TaskboardEvent) => void, opts: SubscribeOptions = {}): () => void {
+  /**
+   * Listens to one workspace and starts over by itself. "closed" is final: signed out, or no longer in
+   * the workspace, or it is archived; asking who is signed in tells which.
+   */
+  function subscribeTo(
+    base: WorkspaceBase,
+    onEvent: (event: TaskboardEvent) => void,
+    opts: SubscribeOptions = {},
+  ): () => void {
     const onStatus = opts.onStatus;
     const report = (status: "open" | "reconnecting" | "closed") => {
       try {
@@ -274,60 +294,6 @@ export function createClient(options: ClientOptions) {
     };
 
     let stopped = false;
-
-    // EventSource cannot set the client-id header, so use fetch streaming when one is configured.
-    if (typeof EventSource !== "undefined" && !token && !clientId) {
-      let source: EventSource | null = null;
-      let opened = false;
-      let failures = 0;
-      let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-      const scheduleSourceReconnect = () => {
-        if (stopped) return;
-        if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
-        const delay = Math.min(30_000, 1000 * 2 ** Math.min(failures, 5));
-        failures += 1;
-        report("reconnecting");
-        reconnectTimer = setTimeout(() => {
-          reconnectTimer = undefined;
-          connectSource();
-        }, delay);
-      };
-      const connectSource = () => {
-        if (stopped) return;
-        source = new EventSource(`${api}/events`, { withCredentials: true });
-        source.onopen = () => {
-          if (stopped) return;
-          failures = 0;
-          report("open");
-          if (opened) emitResync();
-          opened = true;
-        };
-        source.onmessage = (message) => {
-          if (!stopped) deliver(message.data);
-        };
-        source.onerror = () => {
-          if (stopped) return;
-          if (source?.readyState === EventSource.CLOSED) {
-            source.close();
-            source = null;
-            scheduleSourceReconnect();
-          } else {
-            report("reconnecting");
-          }
-        };
-      };
-      connectSource();
-      return () => {
-        stopped = true;
-        if (reconnectTimer !== undefined) {
-          clearTimeout(reconnectTimer);
-          reconnectTimer = undefined;
-        }
-        source?.close();
-        source = null;
-      };
-    }
-
     let controller: AbortController | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let opened = false;
@@ -390,7 +356,7 @@ export function createClient(options: ClientOptions) {
 
       let response: Response;
       try {
-        response = await fetchImpl(`${api}/events`, {
+        response = await fetchImpl(`${api}${await base()}/events`, {
           method: "GET",
           headers,
           credentials: "include",
@@ -416,7 +382,7 @@ export function createClient(options: ClientOptions) {
         }
         return;
       }
-      if (response.status === 401) {
+      if ([401, 404, 409].includes(response.status)) {
         clearAttemptTimers();
         stopped = true;
         try {
@@ -500,6 +466,248 @@ export function createClient(options: ClientOptions) {
     };
   }
 
+  /** Everything in one workspace. `ref` is its address or id, also from a function asked every time. */
+  function workspace(ref: WorkspaceRef) {
+    const base: WorkspaceBase = async () => `/workspaces/${enc(typeof ref === "string" ? ref : await ref())}`;
+    const inside = async <Answer>(path: string, opts?: RequestOptions): Promise<Answer> =>
+      await request<Answer>(`${await base()}${path}`, opts);
+
+    return {
+      get: () => inside<Workspace>(""),
+      rename: (name: string) => inside<Workspace>("", { method: "PATCH", body: { name } }),
+      archive: () => inside<Workspace>("/archive", { method: "POST" }),
+      unarchive: () => inside<Workspace>("/unarchive", { method: "POST" }),
+      /** Makes another member the owner; the one so far becomes an admin. */
+      handOver: (userId: string) => inside<Workspace>("/owner", { method: "POST", body: { userId } }),
+      leave: () => inside<void>("/leave", { method: "POST" }),
+
+      members: {
+        list: () => inside<UserListItem[]>("/members"),
+        setRole: (id: string, role: UserRole) =>
+          inside<AdminUser>(`/members/${enc(id)}`, { method: "PATCH", body: { role } }),
+        remove: (id: string) => inside<void>(`/members/${enc(id)}`, { method: "DELETE" }),
+      },
+
+      /** Links into the workspace. */
+      invites: {
+        list: () => inside<Invite[]>("/invites"),
+        create: (role: UserRole, options: CreateRequestOptions = {}) =>
+          inside<Created<Invite>>("/invites", {
+            method: "POST",
+            body: { role },
+            ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+          }),
+        revoke: (id: string) => inside<void>(`/invites/${enc(id)}`, { method: "DELETE" }),
+      },
+
+      boards: {
+        list: (query?: BoardListQuery) => inside<BoardListResult>("/boards", { query }),
+        create: (input: NewBoardInput, options: CreateRequestOptions = {}) =>
+          inside<BoardCreated>("/boards", {
+            method: "POST",
+            body: input,
+            ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+          }),
+        get: (id: string) => inside<BoardDetail>(`/boards/${enc(id)}`),
+        update: (id: string, patch: BoardPatch) =>
+          inside<Board>(`/boards/${enc(id)}`, { method: "PATCH", body: patch }),
+        delete: (id: string) => inside<void>(`/boards/${enc(id)}`, { method: "DELETE" }),
+        restore: (id: string) => inside<RestoreResult>(`/boards/${enc(id)}/restore`, { method: "POST" }),
+        archive: (id: string) => inside<Board>(`/boards/${enc(id)}/archive`, { method: "POST" }),
+        unarchive: (id: string) => inside<Board>(`/boards/${enc(id)}/unarchive`, { method: "POST" }),
+        setDefault: (id: string) => inside<Board>(`/boards/${enc(id)}/default`, { method: "POST" }),
+        star: (id: string, starred: boolean) =>
+          inside<Board>(`/boards/${enc(id)}/star`, { method: "POST", body: { starred } }),
+        reorder: (ids: string[]) => inside<void>("/boards/reorder", { method: "POST", body: { ids } }),
+        cards: (id: string, query?: BoardCardsQuery) =>
+          inside<BoardCards>(`/boards/${enc(id)}/cards`, { query }),
+      },
+
+      stages: {
+        list: (boardId: string) => inside<BoardStage[]>(`/boards/${enc(boardId)}/stages`),
+        create: (boardId: string, input: NewStageInput, options: CreateRequestOptions = {}) =>
+          inside<BoardStage>(`/boards/${enc(boardId)}/stages`, {
+            method: "POST",
+            body: input,
+            ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+          }),
+        update: (id: string, patch: StagePatch) =>
+          inside<BoardStage>(`/stages/${enc(id)}`, { method: "PATCH", body: patch }),
+        delete: (id: string, input?: StageDeleteInput) =>
+          inside<DeleteStageResult>(`/stages/${enc(id)}`, { method: "DELETE", body: input ?? {} }),
+        restore: (id: string) => inside<RestoreResult>(`/stages/${enc(id)}/restore`, { method: "POST" }),
+        reorder: (boardId: string, ids: string[]) =>
+          inside<BoardStage[]>(`/boards/${enc(boardId)}/stages/reorder`, {
+            method: "POST",
+            body: { ids },
+          }),
+      },
+
+      properties: {
+        list: (boardId: string) => inside<BoardProperty[]>(`/boards/${enc(boardId)}/properties`),
+        create: (boardId: string, input: NewPropertyInput) =>
+          inside<BoardProperty>(`/boards/${enc(boardId)}/properties`, { method: "POST", body: input }),
+        update: (id: string, patch: PropertyPatch) =>
+          inside<BoardProperty>(`/properties/${enc(id)}`, { method: "PATCH", body: patch }),
+        delete: (id: string) => inside<void>(`/properties/${enc(id)}`, { method: "DELETE" }),
+        reorder: (boardId: string, ids: string[]) =>
+          inside<BoardProperty[]>(`/boards/${enc(boardId)}/properties/reorder`, {
+            method: "POST",
+            body: { ids },
+          }),
+      },
+
+      labels: {
+        list: (boardId: string) => inside<Label[]>(`/boards/${enc(boardId)}/labels`),
+        create: (boardId: string, input: NewLabelInput) =>
+          inside<Label>(`/boards/${enc(boardId)}/labels`, { method: "POST", body: input }),
+        update: (id: string, patch: LabelPatch) =>
+          inside<Label>(`/labels/${enc(id)}`, { method: "PATCH", body: patch }),
+        delete: (id: string) => inside<void>(`/labels/${enc(id)}`, { method: "DELETE" }),
+      },
+
+      tasks: {
+        list: (query?: TaskQuery) => inside<TaskListResult>("/tasks", { query }),
+        agentPrompt: (idOrKey: string) => inside<AgentPromptResult>(`/tasks/${enc(idOrKey)}/agent-prompt`),
+        create: (input: NewTask, options: CreateRequestOptions = {}) =>
+          inside<Task>("/tasks", {
+            method: "POST",
+            body: input,
+            ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+          }),
+        get: (idOrKey: string) => inside<Task>(`/tasks/${enc(idOrKey)}`),
+        update: (idOrKey: string, patch: TaskPatch) =>
+          inside<Task>(`/tasks/${enc(idOrKey)}`, { method: "PATCH", body: patch }),
+        delete: (idOrKey: string) => inside<void>(`/tasks/${enc(idOrKey)}`, { method: "DELETE" }),
+        move: (idOrKey: string, move: TaskMove) =>
+          inside<Task>(`/tasks/${enc(idOrKey)}/move`, { method: "POST", body: move }),
+        moveToDay: (idOrKey: string, day: string) =>
+          inside<Task>(`/tasks/${enc(idOrKey)}/move-to-day`, { method: "POST", body: { day } }),
+        setLabels: (idOrKey: string, labelIds: string[]) =>
+          inside<Task>(`/tasks/${enc(idOrKey)}/labels`, { method: "PUT", body: { labelIds } }),
+        subtasks: (idOrKey: string) => inside<Task[]>(`/tasks/${enc(idOrKey)}/subtasks`),
+        tree: (idOrKey: string) => inside<TaskTreeNode[]>(`/tasks/${enc(idOrKey)}/tree`),
+        breadcrumb: (idOrKey: string) => inside<TaskBreadcrumbItem[]>(`/tasks/${enc(idOrKey)}/breadcrumb`),
+        complete: (idOrKey: string, opts: CompleteOptions = {}) =>
+          inside<CompleteResult>(`/tasks/${enc(idOrKey)}/complete`, { method: "POST", body: opts }),
+        reopen: (idOrKey: string, opts: TaskReopenInput = {}) =>
+          inside<Task[]>(`/tasks/${enc(idOrKey)}/reopen`, { method: "POST", body: opts }),
+        duplicate: (idOrKey: string, options: CreateRequestOptions = {}) =>
+          inside<DuplicateTaskResult>(`/tasks/${enc(idOrKey)}/duplicate`, {
+            method: "POST",
+            ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+          }),
+        restore: (idOrKey: string) =>
+          inside<RestoreResult>(`/tasks/${enc(idOrKey)}/restore`, { method: "POST" }),
+        reorder: (input: TaskReorderInput) => inside<void>("/tasks/reorder", { method: "POST", body: input }),
+        bulk: (input: TaskBulkInput) =>
+          inside<TaskBulkResult>("/tasks/bulk", { method: "POST", body: input }),
+        undoBatch: (batchId: string) =>
+          inside<BatchUndoResult>(`/batches/${enc(batchId)}/undo`, { method: "POST" }),
+      },
+
+      comments: {
+        list: (taskIdOrKey: string, query?: CommentPageQuery) =>
+          inside<CommentListResult>(`/tasks/${enc(taskIdOrKey)}/comments`, { query }),
+        create: (
+          taskIdOrKey: string,
+          body: string,
+          options: { needsAnswer?: boolean; suggestedAnswers?: string[] } & CreateRequestOptions = {},
+          createOptions: CreateRequestOptions = {},
+        ) => {
+          const idempotencyKey = createOptions.idempotencyKey ?? options.idempotencyKey;
+          return inside<TaskComment>(`/tasks/${enc(taskIdOrKey)}/comments`, {
+            method: "POST",
+            body: {
+              body,
+              ...(options.needsAnswer ? { needsAnswer: true } : {}),
+              ...(options.suggestedAnswers !== undefined
+                ? { suggestedAnswers: options.suggestedAnswers }
+                : {}),
+            },
+            ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+          });
+        },
+        update: (
+          id: string,
+          input: string | CommentUpdateInput,
+          options?: { expected?: CommentUpdateExpected } | CommentUpdateExpected,
+        ) => {
+          let payload: CommentPatch;
+          if (typeof input === "string") {
+            const expected =
+              options && "expected" in options
+                ? options.expected
+                : (options as CommentUpdateExpected | undefined);
+            payload = { body: input, ...(expected !== undefined ? { expected } : {}) };
+          } else {
+            payload = input;
+          }
+          return inside<TaskComment>(`/comments/${enc(id)}`, { method: "PATCH", body: payload });
+        },
+        delete: (id: string) => inside<void>(`/comments/${enc(id)}`, { method: "DELETE" }),
+        restore: (id: string) => inside<RestoreResult>(`/comments/${enc(id)}/restore`, { method: "POST" }),
+        dismiss: (id: string) => inside<TaskComment>(`/comments/${enc(id)}/dismiss`, { method: "POST" }),
+        undismiss: (id: string) => inside<TaskComment>(`/comments/${enc(id)}/undismiss`, { method: "POST" }),
+      },
+
+      activity: {
+        list: (query: ActivityListQuery) => inside<TaskActivityEntry[]>("/activity", { query }),
+        feed: (query?: ActivityFeedQuery) => inside<ActivityFeedResult>("/activity", { query }),
+        unseen: () => inside<ActivityUnseenCounts>("/activity/unseen"),
+      },
+
+      reminders: {
+        confirm: (ids: string[]) =>
+          inside<ReminderConfirmResult>("/reminders/confirm", { method: "POST", body: { ids } }),
+      },
+
+      assignments: {
+        markSeen: (ids: string[]) =>
+          inside<AssignmentSeenResult>("/assignments/seen", { method: "POST", body: { ids } }),
+      },
+
+      agentChanges: {
+        list: () => inside<AgentChangesResult>("/agent-changes"),
+        markSeen: (input: AgentSeenInput) =>
+          inside<Settings>("/agent-changes/seen", { method: "POST", body: input }),
+      },
+
+      calendar: {
+        list: (query: CalendarQuery) => inside<CalendarTask[]>("/calendar", { query }),
+      },
+
+      home: {
+        get: (query?: HomeQuery) => inside<HomeTaskGroups>("/home", { query }),
+      },
+
+      trash: {
+        list: (query?: TrashQuery) => inside<TrashListResult>("/trash", { query }),
+        restore: (batchId: string) =>
+          inside<RestoreResult>(`/trash/${enc(batchId)}/restore`, { method: "POST" }),
+      },
+
+      /** Settings of this workspace, with the person's own time zone and time format to read. */
+      settings: {
+        get: () => inside<Settings>("/settings"),
+        update: (patch: SettingsPatch) => inside<Settings>("/settings", { method: "PATCH", body: patch }),
+      },
+
+      tokens: {
+        list: ((query?: TokenListQuery) => inside<ApiTokenRecord[]>("/tokens", { query })) as {
+          (query: TokenListQuery & { all: true }): Promise<ListedApiToken[]>;
+          (query?: TokenListQuery): Promise<ApiTokenRecord[]>;
+        },
+        create: (input: TokenCreateInput) =>
+          inside<CreateTokenResponse>("/tokens", { method: "POST", body: input }),
+        delete: (id: string) => inside<void>(`/tokens/${enc(id)}`, { method: "DELETE" }),
+      },
+
+      subscribe: (onEvent: (event: TaskboardEvent) => void, opts?: SubscribeOptions) =>
+        subscribeTo(base, onEvent, opts),
+    };
+  }
+
   return {
     auth: {
       setupStatus: () => request<SetupStatus>("/auth/setup"),
@@ -524,232 +732,66 @@ export function createClient(options: ClientOptions) {
       me: () => request<MeResponse>("/auth/me"),
     },
 
-    users: {
-      list: () => request<UserListItem[]>("/users"),
-      create: (input: CreateUserInput, options: CreateRequestOptions = {}) =>
-        request<AdminUser>("/users", {
-          method: "POST",
-          body: input,
-          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
-        }),
-      update: (id: string, patch: UpdateUserInput) =>
-        request<AdminUser>(`/users/${enc(id)}`, { method: "PATCH", body: patch }),
-      setPassword: (id: string, password: string) =>
-        request<AdminUser>(`/users/${enc(id)}/password`, {
-          method: "POST",
-          body: { password },
-        }),
-      links: () => request<UserLink[]>("/users/links"),
-      createLink: (input: CreateUserLinkInput, options: CreateRequestOptions = {}) =>
-        request<CreatedUserLink>("/users/links", {
-          method: "POST",
-          body: input,
-          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
-        }),
-      revokeLink: (id: string) => request<void>(`/users/links/${enc(id)}`, { method: "DELETE" }),
-    },
-
-    boards: {
-      list: (query?: BoardListQuery) => request<BoardListResult>("/boards", { query }),
-      create: (input: NewBoardInput, options: CreateRequestOptions = {}) =>
-        request<BoardCreated>("/boards", {
-          method: "POST",
-          body: input,
-          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
-        }),
-      get: (id: string) => request<BoardDetail>(`/boards/${enc(id)}`),
-      update: (id: string, patch: BoardPatch) =>
-        request<Board>(`/boards/${enc(id)}`, { method: "PATCH", body: patch }),
-      delete: (id: string) => request<void>(`/boards/${enc(id)}`, { method: "DELETE" }),
-      restore: (id: string) => request<RestoreResult>(`/boards/${enc(id)}/restore`, { method: "POST" }),
-      archive: (id: string) => request<Board>(`/boards/${enc(id)}/archive`, { method: "POST" }),
-      unarchive: (id: string) => request<Board>(`/boards/${enc(id)}/unarchive`, { method: "POST" }),
-      setDefault: (id: string) => request<Board>(`/boards/${enc(id)}/default`, { method: "POST" }),
-      star: (id: string, starred: boolean) =>
-        request<Board>(`/boards/${enc(id)}/star`, { method: "POST", body: { starred } }),
-      reorder: (ids: string[]) => request<void>("/boards/reorder", { method: "POST", body: { ids } }),
-      cards: (id: string, query?: BoardCardsQuery) =>
-        request<BoardCards>(`/boards/${enc(id)}/cards`, { query }),
-    },
-
-    stages: {
-      list: (boardId: string) => request<BoardStage[]>(`/boards/${enc(boardId)}/stages`),
-      create: (boardId: string, input: NewStageInput, options: CreateRequestOptions = {}) =>
-        request<BoardStage>(`/boards/${enc(boardId)}/stages`, {
-          method: "POST",
-          body: input,
-          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
-        }),
-      update: (id: string, patch: StagePatch) =>
-        request<BoardStage>(`/stages/${enc(id)}`, { method: "PATCH", body: patch }),
-      delete: (id: string, input?: StageDeleteInput) =>
-        request<DeleteStageResult>(`/stages/${enc(id)}`, { method: "DELETE", body: input ?? {} }),
-      restore: (id: string) => request<RestoreResult>(`/stages/${enc(id)}/restore`, { method: "POST" }),
-      reorder: (boardId: string, ids: string[]) =>
-        request<BoardStage[]>(`/boards/${enc(boardId)}/stages/reorder`, {
-          method: "POST",
-          body: { ids },
-        }),
-    },
-
-    properties: {
-      list: (boardId: string) => request<BoardProperty[]>(`/boards/${enc(boardId)}/properties`),
-      create: (boardId: string, input: NewPropertyInput) =>
-        request<BoardProperty>(`/boards/${enc(boardId)}/properties`, { method: "POST", body: input }),
-      update: (id: string, patch: PropertyPatch) =>
-        request<BoardProperty>(`/properties/${enc(id)}`, { method: "PATCH", body: patch }),
-      delete: (id: string) => request<void>(`/properties/${enc(id)}`, { method: "DELETE" }),
-      reorder: (boardId: string, ids: string[]) =>
-        request<BoardProperty[]>(`/boards/${enc(boardId)}/properties/reorder`, {
-          method: "POST",
-          body: { ids },
-        }),
-    },
-
-    labels: {
-      list: (boardId: string) => request<Label[]>(`/boards/${enc(boardId)}/labels`),
-      create: (boardId: string, input: NewLabelInput) =>
-        request<Label>(`/boards/${enc(boardId)}/labels`, { method: "POST", body: input }),
-      update: (id: string, patch: LabelPatch) =>
-        request<Label>(`/labels/${enc(id)}`, { method: "PATCH", body: patch }),
-      delete: (id: string) => request<void>(`/labels/${enc(id)}`, { method: "DELETE" }),
-    },
-
-    tasks: {
-      list: (query?: TaskQuery) => request<TaskListResult>("/tasks", { query }),
-      agentPrompt: (idOrKey: string) => request<AgentPromptResult>(`/tasks/${enc(idOrKey)}/agent-prompt`),
-      create: (input: NewTask, options: CreateRequestOptions = {}) =>
-        request<Task>("/tasks", {
-          method: "POST",
-          body: input,
-          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
-        }),
-      get: (idOrKey: string) => request<Task>(`/tasks/${enc(idOrKey)}`),
-      update: (idOrKey: string, patch: TaskPatch) =>
-        request<Task>(`/tasks/${enc(idOrKey)}`, { method: "PATCH", body: patch }),
-      delete: (idOrKey: string) => request<void>(`/tasks/${enc(idOrKey)}`, { method: "DELETE" }),
-      move: (idOrKey: string, move: TaskMove) =>
-        request<Task>(`/tasks/${enc(idOrKey)}/move`, { method: "POST", body: move }),
-      moveToDay: (idOrKey: string, day: string) =>
-        request<Task>(`/tasks/${enc(idOrKey)}/move-to-day`, { method: "POST", body: { day } }),
-      setLabels: (idOrKey: string, labelIds: string[]) =>
-        request<Task>(`/tasks/${enc(idOrKey)}/labels`, { method: "PUT", body: { labelIds } }),
-      subtasks: (idOrKey: string) => request<Task[]>(`/tasks/${enc(idOrKey)}/subtasks`),
-      tree: (idOrKey: string) => request<TaskTreeNode[]>(`/tasks/${enc(idOrKey)}/tree`),
-      breadcrumb: (idOrKey: string) => request<TaskBreadcrumbItem[]>(`/tasks/${enc(idOrKey)}/breadcrumb`),
-      complete: (idOrKey: string, opts: CompleteOptions = {}) =>
-        request<CompleteResult>(`/tasks/${enc(idOrKey)}/complete`, { method: "POST", body: opts }),
-      reopen: (idOrKey: string, opts: TaskReopenInput = {}) =>
-        request<Task[]>(`/tasks/${enc(idOrKey)}/reopen`, { method: "POST", body: opts }),
-      duplicate: (idOrKey: string, options: CreateRequestOptions = {}) =>
-        request<DuplicateTaskResult>(`/tasks/${enc(idOrKey)}/duplicate`, {
-          method: "POST",
-          ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
-        }),
-      restore: (idOrKey: string) =>
-        request<RestoreResult>(`/tasks/${enc(idOrKey)}/restore`, { method: "POST" }),
-      reorder: (input: TaskReorderInput) => request<void>("/tasks/reorder", { method: "POST", body: input }),
-      bulk: (input: TaskBulkInput) => request<TaskBulkResult>("/tasks/bulk", { method: "POST", body: input }),
-      undoBatch: (batchId: string) =>
-        request<BatchUndoResult>(`/batches/${enc(batchId)}/undo`, { method: "POST" }),
-    },
-
-    comments: {
-      list: (taskIdOrKey: string, query?: CommentPageQuery) =>
-        request<CommentListResult>(`/tasks/${enc(taskIdOrKey)}/comments`, { query }),
-      create: (
-        taskIdOrKey: string,
-        body: string,
-        options: { needsAnswer?: boolean; suggestedAnswers?: string[] } & CreateRequestOptions = {},
-        createOptions: CreateRequestOptions = {},
-      ) => {
-        const idempotencyKey = createOptions.idempotencyKey ?? options.idempotencyKey;
-        return request<TaskComment>(`/tasks/${enc(taskIdOrKey)}/comments`, {
-          method: "POST",
-          body: {
-            body,
-            ...(options.needsAnswer ? { needsAnswer: true } : {}),
-            ...(options.suggestedAnswers !== undefined ? { suggestedAnswers: options.suggestedAnswers } : {}),
-          },
-          ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
-        });
-      },
-      update: (
-        id: string,
-        input: string | CommentUpdateInput,
-        options?: { expected?: CommentUpdateExpected } | CommentUpdateExpected,
-      ) => {
-        let payload: CommentPatch;
-        if (typeof input === "string") {
-          const expected =
-            options && "expected" in options
-              ? options.expected
-              : (options as CommentUpdateExpected | undefined);
-          payload = { body: input, ...(expected !== undefined ? { expected } : {}) };
-        } else {
-          payload = input;
-        }
-        return request<TaskComment>(`/comments/${enc(id)}`, { method: "PATCH", body: payload });
-      },
-      delete: (id: string) => request<void>(`/comments/${enc(id)}`, { method: "DELETE" }),
-      restore: (id: string) => request<RestoreResult>(`/comments/${enc(id)}/restore`, { method: "POST" }),
-      dismiss: (id: string) => request<TaskComment>(`/comments/${enc(id)}/dismiss`, { method: "POST" }),
-      undismiss: (id: string) => request<TaskComment>(`/comments/${enc(id)}/undismiss`, { method: "POST" }),
-    },
-
-    activity: {
-      list: (query: ActivityListQuery) => request<TaskActivityEntry[]>("/activity", { query }),
-      feed: (query?: ActivityFeedQuery) => request<ActivityFeedResult>("/activity", { query }),
-      unseen: () => request<ActivityUnseenCounts>("/activity/unseen"),
-    },
-
-    reminders: {
-      confirm: (ids: string[]) =>
-        request<ReminderConfirmResult>("/reminders/confirm", { method: "POST", body: { ids } }),
-    },
-
-    assignments: {
-      markSeen: (ids: string[]) =>
-        request<AssignmentSeenResult>("/assignments/seen", { method: "POST", body: { ids } }),
-    },
-
-    agentChanges: {
-      list: () => request<AgentChangesResult>("/agent-changes"),
-      markSeen: (input: AgentSeenInput) =>
-        request<Settings>("/agent-changes/seen", { method: "POST", body: input }),
-    },
-
-    calendar: {
-      list: (query: CalendarQuery) => request<CalendarTask[]>("/calendar", { query }),
-    },
-
-    home: {
-      get: (query?: HomeQuery) => request<HomeTaskGroups>("/home", { query }),
-    },
-
-    trash: {
-      list: (query?: TrashQuery) => request<TrashListResult>("/trash", { query }),
-      restore: (batchId: string) =>
-        request<RestoreResult>(`/trash/${enc(batchId)}/restore`, { method: "POST" }),
-    },
-
+    /** One's own time zone and time format, the same in every workspace. */
     settings: {
-      get: () => request<Settings>("/settings"),
-      update: (patch: SettingsPatch) => request<Settings>("/settings", { method: "PATCH", body: patch }),
+      get: () => request<OwnSettings>("/settings"),
+      update: (patch: OwnSettingsPatch) =>
+        request<OwnSettings>("/settings", { method: "PATCH", body: patch }),
     },
 
-    tokens: {
-      list: ((query?: TokenListQuery) => request<ApiTokenRecord[]>("/tokens", { query })) as {
-        (query: TokenListQuery & { all: true }): Promise<ListedApiToken[]>;
-        (query?: TokenListQuery): Promise<ApiTokenRecord[]>;
+    workspaces: {
+      /** The ones this person is in, archived ones too; for a key the one it is for. */
+      list: () => request<Workspace[]>("/workspaces"),
+    },
+    workspace,
+
+    /** For the server's owner and admins. */
+    server: {
+      accounts: {
+        list: () => request<Account[]>("/server/accounts"),
+        create: (input: CreateAccountInput, options: CreateRequestOptions = {}) =>
+          request<Account>("/server/accounts", {
+            method: "POST",
+            body: input,
+            ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+          }),
+        update: (id: string, patch: UpdateAccountInput) =>
+          request<Account>(`/server/accounts/${enc(id)}`, { method: "PATCH", body: patch }),
+        setPassword: (id: string, password: string) =>
+          request<Account>(`/server/accounts/${enc(id)}/password`, { method: "POST", body: { password } }),
       },
-      create: (input: TokenCreateInput) =>
-        request<CreateTokenResponse>("/tokens", { method: "POST", body: input }),
-      delete: (id: string) => request<void>(`/tokens/${enc(id)}`, { method: "DELETE" }),
+      resetLinks: {
+        list: () => request<ResetLink[]>("/server/reset-links"),
+        create: (userId: string, options: CreateRequestOptions = {}) =>
+          request<Created<ResetLink>>("/server/reset-links", {
+            method: "POST",
+            body: { userId },
+            ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+          }),
+        revoke: (id: string) => request<void>(`/server/reset-links/${enc(id)}`, { method: "DELETE" }),
+      },
+      workspaces: {
+        list: () => request<ServerWorkspace[]>("/server/workspaces"),
+        create: (input: CreateWorkspaceInput, options: CreateRequestOptions = {}) =>
+          request<ServerWorkspace>("/server/workspaces", {
+            method: "POST",
+            body: input,
+            ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+          }),
+        setAddress: (id: string, slug: string) =>
+          request<ServerWorkspace>(`/server/workspaces/${enc(id)}`, { method: "PATCH", body: { slug } }),
+        /** Who could take over a workspace whose owner is turned off. */
+        ownerCandidates: (id: string) =>
+          request<Pick<PublicUser, "id" | "username">[]>(`/server/workspaces/${enc(id)}/owner-candidates`),
+        setOwner: (id: string, userId: string) =>
+          request<ServerWorkspace>(`/server/workspaces/${enc(id)}/owner`, {
+            method: "POST",
+            body: { userId },
+          }),
+      },
     },
-
-    subscribe,
   };
 }
 
 export type TaskboardClient = ReturnType<typeof createClient>;
+export type WorkspaceClient = ReturnType<TaskboardClient["workspace"]>;

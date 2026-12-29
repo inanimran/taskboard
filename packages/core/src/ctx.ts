@@ -22,6 +22,8 @@ export type ChangeEvent = {
     | "comment"
     | "setting"
     | "user"
+    /** A person's place in a workspace, or its name, address or archived state; see `docs/dev/api.md`. */
+    | "workspace"
     | "user_link"
     | "token";
   id: string;
@@ -39,6 +41,7 @@ export type ChangeEvent = {
 export type CtxWorkspace = {
   id: string;
   slug: string;
+  name: string;
   /** Its time zone: all-day reminders and repeating task rules. */
   timezone: string;
 };

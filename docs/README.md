@@ -13,5 +13,6 @@
 
 - [Development](dev/development.md): run it from source, folders, checks, releases
 - [Design guide](dev/design.md): sizes, colors and behavior of the web app
+- [The API](dev/api.md): addresses, answers and live events
 - [Custom properties API](dev/properties-api.md): custom properties over REST, MCP and the command line
 - [AGENTS.md](../AGENTS.md): the rules for people and coding agents

@@ -7,7 +7,7 @@ describe("security headers", () => {
     const responses = await Promise.all([
       app.request("/healthz"),
       app.request("/does-not-exist"),
-      app.request("/api/v1/boards"),
+      app.request("/api/v1/workspaces/main/boards"),
       app.request("/mcp", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

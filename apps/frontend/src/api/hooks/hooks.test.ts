@@ -52,8 +52,12 @@ describe("the tab that changed an account", () => {
 
   it("refreshes People and every task view after a rename, a role change or turning somebody off", async () => {
     const everything = [...Object.keys(account), ...Object.keys(onTasks)];
-    vi.spyOn(api.users, "update").mockResolvedValue({} as never);
-    vi.spyOn(api.auth, "changeUsername").mockResolvedValue({ user: { id: "u1" } } as never);
+    vi.spyOn(api.server.accounts, "update").mockResolvedValue({} as never);
+    vi.spyOn(api.auth, "changeUsername").mockResolvedValue({
+      user: { id: "u1" },
+      token: null,
+      workspaces: [],
+    } as never);
     expect(
       await refreshedBy((qc) =>
         callHook(qc, useUpdateUser).mutateAsync({ id: "u2", patch: { disabled: true } }),
@@ -67,8 +71,12 @@ describe("the tab that changed an account", () => {
   });
 
   it("refreshes only the account lists after a new password or email", async () => {
-    vi.spyOn(api.users, "setPassword").mockResolvedValue({} as never);
-    vi.spyOn(api.auth, "changeEmail").mockResolvedValue({ user: { id: "u1" } } as never);
+    vi.spyOn(api.server.accounts, "setPassword").mockResolvedValue({} as never);
+    vi.spyOn(api.auth, "changeEmail").mockResolvedValue({
+      user: { id: "u1" },
+      token: null,
+      workspaces: [],
+    } as never);
     expect(
       await refreshedBy((qc) =>
         callHook(qc, useSetUserPassword).mutateAsync({ id: "u2", password: "new password" }),

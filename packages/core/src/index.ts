@@ -17,6 +17,7 @@ export * from "./ctx";
 export * from "./identifiers";
 export * from "./inputs";
 export * from "./mentions";
+export * from "./ownSettings";
 export * from "./recurrence";
 export * from "./services";
 export * from "./settings";

@@ -10,8 +10,9 @@ import { etag, RETAINED_304_HEADERS } from "hono/etag";
 import { createAuthMiddleware } from "./auth";
 import type { EventHub } from "./events";
 import { type AppEnv, errorBody, mapError } from "./http";
-import { log, runWithRequest, withRequestId } from "./log";
+import { log, loggedPath, runWithRequest, withRequestId } from "./log";
 import { handleMcpRequest } from "./mcp";
+import { createPublisher } from "./publish";
 import { activityRoutes } from "./routes/activity";
 import { agentChangeRoutes } from "./routes/agentChanges";
 import { authRoutes } from "./routes/auth";
@@ -19,23 +20,22 @@ import { boardRoutes } from "./routes/boards";
 import { commentRoutes } from "./routes/comments";
 import { eventRoutes } from "./routes/events";
 import { labelRoutes } from "./routes/labels";
+import { memberRoutes } from "./routes/members";
 import { propertyRoutes } from "./routes/properties";
-import { settingsRoutes } from "./routes/settings";
+import { serverRoutes } from "./routes/server";
+import { ownSettingsRoutes, workspaceSettingsRoutes } from "./routes/settings";
 import { stageRoutes } from "./routes/stages";
 import { taskRoutes } from "./routes/tasks";
 import { tokenRoutes } from "./routes/tokens";
 import { trashRoutes } from "./routes/trash";
-import { userRoutes } from "./routes/users";
+import { ownWorkspaceRoutes, workspaceRoutes } from "./routes/workspaces";
 import { webUiMiddlewares } from "./static";
 
 const AUTH_BODY_LIMIT_BYTES = 1_048_576;
-const isNoStorePath = (path: string): boolean =>
-  path === "/api/v1/auth" ||
-  path.startsWith("/api/v1/auth/") ||
-  path === "/api/v1/tokens" ||
-  path.startsWith("/api/v1/tokens/") ||
-  path === "/api/v1/users/links" ||
-  path.startsWith("/api/v1/users/links/");
+/** Answers about accounts, keys and links, which no cache may keep. */
+const NO_STORE = /^\/api\/v1\/(auth|server|workspaces\/[^/]+\/(tokens|invites))(\/|$)/;
+const isNoStorePath = (path: string): boolean => NO_STORE.test(path);
+const isEventStream = (path: string): boolean => /^\/api\/v1\/workspaces\/[^/]+\/events$/.test(path);
 // A save sends the old and new text together. Each text may be 200,000 characters and each
 // character may take up to 6 bytes in JSON, so two texts need 2.4 MB plus room for the rest.
 const BODY_LIMIT_BYTES = 3 * 1024 * 1024;
@@ -63,6 +63,9 @@ export type CreateAppDeps = {
   setupThrottle?: LoginThrottle;
   setupCodeThrottle?: LoginThrottle;
   linkThrottle?: LoginThrottle;
+  /** Refused usernames and emails: per link and per account, so nobody's tries count against others. */
+  takenByLinkThrottle?: LoginThrottle;
+  takenByAccountThrottle?: LoginThrottle;
   /** Per-link form mistakes on a valid link (taken names, short passwords); much higher than IP. */
   linkFormThrottle?: LoginThrottle;
 };
@@ -84,8 +87,14 @@ export async function createApp(deps: CreateAppDeps) {
   const linkThrottle = deps.linkThrottle ?? new LoginThrottle({ maxAttempts: 100, windowMs: 15 * 60_000 });
   const linkFormThrottle =
     deps.linkFormThrottle ?? new LoginThrottle({ maxAttempts: 50, windowMs: 60 * 60_000 });
+  // Whether a name or email exists cannot be hidden from somebody who tries to take it, only made slow.
+  const perHour = (maxAttempts: number) => new LoginThrottle({ maxAttempts, windowMs: 60 * 60_000 });
+  const takenByLinkThrottle = deps.takenByLinkThrottle ?? perHour(10);
+  const takenByAccountThrottle = deps.takenByAccountThrottle ?? perHour(10);
   const secureCookies = deps.secureCookies ?? false;
   const trustProxy = deps.trustProxy ?? 0;
+
+  const publish = createPublisher({ db, events });
 
   const app = new Hono<AppEnv>();
 
@@ -103,7 +112,7 @@ export async function createApp(deps: CreateAppDeps) {
       c.res.headers.set("X-Request-Id", requestId);
       if (c.req.path === "/healthz") return;
       const ms = Math.round(performance.now() - start);
-      const fields = { method: c.req.method, path: c.req.path, status, ms };
+      const fields = { method: c.req.method, path: loggedPath(c.req.path), status, ms };
       if (status >= 500) log.error(fields, "request");
       else if (
         c.req.path === "/api" ||
@@ -122,7 +131,7 @@ export async function createApp(deps: CreateAppDeps) {
   // carry credentials and are never stored. The SSE stream sets its own headers.
   app.use("/api/v1/*", async (c, next) => {
     await next();
-    if (c.req.path === "/api/v1/events") return;
+    if (isEventStream(c.req.path)) return;
     if (isNoStorePath(c.req.path)) c.res.headers.set("Cache-Control", "no-store");
     else if (!c.res.headers.has("Cache-Control")) c.res.headers.set("Cache-Control", "private, no-cache");
   });
@@ -166,7 +175,7 @@ export async function createApp(deps: CreateAppDeps) {
   const compressResponses: MiddlewareHandler = compress();
   app.use("*", (c, next) => {
     const path = c.req.path;
-    if (path === "/api/v1/events" || path === "/mcp" || path.startsWith("/mcp/")) return next();
+    if (isEventStream(path) || path === "/mcp" || path.startsWith("/mcp/")) return next();
     return compressResponses(c, next);
   });
 
@@ -175,7 +184,7 @@ export async function createApp(deps: CreateAppDeps) {
     retainedHeaders: [...RETAINED_304_HEADERS, "set-cookie"],
   });
   app.use("/api/v1/*", (c, next) => {
-    if (c.req.path === "/api/v1/events") return next();
+    if (isEventStream(c.req.path)) return next();
     return etagResponses(c, next);
   });
 
@@ -196,25 +205,39 @@ export async function createApp(deps: CreateAppDeps) {
       setupCodeThrottle,
       linkThrottle,
       linkFormThrottle,
+      takenByLinkThrottle,
+      takenByAccountThrottle,
       setupCode: deps.setupCode,
       secureCookies,
       trustProxy,
       events,
+      publish,
     }),
   );
-  app.route("/api/v1", boardRoutes);
-  app.route("/api/v1", stageRoutes);
-  app.route("/api/v1", labelRoutes);
-  app.route("/api/v1", propertyRoutes);
-  app.route("/api/v1", taskRoutes);
-  app.route("/api/v1", commentRoutes);
-  app.route("/api/v1", activityRoutes);
-  app.route("/api/v1", agentChangeRoutes);
-  app.route("/api/v1", trashRoutes);
-  app.route("/api/v1", settingsRoutes({ events }));
-  app.route("/api/v1", tokenRoutes({ events }));
-  app.route("/api/v1", userRoutes({ events }));
-  app.route("/api/v1", eventRoutes({ hub: events, db, now }));
+  const account = { db, now, events, publish };
+  app.route("/api/v1", ownSettingsRoutes(account));
+  app.route("/api/v1", ownWorkspaceRoutes(account));
+  app.route("/api/v1", serverRoutes(account));
+
+  // Everything in a workspace; the sign-in check has found it and made the context for it.
+  for (const routes of [
+    workspaceRoutes(account),
+    memberRoutes(account),
+    workspaceSettingsRoutes(account),
+    tokenRoutes({ events }),
+    eventRoutes({ hub: events, db, now }),
+    boardRoutes,
+    stageRoutes,
+    labelRoutes,
+    propertyRoutes,
+    taskRoutes,
+    commentRoutes,
+    activityRoutes,
+    agentChangeRoutes,
+    trashRoutes,
+  ]) {
+    app.route("/api/v1/workspaces/:workspace", routes);
+  }
 
   if (deps.webDist) {
     for (const middleware of webUiMiddlewares(deps.webDist, deps.appName)) app.use("*", middleware);

@@ -102,13 +102,13 @@ describe("due dates for agents", () => {
       globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         const method = init?.method ?? "GET";
-        if (url.endsWith("/api/v1/tasks/WEB-1") && method === "GET") {
+        if (url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1") && method === "GET") {
           return new Response(JSON.stringify({ ...task, labels }), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           });
         }
-        if (url.endsWith("/api/v1/boards/b1/labels") && method === "GET") {
+        if (url.endsWith("/api/v1/workspaces/_self/boards/b1/labels") && method === "GET") {
           return new Response(
             JSON.stringify([
               { id: "l1", name: "bug", color: null },
@@ -117,7 +117,7 @@ describe("due dates for agents", () => {
             { status: 200, headers: { "Content-Type": "application/json" } },
           );
         }
-        if (url.endsWith("/api/v1/tasks/bulk") && method === "POST") {
+        if (url.endsWith("/api/v1/workspaces/_self/tasks/bulk") && method === "POST") {
           bulkBody = JSON.parse(String(init?.body));
           // Someone else added l3; the server's add/remove keeps it.
           labels = [

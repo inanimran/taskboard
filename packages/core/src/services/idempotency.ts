@@ -1,6 +1,5 @@
-import { createHash } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
-import { ServiceError } from "@taskboard/platform/errors";
+import { idempotencyConflict, idempotencyGone, requestHashOf } from "@taskboard/platform";
 import { and, eq, sql } from "drizzle-orm";
 import { type Ctx, tx } from "../ctx";
 import { lockIdempotencyKey } from "./locks";
@@ -8,8 +7,7 @@ import { lockIdempotencyKey } from "./locks";
 const K = schema.idempotencyKeys;
 const DAY_MS = 86_400_000;
 
-export type IdempotencyKind =
-  "board" | "task" | "comment" | "stage" | "task_duplicate" | "user" | "user_link";
+export type IdempotencyKind = "board" | "task" | "comment" | "stage" | "task_duplicate" | "invite";
 
 export type IdempotencyOptions<T extends { id: string } = { id: string }> = {
   key: string;
@@ -23,24 +21,8 @@ export type IdempotencyOptions<T extends { id: string } = { id: string }> = {
   replace?: (ctx: Ctx, previousId: string) => Promise<T>;
 };
 
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map((item) => canonical(item)).join(",")}]`;
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    return `{${Object.keys(record)
-      .filter((key) => record[key] !== undefined)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonical(record[key])}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value) ?? "undefined";
-}
-
-/** SHA-256 of the request, with object keys sorted so the same body always hashes alike. */
 export function idempotencyHash(kind: IdempotencyKind, request: unknown): string {
-  return createHash("sha256")
-    .update(`${kind}\n${canonical(request)}`)
-    .digest("hex");
+  return requestHashOf(kind, request);
 }
 
 async function replay<T extends { id: string }>(
@@ -51,14 +33,11 @@ async function replay<T extends { id: string }>(
   read: (ctx: Ctx, id: string) => Promise<T | null>,
 ): Promise<T> {
   if (existing.kind !== opts.kind || existing.requestHash !== requestHash) {
-    throw new ServiceError(
-      "idempotency_conflict",
-      "Idempotency-Key was already used for a different request",
-    );
+    throw idempotencyConflict();
   }
   const row = await read(ctx, existing.rowId);
   if (!row) {
-    throw new ServiceError("idempotency_gone", "The original request is no longer available");
+    throw idempotencyGone();
   }
   return row;
 }
@@ -92,10 +71,7 @@ export async function withIdempotency<T extends { id: string }>(
     const existing = await findKey(ctx, opts.key);
     if (existing) {
       if (existing.kind !== opts.kind || existing.requestHash !== requestHash) {
-        throw new ServiceError(
-          "idempotency_conflict",
-          "Idempotency-Key was already used for a different request",
-        );
+        throw idempotencyConflict();
       }
       if (!opts.replace) return await replay(ctx, existing, opts, requestHash, read);
       const created = await opts.replace(ctx, existing.rowId);

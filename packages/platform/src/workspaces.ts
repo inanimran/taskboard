@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
 import { type UserRole, users, workspaceMembers, workspaces } from "@taskboard/database/schema";
 import { and, asc, eq, isNull } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { initializePlatformAccount } from "./accountInit";
 import { ServiceError } from "./errors";
 import { revokeInvitesBeyond } from "./invites";
@@ -44,6 +45,13 @@ export function validateWorkspaceName(name: string): string {
     throw new ServiceError("invalid", `The name must be at most ${MAX_NAME_LENGTH} characters`);
   }
   return value;
+}
+
+function mapSlugTaken(err: unknown): never {
+  if (dbErrorCode(err) === "23505" && dbErrorConstraint(err) === "workspaces_slug_unique") {
+    throw new ServiceError("conflict", "That address is already taken");
+  }
+  throw err;
 }
 
 async function insertWorkspace(
@@ -108,24 +116,64 @@ export async function createWorkspace(
       return recordOf(row);
     });
   } catch (err) {
-    if (dbErrorCode(err) === "23505" && dbErrorConstraint(err) === "workspaces_slug_unique") {
-      throw new ServiceError("conflict", "That address is already taken");
-    }
-    throw err;
+    mapSlugTaken(err);
   }
 }
 
-export type WorkspaceOfPerson = WorkspaceRecord & { role: UserRole };
+/**
+ * Changes a workspace's address, which is up to the server's owner and admins: whether one is taken
+ * says something about other workspaces. The old address stops working.
+ */
+export async function changeWorkspaceAddress(
+  db: Db,
+  workspaceId: string,
+  slug: string,
+  opts: WorkspaceActor,
+): Promise<WorkspaceRecord> {
+  try {
+    return await platformTransaction(db, async (tx) => {
+      assertServerManager(actorOf(await lockUsers(tx, [opts.actorId]), opts.actorId));
+      const next = { slug: validateSlug(slug), updatedAt: (opts.now ?? new Date()).toISOString() };
+      const [row] = await tx.update(workspaces).set(next).where(eq(workspaces.id, workspaceId)).returning();
+      if (!row) throw workspaceNotFound();
+      return recordOf(row);
+    });
+  } catch (err) {
+    mapSlugTaken(err);
+  }
+}
+
+export type WorkspaceOfPerson = WorkspaceRecord & {
+  role: UserRole;
+  /** Whom to ask, for example to bring an archived one back. */
+  owner: { id: string; username: string };
+};
 
 /** The workspaces an account is in, archived ones too, in the order it joined them. */
 export async function listWorkspacesOf(db: Db, userId: string): Promise<WorkspaceOfPerson[]> {
+  const ownership = alias(workspaceMembers, "ownership");
   const rows = await db
-    .select({ workspace: workspaces, role: workspaceMembers.role })
+    .select({
+      workspace: workspaces,
+      role: workspaceMembers.role,
+      owner: { id: users.id, username: users.username },
+    })
     .from(workspaceMembers)
     .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
+    .innerJoin(ownership, and(eq(ownership.workspaceId, workspaces.id), eq(ownership.role, "owner")))
+    .innerJoin(users, eq(users.id, ownership.userId))
     .where(eq(workspaceMembers.userId, userId))
     .orderBy(asc(workspaceMembers.joinedAt), asc(workspaces.id));
-  return rows.map(({ workspace, role }) => ({ ...recordOf(workspace), role }));
+  return rows.map(({ workspace, role, owner }) => ({ ...recordOf(workspace), role, owner }));
+}
+
+/** One of the account's workspaces, by id; null for every other one. */
+export async function getWorkspaceOf(
+  db: Db,
+  userId: string,
+  workspaceId: string,
+): Promise<WorkspaceOfPerson | null> {
+  return (await listWorkspacesOf(db, userId)).find((workspace) => workspace.id === workspaceId) ?? null;
 }
 
 export type ServerWorkspace = WorkspaceRecord & {
@@ -201,12 +249,14 @@ export async function setWorkspaceArchived(
   });
 }
 
-/** Whether somebody on the server may name a new owner: only while the present one is turned off. */
-function assertMayReplaceOwner(actor: User, owner: User): void {
-  if (!canManageAccount(actor.role, "member")) throw workspaceNotFound();
-  if (owner.disabledAt === null) {
-    throw new ServiceError("forbidden", "Only the workspace's owner can do that");
-  }
+/**
+ * Whether somebody on the server may name a new owner: only while the present one is turned off.
+ * Until then it is as if they had asked about a workspace that does not exist, like everywhere else.
+ */
+function assertMayReplaceOwner(actor: User, owner: User, isMember: boolean): void {
+  if (canManageAccount(actor.role, "member") && owner.disabledAt !== null) return;
+  if (!isMember) throw workspaceNotFound();
+  throw new ServiceError("forbidden", "Only the workspace's owner can do that");
 }
 
 /** Who could own a workspace whose owner is turned off, for the server's owner and admins. */
@@ -221,7 +271,8 @@ export async function listOwnerCandidates(
     const actor = actorOf(locked, opts.actorId);
     const owner = ownerId === null ? undefined : locked.get(ownerId);
     if (!owner) throw workspaceNotFound();
-    assertMayReplaceOwner(actor, owner);
+    const isMember = (await rolesIn(tx, workspaceId, [actor.id])).has(actor.id);
+    assertMayReplaceOwner(actor, owner, isMember);
     return await tx
       .select({ id: users.id, username: users.username })
       .from(workspaceMembers)
@@ -261,10 +312,7 @@ export async function transferWorkspace(
       const owner = locked.get(ownerId);
       // Another change of owner came first; the account that owns it now is not locked.
       if (!owner) throw new ServiceError("conflict", "The owner has just changed. Try again");
-      if (roles.has(actor.id) && !canManageAccount(actor.role, "member")) {
-        throw new ServiceError("forbidden", "Only the workspace's owner can do that");
-      }
-      assertMayReplaceOwner(actor, owner);
+      assertMayReplaceOwner(actor, owner, roles.has(actor.id));
     }
     const target = locked.get(toUserId);
     if (!target || !roles.has(toUserId)) throw personNotFound();

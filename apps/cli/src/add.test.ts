@@ -23,10 +23,10 @@ describe("add on a fresh server", () => {
         const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
         const method = init?.method ?? "GET";
         requests.push(`${method} ${url}`);
-        if (url.endsWith("/api/v1/boards") && method === "GET") {
+        if (url.endsWith("/api/v1/workspaces/_self/boards") && method === "GET") {
           return new Response("[]", { status: 200, headers: { "Content-Type": "application/json" } });
         }
-        if (url.endsWith("/api/v1/tasks") && method === "POST") {
+        if (url.endsWith("/api/v1/workspaces/_self/tasks") && method === "POST") {
           taskBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
           return new Response(
             JSON.stringify({ id: "t1", identifier: "PER-1", title: "Write release notes" }),
@@ -38,7 +38,7 @@ describe("add on a fresh server", () => {
 
       await run(["Write release notes"]);
 
-      expect(requests).toContain("GET http://fresh.example:4820/api/v1/boards");
+      expect(requests).toContain("GET http://fresh.example:4820/api/v1/workspaces/_self/boards");
       expect(taskBody).toBeDefined();
       expect(taskBody?.title).toBe("Write release notes");
       expect(taskBody && "boardId" in taskBody).toBe(false);

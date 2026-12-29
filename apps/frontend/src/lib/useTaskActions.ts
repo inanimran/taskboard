@@ -1,7 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type {
   BoardProperty,
-  MeResponse,
   PropertyValue,
   Task,
   TaskDependencyRef,
@@ -21,6 +20,7 @@ import {
 import { formatPropertyValue } from "../api/hooks/properties";
 import { type CachedTask, findTaskInCaches } from "../api/hooks/taskCaches";
 import { queryKeys } from "../api/keys";
+import type { Me } from "../api/me";
 import { useMoveToDay } from "../components/home/useMoveToDay";
 import { useToast } from "../ui";
 import { formatDue, safeTimezone, timeFormatOf } from "./date";
@@ -231,7 +231,7 @@ export function useTaskActions() {
     setAssignee: assignAssignee,
     /** `I`: assign to me, or unassign when it is already mine. */
     assignToMe: (task: Named & Pick<Task, "assigneeId" | "assignee">) => {
-      const me = qc.getQueryData<MeResponse>(queryKeys.auth)?.user;
+      const me = qc.getQueryData<Me>(queryKeys.auth)?.user;
       if (!me) return;
       const current = findTaskInCaches(qc, task.id) ?? task;
       if (current.assigneeId === me.id) assignAssignee(task, null);

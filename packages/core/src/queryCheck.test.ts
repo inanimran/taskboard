@@ -192,6 +192,77 @@ describe("the check on finished statements", () => {
     }
   });
 
+  it("lets a name stand before a dot only when it is an alias, never a schema", () => {
+    for (const text of [
+      "select id from labels where workspace_id = $1 and exists (table public.users)",
+      "select id from labels where workspace_id = $1 and board_id in (table public.boards)",
+      "select l.id from labels l, lateral (table public.tasks) x where l.workspace_id = $1",
+      "select * from (table public.boards) b",
+      "select id from public.labels where workspace_id = $1",
+      "select id from labels where workspace_id = $1 and boards.name = $3",
+      "select id from labels where workspace_id = $1 and exists (select 1 from boards.name)",
+      "select (tasks.labels).id from tasks where tasks.workspace_id = $1",
+      "table labels",
+    ]) {
+      expect(() => check(text), text).toThrow(/not held to its workspace/);
+    }
+  });
+
+  it("refuses `select … into`, which makes a table that belongs to no workspace", () => {
+    for (const text of [
+      "select id into copy from tasks where workspace_id = $1",
+      "select id into temp table copy from tasks where workspace_id = $1",
+      "select * into unlogged copy from tasks where workspace_id = $1",
+      "with x as (select 1) select id into copy from tasks where workspace_id = $1",
+      "select id from tasks where workspace_id = $1 union select id into copy from tasks where workspace_id = $1",
+      "(select 1 into copy)",
+    ]) {
+      expect(() => check(text), text).toThrow(/not held to its workspace/);
+    }
+    expect(() => check(`select id as "into" from tasks where workspace_id = $1`)).not.toThrow();
+  });
+
+  it("allows only functions it knows, since others can read tables from a text", () => {
+    for (const call of [
+      "query_to_xml('select * from tasks', true, false, '')",
+      "pg_catalog.query_to_xml('select * from tasks', true, false, '')",
+      `"query_to_xml"('select * from tasks', true, false, '')`,
+      "table_to_xml('tasks', true, false, '')",
+      "database_to_xml(true, false, '')",
+      "schema_to_xml('public', true, false, '')",
+      "pg_ls_dir('.')",
+      "pg_read_file($3)",
+      "to_regclass($3)",
+      "dblink($3, $3)",
+      "my_function()",
+    ]) {
+      for (const text of [
+        `select ${call}`,
+        `select ${call} from labels where workspace_id = $1`,
+        `select 1 from ${call} x`,
+        `select id from labels where workspace_id = $1 and exists (select ${call})`,
+      ]) {
+        expect(() => check(text), text).toThrow(/not held to its workspace/);
+      }
+    }
+    expect(() =>
+      check(
+        "select 1 from xmltable('/a' passing query_to_xml('select 1', true, false, '') columns x text) t",
+      ),
+    ).toThrow(/not in the list of functions/);
+  });
+
+  it("accepts a derived table called like a real one, which hides it", () => {
+    expect(() =>
+      check("select tasks.n from (select count(*) as n from labels where workspace_id = $1) tasks"),
+    ).not.toThrow();
+    expect(() =>
+      check(
+        "select 1 from (select $2::text as workspace_id) tasks join labels on labels.workspace_id = tasks.workspace_id",
+      ),
+    ).toThrow(/nothing holds labels/);
+  });
+
   it("does not take a derived table for the table outside with the same name", () => {
     for (const from of [
       "(select $2::text as workspace_id) t",

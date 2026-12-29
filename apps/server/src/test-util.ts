@@ -67,6 +67,18 @@ export async function setupApp(
   return { db, events, app, login, user };
 }
 
+/** Where the workspace that setup made is served. */
+export const WS = "/api/v1/workspaces/main";
+
+export type NewLink = { kind: "invite"; role: string } | { kind: "reset"; userId: string };
+
+/** Where a link of either kind is made, and what to send there. */
+export function linkRequest(link: NewLink): [path: string, body: object] {
+  return link.kind === "invite"
+    ? [`${WS}/invites`, { role: link.role }]
+    : ["/api/v1/server/reset-links", { userId: link.userId }];
+}
+
 /** The workspace that setup made. */
 export async function workspaceIdOf(db: Db): Promise<string> {
   const [workspace] = await listAllWorkspaces(db);

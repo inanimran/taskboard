@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { retryUnsavedDrafts } from "../components/task-pane/autosave";
 import { noteMotion } from "../lib/motion";
 import { useToast } from "../ui";
-import { api, errorMessage, setLiveUpdates, signOutLocally } from "./client";
+import { api, errorMessage, loadMe, setLiveUpdates, signOutLocally } from "./client";
 import { eventFlushDelay } from "./eventBatching";
 import {
   accountEventQueryKeys,
@@ -306,7 +306,7 @@ export function useEventStream(enabled = true): EventStreamStatus {
     window.addEventListener("online", onOnline);
     const stopStream = startEventStream({
       subscribe: api.subscribe,
-      me: api.auth.me,
+      me: loadMe,
       onEvent: handleEvent,
       onStatus: handleStatus,
       // Another person's answer also clears what was loaded for the previous one.

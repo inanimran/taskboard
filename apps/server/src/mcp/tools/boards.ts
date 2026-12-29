@@ -16,7 +16,7 @@ import {
 import { z } from "zod";
 import { renderBoard, renderLabel, renderProperty, renderStage } from "../render";
 import { resolveBoard } from "../resolve";
-import { boardRef, runTool } from "./shared";
+import { boardRef, runTool, workspaceOf } from "./shared";
 
 export function registerBoardTools(server: McpServer, ctx: Ctx): void {
   server.registerTool(
@@ -24,7 +24,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
     {
       title: "List boards",
       description:
-        "List boards (projects/areas) with key, task counts, default/starred state, today (YYYY-MM-DD) and your owner's time zone. Pass include_archived to see archived boards too.",
+        "List boards (projects/areas) with key, task counts, default/starred state, the workspace, today (YYYY-MM-DD) and the time zone of your key's owner. Pass include_archived to see archived boards too.",
       inputSchema: z
         .object({
           include_archived: z.boolean().optional().describe("Include archived boards (default false)."),
@@ -36,6 +36,7 @@ export function registerBoardTools(server: McpServer, ctx: Ctx): void {
       runTool(async () => {
         const boards = await listBoards(ctx, { includeArchived: args.include_archived });
         return {
+          workspace: workspaceOf(ctx),
           boards: boards.map((board) => renderBoard(board, board)),
           today: dayKey(ctx.now(), ctx.tz),
           timezone: ctx.tz,

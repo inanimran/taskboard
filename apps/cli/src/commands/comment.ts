@@ -23,7 +23,9 @@ Options:
   --suggest <text>  Offer an answer for --question (repeat up to 4 times)
   --json            Output raw JSON
   --url <url>       Server URL
-  --token <token>   API token
+  --token <token>   Agent key
+  -w, --workspace <name>
+                    A saved workspace
   -h, --help        Show help`;
 
 const commentOptions = {

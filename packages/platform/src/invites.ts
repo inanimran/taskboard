@@ -1,6 +1,7 @@
 import type { Db } from "@taskboard/database";
 import { type UserRole, users, workspaceInvites, workspaceMembers } from "@taskboard/database/schema";
-import { and, desc, eq, gt, inArray, isNull, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, type SQL } from "drizzle-orm";
+import { ServiceError } from "./errors";
 import { linkIsOpen, newLink } from "./linkTokens";
 import { canManageMember, manageableRoles } from "./roles";
 import { platformTransaction } from "./transaction";
@@ -23,6 +24,15 @@ const inviteColumns = {
   revokedAt: workspaceInvites.revokedAt,
 };
 
+/** Links one person may have open in one workspace. */
+export const MAX_OPEN_INVITES = 20;
+/**
+ * Links one person may make in 24 hours, in all workspaces together. A link allows some tries at
+ * usernames that are taken, and an account made with it some more; this bounds both.
+ */
+export const MAX_INVITES_A_DAY = 50;
+const DAY_MS = 24 * 60 * 60 * 1000;
+
 /** Makes a link into a workspace, as its owner (for an admin or member) or an admin (for a member). */
 export async function createInvite(
   db: Db,
@@ -35,6 +45,32 @@ export async function createInvite(
   const record = await platformTransaction(db, async (tx) => {
     const { actorRole, workspace } = await lockAccess(tx, { ...input, actorId: opts.actorId });
     assertCanManageMember(actorRole, role);
+    // The account is locked, so two links made at once cannot both be the last one allowed.
+    const made = async (where: SQL | undefined): Promise<number> => {
+      const mine = eq(workspaceInvites.createdByUserId, opts.actorId);
+      const [row] = await tx.select({ n: count() }).from(workspaceInvites).where(and(mine, where));
+      return row?.n ?? 0;
+    };
+    const yesterday = new Date(now.getTime() - DAY_MS).toISOString();
+    if ((await made(gt(workspaceInvites.createdAt, yesterday))) >= MAX_INVITES_A_DAY) {
+      throw new ServiceError(
+        "conflict",
+        `You have made ${MAX_INVITES_A_DAY} links in the last 24 hours. Try again later`,
+      );
+    }
+    const open = await made(
+      and(
+        eq(workspaceInvites.workspaceId, workspace.id),
+        linkIsOpen(workspaceInvites),
+        gt(workspaceInvites.expiresAt, now.toISOString()),
+      ),
+    );
+    if (open >= MAX_OPEN_INVITES) {
+      throw new ServiceError(
+        "conflict",
+        `You already have ${MAX_OPEN_INVITES} open links here. Revoke one you no longer need`,
+      );
+    }
     const [inserted] = await tx
       .insert(workspaceInvites)
       .values({ ...row, workspaceId: workspace.id, role, createdByUserId: opts.actorId })

@@ -118,7 +118,7 @@ export async function run(args: string[]): Promise<void> {
   const parsed = parseAddArgs(args);
   if (parsed.flags.help) return printHelp(help);
   const ctx = await createContext(parsed.flags);
-  const resolver = createResolver(ctx.client);
+  const resolver = createResolver(ctx);
   const board = parsed.board
     ? await resolveBoard(resolver, parsed.board)
     : parsed.parent
@@ -139,7 +139,7 @@ export async function run(args: string[]): Promise<void> {
   const notes = await resolveNotes(parsed.notes);
   let dueAt: string | undefined;
   if (parsed.due) {
-    const tz = dueNeedsTimezone(parsed.due) ? await getTimezone(ctx.client) : "";
+    const tz = dueNeedsTimezone(parsed.due) ? await getTimezone(ctx.server) : "";
     const value = dueValue(parsed.due, tz, ctx.now);
     if (value !== null) dueAt = value;
   }

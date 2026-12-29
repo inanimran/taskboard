@@ -19,7 +19,14 @@ const scoped = tables.filter(hasWorkspace);
 const scopedNames = new Set(scoped.map((table) => table.name));
 
 /** Tables about the server and its accounts, which every workspace shares. */
-const SERVER_TABLES = ["password_reset_links", "sessions", "user_settings", "users", "workspaces"];
+const SERVER_TABLES = [
+  "password_reset_links",
+  "server_idempotency_keys",
+  "sessions",
+  "user_settings",
+  "users",
+  "workspaces",
+];
 
 /** Ids kept on purpose without a reference, because the row outlives what it names. */
 const LOOSE_IDS = new Set([

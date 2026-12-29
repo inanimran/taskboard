@@ -84,7 +84,7 @@ describe("reminder loop", () => {
     const contexts: Ctx[] = [];
     const taskOf = new Map<string, string>();
     for (const [index, id] of ["broken", "fine", "archived"].entries()) {
-      const workspace = { id, slug: id, timezone: "UTC" };
+      const workspace = { id, slug: id, name: id, timezone: "UTC" };
       const ctx = await createTestCtx({ db, workspace, now: () => new Date("2026-11-01T00:00:00.000Z") });
       const board = await createBoard(ctx, { name: "Board" });
       const due = { dueAt: "2026-12-27T16:00:00.000Z", remindOffset: 0 };

@@ -73,6 +73,15 @@ export async function getWorkspaceMember(
   return row ? memberOf(row) : null;
 }
 
+/** Everybody in a workspace, to tell them about a change to it wherever they are. */
+export async function memberIdsOf(db: Db, workspaceId: string): Promise<string[]> {
+  const rows = await db
+    .select({ userId: workspaceMembers.userId })
+    .from(workspaceMembers)
+    .where(eq(workspaceMembers.workspaceId, workspaceId));
+  return rows.map((row) => row.userId);
+}
+
 /** The workspaces an account works in, to tell their people about a change to it. */
 export async function workspaceIdsOf(db: Db, userId: string): Promise<string[]> {
   const rows = await db

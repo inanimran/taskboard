@@ -20,8 +20,9 @@ import { platformTransaction } from "./transaction";
 import {
   getUser,
   hashPassword,
+  isNameTaken,
   lockUsers,
-  mapUserUniqueError,
+  NameNotFreeError,
   type ScryptOptions,
   type User,
   userFromRow,
@@ -229,7 +230,8 @@ export async function acceptLink(
       ? await joinAsNewPerson(db, link, input, now, opts)
       : await resetPassword(db, link, input, now, opts);
   } catch (err) {
-    mapUserUniqueError(err);
+    if (isNameTaken(err)) throw new NameNotFreeError(" If you already have an account, sign in instead.");
+    throw err;
   }
 }
 

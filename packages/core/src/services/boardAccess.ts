@@ -17,6 +17,14 @@ export const boardRules = {
   mayRead: (_ctx: Ctx): SQL => sql`true`,
 };
 
+/** For a row on a board, such as a stage: the caller may see that board, archived or not. */
+export function onReadableBoard(ctx: Ctx, boardId: PgColumn | SQL): SQL {
+  return sql`exists (
+    select 1 from boards
+    where boards.workspace_id = ${ctx.workspace.id} and boards.id = ${boardId} and ${mayReadBoard(ctx)}
+  )`;
+}
+
 /** For a row on a board, such as a task: the caller may see that board, and it is not archived. */
 export function onActiveBoard(ctx: Ctx, boardId: PgColumn | SQL): SQL {
   return sql`not exists (

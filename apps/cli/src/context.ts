@@ -1,10 +1,12 @@
-import type { TaskboardClient } from "@taskboard/client";
-import type { TimeFormat } from "@taskboard/core/browser";
+import type { OwnSettings, TaskboardClient, WorkspaceClient } from "@taskboard/client";
 import { type ConnectionFlags, createClientFor } from "./config";
 import { type Colors, createColors } from "./format";
 
 export type CommandContext = {
-  client: TaskboardClient;
+  /** The workspace this command is about. */
+  client: WorkspaceClient;
+  /** What belongs to no workspace, such as the person's own time zone. */
+  server: TaskboardClient;
   url: string;
   json: boolean;
   color: boolean;
@@ -14,12 +16,13 @@ export type CommandContext = {
 };
 
 export async function createContext(flags: ConnectionFlags & { json?: boolean }): Promise<CommandContext> {
-  const { client, url } = createClientFor(flags);
+  const { client, server, url } = createClientFor(flags);
   const json = Boolean(flags.json);
   const noColor = process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== "";
   const color = !json && Boolean(process.stdout.isTTY) && !noColor;
   return {
     client,
+    server,
     url,
     json,
     color,
@@ -29,17 +32,10 @@ export async function createContext(flags: ConnectionFlags & { json?: boolean })
   };
 }
 
-export type WorkspaceDisplay = { timezone: string; timeFormat: TimeFormat };
-
-export async function getWorkspaceDisplay(client: TaskboardClient): Promise<WorkspaceDisplay> {
-  const settings = await client.settings.get();
-  const format = settings.personal.timeFormat;
-  return {
-    timezone: settings.personal.timezone,
-    timeFormat: format === "12h" || format === "24h" ? format : "auto",
-  };
+export async function loadDisplay(server: TaskboardClient): Promise<OwnSettings> {
+  return await server.settings.get();
 }
 
-export async function getTimezone(client: TaskboardClient): Promise<string> {
-  return (await getWorkspaceDisplay(client)).timezone;
+export async function getTimezone(server: TaskboardClient): Promise<string> {
+  return (await loadDisplay(server)).timezone;
 }

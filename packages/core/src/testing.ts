@@ -17,7 +17,7 @@ export async function createTestCtx({
   if (!db) {
     db = (await useTestDb()).db;
   }
-  const workspace = overrides.workspace ?? { ...TEST_WORKSPACE, timezone: sharedTz };
+  const workspace = overrides.workspace ?? { ...TEST_WORKSPACE, name: "Test", timezone: sharedTz };
   await ensureTestWorkspace(db, workspace);
   const actor = overrides.actor ?? "test";
   const userId =

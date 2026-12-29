@@ -1,9 +1,9 @@
 import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { createTestDb, ensureTestWorkspace, TEST_WORKSPACE, type TestDb } from "@taskboard/database/testing";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
-import { initializeAccount, setFirstSetupSharedTimezone } from "./accountState";
+import { initializeAccount, requestScopeSql, setFirstSetupSharedTimezone } from "./accountState";
 
 const workspaceId = TEST_WORKSPACE.id;
 const T0 = new Date("2026-01-02T03:04:05.000Z");
@@ -105,5 +105,34 @@ describe("account state", () => {
     const db2 = await newDb();
     await withEnvTz("Europe/London", () => setFirstSetupSharedTimezone(db2, workspaceId, "Asia/Tokyo", T0));
     expect(await db2.select().from(schema.workspaces)).toMatchObject([{ timezone: null }]);
+  });
+
+  it("finds one workspace by address or id, and the one with that id when an address looks like it", async () => {
+    const db = await newDb();
+    const [first, second] = ["11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"];
+    // Services refuse such an address; this is what happens should one exist all the same.
+    await db.insert(schema.workspaces).values([
+      { id: first, slug: "first", name: "First" },
+      { id: second, slug: first, name: "Second" },
+    ]);
+    await db
+      .insert(schema.users)
+      .values({ id: "kim", username: "kim", email: "kim@example.com", passwordHash: "x" });
+    await db.insert(schema.workspaceMembers).values([
+      { workspaceId: second, userId: "kim" },
+      { workspaceId: first, userId: "kim" },
+    ]);
+    const find = async (ref: string | null, key?: string) => {
+      const { workspace } = requestScopeSql(ref)(sql`${"kim"}`, key ? sql`${key}` : undefined);
+      const { rows } = await db.execute<{ found: { id: string } | null }>(sql`select ${workspace} as found`);
+      return rows.map((row) => row.found?.id);
+    };
+    expect(await find(first)).toEqual([first]);
+    expect(await find("FIRST")).toEqual([first]);
+    expect(await find(second)).toEqual([second]);
+    expect(await find("nowhere")).toEqual([undefined]);
+    expect(await find(first, second)).toEqual([second]);
+    expect(await find(second, first)).toEqual([undefined]);
+    expect(await find(null, second)).toEqual([second]);
   });
 });

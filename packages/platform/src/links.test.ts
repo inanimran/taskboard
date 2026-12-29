@@ -11,6 +11,7 @@ import { createSession, validateSession } from "./sessions";
 import { addWithBothRoles, onlyWorkspaceId, setBothRoles, TEST_COST } from "./testing";
 import { bootstrapUser, setUserCredentials, type User, updateUserAdmin, verifyLoginWithHash } from "./users";
 
+const TAKEN = "That username or email can't be used. If you already have an account, sign in instead.";
 const T0 = new Date("2026-01-01T00:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -222,7 +223,7 @@ describe("links", () => {
       acceptLink(db, token, { username: "root", email: "new@example.com", password: "correct horse" }, T0, {
         cost: TEST_COST,
       }),
-    ).rejects.toMatchObject({ code: "conflict", message: "That username is already taken" });
+    ).rejects.toMatchObject({ code: "conflict", message: TAKEN });
     expect(await inspectLink(db, token, T0)).toEqual(INVITE);
     await expect(
       acceptLink(
@@ -232,7 +233,7 @@ describe("links", () => {
         T0,
         { cost: TEST_COST },
       ),
-    ).rejects.toMatchObject({ code: "conflict", message: "That email is already taken" });
+    ).rejects.toMatchObject({ code: "conflict", message: TAKEN });
     expect(await inspectLink(db, token, T0)).toEqual(INVITE);
     const accepted = await acceptLink(
       db,
@@ -380,7 +381,9 @@ describe("links", () => {
     );
 
     await expect(
-      createInvite(db, { workspaceId: await onlyWorkspaceId(db), role: "admin" }, T0, { actorId: admin.id }),
+      createInvite(db, { workspaceId: await onlyWorkspaceId(db), role: "admin" }, T0, {
+        actorId: admin.id,
+      }),
     ).rejects.toMatchObject({ code: "forbidden", message: "Only the owner can do that" });
     await expect(createResetLink(db, otherAdmin.id, T0, { actorId: admin.id })).rejects.toMatchObject({
       code: "forbidden",

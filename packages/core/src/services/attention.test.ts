@@ -466,7 +466,7 @@ describe("agent prompt", () => {
     expect(full).not.toContain("Comment 1");
     expect(full).toContain("Comment 6");
     expect(full).toContain("MCP tools");
-    expect(full).toContain(`https://tasks.example/boards/${task.boardId}?task=${task.identifier}`);
+    expect(full).toContain(`https://tasks.example/workspace/boards/${task.boardId}?task=${task.identifier}`);
     expect(full.toLowerCase()).not.toContain("taskboard");
 
     const minimal = await createTask(ctx, { boardId: board.id, title: "Small" });

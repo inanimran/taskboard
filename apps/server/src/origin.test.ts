@@ -15,17 +15,20 @@ function appFetch(app: Awaited<ReturnType<typeof createApp>>): typeof fetch {
 
 async function createTask(app: Awaited<ReturnType<typeof createApp>>, cookie: string) {
   const board = await json<{ id: string }>(
-    await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Board" })),
+    await app.request("/api/v1/workspaces/main/boards", sessionInit(cookie, "POST", { name: "Board" })),
   );
   const task = await json<{ identifier: string }>(
-    await app.request("/api/v1/tasks", sessionInit(cookie, "POST", { title: "Task", boardId: board.id })),
+    await app.request(
+      "/api/v1/workspaces/main/tasks",
+      sessionInit(cookie, "POST", { title: "Task", boardId: board.id }),
+    ),
   );
   return { board, task };
 }
 
 describe("request origin", () => {
   it("uses only a trusted proxy protocol with an accepted value", () => {
-    const url = "http://tasks.example:4820/api/v1/tasks";
+    const url = "http://tasks.example:4820/api/v1/workspaces/main/tasks";
     const headers = (value: string) => new Headers({ "x-forwarded-proto": value });
     expect(requestOrigin(url, headers("https"), 0)).toBe("http://tasks.example:4820");
     expect(requestOrigin(url, headers("https"), 1)).toBe("https://tasks.example:4820");
@@ -47,21 +50,24 @@ describe("request origin", () => {
     const trustedLogin = await trusted.login();
     const trustedTask = await createTask(trusted.app, trustedLogin.cookie);
     const https = await json<{ prompt: string }>(
-      await trusted.app.request(`/api/v1/tasks/${trustedTask.task.identifier}/agent-prompt`, {
+      await trusted.app.request(`/api/v1/workspaces/main/tasks/${trustedTask.task.identifier}/agent-prompt`, {
         headers: { Cookie: trustedLogin.cookie, "X-Forwarded-Proto": "https" },
       }),
     );
-    expect(https.prompt).toContain(`https://localhost/boards/${trustedTask.board.id}?task=`);
+    expect(https.prompt).toContain(`https://localhost/main/boards/${trustedTask.board.id}?task=`);
 
     const untrusted = await setupApp();
     const untrustedLogin = await untrusted.login();
     const untrustedTask = await createTask(untrusted.app, untrustedLogin.cookie);
     const http = await json<{ prompt: string }>(
-      await untrusted.app.request(`/api/v1/tasks/${untrustedTask.task.identifier}/agent-prompt`, {
-        headers: { Cookie: untrustedLogin.cookie, "X-Forwarded-Proto": "https" },
-      }),
+      await untrusted.app.request(
+        `/api/v1/workspaces/main/tasks/${untrustedTask.task.identifier}/agent-prompt`,
+        {
+          headers: { Cookie: untrustedLogin.cookie, "X-Forwarded-Proto": "https" },
+        },
+      ),
     );
-    expect(http.prompt).toContain(`http://localhost/boards/${untrustedTask.board.id}?task=`);
+    expect(http.prompt).toContain(`http://localhost/main/boards/${untrustedTask.board.id}?task=`);
   });
 
   it("builds the MCP agent prompt link with the trusted proxy protocol", async () => {
@@ -69,7 +75,7 @@ describe("request origin", () => {
     const { cookie } = await login();
     const { task } = await createTask(app, cookie);
     const { token } = await json<{ token: string }>(
-      await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "Agent" })),
+      await app.request("/api/v1/workspaces/main/tokens", sessionInit(cookie, "POST", { name: "Agent" })),
     );
     const transport = new StreamableHTTPClientTransport(new URL("http://taskboard.test/mcp"), {
       requestInit: {
@@ -86,7 +92,7 @@ describe("request origin", () => {
       });
       const content = (result as { content?: { type?: string; text?: string }[] }).content;
       const text = content?.[0]?.text ?? "";
-      expect(text).toContain("https://localhost/boards/");
+      expect(text).toContain("https://localhost/main/boards/");
     } finally {
       await client.close();
     }

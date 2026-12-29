@@ -1,5 +1,6 @@
-import type { MeResponse, SubscribeStatus, TaskboardEvent } from "@taskboard/client";
+import type { SubscribeStatus, TaskboardEvent } from "@taskboard/client";
 import { isApiError } from "./client";
+import type { Me } from "./me";
 
 const RESTART_MS = 1000;
 const RESTART_MAX_MS = 30_000;
@@ -10,11 +11,11 @@ export type EventStreamOptions = {
     options: { onStatus: (status: SubscribeStatus) => void },
   ) => () => void;
   /** Asks the server who is signed in. */
-  me: () => Promise<MeResponse>;
+  me: () => Promise<Me>;
   onEvent: (event: TaskboardEvent) => void;
   onStatus: (status: SubscribeStatus) => void;
   /** The server refused the stream, yet somebody is signed in: maybe a different person by now. */
-  onSession: (me: MeResponse) => void;
+  onSession: (me: Me) => void;
   onSignedOut: () => void;
 };
 

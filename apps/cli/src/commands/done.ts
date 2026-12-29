@@ -11,7 +11,9 @@ Mark one or more tasks as done (completes open subtasks too).
 Options:
   --json            Output raw JSON
   --url <url>       Server URL
-  --token <token>   API token
+  --token <token>   Agent key
+  -w, --workspace <name>
+                    A saved workspace
   -h, --help        Show help`;
 
 type DoneResult = {

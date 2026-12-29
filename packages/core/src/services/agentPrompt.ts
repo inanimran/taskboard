@@ -124,7 +124,7 @@ async function writeAgentPrompt(ctx: Ctx, idOrIdentifier: string): Promise<strin
       "Otherwise, say so in your answer.",
   );
 
-  const link = `${ctx.baseUrl ?? ""}/boards/${task.boardId}?task=${encodeURIComponent(task.identifier)}`;
+  const link = `${ctx.baseUrl ?? ""}/${ctx.workspace.slug}/boards/${task.boardId}?task=${encodeURIComponent(task.identifier)}`;
   sections.push(`Task link: ${link}`);
 
   return `${sections.join("\n\n")}\n`;

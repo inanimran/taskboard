@@ -1,7 +1,6 @@
 import { type UseMutationResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   CompleteOptions,
-  MeResponse,
   NewTask,
   Task,
   TaskAssigneeRef,
@@ -16,6 +15,7 @@ import { composeDueAt, safeTimezone, splitDue } from "../../lib/date";
 import { type MotionKind, noteMotion } from "../../lib/motion";
 import { api, recoverInterval } from "../client";
 import { queryKeys } from "../keys";
+import type { Me } from "../me";
 import { expectReorder } from "../ownEvents";
 import { subtasksQuery, taskQuery } from "../queries";
 import { mergePropertyPatch } from "./properties";
@@ -155,7 +155,7 @@ function predictedAssignee(
   }
   const users = qc.getQueryData<UserListItem[]>(queryKeys.users) ?? [];
   const listed = users.find((user) => user.id === assigneeId);
-  const me = qc.getQueryData<MeResponse>(queryKeys.auth)?.user;
+  const me = qc.getQueryData<Me>(queryKeys.auth)?.user;
   const previous = task.assignee?.id === assigneeId ? task.assignee : null;
   const assignee: TaskAssigneeRef = listed
     ? { id: listed.id, username: listed.username, disabled: listed.disabled }

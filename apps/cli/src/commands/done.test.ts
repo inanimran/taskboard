@@ -60,10 +60,10 @@ describe("done", () => {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const method = init?.method ?? "GET";
-      if (method === "POST" && url.endsWith("/api/v1/tasks/WEB-1/complete")) {
+      if (method === "POST" && url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1/complete")) {
         return jsonResponse(completed);
       }
-      if (method === "POST" && url.endsWith("/api/v1/tasks/WEB-9999/complete")) {
+      if (method === "POST" && url.endsWith("/api/v1/workspaces/_self/tasks/WEB-9999/complete")) {
         return jsonResponse({ error: { code: "not_found", message: "Task not found" } }, 404);
       }
       throw new Error(`Unexpected request: ${method} ${url}`);
@@ -80,10 +80,10 @@ describe("done", () => {
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const method = init?.method ?? "GET";
-      if (method === "POST" && url.endsWith("/api/v1/tasks/WEB-1/complete")) {
+      if (method === "POST" && url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1/complete")) {
         return jsonResponse(completed);
       }
-      if (method === "POST" && url.endsWith("/api/v1/tasks/WEB-9999/complete")) {
+      if (method === "POST" && url.endsWith("/api/v1/workspaces/_self/tasks/WEB-9999/complete")) {
         return jsonResponse({ error: { code: "not_found", message: "Task not found" } }, 404);
       }
       throw new Error(`Unexpected request: ${method} ${url}`);
@@ -102,7 +102,7 @@ describe("done", () => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const method = init?.method ?? "GET";
       calls.push(`${method} ${url}`);
-      if (method === "POST" && url.endsWith("/api/v1/tasks/WEB-1/complete")) {
+      if (method === "POST" && url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1/complete")) {
         return jsonResponse(completed);
       }
       throw new TypeError("fetch failed");
@@ -138,7 +138,7 @@ describe("done", () => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       const method = init?.method ?? "GET";
       calls.push(`${method} ${url}`);
-      if (method === "POST" && url.endsWith("/api/v1/tasks/WEB-1/complete")) {
+      if (method === "POST" && url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1/complete")) {
         return jsonResponse(completed);
       }
       return jsonResponse({ error: { code: "unauthorized", message: "Invalid API token" } }, 401);

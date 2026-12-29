@@ -54,8 +54,7 @@ describe("account initialization seam", () => {
         username: "member",
         email: "member@example.com",
         password: "member password",
-        role: "member",
-        workspaceId: await onlyWorkspaceId(db),
+        workspace: { id: await onlyWorkspaceId(db), role: "member" },
       },
       { actorId: owner.id, cost: TEST_COST, now: T0 },
     );

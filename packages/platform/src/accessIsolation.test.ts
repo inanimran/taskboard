@@ -3,6 +3,7 @@ import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
 import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
+import * as idempotency from "./idempotency";
 import * as invites from "./invites";
 import * as links from "./links";
 import * as members from "./members";
@@ -18,7 +19,7 @@ import * as workspaces from "./workspaces";
  * service with ids of B and with ids that are nowhere: both have to read the same and change nothing.
  */
 const T0 = new Date("2026-01-02T03:04:05.000Z");
-const MODULES = { access, invites, links, members, resetLinks, tokens, users, workspaces };
+const MODULES = { access, idempotency, invites, links, members, resetLinks, tokens, users, workspaces };
 
 type Refs = { workspaceId: string; userId: string; tokenId: string; linkId: string; resetId: string };
 type Call = (db: Db, refs: Refs, me: { actorId: string; now: Date }) => Promise<unknown>;
@@ -55,12 +56,13 @@ const SCOPED: Record<string, Call> = {
         username: "typed",
         email: "typed@example.com",
         password: "new password",
-        workspaceId: r.workspaceId,
-        role: "member",
+        workspace: { id: r.workspaceId, role: "member" },
       },
       { ...me, cost },
     ),
   "users.updateUserAdmin": (db, r, me) => users.updateUserAdmin(db, r.userId, { username: "renamed" }, me),
+  "workspaces.changeWorkspaceAddress": (db, r, me) =>
+    workspaces.changeWorkspaceAddress(db, r.workspaceId, "new-address", me),
   "workspaces.createWorkspace": (db, r, me) =>
     workspaces.createWorkspace(db, { name: "New", slug: r.workspaceId, ownerId: r.userId }, me),
   "workspaces.listOwnerCandidates": (db, r, me) => workspaces.listOwnerCandidates(db, r.workspaceId, me),
@@ -73,6 +75,7 @@ const SCOPED: Record<string, Call> = {
 
 /** Asked only about the workspace a request is for, so there it must not find people from elsewhere. */
 const READS: Record<string, Call> = {
+  "workspaces.getWorkspaceOf": (db, r) => workspaces.getWorkspaceOf(db, r.userId, r.workspaceId),
   "access.rolesIn": async (db, r) => [...(await access.rolesIn(db, r.workspaceId, [r.userId])).keys()].length,
   "members.getWorkspaceMember": (db, r) => members.getWorkspaceMember(db, r.workspaceId, r.userId),
 };
@@ -93,6 +96,11 @@ const NOT_ASKED = new Set([
   "access.personNotFound",
   "access.workspaceArchived",
   "access.workspaceNotFound",
+  "idempotency.idempotencyConflict",
+  "idempotency.idempotencyGone",
+  "idempotency.onceOnServer",
+  "idempotency.purgeServerIdempotencyKeys",
+  "idempotency.requestHashOf",
   "invites.revokeInvitesBeyond",
   "invites.revokeInvitesOf",
   "links.acceptLink",
@@ -101,6 +109,7 @@ const NOT_ASKED = new Set([
   "links.purgeOldLinks",
   "links.resolveLink",
   "members.listWorkspaceMembers",
+  "members.memberIdsOf",
   "members.workspaceIdsOf",
   "resetLinks.revokeResetLinksOf",
   "tokens.isApiTokenActive",
@@ -110,9 +119,11 @@ const NOT_ASKED = new Set([
   "users.assertCanManageMember",
   "users.bootstrapUser",
   "users.bootstrapUserWithSession",
+  "users.getAccount",
   "users.getUser",
   "users.hashPassword",
   "users.hasUser",
+  "users.isNameTaken",
   "users.listUsers",
   "users.lockUsers",
   "users.loginThrottleKey",

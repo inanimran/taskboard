@@ -24,7 +24,8 @@ export type HubEvent = ServerEvent | InvalidationEvent;
 /**
  * Who may receive an event on an SSE stream. It names workspaces, people or both, so nothing reaches
  * other workspaces by mistake: with only `workspaceIds` it goes to everybody there, `roles` and
- * `userIds` narrow that down.
+ * `userIds` narrow that down. Without `workspaceIds` it reaches the people named on a stream of any
+ * workspace.
  */
 export type PublishAudience = {
   /** Only streams that show one of these workspaces. */
@@ -47,7 +48,7 @@ type Listener = (event: HubEvent) => void;
 /** In-process fan-out of core change events, reminder events and stream invalidations. */
 export class EventHub {
   private readonly listeners = new Set<Listener>();
-  private readonly audiences = new WeakMap<ServerEvent, PublishAudience>();
+  private readonly audiences = new WeakMap<ServerEvent, readonly PublishAudience[]>();
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -56,14 +57,15 @@ export class EventHub {
     };
   }
 
-  publish(event: ServerEvent, audience: PublishAudience): void {
-    this.audiences.set(event, audience);
+  /** Sends an event once to every stream that is in at least one of the audiences. */
+  publish(event: ServerEvent, audience: PublishAudience, ...more: PublishAudience[]): void {
+    this.audiences.set(event, [audience, ...more]);
     this.notify(event);
   }
 
   /** Who may receive this event. */
-  audienceOf(event: ServerEvent): PublishAudience {
-    return this.audiences.get(event) ?? {};
+  audiencesOf(event: ServerEvent): readonly PublishAudience[] {
+    return this.audiences.get(event) ?? [];
   }
 
   /** Closes streams authenticated as the given session or token. */

@@ -9,13 +9,28 @@ pnpm install
 alias taskboard="$PWD/apps/cli/node_modules/.bin/tsx $PWD/apps/cli/src/main.ts"
 ```
 
-Create an agent key in Settings, then sign in once:
+Create an agent key in Settings, then sign in once. It asks for the key, so the key stays out of your shell history:
 
 ```bash
-taskboard login --url http://<your-server>:4820 --token <your-key>
+taskboard login --url http://<your-server>:4820
 ```
 
-This saves both in `~/.config/taskboard/config.json`. `TASKBOARD_URL` and `TASKBOARD_TOKEN` work too.
+From a password manager, pipe it in: `pass show taskboard | taskboard login --url …`. The address and the key are saved
+in `~/.config/taskboard/config.json`, which only you can read.
+
+## Several workspaces
+
+A key is for one workspace. To use another one, create a key there and sign in again; each is saved under the
+workspace's address.
+
+```bash
+taskboard workspaces                  # the saved ones; * marks the one commands use
+taskboard workspaces use acme         # use this one from now on
+taskboard -w personal home            # use another one just this once
+```
+
+`TASKBOARD_WORKSPACE=personal` does the same as `-w` for a whole shell. When two servers have a workspace with the same
+address, give one another name: `taskboard login --url … --name home`.
 
 ## Examples
 
@@ -48,6 +63,9 @@ you can assign. Every command has `--help`.
 
 ## In scripts
 
+- `TASKBOARD_URL` and `TASKBOARD_TOKEN` together are enough; nothing has to be saved. The key alone is an error, so it
+  never goes to another server. It says which workspace it is for; add `-w <address>` to stop with an error when it is
+  for another one.
 - `--json` prints the raw data.
 - `taskboard add` prints only the new id, for example `WEB-14`.
 - `--notes -` and `taskboard comment WEB-12 -` read the text from standard input.

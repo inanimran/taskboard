@@ -1,6 +1,6 @@
-import type { Task, TaskQuery } from "@taskboard/client";
+import type { OwnSettings, Task, TaskQuery } from "@taskboard/client";
 import { type CliOptions, commonFlags, commonOptions, flagString, parseCli, printHelp } from "../args";
-import { createContext, getWorkspaceDisplay } from "../context";
+import { createContext, loadDisplay } from "../context";
 import { UsageError } from "../errors";
 import { addDays, dayKey, dueDisplay, renderTable, toneColor, writeJson } from "../format";
 import {
@@ -78,10 +78,10 @@ export async function run(args: string[]): Promise<void> {
     else process.stdout.write("No tasks.\n");
     return;
   }
-  const resolver = createResolver(ctx.client);
-  let display: Awaited<ReturnType<typeof getWorkspaceDisplay>> | undefined;
-  const getDisplay = async (): Promise<Awaited<ReturnType<typeof getWorkspaceDisplay>>> => {
-    display ??= await getWorkspaceDisplay(ctx.client);
+  const resolver = createResolver(ctx);
+  let display: OwnSettings | undefined;
+  const getDisplay = async (): Promise<OwnSettings> => {
+    display ??= await loadDisplay(ctx.server);
     return display;
   };
   const getTz = async (): Promise<string> => (await getDisplay()).timezone;

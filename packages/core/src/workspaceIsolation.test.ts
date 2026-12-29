@@ -46,16 +46,27 @@ import * as util from "./services/util";
 import * as settings from "./settings";
 import * as sharedSettings from "./sharedSettings";
 
-/** Every statement the guard let through in this file, to see at the end that no raw SQL was missed. */
-const seen = vi.hoisted(() => new Set<string>());
-vi.mock("./queryCheck", async (original) => {
-  const real = await original<typeof import("./queryCheck")>();
-  return {
-    ...real,
-    checkWorkspaceQuery(...args: Parameters<typeof real.checkWorkspaceQuery>) {
-      real.checkWorkspaceQuery(...args);
-      seen.add(args[0].replace(/\s+/g, " "));
-    },
+/**
+ * Every statement that was sent while this file ran, to see at the end that no raw SQL was missed.
+ * It watches the client class itself: a mocked module does nothing when another file in the same
+ * worker has already loaded the real one.
+ */
+const seen = new Set<string>();
+beforeAll(async () => {
+  type Client = { query: (...args: unknown[]) => unknown; release: () => void };
+  const { db } = await useTestDb();
+  const client = await (db as Db & { $client: { connect: () => Promise<Client> } }).$client.connect();
+  const shared = Object.getPrototypeOf(client) as Client;
+  const send = shared.query;
+  shared.query = function (this: Client, ...args) {
+    const [first] = args as [string | { text?: string } | undefined];
+    const text = typeof first === "string" ? first : first?.text;
+    if (text) seen.add(text.replace(/\s+/g, " "));
+    return send.apply(this, args);
+  };
+  client.release();
+  return () => {
+    shared.query = send;
   };
 });
 
@@ -105,7 +116,7 @@ const MODULES = {
 };
 
 /** Files with a context but no service: the start of the package, and helpers for tests and requests. */
-const OUTSIDE = new Set(["index.ts", "testing.ts", "accountState.ts"]);
+const OUTSIDE = new Set(["index.ts", "testing.ts", "accountState.ts", "ownSettings.ts"]);
 
 /** Functions that only work with what they are given and never reach the database. */
 const PURE = new Set([
@@ -344,7 +355,7 @@ async function ctxFor(db: Db, of: World, { twin = false } = {}): Promise<Ctx> {
   }
   const ctx = createCtx({
     db,
-    workspace: { id: `ws-${of}`, slug: of, timezone: of === "b" ? "Asia/Tokyo" : "UTC" },
+    workspace: { id: `ws-${of}`, slug: of, name: of, timezone: of === "b" ? "Asia/Tokyo" : "UTC" },
     actor: "someone",
     userId,
     role: "member",
@@ -864,6 +875,8 @@ const WITH_REFS: Record<string, Case> = {
   "stages.findStageByName": (ctx, r) => stages.findStageByName(ctx, r.board, "todo"),
   "stages.getStage": (ctx, r) => stages.getStage(ctx, r.stage),
   "stages.listStages": (ctx, r) => stages.listStages(ctx, r.board),
+  "stages.stageNamesOf": async (ctx, r) => [...(await stages.stageNamesOf(ctx, [r.board, r.other]))],
+  "properties.propertiesOf": async (ctx, r) => [...(await properties.propertiesOf(ctx, [r.board])).values()],
   "stages.reorderStages": (ctx, r) => stages.reorderStages(ctx, "board-a", [r.stage2, r.stage]),
   "stages.restoreStage": (ctx, r) => stages.restoreStage(ctx, r.trashedStage),
   "stages.updateStage": (ctx, r) => stages.updateStage(ctx, r.stage, { name: "Changed" }),
@@ -993,6 +1006,14 @@ const IN_EMPTY: Record<string, { call: (ctx: Ctx) => Promise<unknown>; expected:
   "boardAccess.mayReadBoard": {
     call: async (ctx) =>
       await ctx.ws.select({ id: schema.boards.id }).from(schema.boards).where(boardAccess.mayReadBoard(ctx)),
+    expected: [],
+  },
+  "boardAccess.onReadableBoard": {
+    call: async (ctx) =>
+      await ctx.ws
+        .select({ id: schema.tasks.id })
+        .from(schema.tasks)
+        .where(boardAccess.onReadableBoard(ctx, schema.tasks.boardId)),
     expected: [],
   },
   "boardAccess.onActiveBoard": {
@@ -1435,6 +1456,8 @@ describe("two workspaces", () => {
     expect([Object.values(counts).every((count) => count === 0), needsYou]).toEqual([true, []]);
     expect(await questions.listOpenQuestions(a)).toEqual([]);
     expect((await queries.listTasks(a, {})).total).toBe(0);
+    expect((await stages.stageNamesOf(a, ["board-a"])).size).toBe(0);
+    expect([...(await properties.propertiesOf(a, ["board-a"])).values()]).toEqual([[]]);
   });
 
   // The guard cannot add anything to raw SQL; the check reads it, but only when it is run.

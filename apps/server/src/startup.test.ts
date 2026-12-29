@@ -189,14 +189,14 @@ describe("shutdown", () => {
       expect(login.status).toBe(200);
       const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
       const authHeaders = { Cookie: cookie, "X-Taskboard": "1", "Content-Type": "application/json" };
-      const boardRes = await fetch(`${base}/api/v1/boards`, {
+      const boardRes = await fetch(`${base}/api/v1/workspaces/main/boards`, {
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({ name: "Shutdown" }),
       });
       expect(boardRes.status).toBe(201);
       const board = (await boardRes.json()) as { id: string };
-      const taskRes = await fetch(`${base}/api/v1/tasks`, {
+      const taskRes = await fetch(`${base}/api/v1/workspaces/main/tasks`, {
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({ title: "Slow", boardId: board.id }),
@@ -204,7 +204,7 @@ describe("shutdown", () => {
       expect(taskRes.status).toBe(201);
       const task = (await taskRes.json()) as { id: string };
 
-      const stream = await fetch(`${base}/api/v1/events`, {
+      const stream = await fetch(`${base}/api/v1/workspaces/main/events`, {
         headers: { Cookie: cookie, Accept: "text/event-stream" },
       });
       expect(stream.status).toBe(200);
@@ -236,7 +236,7 @@ describe("shutdown", () => {
       });
       await locked;
 
-      const patchPromise = fetch(`${base}/api/v1/tasks/${task.id}`, {
+      const patchPromise = fetch(`${base}/api/v1/workspaces/main/tasks/${task.id}`, {
         method: "PATCH",
         headers: authHeaders,
         body: JSON.stringify({ title: "Finished" }),
@@ -399,7 +399,7 @@ describe("startup settings", () => {
       });
       expect(login.status).toBe(200);
       const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-      const settings = await fetch(`http://127.0.0.1:${port}/api/v1/settings`, {
+      const settings = await fetch(`http://127.0.0.1:${port}/api/v1/workspaces/main/settings`, {
         headers: { Cookie: cookie },
       });
       expect(settings.status).toBe(200);

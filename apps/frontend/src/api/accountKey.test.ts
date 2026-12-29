@@ -8,10 +8,10 @@ const me = (id: string) => ({
     email: `${id}@example.com`,
     role: "member" as const,
     serverRole: "member" as const,
-    disabledAt: null,
     createdAt: "2026-01-01T00:00:00.000Z",
   },
   token: null,
+  workspace: null,
 });
 
 describe("signed-in tree key", () => {

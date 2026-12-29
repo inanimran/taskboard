@@ -2,7 +2,13 @@ import type { Db } from "@taskboard/core";
 import { activeRoleIn, getUser, isApiTokenActive, sessionIdOf, validateSession } from "@taskboard/platform";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { type EventHub, type InvalidationEvent, isInvalidation, type ServerEvent } from "../events";
+import {
+  type EventHub,
+  type InvalidationEvent,
+  isInvalidation,
+  type PublishAudience,
+  type ServerEvent,
+} from "../events";
 import type { AppEnv } from "../http";
 import { log } from "../log";
 
@@ -55,21 +61,29 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
       });
 
       const canReceive = async (event: ServerEvent): Promise<boolean> => {
-        const { workspaceIds, roles, serverRoles, userIds, sessionsOnly } = hub.audienceOf(event);
         const entity = "entity" in event ? event.entity : null;
-        if (streamAuth.kind === "token" && (sessionsOnly || entity === "user_link" || entity === "token")) {
-          return false;
-        }
-        if (workspaceIds && !workspaceIds.includes(workspaceId)) return false;
-        if (!roles && !serverRoles && !userIds) return workspaceIds !== undefined;
+        const isToken = streamAuth.kind === "token";
+        if (isToken && (entity === "user_link" || entity === "token")) return false;
+        const possible = hub.audiencesOf(event).filter((audience) => {
+          if (isToken && audience.sessionsOnly) return false;
+          if (audience.workspaceIds && !audience.workspaceIds.includes(workspaceId)) return false;
+          return audience.workspaceIds !== undefined || audience.userIds || audience.serverRoles;
+        });
+        const isNamed = ({ userIds }: PublishAudience) => userIds?.includes(streamAuth.userId) ?? false;
+        const isOpen = ({ roles, serverRoles, userIds }: PublishAudience) =>
+          !roles && !serverRoles && !userIds;
+        if (possible.some(isOpen)) return true;
         // Most events are for one person; only a stream that may receive it asks the database.
-        const named = userIds?.includes(streamAuth.userId) ?? false;
-        if (!named && !roles?.length && !serverRoles?.length) return false;
+        const hopeful = possible.filter(
+          (audience) => isNamed(audience) || audience.roles?.length || audience.serverRoles?.length,
+        );
+        if (!hopeful.length) return false;
         const role = await activeRoleIn(db, workspaceId, streamAuth.userId);
         if (role === null) return false;
-        if (named || roles?.includes(role)) return true;
-        if (!serverRoles?.length) return false;
-        return serverRoles.includes((await getUser(db, streamAuth.userId))?.role ?? "member");
+        if (hopeful.some((audience) => isNamed(audience) || audience.roles?.includes(role))) return true;
+        if (!hopeful.some((audience) => audience.serverRoles?.length)) return false;
+        const serverRole = (await getUser(db, streamAuth.userId))?.role ?? "member";
+        return hopeful.some((audience) => audience.serverRoles?.includes(serverRole));
       };
 
       const send = (event: ServerEvent) => {

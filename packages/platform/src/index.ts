@@ -1,5 +1,6 @@
 export * from "./accountInit";
 export * from "./hash";
+export * from "./idempotency";
 export * from "./invites";
 export * from "./links";
 export { InvalidLinkError } from "./linkTokens";

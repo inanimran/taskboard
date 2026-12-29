@@ -1,4 +1,4 @@
-import type { SignedInUser } from "@taskboard/client";
+import type { LoginResponse } from "@taskboard/client";
 import { type FormEvent, useRef, useState } from "react";
 import { api, errorMessage, isApiError } from "../../api/client";
 import { focusField } from "../../lib/focusField";
@@ -19,7 +19,7 @@ export function LinkResetForm({
   token: string;
   username: string;
   onInvalid: () => void;
-  onSuccess: (user: SignedInUser) => void;
+  onSuccess: (answer: LoginResponse) => void;
 }) {
   const countdown = useCountdown();
   const [password, setPassword] = useState("");
@@ -51,7 +51,7 @@ export function LinkResetForm({
     setSubmitting(true);
     try {
       const res = await api.auth.acceptLink({ token, password });
-      onSuccess(res.user);
+      onSuccess(res);
     } catch (err) {
       if (isApiError(err) && err.status === 429) {
         countdown.start(retryAfterSecondsFrom(err));

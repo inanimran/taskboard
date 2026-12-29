@@ -3,9 +3,17 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import { BUILT_IN_DEFAULT_STAGES } from "./constants";
+import type { Ctx } from "./ctx";
+import { type OwnSettingsPatch, updateOwnSettings } from "./ownSettings";
 import { archiveBoard, createBoard, ensureDefaultBoard, getDefaultBoardId, listStages } from "./services";
 import { getSettings, getSharedSettings, updateSettings } from "./settings";
 import { createTestCtx, testDb } from "./testing";
+
+/** Changes a person's own settings and reads them back the way a screen does. */
+async function changeOwn(ctx: Ctx, patch: OwnSettingsPatch) {
+  await updateOwnSettings(testDb(ctx), String(ctx.userId), patch, ctx.now());
+  return await getSettings(ctx);
+}
 
 describe("settings", () => {
   it("reads shared defaults from the environment and stores personal and shared updates", async () => {
@@ -37,8 +45,8 @@ describe("settings", () => {
     expect(before.personal.agentSeenAt).toBeTruthy();
     expect(before.shared).toEqual({ timezone: "UTC", defaultStages: BUILT_IN_DEFAULT_STAGES });
 
+    await changeOwn(admin, { timezone: "asia/tehran", timeFormat: "24h" });
     const updated = await updateSettings(admin, {
-      personal: { timezone: "asia/tehran", timeFormat: "24h" },
       shared: { timezone: "Asia/Karachi" },
     });
     expect(updated.personal).toMatchObject({
@@ -59,19 +67,17 @@ describe("settings", () => {
       timeFormat: "24h",
     });
 
-    await expect(updateSettings(admin, { personal: { timezone: "Mars/Olympus_Mons" } })).rejects.toThrow(
-      /timezone/i,
-    );
-    await expect(updateSettings(admin, { personal: { timezone: "+05:30" } })).rejects.toThrow(/timezone/i);
-    await expect(updateSettings(admin, { personal: { timeFormat: "25h" as never } })).rejects.toThrow();
+    await expect(changeOwn(admin, { timezone: "Mars/Olympus_Mons" })).rejects.toThrow(/timezone/i);
+    await expect(changeOwn(admin, { timezone: "+05:30" })).rejects.toThrow(/timezone/i);
+    await expect(changeOwn(admin, { timeFormat: "25h" as never })).rejects.toThrow();
     expect(await getSettings(admin)).toEqual(updated);
   });
 
   it("keeps personal settings separate for each person", async () => {
     const alex = await createTestCtx({ actor: "alex", role: "member" });
     const blair = await createTestCtx({ db: testDb(alex), actor: "blair", role: "member" });
-    await updateSettings(alex, { personal: { timezone: "America/New_York", timeFormat: "24h" } });
-    await updateSettings(blair, { personal: { timezone: "Asia/Tokyo", timeFormat: "12h" } });
+    await changeOwn(alex, { timezone: "America/New_York", timeFormat: "24h" });
+    await changeOwn(blair, { timezone: "Asia/Tokyo", timeFormat: "12h" });
     expect((await getSettings(alex)).personal.timezone).toBe("America/New_York");
     expect((await getSettings(alex)).personal.timeFormat).toBe("24h");
     expect((await getSettings(blair)).personal.timezone).toBe("Asia/Tokyo");
@@ -80,7 +86,7 @@ describe("settings", () => {
 
   it("never lets an API key change personal settings", async () => {
     const ctx = await createTestCtx({ actor: "token:agent", role: null });
-    await expect(updateSettings(ctx, { personal: { timezone: "Asia/Tokyo" } })).rejects.toMatchObject({
+    await expect(updateSettings(ctx, { personal: { defaultBoardId: null } })).rejects.toMatchObject({
       code: "forbidden",
     });
     await expect(updateSettings(ctx, { shared: { timezone: "Asia/Tokyo" } })).rejects.toMatchObject({
@@ -90,22 +96,22 @@ describe("settings", () => {
 });
 
 describe("personal settings patches", () => {
-  it("uses the shared zone when a missing user_settings row only gets timeFormat", async () => {
+  it("uses the zone of the server when a missing user_settings row only gets timeFormat", async () => {
     const ctx = await createTestCtx({ actor: "alex", role: "member" });
     await testDb(ctx).update(schema.workspaces).set({ timezone: "Europe/Berlin" });
     await ctx.server.delete(schema.userSettings).where(eq(schema.userSettings.userId, ctx.userId as string));
 
-    const first = await updateSettings(ctx, { personal: { timeFormat: "24h" } });
-    expect(first.personal).toMatchObject({ timezone: "Europe/Berlin", timeFormat: "24h" });
+    const first = await changeOwn(ctx, { timeFormat: "24h" });
+    expect(first.personal).toMatchObject({ timezone: "UTC", timeFormat: "24h" });
     expect(
       (await ctx.server.select().from(schema.userSettings)).find((row) => row.userId === ctx.userId),
     ).toMatchObject({
-      timezone: "Europe/Berlin",
+      timezone: "UTC",
       timeFormat: "24h",
     });
 
-    await updateSettings(ctx, { personal: { timezone: "Asia/Tokyo" } });
-    const third = await updateSettings(ctx, { personal: { timeFormat: "12h" } });
+    await changeOwn(ctx, { timezone: "Asia/Tokyo" });
+    const third = await changeOwn(ctx, { timeFormat: "12h" });
     expect(third.personal).toMatchObject({ timezone: "Asia/Tokyo", timeFormat: "12h" });
   });
 
@@ -129,9 +135,9 @@ describe("personal settings patches", () => {
       );
       return Number(result.rows[0]?.n ?? 0);
     };
-    await updateSettings(ctx, { personal: { timezone: "Asia/Tokyo", timeFormat: "24h" } });
+    await changeOwn(ctx, { timezone: "Asia/Tokyo", timeFormat: "24h" });
     expect(await writes()).toBe(1);
-    await updateSettings(ctx, { personal: { timeFormat: "12h" } });
+    await changeOwn(ctx, { timeFormat: "12h" });
     expect(await writes()).toBe(2);
   });
 
@@ -235,7 +241,7 @@ describe("default stages", () => {
       code: "forbidden",
     });
     expect((await getSharedSettings(member)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
-    expect(await updateSettings(member, { personal: { timezone: "Europe/Berlin" } })).toMatchObject({
+    expect(await changeOwn(member, { timezone: "Europe/Berlin" })).toMatchObject({
       personal: { timezone: "Europe/Berlin" },
     });
   });
@@ -283,8 +289,8 @@ it("checks the acting account is still enabled and still allowed inside the sett
     .update(schema.users)
     .set({ disabledAt: "2026-01-01T00:00:00.000Z" })
     .where(eq(schema.users.id, disabled.userId as string));
-  await expect(
-    updateSettings(staleDisabled, { personal: { timezone: "Europe/Berlin" } }),
-  ).rejects.toMatchObject({ code: "forbidden" });
+  await expect(changeOwn(staleDisabled, { timezone: "Europe/Berlin" })).rejects.toMatchObject({
+    code: "forbidden",
+  });
   expect((await getSharedSettings(owner)).timezone).toBe("UTC");
 });

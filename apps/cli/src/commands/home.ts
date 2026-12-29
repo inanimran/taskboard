@@ -1,6 +1,6 @@
 import type { HomeTaskGroups } from "@taskboard/client";
 import { commonFlags, commonOptions, parseCli, printHelp } from "../args";
-import { createContext, getWorkspaceDisplay } from "../context";
+import { createContext, loadDisplay } from "../context";
 import { UsageError } from "../errors";
 import { dueDisplay, toneColor, writeJson } from "../format";
 
@@ -11,7 +11,9 @@ Show overdue, today and upcoming (next 7 days) tasks across boards.
 Options:
   --json            Output raw JSON
   --url <url>       Server URL
-  --token <token>   API token
+  --token <token>   Agent key
+  -w, --workspace <name>
+                    A saved workspace
   -h, --help        Show help`;
 
 export async function run(args: string[]): Promise<void> {
@@ -26,7 +28,7 @@ export async function run(args: string[]): Promise<void> {
   }
   const [groups, { timezone: tz, timeFormat }] = await Promise.all([
     ctx.client.home.get(),
-    getWorkspaceDisplay(ctx.client),
+    loadDisplay(ctx.server),
   ]);
   const lines: string[] = [];
   const section = (title: string, tasks: HomeTaskGroups["overdue"]): void => {

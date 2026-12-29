@@ -1,4 +1,4 @@
-import type { SignedInUser } from "@taskboard/client";
+import type { LoginResponse } from "@taskboard/client";
 import { type FormEvent, useRef, useState } from "react";
 import { api, errorMessage, isApiError } from "../../api/client";
 import { focusField } from "../../lib/focusField";
@@ -19,7 +19,7 @@ export function LinkInviteForm({
 }: {
   token: string;
   onInvalid: () => void;
-  onSuccess: (user: SignedInUser) => void;
+  onSuccess: (answer: LoginResponse) => void;
 }) {
   const countdown = useCountdown();
   const [username, setUsername] = useState("");
@@ -74,7 +74,7 @@ export function LinkInviteForm({
         password,
         ...(timezone ? { timezone } : {}),
       });
-      onSuccess(res.user);
+      onSuccess(res);
     } catch (err) {
       if (isApiError(err) && err.status === 429) {
         countdown.start(retryAfterSecondsFrom(err));
@@ -82,8 +82,8 @@ export function LinkInviteForm({
       } else if (isInvalidLinkError(err)) {
         onInvalid();
       } else if (isApiError(err) && err.status === 409) {
-        if (err.message.toLowerCase().includes("email")) fail("email", err.message);
-        else fail("username", err.message);
+        // The server does not say whether it is the username or the email.
+        setFormError(err.message);
       } else if (isApiError(err) && err.code === "invalid") {
         const message = err.message.toLowerCase();
         if (message.includes("username") || message.includes("letters a to z")) {

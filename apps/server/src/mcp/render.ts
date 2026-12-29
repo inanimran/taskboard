@@ -5,10 +5,10 @@ import {
   type Ctx,
   getTask,
   type Label,
-  listProperties,
-  listStages,
   type MentionedInRef,
+  propertiesOf,
   readableTaskProperties,
+  stageNamesOf,
   type Task,
   type TaskActivityEntry,
   type TaskComment,
@@ -57,25 +57,19 @@ export function renderProperty(property: BoardProperty) {
   };
 }
 
+const boardsOf = (tasks: Pick<Task, "boardId">[]) => tasks.map((task) => task.boardId);
+
 /** Maps stage ids to names for every board the given tasks belong to. */
 export async function stageNamesFor(ctx: Ctx, tasks: Pick<Task, "boardId">[]): Promise<Map<string, string>> {
-  const names = new Map<string, string>();
-  for (const boardId of new Set(tasks.map((task) => task.boardId))) {
-    for (const stage of await listStages(ctx, boardId)) names.set(stage.id, stage.name);
-  }
-  return names;
+  return await stageNamesOf(ctx, boardsOf(tasks));
 }
 
-/** Property definitions per board for the given tasks, loaded once per board. */
+/** Property definitions of every board the given tasks belong to. */
 export async function propertyDefsFor(
   ctx: Ctx,
   tasks: Pick<Task, "boardId">[],
 ): Promise<Map<string, BoardProperty[]>> {
-  const defs = new Map<string, BoardProperty[]>();
-  for (const boardId of new Set(tasks.map((task) => task.boardId))) {
-    defs.set(boardId, await listProperties(ctx, boardId));
-  }
-  return defs;
+  return await propertiesOf(ctx, boardsOf(tasks));
 }
 
 export function renderMentionRef(mention: TaskMentionRef) {

@@ -1,14 +1,15 @@
-import type { MeResponse, SubscribeStatus } from "@taskboard/client";
+import type { SubscribeStatus } from "@taskboard/client";
 import { TaskboardApiError } from "@taskboard/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { startEventStream } from "./eventStream";
+import type { Me } from "./me";
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
-const erin = { user: { id: "erin" }, token: null } as unknown as MeResponse;
+const erin = { user: { id: "erin" }, token: null } as unknown as Me;
 
-function start(me: () => Promise<MeResponse>) {
+function start(me: () => Promise<Me>) {
   const report: Array<(status: SubscribeStatus) => void> = [];
   /** The streams that are open now, by when they started. */
   const live = new Set<number>();

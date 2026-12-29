@@ -161,7 +161,7 @@ describe("two changes at once", () => {
     const name = (db: Db) => transferWorkspace(db, a, admin.id, as(root));
     const on = (db: Db) => updateUserAdmin(db, owner.id, { disabled: false }, as(root));
     await updateUserAdmin(db, owner.id, { disabled: true }, as(root));
-    expect(await race(db, on, name)).toMatchObject({ code: "forbidden" });
+    expect(await race(db, on, name)).toMatchObject({ code: "not_found" });
     expect((await checkWorkspace(db, a)).owner1).toBe("owner");
     await updateUserAdmin(db, owner.id, { disabled: true }, as(root));
     expect(await race(db, name, (db) => transferWorkspace(db, a, member.id, as(root)))).toMatchObject({
@@ -182,7 +182,7 @@ describe("two changes at once", () => {
     expect(await checkWorkspace(db, a)).toEqual({ owner1: "admin", admin: "owner" });
   });
 
-  it("leave no key in a workspace that is just archived", async () => {
+  it("pause a key made just before the workspace is archived, until it is brought back", async () => {
     const { db, a, owner, member } = await setup();
     const key = (db: Db) => createApiToken(db, { userId: member.id, workspaceId: a }, "agent", T0);
     const archive = (db: Db) => setWorkspaceArchived(db, a, true, as(owner));
@@ -192,7 +192,10 @@ describe("two changes at once", () => {
     };
     expect(await race(db, made, archive)).toBe("done");
     expect(await verifyApiToken(db, raw, T0)).toBeNull();
+    await expect(key(db)).rejects.toMatchObject({ code: "workspace_archived" });
     await setWorkspaceArchived(db, a, false, as(owner));
+    expect(await verifyApiToken(db, raw, T0)).toMatchObject({ userId: member.id });
+    // Being removed is what ends it for good.
     await removeWorkspaceMember(db, { workspaceId: a, userId: member.id }, as(owner));
     expect(await verifyApiToken(db, raw, T0)).toBeNull();
   });

@@ -4,6 +4,7 @@ export type ServiceErrorCode =
   | "invalid"
   | "invalid_credentials"
   | "forbidden"
+  | "workspace_archived"
   | "stale_write"
   | "idempotency_conflict"
   | "idempotency_gone";

@@ -2,6 +2,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import type {
   CalendarQuery,
   HomeQuery,
+  OwnSettingsPatch,
   Settings,
   SettingsPatch,
   TokenCreateInput,
@@ -20,10 +21,25 @@ export function useSettings() {
   return useQuery(settingsQuery);
 }
 
+/** A person's own time zone and format, their default board here, and the workspace's shared settings. */
+export type ShownSettingsPatch = { personal?: SettingsPatch["personal"] & OwnSettingsPatch } & Pick<
+  SettingsPatch,
+  "shared"
+>;
+
+async function saveSettings({ personal, shared }: ShownSettingsPatch): Promise<Settings> {
+  const { defaultBoardId, ...own } = personal ?? {};
+  if (Object.keys(own).length) await api.ownSettings.update(own);
+  return await api.settings.update({
+    ...(defaultBoardId === undefined ? {} : { personal: { defaultBoardId } }),
+    ...(shared === undefined ? {} : { shared }),
+  });
+}
+
 export function useUpdateSettings() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (patch: SettingsPatch) => api.settings.update(patch),
+    mutationFn: saveSettings,
     onMutate: (patch) => {
       void qc.cancelQueries({ queryKey: queryKeys.settings });
       const previous = qc.getQueryData<Settings>(queryKeys.settings);

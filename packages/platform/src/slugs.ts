@@ -1,6 +1,7 @@
 import { ServiceError } from "./errors";
 
 const MAX_SLUG_LENGTH = 50;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const SLUG = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
 
 /**
@@ -68,6 +69,8 @@ export function validateSlug(slug: string): string {
   if (!SLUG.test(value)) {
     throw new ServiceError("invalid", "Use only the letters a to z, numbers, and dashes between them");
   }
+  // Requests name a workspace by its address or its id, so neither may look like the other.
+  if (UUID.test(value)) throw new ServiceError("invalid", "The address can't look like an id");
   if (RESERVED_SLUGS.has(value)) {
     throw new ServiceError("invalid", `The address can't be "${value}"`);
   }

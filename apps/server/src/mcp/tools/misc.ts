@@ -29,7 +29,7 @@ import {
   resolveLabelIds,
   resolveStage,
 } from "../resolve";
-import { boardRef, labelRef, runTool, stageRef, taskRef } from "./shared";
+import { boardRef, labelRef, runTool, stageRef, taskRef, workspaceOf } from "./shared";
 
 export function registerMiscTools(server: McpServer, ctx: Ctx): void {
   server.registerTool(
@@ -186,7 +186,7 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Home overview",
       description:
-        "Read the cross-board home view for the person who owns your API key plus unassigned tasks: overdue, due_today, upcoming (next 7 days), undated top-level tasks (newest 20) and tasks completed today (newest 20), with true totals per group in counts, plus today (YYYY-MM-DD), the time zone and who the key belongs to. Use when planning the day or finding what needs attention.",
+        "Read the cross-board home view for the person who owns your API key plus unassigned tasks: overdue, due_today, upcoming (next 7 days), undated top-level tasks (newest 20) and tasks completed today (newest 20), with true totals per group in counts, plus the workspace, today (YYYY-MM-DD), the time zone and who the key belongs to. Use when planning the day or finding what needs attention.",
       inputSchema: z
         .object({
           as_of: homeQuerySchema.shape.asOf.describe(
@@ -217,6 +217,7 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
           ...(task.parentTitle ? { parent: task.parentTitle } : {}),
         });
         return {
+          workspace: workspaceOf(ctx),
           overdue: await Promise.all(groups.overdue.map(render)),
           due_today: await Promise.all(groups.today.map(render)),
           upcoming: await Promise.all(groups.upcoming.map(render)),

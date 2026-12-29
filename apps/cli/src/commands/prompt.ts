@@ -10,7 +10,9 @@ Print a ready-to-paste prompt for any agent to work on the task (same text as Co
 Options:
   --json            Output raw JSON
   --url <url>       Server URL
-  --token <token>   API token
+  --token <token>   Agent key
+  -w, --workspace <name>
+                    A saved workspace
   -h, --help        Show help`;
 
 export async function run(args: string[]): Promise<void> {

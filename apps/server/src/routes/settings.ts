@@ -1,43 +1,71 @@
-import { getSettings, type SettingsPatch, updateSettings } from "@taskboard/core";
+import {
+  type Db,
+  getOwnSettings,
+  getSettings,
+  ownSettingsPatchSchema,
+  type SettingsPatch,
+  updateOwnSettings,
+  updateSettings,
+} from "@taskboard/core";
 import { Hono } from "hono";
 import type { EventHub } from "../events";
-import { type AppEnv, parseJson, requireSession } from "../http";
+import { type AppEnv, parseBody, parseJson, requireSession } from "../http";
+import type { Publisher } from "../publish";
 
-export function settingsRoutes({ events }: { events: EventHub }) {
+type Deps = { db: Db; now: () => Date; events: EventHub; publish: Publisher };
+
+/** A person's own time zone and time format, the same in every workspace. A key may read its owner's. */
+export function ownSettingsRoutes({ db, now, events, publish }: Deps) {
   const app = new Hono<AppEnv>();
 
   app.get("/settings", async (c) => {
-    return c.json(await getSettings(c.get("ctx")));
+    const auth = c.get("auth");
+    return c.json(await getOwnSettings(db, auth.kind === "session" ? auth.user.id : auth.token.userId));
   });
 
   app.patch("/settings", async (c) => {
-    const auth = requireSession(c);
+    const { user } = requireSession(c);
+    const patch = await parseBody(c, ownSettingsPatchSchema);
+    const before = await getOwnSettings(db, user.id);
+    const after = await updateOwnSettings(db, user.id, patch, now());
+    if (before.timezone !== after.timezone || before.timeFormat !== after.timeFormat) {
+      // "updated" is the broad one: with another time zone, days and due dates change everywhere.
+      const action = before.timezone !== after.timezone ? "updated" : "timeFormat";
+      events.publish(
+        { entity: "setting", id: "personal", boardId: null, action, ...publish.origin(c) },
+        { userIds: [user.id], sessionsOnly: true },
+      );
+    }
+    return c.json(after);
+  });
+
+  return app;
+}
+
+/** Settings of one workspace: a person's default board there, and the ones shared by everybody. */
+export function workspaceSettingsRoutes({ events }: Pick<Deps, "events">) {
+  const app = new Hono<AppEnv>();
+
+  app.get("/settings", async (c) => c.json(await getSettings(c.get("ctx"))));
+
+  app.patch("/settings", async (c) => {
+    const { user } = requireSession(c);
     const patch = (await parseJson(c)) as SettingsPatch;
     const ctx = c.get("ctx");
     const before = await getSettings(ctx);
     const after = await updateSettings(ctx, patch);
     const origin = ctx.origin ? { origin: ctx.origin } : {};
-    if (JSON.stringify(before.personal) !== JSON.stringify(after.personal)) {
-      const audience = { userIds: [auth.user.id], sessionsOnly: true };
-      const publishPersonal = (action: string, only: { workspaceIds?: string[] } = {}) =>
-        events.publish(
-          { entity: "setting", id: "personal", boardId: null, action, ...origin },
-          { ...audience, ...only },
-        );
-      const timezoneChanged = before.personal.timezone !== after.personal.timezone;
-      if (timezoneChanged || before.personal.timeFormat !== after.personal.timeFormat) {
-        // "updated" is the broad personal event inherited from the first personal settings release.
-        if (timezoneChanged) publishPersonal("updated");
-        else publishPersonal("timeFormat");
-      }
-      if (before.personal.defaultBoardId !== after.personal.defaultBoardId) {
-        publishPersonal("defaultBoard", { workspaceIds: [ctx.workspace.id] });
-      }
+    const workspaceIds = [ctx.workspace.id];
+    if (before.personal.defaultBoardId !== after.personal.defaultBoardId) {
+      events.publish(
+        { entity: "setting", id: "personal", boardId: null, action: "defaultBoard", ...origin },
+        { workspaceIds, userIds: [user.id], sessionsOnly: true },
+      );
     }
     if (JSON.stringify(before.shared) !== JSON.stringify(after.shared)) {
       events.publish(
         { entity: "setting", id: "shared", boardId: null, action: "updated", ...origin },
-        { workspaceIds: [ctx.workspace.id] },
+        { workspaceIds },
       );
     }
     return c.json(after);

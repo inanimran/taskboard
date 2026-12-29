@@ -8,44 +8,49 @@ describe("agent changes api", () => {
     const { app, login, events } = await setupApp();
     const { cookie } = await login();
     const board = await json<{ id: string; stages: { id: string; name: string }[] }>(
-      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Feed" })),
+      await app.request("/api/v1/workspaces/main/boards", sessionInit(cookie, "POST", { name: "Feed" })),
     );
     const property = await json<{ id: string }>(
       await app.request(
-        `/api/v1/boards/${board.id}/properties`,
+        `/api/v1/workspaces/main/boards/${board.id}/properties`,
         sessionInit(cookie, "POST", { name: "Effort", type: "number" }),
       ),
     );
     const one = await json<{ id: string; identifier: string }>(
       await app.request(
-        "/api/v1/tasks",
+        "/api/v1/workspaces/main/tasks",
         sessionInit(cookie, "POST", { title: "One", boardId: board.id, properties: { Effort: 5 } }),
       ),
     );
     const two = await json<{ id: string }>(
-      await app.request("/api/v1/tasks", sessionInit(cookie, "POST", { title: "Two", boardId: board.id })),
+      await app.request(
+        "/api/v1/workspaces/main/tasks",
+        sessionInit(cookie, "POST", { title: "Two", boardId: board.id }),
+      ),
     );
     const { token } = await json<{ token: string }>(
-      await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "Claude" })),
+      await app.request("/api/v1/workspaces/main/tokens", sessionInit(cookie, "POST", { name: "Claude" })),
     );
     const agentHeaders = {
       Authorization: `Bearer ${token}`,
       "Content-Type": "application/json",
     };
-    const patch = await app.request(`/api/v1/tasks/${one.id}`, {
+    const patch = await app.request(`/api/v1/workspaces/main/tasks/${one.id}`, {
       method: "PATCH",
       headers: agentHeaders,
       body: JSON.stringify({ properties: { Effort: 8 } }),
     });
     expect(patch.status).toBe(200);
-    const comment = await app.request(`/api/v1/tasks/${one.id}/comments`, {
+    const comment = await app.request(`/api/v1/workspaces/main/tasks/${one.id}/comments`, {
       method: "POST",
       headers: agentHeaders,
       body: JSON.stringify({ body: "Looks good" }),
     });
     expect(comment.status).toBe(201);
 
-    const feedRes = await app.request("/api/v1/agent-changes", { headers: { Cookie: cookie } });
+    const feedRes = await app.request("/api/v1/workspaces/main/agent-changes", {
+      headers: { Cookie: cookie },
+    });
     expect(feedRes.status).toBe(200);
     const feed = await json<{
       total: number;
@@ -74,18 +79,20 @@ describe("agent changes api", () => {
     expect(first.changes.comments).toEqual({ count: 1, lastAgentComment: "Looks good" });
 
     const list = await json<{ tasks: { id: string; agentChanged: boolean }[] }>(
-      await app.request(`/api/v1/tasks?boardId=${board.id}&limit=50`, { headers: { Cookie: cookie } }),
+      await app.request(`/api/v1/workspaces/main/tasks?boardId=${board.id}&limit=50`, {
+        headers: { Cookie: cookie },
+      }),
     );
     expect(Object.fromEntries(list.tasks.map((task) => [task.id, task.agentChanged]))).toMatchObject({
       [one.id]: true,
       [two.id]: false,
     });
     const home = await json<{ noDate: { id: string; agentChanged: boolean }[] }>(
-      await app.request("/api/v1/home", { headers: { Cookie: cookie } }),
+      await app.request("/api/v1/workspaces/main/home", { headers: { Cookie: cookie } }),
     );
     expect(home.noDate.find((task) => task.id === one.id)?.agentChanged).toBe(true);
     const cards = await json<{ columns: { tasks: { id: string; agentChanged: boolean }[] }[] }>(
-      await app.request(`/api/v1/boards/${board.id}/cards`, { headers: { Cookie: cookie } }),
+      await app.request(`/api/v1/workspaces/main/boards/${board.id}/cards`, { headers: { Cookie: cookie } }),
     );
     expect(
       cards.columns.flatMap((column) => column.tasks).find((task) => task.id === one.id)?.agentChanged,
@@ -95,14 +102,14 @@ describe("agent changes api", () => {
     const unsubscribe = events.subscribe((event) => {
       if (!("type" in event) && event.entity === "setting") settingEvents.push(event);
     });
-    const updateTwo = await app.request(`/api/v1/tasks/${two.id}`, {
+    const updateTwo = await app.request(`/api/v1/workspaces/main/tasks/${two.id}`, {
       method: "PATCH",
       headers: agentHeaders,
       body: JSON.stringify({ priority: "high" }),
     });
     expect(updateTwo.status).toBe(200);
     const seenRes = await app.request(
-      "/api/v1/agent-changes/seen",
+      "/api/v1/workspaces/main/agent-changes/seen",
       sessionInit(cookie, "POST", { eventId: feed.latestEventId }),
     );
     expect(seenRes.status).toBe(200);
@@ -112,7 +119,7 @@ describe("agent changes api", () => {
     const next = await json<{
       total: number;
       entries: { task: { id: string }; changes: { fields: unknown[] } }[];
-    }>(await app.request("/api/v1/agent-changes", { headers: { Cookie: cookie } }));
+    }>(await app.request("/api/v1/workspaces/main/agent-changes", { headers: { Cookie: cookie } }));
     expect(next.total).toBe(1);
     expect(next.entries[0]?.task.id).toBe(two.id);
     expect(next.entries[0]?.changes.fields).toContainEqual({
@@ -124,13 +131,17 @@ describe("agent changes api", () => {
     unsubscribe();
 
     const deletedProperty = await app.request(
-      `/api/v1/properties/${property.id}`,
+      `/api/v1/workspaces/main/properties/${property.id}`,
       sessionInit(cookie, "DELETE"),
     );
     expect(deletedProperty.status).toBe(204);
     const activity = await json<
       { action: string; details: { changes?: { properties?: Record<string, unknown> } } | null }[]
-    >(await app.request(`/api/v1/activity?taskId=${one.id}&limit=50`, { headers: { Cookie: cookie } }));
+    >(
+      await app.request(`/api/v1/workspaces/main/activity?taskId=${one.id}&limit=50`, {
+        headers: { Cookie: cookie },
+      }),
+    );
     expect(
       activity.some(
         (entry) => JSON.stringify(entry.details?.changes?.properties?.Effort) === '{"from":5,"to":8}',
@@ -142,16 +153,19 @@ describe("agent changes api", () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
     const board = await json<{ id: string }>(
-      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Board" })),
+      await app.request("/api/v1/workspaces/main/boards", sessionInit(cookie, "POST", { name: "Board" })),
     );
     const task = await json<{ id: string }>(
-      await app.request("/api/v1/tasks", sessionInit(cookie, "POST", { title: "Task", boardId: board.id })),
+      await app.request(
+        "/api/v1/workspaces/main/tasks",
+        sessionInit(cookie, "POST", { title: "Task", boardId: board.id }),
+      ),
     );
     const { token } = await json<{ token: string }>(
-      await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "Agent" })),
+      await app.request("/api/v1/workspaces/main/tokens", sessionInit(cookie, "POST", { name: "Agent" })),
     );
     const agentHeaders = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-    const questionRes = await app.request(`/api/v1/tasks/${task.id}/comments`, {
+    const questionRes = await app.request(`/api/v1/workspaces/main/tasks/${task.id}/comments`, {
       method: "POST",
       headers: agentHeaders,
       body: JSON.stringify({ body: "Question?", needsAnswer: true }),
@@ -160,10 +174,10 @@ describe("agent changes api", () => {
     const question = await json<{ id: string }>(questionRes);
 
     const routes = [
-      [`/api/v1/comments/${question.id}/dismiss`, {}],
-      [`/api/v1/comments/${question.id}/undismiss`, {}],
-      ["/api/v1/reminders/confirm", { ids: [task.id] }],
-      ["/api/v1/agent-changes/seen", { at: "2026-01-01T00:00:00.000Z" }],
+      [`/api/v1/workspaces/main/comments/${question.id}/dismiss`, {}],
+      [`/api/v1/workspaces/main/comments/${question.id}/undismiss`, {}],
+      ["/api/v1/workspaces/main/reminders/confirm", { ids: [task.id] }],
+      ["/api/v1/workspaces/main/agent-changes/seen", { at: "2026-01-01T00:00:00.000Z" }],
     ] as const;
     for (const [path, body] of routes) {
       const refused = await app.request(path, {
@@ -178,41 +192,41 @@ describe("agent changes api", () => {
     }
 
     const dismissed = await app.request(
-      `/api/v1/comments/${question.id}/dismiss`,
+      `/api/v1/workspaces/main/comments/${question.id}/dismiss`,
       sessionInit(cookie, "POST", {}),
     );
     expect(dismissed.status).toBe(200);
     expect((await json<{ dismissedAt: string | null }>(dismissed)).dismissedAt).toBeTruthy();
     const undismissed = await app.request(
-      `/api/v1/comments/${question.id}/undismiss`,
+      `/api/v1/workspaces/main/comments/${question.id}/undismiss`,
       sessionInit(cookie, "POST", {}),
     );
     expect(undismissed.status).toBe(200);
     const confirmed = await app.request(
-      "/api/v1/reminders/confirm",
+      "/api/v1/workspaces/main/reminders/confirm",
       sessionInit(cookie, "POST", { ids: [task.id] }),
     );
     expect(confirmed.status).toBe(200);
     const seen = await app.request(
-      "/api/v1/agent-changes/seen",
+      "/api/v1/workspaces/main/agent-changes/seen",
       sessionInit(cookie, "POST", { at: "2026-01-01T00:00:00.000Z" }),
     );
     expect(seen.status).toBe(200);
 
     // Instead of dismissing, an agent edits or deletes its own comment.
-    const edited = await app.request(`/api/v1/comments/${question.id}`, {
+    const edited = await app.request(`/api/v1/workspaces/main/comments/${question.id}`, {
       method: "PATCH",
       headers: agentHeaders,
       body: JSON.stringify({ body: "Question edited?" }),
     });
     expect(edited.status).toBe(200);
-    const deleted = await app.request(`/api/v1/comments/${question.id}`, {
+    const deleted = await app.request(`/api/v1/workspaces/main/comments/${question.id}`, {
       method: "DELETE",
       headers: agentHeaders,
     });
     expect(deleted.status).toBe(204);
     const home = await json<{ needsYou: unknown[] }>(
-      await app.request("/api/v1/home", { headers: { Cookie: cookie } }),
+      await app.request("/api/v1/workspaces/main/home", { headers: { Cookie: cookie } }),
     );
     expect(home.needsYou).toEqual([]);
   });

@@ -26,7 +26,7 @@ async function connect(app: App, token: string) {
 }
 
 async function createToken(app: App, cookie: string, name: string): Promise<string> {
-  const res = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name }));
+  const res = await app.request("/api/v1/workspaces/main/tokens", sessionInit(cookie, "POST", { name }));
   expect(res.status).toBe(201);
   return (await json<{ token: string }>(res)).token;
 }
@@ -139,12 +139,12 @@ describe("mcp", () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
     const boardRes = await app.request(
-      "/api/v1/boards",
+      "/api/v1/workspaces/main/boards",
       sessionInit(cookie, "POST", { name: "Website", key: "WEB" }),
     );
     const board = await json<{ id: string }>(boardRes);
     const labelRes = await app.request(
-      `/api/v1/boards/${board.id}/labels`,
+      `/api/v1/workspaces/main/boards/${board.id}/labels`,
       sessionInit(cookie, "POST", { name: "urgent" }),
     );
     expect(labelRes.status).toBe(201);
@@ -253,7 +253,7 @@ describe("mcp", () => {
       { name: "Shipped", color: "#3e9e5f" },
     ];
     const patched = await app.request(
-      "/api/v1/settings",
+      "/api/v1/workspaces/main/settings",
       sessionInit(cookie, "PATCH", { shared: { defaultStages } }),
     );
     expect(patched.status).toBe(200);
@@ -264,7 +264,9 @@ describe("mcp", () => {
         arguments: { name: "Fresh", key: "FRS" },
       });
       expect(created.isError).toBeFalsy();
-      const res = await app.request("/api/v1/boards/FRS/stages", { headers: { Cookie: cookie } });
+      const res = await app.request("/api/v1/workspaces/main/boards/FRS/stages", {
+        headers: { Cookie: cookie },
+      });
       expect(await json<object[]>(res)).toMatchObject(defaultStages);
     } finally {
       await client.close();
@@ -333,11 +335,14 @@ describe("mcp", () => {
     const { cookie } = await login();
     const token = await createToken(app, cookie, "notes-agent");
     const board = await json<{ id: string }>(
-      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Notes guard" })),
+      await app.request(
+        "/api/v1/workspaces/main/boards",
+        sessionInit(cookie, "POST", { name: "Notes guard" }),
+      ),
     );
     const task = await json<{ id: string; identifier: string }>(
       await app.request(
-        "/api/v1/tasks",
+        "/api/v1/workspaces/main/tasks",
         sessionInit(cookie, "POST", { title: "Guarded", notes: "Old", boardId: board.id }),
       ),
     );
@@ -350,7 +355,7 @@ describe("mcp", () => {
       expect(first.isError).toBeFalsy();
 
       const owner = await app.request(
-        `/api/v1/tasks/${task.id}`,
+        `/api/v1/workspaces/main/tasks/${task.id}`,
         sessionInit(cookie, "PATCH", { notes: "Owner paragraph" }),
       );
       expect(owner.status).toBe(200);
@@ -362,7 +367,7 @@ describe("mcp", () => {
       expect(stale.isError).toBe(true);
       expect(toolText(stale)).toContain("Owner paragraph");
       const current = await json<{ notes: string | null }>(
-        await app.request(`/api/v1/tasks/${task.id}`, { headers: { Cookie: cookie } }),
+        await app.request(`/api/v1/workspaces/main/tasks/${task.id}`, { headers: { Cookie: cookie } }),
       );
       expect(current.notes).toBe("Owner paragraph");
 
@@ -420,7 +425,7 @@ describe("mcp", () => {
     const { cookie } = await login();
     const settings = await app.request(
       "/api/v1/settings",
-      sessionInit(cookie, "PATCH", { personal: { timezone: "America/New_York" } }),
+      sessionInit(cookie, "PATCH", { timezone: "America/New_York" }),
     );
     expect(settings.status).toBe(200);
     const token = await createToken(app, cookie, "clock");
@@ -451,10 +456,16 @@ describe("mcp", () => {
     await addAccount(db, "blair", "blair password");
     const { cookie: blairCookie } = await login("blair", "blair password");
     const first = await json<{ id: string; key: string }>(
-      await app.request("/api/v1/boards", sessionInit(ownerCookie, "POST", { name: "First", key: "FRS" })),
+      await app.request(
+        "/api/v1/workspaces/main/boards",
+        sessionInit(ownerCookie, "POST", { name: "First", key: "FRS" }),
+      ),
     );
     const second = await json<{ id: string; key: string }>(
-      await app.request("/api/v1/boards", sessionInit(ownerCookie, "POST", { name: "Second", key: "SND" })),
+      await app.request(
+        "/api/v1/workspaces/main/boards",
+        sessionInit(ownerCookie, "POST", { name: "Second", key: "SND" }),
+      ),
     );
     const token = await createToken(app, ownerCookie, "owner-key");
     const client = await connect(app, token);
@@ -476,12 +487,12 @@ describe("mcp", () => {
       await client.close();
     }
     const ownerBoards = await json<Array<{ id: string; starred: boolean; isDefault: boolean }>>(
-      await app.request("/api/v1/boards", { headers: { Cookie: ownerCookie } }),
+      await app.request("/api/v1/workspaces/main/boards", { headers: { Cookie: ownerCookie } }),
     );
     expect(ownerBoards.map((board) => board.id)).toEqual([first.id, second.id]);
     expect(ownerBoards[0]).toMatchObject({ starred: false, isDefault: true });
     const blairBoards = await json<Array<{ id: string; starred: boolean; isDefault: boolean }>>(
-      await app.request("/api/v1/boards", { headers: { Cookie: blairCookie } }),
+      await app.request("/api/v1/workspaces/main/boards", { headers: { Cookie: blairCookie } }),
     );
     expect(blairBoards.map((board) => board.id)).toEqual([first.id, second.id]);
     expect(blairBoards[0]).toMatchObject({ starred: false, isDefault: true });
@@ -583,7 +594,7 @@ describe("mcp", () => {
       expect(homeBody.no_date.some((item) => item.assignee === "blair")).toBe(false);
 
       const disabled = await app.request(
-        `/api/v1/users/${blair.id}`,
+        `/api/v1/server/accounts/${blair.id}`,
         sessionInit(cookie, "PATCH", { disabled: true }),
       );
       expect(disabled.status).toBe(200);
@@ -666,16 +677,16 @@ describe("mcp", () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
     const board = await json<{ id: string }>(
-      await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Changes" })),
+      await app.request("/api/v1/workspaces/main/boards", sessionInit(cookie, "POST", { name: "Changes" })),
     );
     const task = await json<{ id: string; identifier: string }>(
       await app.request(
-        "/api/v1/tasks",
+        "/api/v1/workspaces/main/tasks",
         sessionInit(cookie, "POST", { title: "Cleared", boardId: board.id, dueAt: "2026-12-23" }),
       ),
     );
     const cleared = await app.request(
-      `/api/v1/tasks/${task.id}`,
+      `/api/v1/workspaces/main/tasks/${task.id}`,
       sessionInit(cookie, "PATCH", { dueAt: null }),
     );
     expect(cleared.status).toBe(200);

@@ -1,7 +1,7 @@
 # Custom properties API
 
 Per-board definitions (`text`, `number`, `select`, `multi_select`, `date`, `checkbox`, `url`) and per-task values.
-All REST paths are under `/api/v1`; JSON bodies are camelCase. Types live in `@taskboard/client`
+All REST paths are under `/api/v1/workspaces/:workspace` (see [The API](api.md)); `client` is `createClient(…).workspace(…)`; JSON bodies are camelCase. Types live in `@taskboard/client`
 (`BoardProperty`, `PropertyOption`, `PropertyValue`, `NewPropertyInput`, `PropertyPatch`, `BoardDetail`).
 
 A definition: `{ id, boardId, name, type, options: [{ id, name, color }], position, showInList, createdAt, updatedAt }`.
@@ -14,19 +14,19 @@ Task inputs accept property keys by id or exact name, and select/multi_select va
 ## REST
 
 ### Board (includes definitions in order)
-`GET /api/v1/boards/:idOrKey` -> board fields plus `properties: BoardProperty[]`.
+`GET /boards/:idOrKey` -> board fields plus `properties: BoardProperty[]`.
 ```js
 const board = await client.boards.get("WEB"); // board.properties
 ```
 
 ### List properties
-`GET /api/v1/boards/:idOrKey/properties` -> `BoardProperty[]`.
+`GET /boards/:idOrKey/properties` -> `BoardProperty[]`.
 ```js
 const properties = await client.properties.list(board.id);
 ```
 
 ### Create property
-`POST /api/v1/boards/:idOrKey/properties` `{ name, type, options?, showInList? }` -> 201 `BoardProperty`.
+`POST /boards/:idOrKey/properties` `{ name, type, options?, showInList? }` -> 201 `BoardProperty`.
 At most 20 per board; names unique per board ignoring case, max 60 characters. Options only for
 `select`/`multi_select`, max 50; ids are generated when omitted. Type cannot change later.
 ```js
@@ -37,7 +37,7 @@ const area = await client.properties.create(board.id, {
 ```
 
 ### Update property
-`PATCH /api/v1/properties/:id` `{ name?, options?, showInList?, position? }` -> `BoardProperty`.
+`PATCH /properties/:id` `{ name?, options?, showInList?, position? }` -> `BoardProperty`.
 `options` is the full new list; existing ids (or matching option names) keep their id. Removing an
 option removes it from task values (single select value removed; multi-select option dropped).
 ```js
@@ -48,20 +48,20 @@ await client.properties.update(area.id, {
 ```
 
 ### Reorder properties
-`POST /api/v1/boards/:idOrKey/properties/reorder` `{ ids }` -> `BoardProperty[]` in new order.
+`POST /boards/:idOrKey/properties/reorder` `{ ids }` -> `BoardProperty[]` in new order.
 Must list every property of the board exactly once.
 ```js
 await client.properties.reorder(board.id, [area.id, dueDate.id]);
 ```
 
 ### Delete property
-`DELETE /api/v1/properties/:id` -> 204; deletes the definition and all its task values.
+`DELETE /properties/:id` -> 204; deletes the definition and all its task values.
 ```js
 await client.properties.delete(area.id);
 ```
 
 ### Task create / update / read
-`POST /api/v1/tasks` and `PATCH /api/v1/tasks/:idOrKey` accept `properties: { [idOrName]: value }`;
+`POST /tasks` and `PATCH /tasks/:idOrKey` accept `properties: { [idOrName]: value }`;
 PATCH changes only the keys given.
 ```js
 const task = await client.tasks.create({ title: "Ship API", boardId: board.id, properties: { Area: "Backend" } });
@@ -73,7 +73,7 @@ board keeps a value when the target board has a property with the same name and 
 matched by name) and drops the rest; bulk move undo restores the old values.
 
 ### Filter and sort by property
-`GET /api/v1/tasks` and `GET /api/v1/boards/:id/cards` accept:
+`GET /tasks` and `GET /boards/:id/cards` accept:
 - `property=<id or name>` with `propertyOp=equals|is_empty|is_not_empty` (default `equals`) and
   `propertyValue=<string>` for equals (e.g. `Area=Backend`, `Points=5`, `Flag=true`). Multi-select equals
   matches a task containing that option.

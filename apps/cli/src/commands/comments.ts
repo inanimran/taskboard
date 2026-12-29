@@ -1,6 +1,6 @@
 import type { TaskComment } from "@taskboard/client";
 import { commonFlags, commonOptions, parseCli, printHelp } from "../args";
-import { createContext, getWorkspaceDisplay } from "../context";
+import { createContext, loadDisplay } from "../context";
 import { UsageError } from "../errors";
 import { displayActor, formatTimestamp, writeJson } from "../format";
 
@@ -13,7 +13,9 @@ Comments may contain @WEB-12 mentions linking other tasks.
 Options:
   --json            Output raw JSON
   --url <url>       Server URL
-  --token <token>   API token
+  --token <token>   Agent key
+  -w, --workspace <name>
+                    A saved workspace
   -h, --help        Show help`;
 
 export async function run(args: string[]): Promise<void> {
@@ -42,7 +44,7 @@ export async function run(args: string[]): Promise<void> {
     process.stdout.write("No comments.\n");
     return;
   }
-  const { timezone: tz, timeFormat } = await getWorkspaceDisplay(ctx.client);
+  const { timezone: tz, timeFormat } = await loadDisplay(ctx.server);
   const lines: string[] = [];
   for (const comment of comments) {
     const author = displayActor(comment.authorLabel);

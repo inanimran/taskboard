@@ -6,6 +6,8 @@ import type { ServerEvent } from "./events";
 import {
   addAccount,
   json,
+  linkRequest,
+  type NewLink,
   readToEnd,
   sessionInit,
   setupApp,
@@ -30,7 +32,7 @@ describe("SSE", () => {
     const { app, events, login } = await setupApp();
     const { cookie } = await login();
 
-    const streamRes = await app.request("/api/v1/events", {
+    const streamRes = await app.request("/api/v1/workspaces/main/events", {
       headers: { Cookie: cookie, "Accept-Encoding": "gzip" },
     });
     expect(streamRes.status).toBe(200);
@@ -41,7 +43,10 @@ describe("SSE", () => {
     if (!reader) throw new Error("expected an SSE stream body");
 
     try {
-      const write = await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: "Events" }));
+      const write = await app.request(
+        "/api/v1/workspaces/main/boards",
+        sessionInit(cookie, "POST", { name: "Events" }),
+      );
       expect(write.status).toBe(201);
 
       const decoder = new TextDecoder();
@@ -68,7 +73,7 @@ describe("SSE", () => {
     });
 
     const createBoardWith = (name: string, clientId?: string) =>
-      app.request("/api/v1/boards", {
+      app.request("/api/v1/workspaces/main/boards", {
         method: "POST",
         headers: {
           Cookie: cookie,
@@ -99,10 +104,13 @@ describe("SSE", () => {
   it("closes a token-authenticated SSE stream when that token is revoked", async () => {
     const { app, events, login } = await setupApp();
     const { cookie } = await login();
-    const tokenRes = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "streamer" }));
+    const tokenRes = await app.request(
+      "/api/v1/workspaces/main/tokens",
+      sessionInit(cookie, "POST", { name: "streamer" }),
+    );
     const { token, record } = await json<{ token: string; record: { id: string } }>(tokenRes);
 
-    const streamRes = await app.request("/api/v1/events", {
+    const streamRes = await app.request("/api/v1/workspaces/main/events", {
       headers: { Authorization: `Bearer ${token}` },
     });
     expect(streamRes.status).toBe(200);
@@ -113,7 +121,10 @@ describe("SSE", () => {
       const initial = await reader.read();
       expect(initial.done).toBe(false);
 
-      const revoked = await app.request(`/api/v1/tokens/${record.id}`, sessionInit(cookie, "DELETE"));
+      const revoked = await app.request(
+        `/api/v1/workspaces/main/tokens/${record.id}`,
+        sessionInit(cookie, "DELETE"),
+      );
       expect(revoked.status).toBe(204);
 
       await readToEnd(reader);
@@ -126,11 +137,14 @@ describe("SSE", () => {
   it("closes session streams but keeps token streams open after a password change", async () => {
     const { app, events, login } = await setupApp();
     const { cookie } = await login();
-    const tokenRes = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name: "streamer" }));
+    const tokenRes = await app.request(
+      "/api/v1/workspaces/main/tokens",
+      sessionInit(cookie, "POST", { name: "streamer" }),
+    );
     const { token } = await json<{ token: string }>(tokenRes);
 
-    const sessionRes = await app.request("/api/v1/events", { headers: { Cookie: cookie } });
-    const tokenStreamRes = await app.request("/api/v1/events", {
+    const sessionRes = await app.request("/api/v1/workspaces/main/events", { headers: { Cookie: cookie } });
+    const tokenStreamRes = await app.request("/api/v1/workspaces/main/events", {
       headers: { Authorization: `Bearer ${token}` },
     });
     const sessionReader = sessionRes.body?.getReader();
@@ -151,7 +165,7 @@ describe("SSE", () => {
 
       await readToEnd(sessionReader);
 
-      const write = await app.request("/api/v1/boards", {
+      const write = await app.request("/api/v1/workspaces/main/boards", {
         method: "POST",
         headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ name: "After password" }),
@@ -180,8 +194,12 @@ describe("SSE", () => {
     await addAccount(db, "blair", "blair password");
     const { cookie: blairCookie } = await login("blair", "blair password");
 
-    const alexStream = await app.request("/api/v1/events", { headers: { Cookie: alexCookie } });
-    const blairStream = await app.request("/api/v1/events", { headers: { Cookie: blairCookie } });
+    const alexStream = await app.request("/api/v1/workspaces/main/events", {
+      headers: { Cookie: alexCookie },
+    });
+    const blairStream = await app.request("/api/v1/workspaces/main/events", {
+      headers: { Cookie: blairCookie },
+    });
     const alexReader = alexStream.body?.getReader();
     const blairReader = blairStream.body?.getReader();
     if (!alexReader || !blairReader) throw new Error("expected SSE stream bodies");
@@ -201,7 +219,7 @@ describe("SSE", () => {
       // Blair's session and stream keep working.
       expect((await app.request("/api/v1/auth/me", { headers: { Cookie: blairCookie } })).status).toBe(200);
       const write = await app.request(
-        "/api/v1/boards",
+        "/api/v1/workspaces/main/boards",
         sessionInit(blairCookie, "POST", { name: "Still connected" }),
       );
       expect(write.status).toBe(201);
@@ -227,7 +245,7 @@ describe("SSE", () => {
     const { app, events, login } = await setupApp();
     const { cookie } = await login();
 
-    const streamRes = await app.request("/api/v1/events", {
+    const streamRes = await app.request("/api/v1/workspaces/main/events", {
       headers: { Cookie: cookie },
     });
     expect(streamRes.status).toBe(200);
@@ -237,7 +255,10 @@ describe("SSE", () => {
     await reader.cancel().catch(() => {});
 
     for (let i = 0; i < 5; i++) {
-      const write = await app.request("/api/v1/boards", sessionInit(cookie, "POST", { name: `Events ${i}` }));
+      const write = await app.request(
+        "/api/v1/workspaces/main/boards",
+        sessionInit(cookie, "POST", { name: `Events ${i}` }),
+      );
       expect(write.status).toBe(201);
     }
     await streamsClosed(events);
@@ -249,12 +270,14 @@ describe("SSE", () => {
     const blair = await addAccount(db, "blair", "blair password");
     const { cookie: blairCookie } = await login("blair", "blair password");
     const tokenRes = await app.request(
-      "/api/v1/tokens",
+      "/api/v1/workspaces/main/tokens",
       sessionInit(blairCookie, "POST", { name: "streamer" }),
     );
     const { token } = await json<{ token: string }>(tokenRes);
-    const sessionRes = await app.request("/api/v1/events", { headers: { Cookie: blairCookie } });
-    const tokenResStream = await app.request("/api/v1/events", {
+    const sessionRes = await app.request("/api/v1/workspaces/main/events", {
+      headers: { Cookie: blairCookie },
+    });
+    const tokenResStream = await app.request("/api/v1/workspaces/main/events", {
       headers: { Authorization: `Bearer ${token}` },
     });
     const sessionReader = sessionRes.body?.getReader();
@@ -264,7 +287,7 @@ describe("SSE", () => {
       expect((await sessionReader.read()).done).toBe(false);
       expect((await tokenReader.read()).done).toBe(false);
       const disabled = await app.request(
-        `/api/v1/users/${blair.id}`,
+        `/api/v1/server/accounts/${blair.id}`,
         sessionInit(adminCookie, "PATCH", { disabled: true }),
       );
       expect(disabled.status).toBe(200);
@@ -289,7 +312,7 @@ describe("SSE", () => {
     const member = await addAccount(db, "member", "member password", { role: "member" });
     const { cookie: memberCookie } = await login("member", "member password");
     expect(admin.role).toBe("admin");
-    const observed: Array<{ event: ChangeEvent; audience?: ReturnType<typeof events.audienceOf> }> = [];
+    const observed: Array<{ event: ChangeEvent; audience?: ReturnType<typeof events.audiencesOf> }> = [];
     const invalidations: unknown[] = [];
     const unsubscribe = events.subscribe((event) => {
       if ("type" in event) {
@@ -297,13 +320,13 @@ describe("SSE", () => {
         return;
       }
       if (event.entity === "user" || event.entity === "user_link" || event.entity === "token") {
-        observed.push({ event: event as ChangeEvent, audience: events.audienceOf(event) });
+        observed.push({ event: event as ChangeEvent, audience: events.audiencesOf(event) });
       }
     });
     try {
       const linkRes = await app.request(
-        "/api/v1/users/links",
-        sessionInitWithOrigin(ownerCookie, "POST", { kind: "invite", role: "member" }, "tab-origin"),
+        "/api/v1/workspaces/main/invites",
+        sessionInitWithOrigin(ownerCookie, "POST", { role: "member" }, "tab-origin"),
       );
       expect(linkRes.status).toBe(201);
       const link = await json<{ link: { id: string }; path: string }>(linkRes);
@@ -315,14 +338,16 @@ describe("SSE", () => {
         action: "created",
         origin: "tab-origin",
       });
-      expect(linkEvent?.audience).toEqual({
-        workspaceIds: [workspaceId],
-        roles: ["owner", "admin"],
-        sessionsOnly: true,
-      });
+      expect(linkEvent?.audience).toEqual([
+        {
+          workspaceIds: [workspaceId],
+          roles: ["owner", "admin"],
+          sessionsOnly: true,
+        },
+      ]);
 
       const patchRes = await app.request(
-        `/api/v1/users/${member.id}`,
+        `/api/v1/server/accounts/${member.id}`,
         sessionInitWithOrigin(ownerCookie, "PATCH", { username: "member2" }, "tab-origin"),
       );
       expect(patchRes.status).toBe(200);
@@ -335,7 +360,7 @@ describe("SSE", () => {
       });
 
       const tokenRes = await app.request(
-        "/api/v1/tokens",
+        "/api/v1/workspaces/main/tokens",
         sessionInitWithOrigin(memberCookie, "POST", { name: "member key" }, "tab-origin"),
       );
       expect(tokenRes.status).toBe(201);
@@ -348,15 +373,17 @@ describe("SSE", () => {
         action: "created",
         origin: "tab-origin",
       });
-      expect(tokenEvent?.audience).toEqual({
-        workspaceIds: [workspaceId],
-        roles: ["owner", "admin"],
-        userIds: [member.id],
-        sessionsOnly: true,
-      });
+      expect(tokenEvent?.audience).toEqual([
+        {
+          workspaceIds: [workspaceId],
+          roles: ["owner", "admin"],
+          userIds: [member.id],
+          sessionsOnly: true,
+        },
+      ]);
 
       const revokeRes = await app.request(
-        `/api/v1/tokens/${token.record.id}`,
+        `/api/v1/workspaces/main/tokens/${token.record.id}`,
         sessionInitWithOrigin(ownerCookie, "DELETE", undefined, "tab-origin"),
       );
       expect(revokeRes.status).toBe(204);
@@ -367,19 +394,21 @@ describe("SSE", () => {
         action: "revoked",
         origin: "tab-origin",
       });
-      expect(revokedEvent?.audience).toEqual({
-        workspaceIds: [workspaceId],
-        roles: ["owner", "admin"],
-        userIds: [member.id],
-        sessionsOnly: true,
-      });
+      expect(revokedEvent?.audience).toEqual([
+        {
+          workspaceIds: [workspaceId],
+          roles: ["owner", "admin"],
+          userIds: [member.id],
+          sessionsOnly: true,
+        },
+      ]);
       expect(invalidations).toContainEqual({
         type: "invalidate",
         auth: { kind: "token", tokenId: token.record.id, userId: member.id },
       });
 
       const revokeLink = await app.request(
-        `/api/v1/users/links/${link.link.id}`,
+        `/api/v1/workspaces/main/invites/${link.link.id}`,
         sessionInitWithOrigin(ownerCookie, "DELETE", undefined, "tab-origin"),
       );
       expect(revokeLink.status).toBe(204);
@@ -390,11 +419,13 @@ describe("SSE", () => {
         action: "revoked",
         origin: "tab-origin",
       });
-      expect(revokedLink?.audience).toEqual({
-        workspaceIds: [workspaceId],
-        roles: ["owner", "admin"],
-        sessionsOnly: true,
-      });
+      expect(revokedLink?.audience).toEqual([
+        {
+          workspaceIds: [workspaceId],
+          roles: ["owner", "admin"],
+          sessionsOnly: true,
+        },
+      ]);
     } finally {
       unsubscribe();
     }
@@ -435,11 +466,14 @@ describe("SSE", () => {
     await addAccount(db, "blair", "blair password");
     const { cookie: blairCookie } = await login("blair", "blair password");
     const board = await json<{ id: string }>(
-      await app.request("/api/v1/boards", sessionInit(alexCookie, "POST", { name: "Personal" })),
+      await app.request(
+        "/api/v1/workspaces/main/boards",
+        sessionInit(alexCookie, "POST", { name: "Personal" }),
+      ),
     );
 
     const openStream = async (cookie: string) => {
-      const res = await app.request("/api/v1/events", { headers: { Cookie: cookie } });
+      const res = await app.request("/api/v1/workspaces/main/events", { headers: { Cookie: cookie } });
       expect(res.status).toBe(200);
       const reader = res.body?.getReader();
       if (!reader) throw new Error("expected an SSE stream body");
@@ -468,32 +502,41 @@ describe("SSE", () => {
     const blairReader = await openStream(blairCookie);
     try {
       expect(
-        (await app.request(`/api/v1/boards/${board.id}`, sessionInit(alexCookie, "PATCH", { starred: true })))
-          .status,
-      ).toBe(200);
-      expect(
         (
           await app.request(
-            "/api/v1/settings",
-            sessionInit(alexCookie, "PATCH", { personal: { timezone: "Europe/Berlin" } }),
+            `/api/v1/workspaces/main/boards/${board.id}`,
+            sessionInit(alexCookie, "PATCH", { starred: true }),
           )
         ).status,
       ).toBe(200);
       expect(
         (
           await app.request(
-            "/api/v1/agent-changes/seen",
+            "/api/v1/settings",
+            sessionInit(alexCookie, "PATCH", { timezone: "Europe/Berlin" }),
+          )
+        ).status,
+      ).toBe(200);
+      expect(
+        (
+          await app.request(
+            "/api/v1/workspaces/main/agent-changes/seen",
             sessionInit(alexCookie, "POST", { at: new Date().toISOString() }),
           )
         ).status,
       ).toBe(200);
       expect(
-        (await app.request(`/api/v1/boards/${board.id}/default`, sessionInit(alexCookie, "POST"))).status,
+        (
+          await app.request(
+            `/api/v1/workspaces/main/boards/${board.id}/default`,
+            sessionInit(alexCookie, "POST"),
+          )
+        ).status,
       ).toBe(200);
       expect(
         (
           await app.request(
-            "/api/v1/settings",
+            "/api/v1/workspaces/main/settings",
             sessionInit(alexCookie, "PATCH", { shared: { timezone: "Asia/Tokyo" } }),
           )
         ).status,
@@ -524,7 +567,7 @@ describe("SSE", () => {
     const { cookie: otherCookie } = await login("other", "other password");
     const readers = [];
     for (const headers of [{ Cookie: cookie }, { Cookie: cookie }, { Cookie: otherCookie }]) {
-      const reader = (await app.request("/api/v1/events", { headers })).body?.getReader();
+      const reader = (await app.request("/api/v1/workspaces/main/events", { headers })).body?.getReader();
       if (!reader) throw new Error("expected an SSE stream body");
       await reader.read();
       readers.push(reader);
@@ -558,7 +601,7 @@ describe("SSE", () => {
     const { cookie: memberCookie } = await login("member", "member password");
 
     const createKey = async (cookie: string, name: string) => {
-      const res = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name }));
+      const res = await app.request("/api/v1/workspaces/main/tokens", sessionInit(cookie, "POST", { name }));
       expect(res.status).toBe(201);
       return (await json<{ token: string }>(res)).token;
     };
@@ -567,7 +610,10 @@ describe("SSE", () => {
     const memberKey = await createKey(memberCookie, "member-key");
 
     const createBoardAsMember = async (name: string) => {
-      const res = await app.request("/api/v1/boards", sessionInit(memberCookie, "POST", { name }));
+      const res = await app.request(
+        "/api/v1/workspaces/main/boards",
+        sessionInit(memberCookie, "POST", { name }),
+      );
       expect(res.status).toBe(201);
       return await json<{ id: string }>(res);
     };
@@ -578,7 +624,7 @@ describe("SSE", () => {
       .set({ agentSeenAt: "2000-01-01T00:00:00.000Z", agentSeenSeq: 0 });
 
     const open = async (headers: Record<string, string>) => {
-      const res = await app.request("/api/v1/events", { headers });
+      const res = await app.request("/api/v1/workspaces/main/events", { headers });
       expect(res.status).toBe(200);
       const reader = res.body?.getReader();
       if (!reader) throw new Error("expected an SSE stream body");
@@ -613,8 +659,9 @@ describe("SSE", () => {
     const containsId = (text: string, id: string) => text.includes(`"id":"${id}"`);
 
     try {
-      const createLink = async (cookie: string, body: Record<string, unknown>) => {
-        const res = await app.request("/api/v1/users/links", sessionInit(cookie, "POST", body));
+      const createLink = async (cookie: string, link: NewLink) => {
+        const [path, body] = linkRequest(link);
+        const res = await app.request(path, sessionInit(cookie, "POST", body));
         expect(res.status).toBe(201);
         return (await json<{ link: { id: string } }>(res)).link.id;
       };
@@ -624,7 +671,10 @@ describe("SSE", () => {
       const resetMember = await createLink(adminCookie, { kind: "reset", userId: member.id });
 
       const createTargetKey = async (cookie: string, name: string) => {
-        const res = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name }));
+        const res = await app.request(
+          "/api/v1/workspaces/main/tokens",
+          sessionInit(cookie, "POST", { name }),
+        );
         expect(res.status).toBe(201);
         return await json<{ token: string; record: { id: string } }>(res);
       };
@@ -636,14 +686,14 @@ describe("SSE", () => {
         (
           await app.request(
             "/api/v1/settings",
-            sessionInit(memberCookie, "PATCH", { personal: { timezone: "Europe/Berlin" } }),
+            sessionInit(memberCookie, "PATCH", { timezone: "Europe/Berlin" }),
           )
         ).status,
       ).toBe(200);
       expect(
         (
           await app.request(
-            "/api/v1/agent-changes/seen",
+            "/api/v1/workspaces/main/agent-changes/seen",
             sessionInit(adminCookie, "POST", { at: new Date().toISOString() }),
           )
         ).status,
@@ -651,19 +701,23 @@ describe("SSE", () => {
       expect(
         (
           await app.request(
-            `/api/v1/boards/${starBoard.id}`,
+            `/api/v1/workspaces/main/boards/${starBoard.id}`,
             sessionInit(memberCookie, "PATCH", { starred: true }),
           )
         ).status,
       ).toBe(200);
       expect(
-        (await app.request(`/api/v1/boards/${defaultBoard.id}/default`, sessionInit(memberCookie, "POST")))
-          .status,
+        (
+          await app.request(
+            `/api/v1/workspaces/main/boards/${defaultBoard.id}/default`,
+            sessionInit(memberCookie, "POST"),
+          )
+        ).status,
       ).toBe(200);
       expect(
         (
           await app.request(
-            "/api/v1/settings",
+            "/api/v1/workspaces/main/settings",
             sessionInit(ownerCookie, "PATCH", { shared: { timezone: "Africa/Cairo" } }),
           )
         ).status,
@@ -727,7 +781,7 @@ describe("SSE", () => {
     }) as typeof setInterval);
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
-      const res = await app.request("/api/v1/events", { headers: { Cookie: cookie } });
+      const res = await app.request("/api/v1/workspaces/main/events", { headers: { Cookie: cookie } });
       expect(res.status).toBe(200);
       reader = res.body?.getReader();
       if (!reader) throw new Error("expected an SSE stream body");
@@ -769,7 +823,7 @@ describe("SSE", () => {
   it("ends the old cookie session and closes its stream on sign-in and link accept", async () => {
     const { app, events, login } = await setupApp();
     const { cookie: oldCookie } = await login();
-    const oldStream = await app.request("/api/v1/events", { headers: { Cookie: oldCookie } });
+    const oldStream = await app.request("/api/v1/workspaces/main/events", { headers: { Cookie: oldCookie } });
     const oldReader = oldStream.body?.getReader();
     if (!oldReader) throw new Error("expected an SSE stream body");
     try {
@@ -790,17 +844,16 @@ describe("SSE", () => {
       expect((await app.request("/api/v1/auth/me", { headers: { Cookie: oldCookie } })).status).toBe(401);
       expect((await app.request("/api/v1/auth/me", { headers: { Cookie: newCookie } })).status).toBe(200);
 
-      const linkStream = await app.request("/api/v1/events", { headers: { Cookie: newCookie } });
+      const linkStream = await app.request("/api/v1/workspaces/main/events", {
+        headers: { Cookie: newCookie },
+      });
       const linkReader = linkStream.body?.getReader();
       if (!linkReader) throw new Error("expected an SSE stream body");
       try {
         expect((await linkReader.read()).done).toBe(false);
         const linkRes = await app.request(
-          "/api/v1/users/links",
-          sessionInit(newCookie, "POST", {
-            kind: "invite",
-            role: "member",
-          }),
+          "/api/v1/workspaces/main/invites",
+          sessionInit(newCookie, "POST", { role: "member" }),
         );
         expect(linkRes.status).toBe(201);
         const link = await json<{ path: string }>(linkRes);

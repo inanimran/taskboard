@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { addWorkspaceMember, createApiToken, createSession, type UserRole } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
-import { addAccount, json, sessionInit, setupApp, setupSetupApp, workspaceIdOf } from "./test-util";
+import { addAccount, json, sessionInit, setupApp, setupSetupApp, WS, workspaceIdOf } from "./test-util";
 
 type App = Awaited<ReturnType<typeof setupApp>>["app"];
 type Db = Awaited<ReturnType<typeof setupApp>>["db"];
@@ -127,10 +127,18 @@ async function rolesFixture() {
   const memberCookie = await signIn(app, "member", "member password");
   const demotedCookie = await signIn(app, "demoted", "demoted password");
   const demoteRes = await app.request(
-    `/api/v1/users/${demoted.id}`,
-    sessionInit(ownerCookie, "PATCH", { role: "member", serverRole: "member" }),
+    `/api/v1/workspaces/main/members/${demoted.id}`,
+    sessionInit(ownerCookie, "PATCH", { role: "member" }),
   );
   expect(demoteRes.status).toBe(200);
+  expect(
+    (
+      await app.request(
+        `/api/v1/server/accounts/${demoted.id}`,
+        sessionInit(ownerCookie, "PATCH", { serverRole: "member" }),
+      )
+    ).status,
+  ).toBe(200);
   const disabledSession = await createSession(db, disabled.id, { now: new Date() });
   const ownerKey = (await createApiToken(db, { userId: owner.id, workspaceId }, "owner-key", new Date()))
     .token;
@@ -244,7 +252,7 @@ async function actionRequest(
     case "set password":
       return requestInit(actor, "POST", { password: "new password 123" });
     case "make reset link":
-      return requestInit(actor, "POST", { kind: "reset", userId: target.id });
+      return requestInit(actor, "POST", { userId: target.id });
     case "make admin":
       return requestInit(actor, "PATCH", { role: "admin" });
     case "create account":
@@ -252,10 +260,11 @@ async function actionRequest(
         username: `created-${n}`,
         email: `created-${n}@example.com`,
         password: "password123",
+        workspace: "main",
         role: target.role,
       });
     case "invite":
-      return requestInit(actor, "POST", { kind: "invite", role: target.role });
+      return requestInit(actor, "POST", { role: target.role });
     case "list links":
       return requestInit(actor, "GET");
     case "list keys":
@@ -321,25 +330,29 @@ function actionPath(action: Action, target: Target, init: RequestInit): string {
   const headers = init.headers as Record<string, string> | undefined;
   switch (action) {
     case "create account":
-      return "/api/v1/users";
+      return "/api/v1/server/accounts";
     case "invite":
-    case "make reset link":
     case "list links":
-      return "/api/v1/users/links";
+      return `${WS}/invites`;
+    case "make reset link":
+      return "/api/v1/server/reset-links";
     case "list keys":
-      return "/api/v1/tokens?all=true";
+      return `${WS}/tokens?all=true`;
     case "revoke link":
-      return `/api/v1/users/links/${headers?.["x-link-id"]}`;
+      return `/api/v1/server/reset-links/${headers?.["x-link-id"]}`;
     case "revoke key":
-      return `/api/v1/tokens/${headers?.["x-key-id"]}`;
+      return `${WS}/tokens/${headers?.["x-key-id"]}`;
     case "delete comment":
-      return `/api/v1/comments/${headers?.["x-comment-id"]}`;
+      return `${WS}/comments/${headers?.["x-comment-id"]}`;
     case "set password":
-      return `/api/v1/users/${target.id}/password`;
+      return `/api/v1/server/accounts/${target.id}/password`;
     case "default stages":
-      return "/api/v1/settings";
+      return `${WS}/settings`;
+    case "change role to member":
+    case "make admin":
+      return `${WS}/members/${target.id}`;
     default:
-      return `/api/v1/users/${target.id}`;
+      return `/api/v1/server/accounts/${target.id}`;
   }
 }
 
@@ -366,11 +379,25 @@ describe("role permission table", () => {
   }, 120_000);
 });
 
+/** Changes somebody's role here and on the server, which are two things; both have to work. */
+async function setBothRoles(
+  { app, ownerCookie }: Awaited<ReturnType<typeof rolesFixture>>,
+  id: string,
+  role: "admin" | "member",
+): Promise<Response> {
+  const here = await app.request(`${WS}/members/${id}`, sessionInit(ownerCookie, "PATCH", { role }));
+  if (here.status !== 200) return here;
+  return await app.request(
+    `/api/v1/server/accounts/${id}`,
+    sessionInit(ownerCookie, "PATCH", { serverRole: role }),
+  );
+}
+
 describe("role details and races", () => {
   it("shows details to owner and admin sessions, and public fields to everybody else", async () => {
     const fixture = await rolesFixture();
     for (const actor of fixture.actors) {
-      const res = await fixture.app.request("/api/v1/users", requestInit(actor, "GET"));
+      const res = await fixture.app.request(`${WS}/members`, requestInit(actor, "GET"));
       if (actor.disabled) {
         expect(res.status).toBe(401);
         continue;
@@ -401,7 +428,7 @@ describe("role details and races", () => {
     expect(
       (
         await fixture.app.request(
-          "/api/v1/users/links/not-a-link",
+          "/api/v1/workspaces/main/invites/not-a-link",
           sessionInit(fixture.memberCookie, "DELETE"),
         )
       ).status,
@@ -409,7 +436,7 @@ describe("role details and races", () => {
     expect(
       (
         await fixture.app.request(
-          "/api/v1/users/links/not-a-link",
+          "/api/v1/workspaces/main/invites/not-a-link",
           sessionInit(fixture.ownerCookie, "DELETE"),
         )
       ).status,
@@ -443,7 +470,7 @@ describe("role details and races", () => {
       new Date(),
     );
     const ownerKeys = await json<Array<{ id: string; username: string }>>(
-      await fixture.app.request("/api/v1/tokens?all=true", {
+      await fixture.app.request("/api/v1/workspaces/main/tokens?all=true", {
         headers: { Cookie: fixture.ownerCookie },
       }),
     );
@@ -456,7 +483,7 @@ describe("role details and races", () => {
       ]),
     );
     const adminKeys = await json<Array<{ id: string; username: string }>>(
-      await fixture.app.request("/api/v1/tokens?all=true", {
+      await fixture.app.request("/api/v1/workspaces/main/tokens?all=true", {
         headers: { Cookie: fixture.adminCookie },
       }),
     );
@@ -468,31 +495,37 @@ describe("role details and races", () => {
 
     const inviteAdmin = await json<{ link: { id: string } }>(
       await fixture.app.request(
-        "/api/v1/users/links",
-        sessionInit(fixture.ownerCookie, "POST", { kind: "invite", role: "admin" }),
+        "/api/v1/workspaces/main/invites",
+        sessionInit(fixture.ownerCookie, "POST", { role: "admin" }),
       ),
     );
     const inviteMember = await json<{ link: { id: string } }>(
       await fixture.app.request(
-        "/api/v1/users/links",
-        sessionInit(fixture.adminCookie, "POST", { kind: "invite", role: "member" }),
+        "/api/v1/workspaces/main/invites",
+        sessionInit(fixture.adminCookie, "POST", { role: "member" }),
       ),
     );
     const resetAdmin = await json<{ link: { id: string } }>(
       await fixture.app.request(
-        "/api/v1/users/links",
-        sessionInit(fixture.ownerCookie, "POST", { kind: "reset", userId: fixture.otherAdmin.id }),
+        "/api/v1/server/reset-links",
+        sessionInit(fixture.ownerCookie, "POST", { userId: fixture.otherAdmin.id }),
       ),
     );
     const resetMember = await json<{ link: { id: string } }>(
       await fixture.app.request(
-        "/api/v1/users/links",
-        sessionInit(fixture.adminCookie, "POST", { kind: "reset", userId: fixture.member.id }),
+        "/api/v1/server/reset-links",
+        sessionInit(fixture.adminCookie, "POST", { userId: fixture.member.id }),
       ),
     );
-    const ownerLinks = await json<Array<{ id: string }>>(
-      await fixture.app.request("/api/v1/users/links", { headers: { Cookie: fixture.ownerCookie } }),
-    );
+    const linksOf = async (cookie: string) => {
+      const [invites, resets] = await Promise.all(
+        [`${WS}/invites`, "/api/v1/server/reset-links"].map(async (path) =>
+          json<Array<{ id: string }>>(await fixture.app.request(path, { headers: { Cookie: cookie } })),
+        ),
+      );
+      return [...(invites ?? []), ...(resets ?? [])];
+    };
+    const ownerLinks = await linksOf(fixture.ownerCookie);
     expect(ownerLinks.map((item) => item.id)).toEqual(
       expect.arrayContaining([
         inviteAdmin.link.id,
@@ -501,15 +534,13 @@ describe("role details and races", () => {
         resetMember.link.id,
       ]),
     );
-    const adminLinks = await json<Array<{ id: string }>>(
-      await fixture.app.request("/api/v1/users/links", { headers: { Cookie: fixture.adminCookie } }),
-    );
+    const adminLinks = await linksOf(fixture.adminCookie);
     expect(adminLinks.map((item) => item.id).sort()).toEqual(
       [inviteMember.link.id, resetMember.link.id].sort(),
     );
     expect(
       (
-        await fixture.app.request("/api/v1/tokens?all=true", {
+        await fixture.app.request("/api/v1/workspaces/main/tokens?all=true", {
           headers: { Cookie: fixture.memberCookie },
         })
       ).status,
@@ -525,11 +556,12 @@ describe("role details and races", () => {
         run: async () => {
           const n = ++sequence;
           return await fixture.app.request(
-            "/api/v1/users",
+            "/api/v1/server/accounts",
             sessionInit(fixture.adminCookie, "POST", {
               username: `race-user-${n}`,
               email: `race-user-${n}@example.com`,
               password: "password123",
+              workspace: "main",
               role: "member",
             }),
           );
@@ -541,7 +573,7 @@ describe("role details and races", () => {
         run: async () => {
           const target = await rawTarget(fixture.db, "member");
           return await fixture.app.request(
-            `/api/v1/users/${target.id}`,
+            `/api/v1/server/accounts/${target.id}`,
             sessionInit(fixture.adminCookie, "PATCH", { username: `changed-${++sequence}` }),
           );
         },
@@ -552,7 +584,7 @@ describe("role details and races", () => {
         run: async () => {
           const target = await rawTarget(fixture.db, "member");
           return await fixture.app.request(
-            `/api/v1/users/${target.id}/password`,
+            `/api/v1/server/accounts/${target.id}/password`,
             sessionInit(fixture.adminCookie, "POST", { password: "new password 123" }),
           );
         },
@@ -562,8 +594,8 @@ describe("role details and races", () => {
         statuses: [201, 403],
         run: async () =>
           await fixture.app.request(
-            "/api/v1/users/links",
-            sessionInit(fixture.adminCookie, "POST", { kind: "invite", role: "member" }),
+            "/api/v1/workspaces/main/invites",
+            sessionInit(fixture.adminCookie, "POST", { role: "member" }),
           ),
       },
       {
@@ -581,7 +613,7 @@ describe("role details and races", () => {
             expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
           });
           return await fixture.app.request(
-            `/api/v1/users/links/${linkId}`,
+            `/api/v1/server/reset-links/${linkId}`,
             sessionInit(fixture.adminCookie, "DELETE"),
           );
         },
@@ -598,7 +630,7 @@ describe("role details and races", () => {
             new Date(),
           );
           return await fixture.app.request(
-            `/api/v1/tokens/${token.record.id}`,
+            `/api/v1/workspaces/main/tokens/${token.record.id}`,
             sessionInit(fixture.adminCookie, "DELETE"),
           );
         },
@@ -618,7 +650,7 @@ describe("role details and races", () => {
             authorUserId: target.id,
           });
           return await fixture.app.request(
-            `/api/v1/comments/${commentId}`,
+            `/api/v1/workspaces/main/comments/${commentId}`,
             sessionInit(fixture.adminCookie, "DELETE"),
           );
         },
@@ -626,17 +658,11 @@ describe("role details and races", () => {
     ];
     for (const action of actions) {
       for (let round = 0; round < 10; round++) {
-        const promoted = await fixture.app.request(
-          `/api/v1/users/${fixture.admin.id}`,
-          sessionInit(fixture.ownerCookie, "PATCH", { role: "admin", serverRole: "admin" }),
-        );
+        const promoted = await setBothRoles(fixture, fixture.admin.id, "admin");
         expect(promoted.status).toBe(200);
         const [write, demoted] = await Promise.all([
           action.run(),
-          fixture.app.request(
-            `/api/v1/users/${fixture.admin.id}`,
-            sessionInit(fixture.ownerCookie, "PATCH", { role: "member", serverRole: "member" }),
-          ),
+          setBothRoles(fixture, fixture.admin.id, "member"),
         ]);
         expect(demoted.status, `${action.name} demote ${round}`).toBe(200);
         expect(action.statuses, `${action.name} round ${round}`).toContain(write.status);
@@ -648,19 +674,13 @@ describe("role details and races", () => {
     const fixture = await rolesFixture();
     const target = await rawTarget(fixture.db, "member");
     for (let round = 0; round < 20; round++) {
-      await fixture.app.request(
-        `/api/v1/users/${target.id}`,
-        sessionInit(fixture.ownerCookie, "PATCH", { role: "member", serverRole: "member", disabled: false }),
-      );
+      await setBothRoles(fixture, target.id, "member");
       const [changed, promoted] = await Promise.all([
         fixture.app.request(
-          `/api/v1/users/${target.id}`,
+          `/api/v1/server/accounts/${target.id}`,
           sessionInit(fixture.adminCookie, "PATCH", { username: `promoted-${++sequence}` }),
         ),
-        fixture.app.request(
-          `/api/v1/users/${target.id}`,
-          sessionInit(fixture.ownerCookie, "PATCH", { role: "admin", serverRole: "admin" }),
-        ),
+        setBothRoles(fixture, target.id, "admin"),
       ]);
       expect(promoted.status, `promote round ${round}`).toBe(200);
       expect([200, 403], `admin change round ${round}`).toContain(changed.status);
@@ -694,7 +714,7 @@ describe("role details and races", () => {
     expect(
       (
         await fixture.app.request(
-          `/api/v1/users/${missing}`,
+          `/api/v1/server/accounts/${missing}`,
           sessionInit(fixture.memberCookie, "PATCH", { username: "x" }),
         )
       ).status,
@@ -702,7 +722,7 @@ describe("role details and races", () => {
     expect(
       (
         await fixture.app.request(
-          `/api/v1/users/${missing}/password`,
+          `/api/v1/server/accounts/${missing}/password`,
           sessionInit(fixture.memberCookie, "POST", { password: "password123" }),
         )
       ).status,
@@ -710,7 +730,7 @@ describe("role details and races", () => {
     expect(
       (
         await fixture.app.request(
-          `/api/v1/users/${missing}`,
+          `/api/v1/server/accounts/${missing}`,
           sessionInit(fixture.adminCookie, "PATCH", { username: "x" }),
         )
       ).status,
@@ -718,7 +738,7 @@ describe("role details and races", () => {
     expect(
       (
         await fixture.app.request(
-          `/api/v1/users/${missing}/password`,
+          `/api/v1/server/accounts/${missing}/password`,
           sessionInit(fixture.ownerCookie, "POST", { password: "password123" }),
         )
       ).status,
@@ -739,19 +759,16 @@ describe("role details and races", () => {
         authorUserId: target.id,
       });
       const [deleted, promoted] = await Promise.all([
-        fixture.app.request(`/api/v1/comments/${commentId}`, sessionInit(fixture.adminCookie, "DELETE")),
         fixture.app.request(
-          `/api/v1/users/${target.id}`,
-          sessionInit(fixture.ownerCookie, "PATCH", { role: "admin", serverRole: "admin" }),
+          `/api/v1/workspaces/main/comments/${commentId}`,
+          sessionInit(fixture.adminCookie, "DELETE"),
         ),
+        setBothRoles(fixture, target.id, "admin"),
       ]);
       expect(promoted.status, `promote ${round}`).toBe(200);
       expect([204, 403], `delete ${round}`).toContain(deleted.status);
       expect(deleted.status, `delete 5xx ${round}`).toBeLessThan(500);
-      const demoted = await fixture.app.request(
-        `/api/v1/users/${target.id}`,
-        sessionInit(fixture.ownerCookie, "PATCH", { role: "member", serverRole: "member" }),
-      );
+      const demoted = await setBothRoles(fixture, target.id, "member");
       expect(demoted.status, `demote ${round}`).toBe(200);
     }
   }, 60_000);

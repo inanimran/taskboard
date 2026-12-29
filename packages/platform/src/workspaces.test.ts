@@ -11,6 +11,7 @@ import { createApiToken, listAllApiTokens, listApiTokens, verifyApiToken } from 
 import { bootstrapUser, bootstrapUserWithSession, createUser, listAccounts, updateUserAdmin } from "./users";
 import { activeRoleIn } from "./workspaceAccess";
 import {
+  changeWorkspaceAddress,
   createWorkspace,
   listOwnerCandidates,
   listServerWorkspaces,
@@ -148,6 +149,49 @@ describe("creating a workspace", () => {
   });
 });
 
+describe("a workspace's address", () => {
+  it("is changed by the server's owner and admins only, to one that is free", async () => {
+    const { db, a, serverAdmin, owner, outsider } = await setup();
+    await insertWorkspace(db, "b");
+    const change = (slug: string, actor = serverAdmin, id = a) =>
+      changeWorkspaceAddress(db, id, slug, as(actor));
+    for (const actor of [owner, outsider]) {
+      // The same for a free address and a taken one: nobody else learns which exist.
+      const answers = await Promise.all(
+        ["b", "free"].map((slug) => change(slug, actor).catch((err) => `${err}`)),
+      );
+      expect(answers[0]).toBe(answers[1]);
+      await expect(change("free", actor)).rejects.toMatchObject(forbidden);
+    }
+    await expect(change("b")).rejects.toMatchObject({ code: "conflict" });
+    await expect(change("settings")).rejects.toMatchObject({ code: "invalid" });
+    const id = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    const likeAnId = { message: "The address can't look like an id" };
+    await expect(change(id)).rejects.toMatchObject(likeAnId);
+    await expect(createWorkspace(db, { name: "Id", slug: id }, as(serverAdmin))).rejects.toMatchObject(
+      likeAnId,
+    );
+    await expect(change("free", serverAdmin, "nowhere")).rejects.toMatchObject(notFound);
+    expect(await change("Fresh")).toMatchObject({ id: a, slug: "fresh", name: "a" });
+    expect(await change("fresh")).toMatchObject({ slug: "fresh" });
+    // The old one is free again at once.
+    expect(await createWorkspace(db, { name: "A", slug: "a" }, as(serverAdmin))).toMatchObject({ slug: "a" });
+  });
+});
+
+describe("an account without a workspace", () => {
+  it("can be typed in and then named as the owner of a new one", async () => {
+    const { db, serverAdmin, owner } = await setup();
+    const input = { username: "boss", email: "boss@example.com", password: "boss password" };
+    await expect(createUser(db, input, { ...as(owner), cost })).rejects.toMatchObject(forbidden);
+    const boss = await createUser(db, input, { ...as(serverAdmin), cost });
+    expect(boss.role).toBe("member");
+    expect(await listWorkspacesOf(db, boss.id)).toEqual([]);
+    const made = await createWorkspace(db, { name: "New", slug: "fresh", ownerId: boss.id }, as(serverAdmin));
+    expect(await listWorkspacesOf(db, boss.id)).toMatchObject([{ id: made.id, role: "owner" }]);
+  });
+});
+
 describe("a workspace's name", () => {
   it("is changed by its owner and admins", async () => {
     const { db, a, owner, admin, member, serverOwner } = await setup();
@@ -187,7 +231,7 @@ describe("archiving", () => {
     expect(await activeRoleIn(db, a, owner.id)).toBeNull();
     expect(await verifyApiToken(db, key.token, T0)).toBeNull();
     await expect(inspectLink(db, link.token, T0)).rejects.toMatchObject({ name: "InvalidLinkError" });
-    const archived = { code: "conflict", message: "This workspace is archived" };
+    const archived = { code: "workspace_archived", message: "This workspace is archived" };
     for (const call of [
       () => renameWorkspace(db, a, "New", as(owner)),
       () => createInvite(db, { workspaceId: a, role: "member" }, T0, as(owner)),
@@ -214,10 +258,12 @@ describe("a new owner", () => {
     const { db, a, owner, admin, member, serverOwner, outsider } = await setup();
     const adminLink = await createInvite(db, { workspaceId: a, role: "admin" }, T0, as(owner));
     const memberLink = await createInvite(db, { workspaceId: a, role: "member" }, T0, as(owner));
-    for (const actor of [admin, member, serverOwner]) {
+    for (const actor of [admin, member]) {
       await expect(transferWorkspace(db, a, actor.id, as(actor))).rejects.toMatchObject(forbidden);
     }
-    await expect(transferWorkspace(db, a, outsider.id, as(outsider))).rejects.toMatchObject(notFound);
+    for (const actor of [serverOwner, outsider]) {
+      await expect(transferWorkspace(db, a, member.id, as(actor))).rejects.toMatchObject(notFound);
+    }
     await expect(transferWorkspace(db, a, owner.id, as(owner))).rejects.toMatchObject({ code: "conflict" });
     const errors = await Promise.all(
       [outsider.id, "nobody"].map((id) => transferWorkspace(db, a, id, as(owner)).catch((err) => `${err}`)),
@@ -240,11 +286,11 @@ describe("a new owner", () => {
 
   it("is named by the server's owner or an admin while the present one is turned off", async () => {
     const { db, a, owner, admin, member, serverOwner, serverAdmin, outsider } = await setup();
-    await expect(listOwnerCandidates(db, a, as(serverOwner))).rejects.toMatchObject(forbidden);
+    await expect(listOwnerCandidates(db, a, as(serverOwner))).rejects.toMatchObject(notFound);
     await turnOff(db, owner.id);
     for (const actor of [admin, member]) {
       await expect(transferWorkspace(db, a, admin.id, as(actor))).rejects.toMatchObject(forbidden);
-      await expect(listOwnerCandidates(db, a, as(actor))).rejects.toMatchObject(notFound);
+      await expect(listOwnerCandidates(db, a, as(actor))).rejects.toMatchObject(forbidden);
     }
     await expect(transferWorkspace(db, a, serverAdmin.id, as(serverAdmin))).rejects.toMatchObject({
       message: "That person is not in this workspace",
@@ -284,7 +330,12 @@ describe("the two kinds of role", () => {
     const type = (actor: { id: string }, username: string, role = "member", workspaceId = a) =>
       createUser(
         db,
-        { username, email: `${username}@example.com`, password: "some password", workspaceId, role },
+        {
+          username,
+          email: `${username}@example.com`,
+          password: "some password",
+          workspace: { id: workspaceId, role },
+        },
         { ...as(actor), cost },
       );
     // No right on the server; no right in the workspace; no such workspace, which reads the same.

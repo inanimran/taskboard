@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { MeResponse, SetupAccountInput, SetupStatus, UserListItem } from "@taskboard/client";
+import type { SetupAccountInput, SetupStatus, UserListItem } from "@taskboard/client";
 import { isMultiUser } from "../../lib/assigning";
 import { api, isApiError, signOutLocally } from "../client";
 import { refreshAfterUserChange } from "../eventEffects";
 import { queryKeys } from "../keys";
+import { type Me, meOf } from "../me";
 import { meQuery } from "../queries";
 
 export function useMe() {
@@ -13,7 +14,7 @@ export function useMe() {
 export function useUsers(enabled = true) {
   return useQuery<UserListItem[]>({
     queryKey: queryKeys.users,
-    queryFn: () => api.users.list(),
+    queryFn: () => api.members.list(),
     enabled,
     staleTime: 60_000,
   });
@@ -41,7 +42,7 @@ export function useSetupAccount() {
     meta: { ignoreUnauthorized: true },
     mutationFn: (input: SetupAccountInput) => api.auth.setup(input),
     onSuccess: (res) => {
-      qc.setQueryData<MeResponse>(queryKeys.auth, { user: res.user, token: null });
+      qc.setQueryData<Me>(queryKeys.auth, meOf(res));
       qc.setQueryData<SetupStatus>(queryKeys.setup, { needed: false });
       void qc.invalidateQueries({ predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0] });
     },
@@ -61,7 +62,7 @@ export function useLogin() {
     mutationFn: ({ username, password }: { username: string; password: string }) =>
       api.auth.login(username, password),
     onSuccess: (res) => {
-      qc.setQueryData<MeResponse>(queryKeys.auth, { user: res.user, token: null });
+      qc.setQueryData<Me>(queryKeys.auth, meOf(res));
       void qc.invalidateQueries({ predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0] });
     },
   });
@@ -76,7 +77,7 @@ export function useChangePassword() {
     mutationFn: ({ current, next }: { current: string; next: string }) =>
       api.auth.changePassword(current, next),
     onSuccess: (res) => {
-      qc.setQueryData<MeResponse>(queryKeys.auth, { user: res.user, token: null });
+      qc.setQueryData<Me>(queryKeys.auth, meOf(res));
       refreshAfterUserChange(qc, { onTasks: false });
     },
   });
@@ -90,10 +91,7 @@ export function useChangeUsername() {
     mutationFn: ({ current, username }: { current: string; username: string }) =>
       api.auth.changeUsername({ current, username }),
     onSuccess: (res) => {
-      qc.setQueryData<MeResponse>(queryKeys.auth, (prev) => ({
-        user: res.user,
-        token: prev?.token ?? null,
-      }));
+      qc.setQueryData<Me>(queryKeys.auth, meOf(res));
       refreshAfterUserChange(qc, { onTasks: true });
     },
   });
@@ -107,10 +105,7 @@ export function useChangeEmail() {
     mutationFn: ({ current, email }: { current: string; email: string }) =>
       api.auth.changeEmail({ current, email }),
     onSuccess: (res) => {
-      qc.setQueryData<MeResponse>(queryKeys.auth, (prev) => ({
-        user: res.user,
-        token: prev?.token ?? null,
-      }));
+      qc.setQueryData<Me>(queryKeys.auth, meOf(res));
       refreshAfterUserChange(qc, { onTasks: false });
     },
   });

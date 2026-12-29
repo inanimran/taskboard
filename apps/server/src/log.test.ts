@@ -25,7 +25,7 @@ describe("log", () => {
     runWithRequest(requestId, () => {
       setActor("alex");
       log.info(
-        { component: "server", method: "GET", path: "/api/v1/boards", status: 200, ms: 12 },
+        { component: "server", method: "GET", path: "/api/v1/workspaces/main/boards", status: 200, ms: 12 },
         "request",
       );
     });
@@ -39,7 +39,7 @@ describe("log", () => {
       actor: "alex",
       component: "server",
       method: "GET",
-      path: "/api/v1/boards",
+      path: "/api/v1/workspaces/main/boards",
       status: 200,
       ms: 12,
     });
@@ -92,12 +92,15 @@ describe("log", () => {
     const requestId = "0123456789abcdef0123456789abcdef";
     runWithRequest(requestId, () => {
       setActor("token:Claude");
-      log.info({ method: "PATCH", path: "/api/v1/tasks/WEB-12", status: 200, ms: 5 }, "request");
+      log.info(
+        { method: "PATCH", path: "/api/v1/workspaces/main/tasks/WEB-12", status: 200, ms: 5 },
+        "request",
+      );
     });
 
     expect(lines[0]).toMatch(
       new RegExp(
-        `^\\S+ info request method=PATCH path=/api/v1/tasks/WEB-12 status=200 ms=5 actor=token:Claude requestId=${requestId}\\n$`,
+        `^\\S+ info request method=PATCH path=/api/v1/workspaces/main/tasks/WEB-12 status=200 ms=5 actor=token:Claude requestId=${requestId}\\n$`,
       ),
     );
   });

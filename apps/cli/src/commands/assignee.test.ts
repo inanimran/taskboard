@@ -87,14 +87,15 @@ describe("CLI assignee commands", () => {
       requests.push({ method, url, body: parsed });
       const custom = extra?.(new URL(url), method, parsed);
       if (custom) return custom;
-      if (url.endsWith("/api/v1/users") && method === "GET") return jsonResponse(publicUsers);
+      if (url.endsWith("/api/v1/workspaces/_self/members") && method === "GET")
+        return jsonResponse(publicUsers);
       if (url.endsWith("/api/v1/auth/me")) {
         return jsonResponse({
           user: null,
           token: { id: "tk", name: "agent", prefix: "tb_x", userId: "u0" },
         });
       }
-      if (url.endsWith("/api/v1/boards") && method === "GET") {
+      if (url.endsWith("/api/v1/workspaces/_self/boards") && method === "GET") {
         return jsonResponse([
           {
             id: "b1",
@@ -111,18 +112,16 @@ describe("CLI assignee commands", () => {
         ]);
       }
       if (url.endsWith("/api/v1/settings")) {
-        return jsonResponse({
-          personal: { timezone: "UTC", timeFormat: "24h" },
-          shared: { timezone: "UTC" },
-        });
+        return jsonResponse({ timezone: "UTC", timeFormat: "24h" });
       }
-      if (url.includes("/api/v1/boards/b1/stages")) return jsonResponse([]);
-      if (url.includes("/api/v1/boards/b1/properties")) return jsonResponse([]);
-      if (url.endsWith("/api/v1/boards/b1/labels") && method === "GET") return jsonResponse([]);
-      if (url.endsWith("/api/v1/tasks") && method === "POST") {
+      if (url.includes("/api/v1/workspaces/_self/boards/b1/stages")) return jsonResponse([]);
+      if (url.includes("/api/v1/workspaces/_self/boards/b1/properties")) return jsonResponse([]);
+      if (url.endsWith("/api/v1/workspaces/_self/boards/b1/labels") && method === "GET")
+        return jsonResponse([]);
+      if (url.endsWith("/api/v1/workspaces/_self/tasks") && method === "POST") {
         return jsonResponse(task({ id: "new", identifier: "WEB-2" }), 201);
       }
-      if (url.endsWith("/api/v1/tasks/WEB-1") && method === "GET") {
+      if (url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1") && method === "GET") {
         return jsonResponse(
           task({
             title: "Task",
@@ -131,11 +130,12 @@ describe("CLI assignee commands", () => {
           }),
         );
       }
-      if (url.endsWith("/api/v1/tasks/WEB-1") && method === "PATCH") return jsonResponse(task());
-      if (url.endsWith("/api/v1/tasks/WEB-1/comments?limit=5&offset=0")) {
+      if (url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1") && method === "PATCH")
+        return jsonResponse(task());
+      if (url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1/comments?limit=5&offset=0")) {
         return jsonResponse({ comments: [], total: 0 });
       }
-      if (url.endsWith("/api/v1/tasks/WEB-1/tree")) {
+      if (url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1/tree")) {
         return jsonResponse([
           {
             ...task({
@@ -149,7 +149,7 @@ describe("CLI assignee commands", () => {
           },
         ]);
       }
-      if (url.includes("/api/v1/tasks?") && method === "GET") {
+      if (url.includes("/api/v1/workspaces/_self/tasks?") && method === "GET") {
         return jsonResponse({
           tasks: [
             task({
@@ -170,68 +170,90 @@ describe("CLI assignee commands", () => {
   it("adds a task assigned by username or me", async () => {
     mockFetch();
     await add.run(["Ship it", "--assignee", "alice"]);
-    const create = requests.find((item) => item.method === "POST" && item.url.endsWith("/api/v1/tasks"));
+    const create = requests.find(
+      (item) => item.method === "POST" && item.url.endsWith("/api/v1/workspaces/_self/tasks"),
+    );
     expect(create?.body).toMatchObject({ title: "Ship it", assigneeId: "u1" });
     requests = [];
     await add.run(["Mine", "--assignee", "me"]);
-    const self = requests.find((item) => item.method === "POST" && item.url.endsWith("/api/v1/tasks"));
+    const self = requests.find(
+      (item) => item.method === "POST" && item.url.endsWith("/api/v1/workspaces/_self/tasks"),
+    );
     expect(self?.body).toMatchObject({ title: "Mine", assigneeId: "u0" });
   });
 
   it("treats none and unassigned the same in add, edit and ls", async () => {
     mockFetch();
     await add.run(["Open one", "--assignee", "none"]);
-    let create = requests.find((item) => item.method === "POST" && item.url.endsWith("/api/v1/tasks"));
+    let create = requests.find(
+      (item) => item.method === "POST" && item.url.endsWith("/api/v1/workspaces/_self/tasks"),
+    );
     expect(create?.body).not.toHaveProperty("assigneeId");
     requests = [];
     await add.run(["Open two", "--assignee", "unassigned"]);
-    create = requests.find((item) => item.method === "POST" && item.url.endsWith("/api/v1/tasks"));
+    create = requests.find(
+      (item) => item.method === "POST" && item.url.endsWith("/api/v1/workspaces/_self/tasks"),
+    );
     expect(create?.body).not.toHaveProperty("assigneeId");
 
     requests = [];
     await edit.run(["WEB-1", "--assignee", "none"]);
-    let patch = requests.find((item) => item.method === "PATCH" && item.url.endsWith("/api/v1/tasks/WEB-1"));
+    let patch = requests.find(
+      (item) => item.method === "PATCH" && item.url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1"),
+    );
     expect(patch?.body).toEqual({ assigneeId: null });
     requests = [];
     await edit.run(["WEB-1", "--assignee", "unassigned"]);
-    patch = requests.find((item) => item.method === "PATCH" && item.url.endsWith("/api/v1/tasks/WEB-1"));
+    patch = requests.find(
+      (item) => item.method === "PATCH" && item.url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1"),
+    );
     expect(patch?.body).toEqual({ assigneeId: null });
 
     out = [];
     requests = [];
     await ls.run(["--assignee", "none"]);
-    const list = requests.find((item) => item.method === "GET" && item.url.includes("/api/v1/tasks?"));
+    const list = requests.find(
+      (item) => item.method === "GET" && item.url.includes("/api/v1/workspaces/_self/tasks?"),
+    );
     expect(new URL(list?.url ?? "").searchParams.get("assigneeId")).toBe("unassigned");
   });
 
   it("edits assignee to a person or none", async () => {
     mockFetch();
     await edit.run(["WEB-1", "--assignee", "@alice"]);
-    let patch = requests.find((item) => item.method === "PATCH" && item.url.endsWith("/api/v1/tasks/WEB-1"));
+    let patch = requests.find(
+      (item) => item.method === "PATCH" && item.url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1"),
+    );
     expect(patch?.body).toEqual({ assigneeId: "u1" });
     requests = [];
     await edit.run(["WEB-1", "--assignee", "none"]);
-    patch = requests.find((item) => item.method === "PATCH" && item.url.endsWith("/api/v1/tasks/WEB-1"));
+    patch = requests.find(
+      (item) => item.method === "PATCH" && item.url.endsWith("/api/v1/workspaces/_self/tasks/WEB-1"),
+    );
     expect(patch?.body).toEqual({ assigneeId: null });
   });
 
   it("lists by assignee, including a turned-off person, and shows the ASSIGNEE column only when asked or assigned", async () => {
     mockFetch();
     await ls.run(["--assignee", "unassigned"]);
-    let list = requests.find((item) => item.method === "GET" && item.url.includes("/api/v1/tasks?"));
+    let list = requests.find(
+      (item) => item.method === "GET" && item.url.includes("/api/v1/workspaces/_self/tasks?"),
+    );
     expect(new URL(list?.url ?? "").searchParams.get("assigneeId")).toBe("unassigned");
     expect(out.join("")).toContain("ASSIGNEE");
 
     out = [];
     requests = [];
     await ls.run(["--assignee", "bob"]);
-    list = requests.find((item) => item.method === "GET" && item.url.includes("/api/v1/tasks?"));
+    list = requests.find(
+      (item) => item.method === "GET" && item.url.includes("/api/v1/workspaces/_self/tasks?"),
+    );
     expect(new URL(list?.url ?? "").searchParams.get("assigneeId")).toBe("u2");
     expect(out.join("")).toContain("ASSIGNEE");
 
     out = [];
     mockFetch((url, method) => {
-      if (url.pathname === "/api/v1/tasks" && method === "GET") {
+      if (url.pathname === "/api/v1/workspaces/_self/tasks" && method === "GET") {
         return jsonResponse({ tasks: [task()], total: 1 });
       }
       return undefined;

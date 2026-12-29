@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
 import type { NewRow } from "../workspaceDb";
 import { logActivity } from "./activity";
+import { onReadableBoard } from "./boardAccess";
 import { type BoardStage, requireBoard } from "./boards";
 import { type BoardLock, lockBoard, lockBoards } from "./locks";
 import { type BatchOp, diff } from "./shared";
@@ -44,6 +45,16 @@ export async function listStages(ctx: Ctx, idOrKey: string): Promise<BoardStage[
     .from(S)
     .where(and(eq(S.boardId, board.id), liveStage))
     .orderBy(asc(S.position), asc(S.createdAt));
+}
+
+/** The names of the live stages of several boards by stage id, in one query. */
+export async function stageNamesOf(ctx: Ctx, boardIds: readonly string[]): Promise<Map<string, string>> {
+  if (!boardIds.length) return new Map();
+  const rows = await ctx.ws
+    .select({ id: S.id, name: S.name })
+    .from(S)
+    .where(and(inArray(S.boardId, [...new Set(boardIds)]), liveStage, onReadableBoard(ctx, S.boardId)));
+  return new Map(rows.map((row) => [row.id, row.name]));
 }
 
 /** The live stage of a board whose name matches (case-insensitive, trimmed), or null. */

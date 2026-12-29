@@ -9,7 +9,15 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { createApp } from "./app";
 import { configureLogging, runWithRequest } from "./log";
 import { runTool } from "./mcp/tools/shared";
-import { addAccount, json, sessionInit, setupApp, setupSetupApp, TEST_USER } from "./test-util";
+import {
+  addAccount,
+  json,
+  sessionInit,
+  setupApp,
+  setupSetupApp,
+  TEST_USER,
+  workspaceIdOf,
+} from "./test-util";
 
 type App = Awaited<ReturnType<typeof createApp>>;
 
@@ -44,7 +52,7 @@ async function connect(app: App, token: string) {
 }
 
 async function createToken(app: App, cookie: string, name: string): Promise<string> {
-  const res = await app.request("/api/v1/tokens", sessionInit(cookie, "POST", { name }));
+  const res = await app.request("/api/v1/workspaces/main/tokens", sessionInit(cookie, "POST", { name }));
   expect(res.status).toBe(201);
   return (await json<{ token: string }>(res)).token;
 }
@@ -59,7 +67,7 @@ describe("request logging", () => {
     const { app, login, db } = await setupApp();
     const { cookie } = await login();
 
-    const normal = await app.request("/api/v1/boards", { headers: { Cookie: cookie } });
+    const normal = await app.request("/api/v1/workspaces/main/boards", { headers: { Cookie: cookie } });
     expect(normal.status).toBe(200);
     const normalId = normal.headers.get("x-request-id");
     expect(normalId).toMatch(/^[0-9a-f]{32}$/);
@@ -71,7 +79,7 @@ describe("request logging", () => {
     expect(notFoundId).not.toBe(normalId);
 
     await closeDb(db);
-    const failed = await app.request("/api/v1/boards", { headers: { Cookie: cookie } });
+    const failed = await app.request("/api/v1/workspaces/main/boards", { headers: { Cookie: cookie } });
     expect(failed.status).toBe(500);
     const failedId = failed.headers.get("x-request-id");
     expect(failedId).toMatch(/^[0-9a-f]{32}$/);
@@ -84,7 +92,7 @@ describe("request logging", () => {
     expect(requestLine).toMatchObject({
       level: "error",
       method: "GET",
-      path: "/api/v1/boards",
+      path: "/api/v1/workspaces/:workspace/boards",
       status: 500,
     });
     const errorLines = all.filter((line) => line.requestId === failedId && line.err !== undefined);
@@ -139,7 +147,7 @@ describe("request logging", () => {
   it("exposes X-Request-Id through CORS", async () => {
     capture();
     const { app } = await setupApp({ corsOrigin: "http://localhost:4830" });
-    const res = await app.request("/api/v1/boards", {
+    const res = await app.request("/api/v1/workspaces/main/boards", {
       headers: { Origin: "http://localhost:4830" },
     });
     expect(res.headers.get("access-control-expose-headers")).toContain("X-Request-Id");
@@ -449,11 +457,12 @@ describe("sign-in logging", () => {
     const { cookie } = await login();
     const created = await json<{ id: string }>(
       await app.request(
-        "/api/v1/users",
+        "/api/v1/server/accounts",
         sessionInit(cookie, "POST", {
           username: "blair",
           email: "blair@example.com",
           password: "blair password",
+          workspace: "main",
           role: "member",
         }),
       ),
@@ -463,27 +472,33 @@ describe("sign-in logging", () => {
       actor: TEST_USER.username,
       userId: created.id,
     });
-    await app.request(`/api/v1/users/${created.id}`, sessionInit(cookie, "PATCH", { disabled: true }));
+    await app.request(
+      `/api/v1/server/accounts/${created.id}`,
+      sessionInit(cookie, "PATCH", { disabled: true }),
+    );
     expect(records().find((item) => item.msg === "user disabled")).toMatchObject({
       component: "auth",
       userId: created.id,
     });
-    await app.request(`/api/v1/users/${created.id}`, sessionInit(cookie, "PATCH", { disabled: false }));
+    await app.request(
+      `/api/v1/server/accounts/${created.id}`,
+      sessionInit(cookie, "PATCH", { disabled: false }),
+    );
     expect(records().find((item) => item.msg === "user enabled")).toMatchObject({
       component: "auth",
       userId: created.id,
     });
-    await app.request(`/api/v1/users/${created.id}`, sessionInit(cookie, "PATCH", { role: "admin" }));
+    await app.request(
+      `/api/v1/workspaces/main/members/${created.id}`,
+      sessionInit(cookie, "PATCH", { role: "admin" }),
+    );
     expect(records().find((item) => item.msg === "role changed")).toMatchObject({
-      component: "auth",
+      component: "workspaces",
       userId: created.id,
     });
 
     const link1 = await json<{ link: { id: string }; path: string }>(
-      await app.request(
-        "/api/v1/users/links",
-        sessionInit(cookie, "POST", { kind: "reset", userId: created.id }),
-      ),
+      await app.request("/api/v1/server/reset-links", sessionInit(cookie, "POST", { userId: created.id })),
     );
     expect(records().find((item) => item.msg === "link created")).toMatchObject({
       component: "auth",
@@ -491,7 +506,10 @@ describe("sign-in logging", () => {
       userId: created.id,
     });
     const token = link1.path.slice(link1.path.indexOf("#") + 1);
-    const revoked = await app.request(`/api/v1/users/links/${link1.link.id}`, sessionInit(cookie, "DELETE"));
+    const revoked = await app.request(
+      `/api/v1/server/reset-links/${link1.link.id}`,
+      sessionInit(cookie, "DELETE"),
+    );
     expect(revoked.status).toBe(204);
     expect(records().find((item) => item.msg === "link revoked")).toMatchObject({
       component: "auth",
@@ -499,10 +517,7 @@ describe("sign-in logging", () => {
     });
 
     const link2 = await json<{ path: string }>(
-      await app.request(
-        "/api/v1/users/links",
-        sessionInit(cookie, "POST", { kind: "reset", userId: created.id }),
-      ),
+      await app.request("/api/v1/server/reset-links", sessionInit(cookie, "POST", { userId: created.id })),
     );
     const resetToken = link2.path.slice(link2.path.indexOf("#") + 1);
     const accepted = await app.request("/api/v1/auth/link/accept", {
@@ -520,7 +535,7 @@ describe("sign-in logging", () => {
     ).toMatchObject({ component: "auth", userId: created.id });
 
     const adminReset = await app.request(
-      `/api/v1/users/${created.id}/password`,
+      `/api/v1/server/accounts/${created.id}/password`,
       sessionInit(cookie, "POST", { password: "another blair password" }),
     );
     expect(adminReset.status).toBe(200);
@@ -539,7 +554,7 @@ describe("sign-in logging", () => {
     const member = await addAccount(db, "member", "member password");
     const { cookie: memberCookie } = await login("member", "member password");
     const created = await app.request(
-      "/api/v1/tokens",
+      "/api/v1/workspaces/main/tokens",
       sessionInit(memberCookie, "POST", { name: "member key" }),
     );
     expect(created.status).toBe(201);
@@ -548,12 +563,54 @@ describe("sign-in logging", () => {
       expect.objectContaining({ msg: "token created", userId: member.id, component: "auth" }),
     );
     const revoked = await app.request(
-      `/api/v1/tokens/${token.record.id}`,
+      `/api/v1/workspaces/main/tokens/${token.record.id}`,
       sessionInit(ownerCookie, "DELETE"),
     );
     expect(revoked.status).toBe(204);
     expect(records()).toContainEqual(
       expect.objectContaining({ msg: "token revoked", userId: member.id, component: "auth" }),
     );
+  });
+});
+
+describe("workspaces in the log", () => {
+  it("are named by id on every line of a request in one, never by name or address", async () => {
+    const { lines, records } = capture();
+    const { app, db, login } = await setupApp();
+    const id = await workspaceIdOf(db);
+    await db.execute("update workspaces set slug = 'acme-secret', name = 'Acme Secret'");
+    const { cookie } = await login();
+    const headers = { Cookie: cookie };
+    const at = "/api/v1/workspaces/acme-secret";
+    await app.request(`${at}/boards`, { headers });
+    await app.request(`/api/v1/workspaces/${id}/boards`, { headers });
+    const made = await app.request(`${at}/tokens`, sessionInit(cookie, "POST", { name: "key" }));
+    const { token } = await json<{ token: string }>(made);
+    await app.request("/mcp", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json, text/event-stream",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: { name: "list_boards", arguments: {} },
+      }),
+    });
+    await app.request("/acme-secret/boards/b1", { headers });
+    await app.request("/api/v1/workspaces/other-secret/boards", { headers });
+    await app.request("/api/v1/auth/me", { headers });
+
+    const requests = records().filter((record) => record.msg === "request");
+    const inside = requests.filter((record) => record.path === "/api/v1/workspaces/:workspace/boards");
+    expect(inside.map((record) => record.workspaceId)).toEqual([id, id, undefined]);
+    expect(records().find((record) => record.msg === "token created")).toMatchObject({ workspaceId: id });
+    expect(records().find((record) => record.msg === "tool call")).toMatchObject({ workspaceId: id });
+    expect(requests.find((record) => record.path === "/:workspace/boards/b1")).toBeDefined();
+    expect(requests.find((record) => record.path === "/api/v1/auth/me")).not.toHaveProperty("workspaceId");
+    expect(lines.join("")).not.toMatch(/secret/i);
   });
 });

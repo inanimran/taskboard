@@ -1,6 +1,6 @@
 import type { TaskTreeNode } from "@taskboard/client";
 import { commonFlags, commonOptions, parseCli, printHelp } from "../args";
-import { createContext, getWorkspaceDisplay } from "../context";
+import { createContext, loadDisplay } from "../context";
 import { UsageError } from "../errors";
 import {
   type Colors,
@@ -23,7 +23,9 @@ Write @WEB-12 in notes or comments to link another task.
 Options:
   --json            Output raw JSON
   --url <url>       Server URL
-  --token <token>   API token
+  --token <token>   Agent key
+  -w, --workspace <name>
+                    A saved workspace
   -h, --help        Show help`;
 
 function renderTree(nodes: TaskTreeNode[], colors: Colors, depth = 0): string[] {
@@ -50,7 +52,7 @@ export async function run(args: string[]): Promise<void> {
   const ctx = await createContext(flags);
   const client = ctx.client;
   const task = await client.tasks.get(key);
-  const resolver = createResolver(client);
+  const resolver = createResolver(ctx);
   const parentPromise = task.parentTaskId ? client.tasks.get(task.parentTaskId) : Promise.resolve(null);
   const commentsPromise = (async () => {
     const first = await client.comments.list(key, { limit: 5, offset: 0 });
@@ -64,7 +66,7 @@ export async function run(args: string[]): Promise<void> {
     client.tasks.tree(key),
     commentsPromise,
     parentPromise,
-    getWorkspaceDisplay(client),
+    loadDisplay(ctx.server),
     client.properties.list(task.boardId),
   ]);
   const { timezone: tz, timeFormat } = display;

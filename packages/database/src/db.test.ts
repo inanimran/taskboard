@@ -73,7 +73,7 @@ describe("openDb", () => {
         const tables = await db.execute<{ n: number }>(
           sql`select count(*)::int as n from information_schema.tables where table_schema = 'public'`,
         );
-        expect(tables.rows[0]?.n).toBe(24);
+        expect(tables.rows[0]?.n).toBe(25);
         const migrations = await db.execute<{ n: number }>(
           sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
         );

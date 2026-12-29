@@ -84,7 +84,7 @@ https://raw.githubusercontent.com/inanimran/taskboard/main/docs/user/mcp.md
 - Address: `http://<address>:4820/mcp`
 - Header: `Authorization: Bearer <key>`
 
-Test the address and key before you go on. This must answer with the key's name:
+Test the address and key before you go on. This must answer with the key's name and its workspace:
 
 ```bash
 curl -fsS -H "Authorization: Bearer <key>" http://<address>:4820/api/v1/auth/me
@@ -105,6 +105,7 @@ Tell the user:
 
 The MCP server explains its tools itself. In short:
 
+- Your key works in one workspace; `home` and `list_boards` say which. For another workspace the user makes another key.
 - Start with `home` or `list_tasks`. To find work, use `status="open"` and `waiting=false`.
 - Read a task with `get_task` before you change it, and add a comment when you make progress.
 - To assign work, use `list_users` for people, then pass `assignee` as a username or `"me"` for your owner. `null`

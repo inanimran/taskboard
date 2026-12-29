@@ -1,5 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const workspace = {
+  id: "w1",
+  slug: "main",
+  name: "Main",
+  role: "member",
+  archivedAt: null,
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+
 const stored = new Map<string, string>();
 const storage = {
   getItem: (key: string) => stored.get(key) ?? null,
@@ -58,7 +67,7 @@ describe("answers that arrive after the account changed", () => {
 
     const { api, queryClient } = await import("./client");
     const { queryKeys } = await import("./keys");
-    queryClient.setQueryData(queryKeys.auth, { user: user("alex"), token: null });
+    queryClient.setQueryData(queryKeys.auth, { user: user("alex"), token: null, workspace });
     const alexSettings = settings("alex");
     queryClient.setQueryData(queryKeys.settings, alexSettings);
 
@@ -69,13 +78,13 @@ describe("answers that arrive after the account changed", () => {
     expect(queryClient.isMutating()).toBe(1);
 
     let applied = false;
-    const pending = api.settings.update({ personal: { timeFormat: "12h" } }).then((updated) => {
+    const pending = api.settings.update({ personal: { defaultBoardId: "b1" } }).then((updated) => {
       applied = true;
       queryClient.setQueryData(queryKeys.settings, updated);
     });
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
 
-    queryClient.setQueryData(queryKeys.auth, { user: user("blair"), token: null });
+    queryClient.setQueryData(queryKeys.auth, { user: user("blair"), token: null, workspace });
     const blairSettings = settings("blair");
     queryClient.setQueryData(queryKeys.settings, blairSettings);
     expect(queryClient.isMutating()).toBe(0);
@@ -101,7 +110,7 @@ describe("answers that arrive after the account changed", () => {
 
     const { api, queryClient, signOutLocally } = await import("./client");
     const { queryKeys } = await import("./keys");
-    queryClient.setQueryData(queryKeys.auth, { user: user("alex"), token: null });
+    queryClient.setQueryData(queryKeys.auth, { user: user("alex"), token: null, workspace });
 
     let settled = false;
     let failed = false;
@@ -114,7 +123,7 @@ describe("answers that arrive after the account changed", () => {
       },
     );
     signOutLocally();
-    queryClient.setQueryData(queryKeys.auth, { user: user("blair"), token: null });
+    queryClient.setQueryData(queryKeys.auth, { user: user("blair"), token: null, workspace });
     fail(new Error("offline"));
     await flush();
     await flush();
@@ -143,7 +152,7 @@ describe("answers that arrive after the account changed", () => {
 
     const { api, queryClient, signOutLocally } = await import("./client");
     const { queryKeys } = await import("./keys");
-    const alex = { user: user("alex"), token: null };
+    const alex = { user: user("alex"), token: null, workspace };
     queryClient.setQueryData(queryKeys.auth, alex);
     const pendingMutation = queryClient.getMutationCache().build(queryClient, {
       mutationFn: () => new Promise<string>(() => {}),
@@ -151,11 +160,12 @@ describe("answers that arrive after the account changed", () => {
     void pendingMutation.execute(undefined);
 
     let applied = false;
-    const pending = api.settings.update({ personal: { timeFormat: "12h" } }).then((updated) => {
+    const pending = api.settings.update({ personal: { defaultBoardId: "b1" } }).then((updated) => {
       applied = true;
       queryClient.setQueryData(queryKeys.settings, updated);
     });
 
+    await flush();
     signOutLocally();
     queryClient.setQueryData(queryKeys.auth, alex);
     expect(queryClient.isMutating()).toBe(1);

@@ -44,9 +44,13 @@ opencode mcp add taskboard --global --url http://<your-server>:4820/mcp \
 
 Start a new session afterwards, and ask the agent to list your boards.
 
+**Several workspaces.** A key works in the workspace it was created in and sees nothing of any other. For a second
+workspace, create a key there and add taskboard again under another name, for example `taskboard-acme`. The address
+stays the same.
+
 ## What agents can do
 
-Agents can do what you can do with tasks: read, create, edit, assign, move, complete and delete them, and work with
+Agents can do what you can do with tasks in their workspace: read, create, edit, assign, move, complete and delete them, and work with
 boards, labels and comments. Deleted things go to the trash, so you can bring them back. Stars and the default board
 are personal to you; agents can read them in board lists, but you change them in the browser.
 

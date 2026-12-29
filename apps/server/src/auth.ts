@@ -9,7 +9,7 @@ import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { EventHub } from "./events";
 import { ApiError, type AppEnv, type AuthInfo } from "./http";
-import { log, setActor } from "./log";
+import { log, setActor, setWorkspace } from "./log";
 
 export const SESSION_COOKIE = "tb_session";
 export const SESSION_MAX_AGE_SECONDS = DEFAULT_SESSION_TTL_DAYS * 24 * 60 * 60;
@@ -99,6 +99,21 @@ export type RequestCtxDeps = {
 
 export type AuthMiddlewareDeps = RequestCtxDeps & CookieSecurity;
 
+const WORKSPACE_PATH = /^\/api\/v1\/workspaces\/([^/]+)(\/.*)?$/;
+/** An address or an id; nothing else can name a workspace. */
+const WORKSPACE_REF = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** The workspace a path names, and what comes after it. Every route inside one starts like this. */
+function workspacePathOf(path: string): { ref: string | null; rest: string } | null {
+  const match = WORKSPACE_PATH.exec(path);
+  if (!match) return null;
+  const [, ref = "", rest = ""] = match;
+  return { ref: WORKSPACE_REF.test(ref) ? ref : null, rest };
+}
+
+/** What still works in an archived workspace: seeing that it is, bringing it back, and leaving. */
+const IN_ARCHIVED = new Set(["GET ", "POST /archive", "POST /unarchive", "POST /leave"]);
+
 /** Builds the per-request core context shared by REST and MCP. An agent key acts without a role. */
 export function createRequestCtx(
   deps: RequestCtxDeps,
@@ -149,6 +164,7 @@ export function createAuthMiddleware({
       return;
     }
 
+    const named = workspacePathOf(c.req.path);
     const authorization = c.req.header("authorization");
     let auth: AuthInfo;
     let actor: string;
@@ -156,7 +172,7 @@ export function createAuthMiddleware({
     let idempotencyScope: string;
     let scope: RequestScope;
 
-    const scopeOptions = { scopeSql: requestScopeSql, parseScope: requestScopeOf };
+    const scopeOptions = { scopeSql: requestScopeSql(named?.ref ?? null), parseScope: requestScopeOf };
     if (authorization?.toLowerCase().startsWith("bearer")) {
       const raw = bearerToken(authorization);
       const token = raw ? await verifyApiToken(db, raw, now(), scopeOptions) : null;
@@ -165,7 +181,7 @@ export function createAuthMiddleware({
       actor = `token:${token.name}`;
       userId = token.userId;
       idempotencyScope = `token:${token.id}`;
-      scope = { tz: token.tz, workspace: token.workspace, role: null };
+      scope = { tz: token.tz, workspace: token.workspace, role: null, archived: token.archived };
     } else {
       const sessionToken = getCookie(c, SESSION_COOKIE);
       const state = sessionToken ? await validateSessionState(db, sessionToken, now(), scopeOptions) : null;
@@ -183,16 +199,20 @@ export function createAuthMiddleware({
       actor = state.user.username;
       userId = state.user.id;
       idempotencyScope = `user:${state.user.id}`;
-      scope = { tz: state.tz, workspace: state.workspace, role: state.role };
+      scope = { tz: state.tz, workspace: state.workspace, role: state.role, archived: state.archived };
     }
     setActor(actor);
 
     c.set("auth", auth);
-    c.set("scope", scope);
-    // Somebody who is in no workspace can still sign out and look after their own account.
-    if (!scope.workspace && c.req.path.startsWith("/api/v1/auth/")) {
+    // Accounts, sign-in, own settings and the server itself are in no workspace.
+    if (!named) {
       await next();
       return;
+    }
+    if (!scope.workspace || named.ref === null) throw new ApiError(404, "not_found", "Workspace not found");
+    setWorkspace(scope.workspace.id);
+    if (scope.archived && !IN_ARCHIVED.has(`${method} ${named.rest.replace(/\/$/, "")}`)) {
+      throw new ApiError(409, "workspace_archived", "This workspace is archived");
     }
     c.set(
       "ctx",

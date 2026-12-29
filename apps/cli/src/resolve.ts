@@ -1,12 +1,5 @@
-import type {
-  BoardListResult,
-  BoardStage,
-  Label,
-  MeResponse,
-  Task,
-  TaskboardClient,
-  UserListItem,
-} from "@taskboard/client";
+import type { BoardListResult, BoardStage, Label, MeResponse, Task, UserListItem } from "@taskboard/client";
+import type { CommandContext } from "./context";
 import { CliError } from "./errors";
 
 type BoardWithCounts = BoardListResult[number];
@@ -19,7 +12,7 @@ export type Resolver = {
   me(): Promise<MeResponse>;
 };
 
-export function createResolver(client: TaskboardClient): Resolver {
+export function createResolver({ client, server }: Pick<CommandContext, "client" | "server">): Resolver {
   let boardsPromise: Promise<BoardListResult> | undefined;
   let usersPromise: Promise<UserListItem[]> | undefined;
   let mePromise: Promise<MeResponse> | undefined;
@@ -47,11 +40,11 @@ export function createResolver(client: TaskboardClient): Resolver {
       return pending;
     },
     users: () => {
-      usersPromise ??= client.users.list();
+      usersPromise ??= client.members.list();
       return usersPromise;
     },
     me: () => {
-      mePromise ??= client.auth.me();
+      mePromise ??= server.auth.me();
       return mePromise;
     },
   };

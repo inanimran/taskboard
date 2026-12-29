@@ -16,7 +16,7 @@ it("reconnects after the server drops the live updates, waiting longer after eac
   const events: TaskboardEvent[] = [];
   const statuses: string[] = [];
   const client = createClient({ baseUrl: "http://taskboard.test", clientId: "tab-1", fetch });
-  const stop = client.subscribe((event) => events.push(event), {
+  const stop = client.workspace("main").subscribe((event) => events.push(event), {
     onStatus: (status) => statuses.push(status),
   });
   await vi.advanceTimersByTimeAsync(0);
@@ -45,3 +45,17 @@ it("reconnects after the server drops the live updates, waiting longer after eac
   await vi.advanceTimersByTimeAsync(60_000);
   expect(fetch).toHaveBeenCalledTimes(3);
 });
+
+it.each([401, 404, 409])(
+  "stops for good when the server answers %d, which only a new session can change",
+  async (status) => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () => new Response("{}", { status }));
+    const statuses: string[] = [];
+    const client = createClient({ baseUrl: "http://taskboard.test", clientId: "tab-1", fetch });
+    client.workspace("main").subscribe(() => {}, { onStatus: (status) => statuses.push(status) });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(statuses).toEqual(["closed"]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(String(fetch.mock.calls[0]?.[0])).toBe("http://taskboard.test/api/v1/workspaces/main/events");
+  },
+);

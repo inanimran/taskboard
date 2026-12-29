@@ -13,6 +13,7 @@ import { type Ctx, emitChange, tx } from "../ctx";
 import { isDateString } from "../time";
 import type { NewRow } from "../workspaceDb";
 import { logActivities, logActivity } from "./activity";
+import { onReadableBoard } from "./boardAccess";
 import { requireBoard } from "./boards";
 import { type BoardLock, lockBoard, lockBoards } from "./locks";
 import { diff } from "./shared";
@@ -71,6 +72,22 @@ export async function listProperties(ctx: Ctx, idOrKey: string): Promise<BoardPr
     .from(P)
     .where(eq(P.boardId, board.id))
     .orderBy(asc(P.position), sql`${P.name} collate "C" asc`, sql`${P.id} collate "C" asc`);
+}
+
+/** The property definitions of several boards by board id, in one query; every board gets a list. */
+export async function propertiesOf(
+  ctx: Ctx,
+  boardIds: readonly string[],
+): Promise<Map<string, BoardProperty[]>> {
+  const out = new Map<string, BoardProperty[]>(boardIds.map((id) => [id, []]));
+  if (!out.size) return out;
+  const rows = await ctx.ws
+    .select(shownColumns(P))
+    .from(P)
+    .where(and(inArray(P.boardId, [...out.keys()]), onReadableBoard(ctx, P.boardId)))
+    .orderBy(asc(P.position), sql`${P.name} collate "C" asc`, sql`${P.id} collate "C" asc`);
+  for (const row of rows) out.get(row.boardId)?.push(row);
+  return out;
 }
 
 function cleanPropertyName(name: string | null | undefined): string {

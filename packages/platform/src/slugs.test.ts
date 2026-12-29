@@ -20,6 +20,14 @@ describe("workspace addresses", () => {
     }
   });
 
+  it("refuses an address that has the form of an id, since requests may name a workspace by either", () => {
+    const id = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    for (const slug of [id, id.toUpperCase(), ` ${id} `]) {
+      expect(() => validateSlug(slug)).toThrow("The address can't look like an id");
+    }
+    for (const slug of [id.slice(1), `${id}0`, id.replaceAll("-", "")]) expect(validateSlug(slug)).toBe(slug);
+  });
+
   it("makes a valid address from any name", () => {
     expect(slugFor("Müller & Söhne GmbH")).toBe("muller-sohne-gmbh");
     expect(slugFor("Workspace")).toBe("workspace-1");

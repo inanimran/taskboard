@@ -26,9 +26,10 @@ export async function addWithBothRoles(
   input: { username: string; email: string; password: string; role: string },
   opts: { actorId: string; now?: Date },
 ): Promise<User> {
+  const { role, ...account } = input;
   const user = await createUser(
     db,
-    { ...input, workspaceId: await onlyWorkspaceId(db) },
+    { ...account, workspace: { id: await onlyWorkspaceId(db), role } },
     { ...opts, cost: TEST_COST },
   );
   if (input.role === "member") return user;

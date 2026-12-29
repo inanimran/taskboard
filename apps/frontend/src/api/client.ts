@@ -1,7 +1,8 @@
 import { MutationCache, QueryCache, QueryClient } from "@tanstack/react-query";
-import { createClient, type MeResponse, TaskboardApiError } from "@taskboard/client";
+import { createClient, TaskboardApiError } from "@taskboard/client";
 import { accountKeyOf } from "./accountKey";
 import { queryKeys } from "./keys";
+import { type Me, meOf } from "./me";
 import { clientId } from "./ownEvents";
 
 /** Bumped whenever this browser switches account, so answers started before it are dropped. */
@@ -28,7 +29,7 @@ async function accountFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   const generation = requestGeneration;
   const url = urlOf(input);
   // The event stream stays open across requests and handles account changes on its own.
-  if (url.includes("/api/v1/events")) return await globalThis.fetch(input, init);
+  if (url.endsWith("/events")) return await globalThis.fetch(input, init);
   try {
     const response = await globalThis.fetch(input, init);
     if (response.status === 204 || response.status === 205 || response.status === 304) {
@@ -44,7 +45,33 @@ async function accountFetch(input: RequestInfo | URL, init?: RequestInit): Promi
   }
 }
 
-export const api = createClient({ baseUrl: "", clientId, fetch: accountFetch });
+const client = createClient({ baseUrl: "", clientId, fetch: accountFetch });
+
+/** Asks who is signed in; the answer of every sign-in goes through `meOf` as well. */
+export const loadMe = async (): Promise<Me> => meOf(await client.auth.me());
+
+/** The id of the workspace this tab shows, once known, for what cannot wait. */
+export function currentWorkspaceId(): string | null {
+  return queryClient.getQueryData<Me | null>(queryKeys.auth)?.workspace?.id ?? null;
+}
+
+/** The same for every request; one that starts before anybody knows waits for the session. */
+async function workspaceRef(): Promise<string> {
+  const known = currentWorkspaceId();
+  if (known) return known;
+  const me = await queryClient.ensureQueryData<Me | null>({ queryKey: queryKeys.auth, queryFn: loadMe });
+  if (!me) throw new TaskboardApiError(401, "unauthorized", "Authentication required");
+  if (!me.workspace) throw new TaskboardApiError(404, "not_found", "Workspace not found");
+  return me.workspace.id;
+}
+
+/** The workspace this tab shows, with what belongs to no workspace beside it. */
+export const api = {
+  ...client.workspace(workspaceRef),
+  auth: client.auth,
+  ownSettings: client.settings,
+  server: client.server,
+};
 
 type UnauthorizedHandler = () => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
@@ -207,7 +234,7 @@ export const queryClient = new QueryClient({
 queryClient.getQueryCache().subscribe((event) => {
   if (event.type !== "updated" || event.query.queryKey[0] !== queryKeys.auth[0]) return;
   if (event.action.type !== "success") return;
-  const next = accountKeyOf(event.query.state.data as MeResponse | null | undefined);
+  const next = accountKeyOf(event.query.state.data as Me | null | undefined);
   if (!next) return;
   const previous = activeAccount;
   activeAccount = next;
