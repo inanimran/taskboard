@@ -162,13 +162,14 @@ async function lockForNewTask(
 /**
  * Checks that an assignee exists and is enabled, locking their account row after the task's locks
  * so a concurrent disable waits (or this waits for it) and the task never lands on a just-disabled
- * account. Re-sending the current assignee is a no-op, even when that account is disabled.
+ * account. Re-sending the current assignee is a no-op, even when that account is disabled. Only an
+ * undo passes `onDisabledRestored`, which lets it put a disabled account back.
  */
 export async function validateAssignee(
   ctx: Ctx,
   assigneeId: string | null | undefined,
   currentAssigneeId?: string | null,
-  opts: { lock?: boolean; taskId?: string; onDisabledRestored?: () => void } = {},
+  opts: { lock?: boolean; onDisabledRestored?: () => void } = {},
 ): Promise<string | null> {
   if (assigneeId === null || assigneeId === undefined) return null;
   if (currentAssigneeId !== undefined && assigneeId === currentAssigneeId) return assigneeId;
@@ -180,28 +181,40 @@ export async function validateAssignee(
   const [user] = opts.lock === false ? await query : await query.for("share");
   if (!user) throw new ServiceError("invalid", "assigneeId: user not found");
   if (user.disabledAt !== null) {
-    const canRestore =
-      currentAssigneeId !== undefined &&
-      opts.taskId !== undefined &&
-      (await latestAssigneeFromActivity(ctx, opts.taskId)) === assigneeId;
-    if (!canRestore) throw new ServiceError("invalid", `assigneeId: "${user.username}" is disabled`);
-    opts.onDisabledRestored?.();
+    if (!opts.onDisabledRestored) {
+      throw new ServiceError("invalid", `assigneeId: "${user.username}" is disabled`);
+    }
+    opts.onDisabledRestored();
   }
   return user.id;
 }
 
-/** The `from` of the newest recorded assignee change of a task, or null when there is none. */
-async function latestAssigneeFromActivity(ctx: Ctx, taskId: string): Promise<string | null> {
-  const result = await ctx.db.execute<{ from_id: string | null }>(sql`
-    select ${schema.taskActivity.details}->'changes'->'assigneeId'->>'from' as from_id
+type AssigneeChange = { from: string | null; to: string | null; undo: boolean | null };
+
+/**
+ * A task's assignee changes that still stand, oldest first. An entry marked as an undo takes away the
+ * change it took back, along with any made after that one.
+ */
+async function standingAssigneeChanges(ctx: Ctx, taskId: string): Promise<AssigneeChange[]> {
+  const { details, seq } = schema.taskActivity;
+  const { rows } = await ctx.db.execute<AssigneeChange>(sql`
+    select ${details}->'changes'->'assigneeId'->>'from' as "from",
+      ${details}->'changes'->'assigneeId'->>'to' as "to",
+      (${details}->>'undo')::boolean as "undo"
     from ${schema.taskActivity}
     where ${schema.taskActivity.taskId} = ${taskId}
-      and json_typeof(${schema.taskActivity.details}->'changes'->'assigneeId') = 'object'
-    order by ${schema.taskActivity.at} desc, ${schema.taskActivity.seq} desc
-    limit 1
+      and json_typeof(${details}->'changes'->'assigneeId') = 'object'
+    order by ${seq}
   `);
-  const value = result.rows[0]?.from_id;
-  return typeof value === "string" ? value : null;
+  const standing: AssigneeChange[] = [];
+  for (const row of rows) {
+    const undone = row.undo
+      ? standing.findLastIndex((change) => change.from === row.to && change.to === row.from)
+      : -1;
+    if (undone >= 0) standing.length = undone;
+    else standing.push(row);
+  }
+  return standing;
 }
 
 export type NewTask = {
@@ -352,6 +365,12 @@ export type TaskPatch = {
   removeDependsOn?: string[];
   /** Text values the editor started from; mismatches fail with `stale_write` before any change. */
   expected?: TaskPatchExpected;
+  /**
+   * Says that `assigneeId` takes back an assignee change; `undo.assigneeId` is whom that change set. Refused
+   * when the task has somebody else by now. The person put back may be disabled only if they had the task
+   * right before the change being taken back.
+   */
+  undo?: { assigneeId: string | null };
 };
 
 /**
@@ -432,15 +451,29 @@ export async function updateTaskInTx(
   const beforeDue = dueFieldsOf(before);
   let dueAfter: string | null = beforeDue.dueAt;
   const values: Partial<typeof A.$inferInsert> = {};
+  if (patch.undo && patch.assigneeId === undefined) {
+    throw new ServiceError("invalid", "undo: pass assigneeId with the previous assignee");
+  }
+  let undoesAssignee = false;
   if (patch.assigneeId !== undefined) {
     let restoredDisabled = false;
+    if (patch.undo && patch.assigneeId !== before.assigneeId) {
+      if (before.assigneeId !== patch.undo.assigneeId) {
+        throw new ServiceError("conflict", "The assignee was changed again since");
+      }
+      const last = (await standingAssigneeChanges(ctx, id)).at(-1);
+      undoesAssignee = last?.from === patch.assigneeId && last.to === before.assigneeId;
+    }
     const nextAssigneeId = opts.assigneeChecked
       ? (patch.assigneeId ?? null)
       : await validateAssignee(ctx, patch.assigneeId, before.assigneeId, {
-          taskId: before.id,
-          onDisabledRestored: () => {
-            restoredDisabled = true;
-          },
+          ...(undoesAssignee
+            ? {
+                onDisabledRestored: () => {
+                  restoredDisabled = true;
+                },
+              }
+            : {}),
         });
     if (nextAssigneeId !== before.assigneeId) {
       values.assigneeId = nextAssigneeId;
@@ -698,6 +731,7 @@ export async function updateTaskInTx(
         action: moved ? "task.moved" : "task.updated",
         details: {
           changes,
+          ...(undoesAssignee ? { undo: true } : {}),
           ...(moveInfo?.droppedLabelIds.length ? { droppedLabelIds: moveInfo.droppedLabelIds } : {}),
         },
       };

@@ -1,7 +1,7 @@
 import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { and, asc, eq, getTableColumns, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import { type Ctx, snapshot } from "../ctx";
 import { parseTaskIdentifier } from "../identifiers";
 import { addDays, isDateString, zonedTimeToUtc } from "../time";
@@ -32,6 +32,8 @@ export type TaskFilters = {
   /** Inclusive YYYY-MM-DD bounds on the due day in the ctx time zone. */
   dueFrom?: string;
   dueTo?: string;
+  /** True = has no due date, newest first; false = has one. */
+  noDate?: boolean;
   /** Undefined means any task; null means top-level tasks only. */
   parentTaskId?: string | null;
   /** Free text over title and notes; % and _ are literal. */
@@ -244,6 +246,13 @@ export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQ
       sql`((${A.dueDate} is not null and ${A.dueDate} <= ${filters.dueTo}::date) or (${A.dueAt} is not null and ${A.dueAt} < ${end}::timestamptz))`,
     );
   }
+  if (filters.noDate !== undefined) {
+    if (filters.noDate && (filters.dueFrom !== undefined || filters.dueTo !== undefined)) {
+      throw new ServiceError("invalid", "noDate: cannot be combined with dueFrom or dueTo");
+    }
+    const noDateExpr = sql`(${A.dueDate} is null and ${A.dueAt} is null)`;
+    where.push(filters.noDate ? noDateExpr : sql`not ${noDateExpr}`);
+  }
   if (filters.parentTaskId !== undefined) {
     if (filters.parentTaskId === null) where.push(isNull(A.parentTaskId));
     else where.push(eq(A.parentTaskId, filters.parentTaskId));
@@ -309,14 +318,15 @@ async function readTasks(ctx: Ctx, filters: TaskFilters, opts: ListTasksOptions)
     dueHasTimeSort,
     sql`${A.dueAt} asc nulls last`,
   ];
+  const usualOrder = resolvedFilters.noDate
+    ? [desc(A.createdAt), sql`${A.id} collate "C" desc`]
+    : [...dueOrder, asc(A.createdAt), sql`${A.id} collate "C" asc`];
   const order = sort
     ? [
         sql`${sort.expr} ${resolvedFilters.sortDir === "desc" ? sql`desc` : sql`asc`} nulls last`,
-        ...dueOrder,
-        asc(A.createdAt),
-        sql`${A.id} collate "C" asc`,
+        ...usualOrder,
       ]
-    : [...dueOrder, asc(A.createdAt), sql`${A.id} collate "C" asc`];
+    : usualOrder;
   const selection = getTableColumns(A);
   const whereAll = and(...where);
   const rows = sort

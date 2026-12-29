@@ -331,6 +331,38 @@ describe("tasks", () => {
     );
   });
 
+  it("lists tasks without a date newest first, in full pages however many dated ones there are", async () => {
+    let now = new Date("2026-03-02T10:00:00.000Z");
+    const ctx = await createTestCtx({ now: () => now });
+    const board = await createBoard(ctx, { name: "Undated" });
+    for (let i = 0; i < 5; i += 1) {
+      now = new Date(now.getTime() + 1000);
+      await createTask(ctx, { boardId: board.id, title: `Undated ${i}` });
+      await createTask(ctx, { boardId: board.id, title: `Day ${i}`, dueAt: "2026-03-05" });
+      await createTask(ctx, { boardId: board.id, title: `Time ${i}`, dueAt: "2026-03-05T10:00:00Z" });
+    }
+    const page = async (noDate: boolean, offset: number) => {
+      const { tasks, total } = await listTasks(ctx, { noDate }, { limit: 3, offset });
+      return { titles: tasks.map((task) => task.title), total };
+    };
+    expect(await page(true, 0)).toEqual({ titles: ["Undated 4", "Undated 3", "Undated 2"], total: 5 });
+    expect(await page(true, 3)).toEqual({ titles: ["Undated 1", "Undated 0"], total: 5 });
+    expect((await page(false, 0)).total).toBe(10);
+    expect((await listTasks(ctx, { noDate: true, q: "undated 3" })).total).toBe(1);
+
+    for (const range of [{ dueFrom: "2026-03-05" }, { dueTo: "2026-03-05" }]) {
+      await expect(listTasks(ctx, { noDate: true, ...range })).rejects.toMatchObject({ code: "invalid" });
+      expect((await listTasks(ctx, { noDate: false, ...range })).total).toBe(10);
+    }
+    // A chosen sort comes first; newest first only settles what it leaves equal.
+    await createProperty(ctx, board.id, { name: "Size", type: "number" });
+    const { tasks: undated } = await listTasks(ctx, { noDate: true });
+    await updateTask(ctx, undated[4]?.id ?? "", { properties: { Size: 1 } });
+    await updateTask(ctx, undated[2]?.id ?? "", { properties: { Size: 2 } });
+    const sorted = await listTasks(ctx, { noDate: true, boardId: board.id, sortByProperty: "Size" });
+    expect(sorted.tasks.map((task) => task.title)).toEqual([0, 2, 4, 3, 1].map((i) => `Undated ${i}`));
+  });
+
   it("searches titles and notes case-insensitively and treats % _ and backslash literally", async () => {
     const ctx = await createTestCtx();
     const board = await createBoard(ctx, { name: "Search" });

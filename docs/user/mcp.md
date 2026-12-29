@@ -3,14 +3,14 @@
 Any agent that supports MCP over HTTP can work with your tasks. You can also let the agent do this itself; see
 [Set up taskboard with an agent](agents.md).
 
-In taskboard, open Settings and create an API token. Give each agent its own, because its name shows on everything the
-agent does. Then add taskboard to the agent, with your server's address and the token.
+In taskboard, open Settings and create an agent key. Give each agent its own, because its name shows on everything the
+agent does. Then add taskboard to the agent, with your server's address and the key.
 
 **Claude Code**
 
 ```bash
 claude mcp add --scope user --transport http taskboard http://<your-server>:4820/mcp \
-  --header "Authorization: Bearer <your-token>"
+  --header "Authorization: Bearer <your-key>"
 ```
 
 **Codex**, in `~/.codex/config.toml`
@@ -18,14 +18,14 @@ claude mcp add --scope user --transport http taskboard http://<your-server>:4820
 ```toml
 [mcp_servers.taskboard]
 url = "http://<your-server>:4820/mcp"
-http_headers = { "Authorization" = "Bearer <your-token>" }
+http_headers = { "Authorization" = "Bearer <your-key>" }
 ```
 
 **OpenCode**
 
 ```bash
 opencode mcp add taskboard --global --url http://<your-server>:4820/mcp \
-  --header "Authorization=Bearer <your-token>"
+  --header "Authorization=Bearer <your-key>"
 ```
 
 **Other agents**, as JSON
@@ -36,7 +36,7 @@ opencode mcp add taskboard --global --url http://<your-server>:4820/mcp \
     "taskboard": {
       "type": "http",
       "url": "http://<your-server>:4820/mcp",
-      "headers": { "Authorization": "Bearer <your-token>" }
+      "headers": { "Authorization": "Bearer <your-key>" }
     }
   }
 }
@@ -60,4 +60,4 @@ are personal to you; agents can read them in board lists, but you change them in
   "Needs you" on Home. The agent can list the tasks where you have answered.
 - **You can hand over a task.** Press `Shift+C` on a task to copy it as a prompt for any agent.
 
-To stop an agent, revoke its token in Settings.
+To stop an agent, revoke its agent key in Settings.

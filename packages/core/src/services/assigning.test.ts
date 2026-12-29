@@ -160,8 +160,13 @@ describe("assigning tasks", () => {
     await expectInvalid(() => updateTask(alice, other.id, { assigneeId: uid(carol.userId) }), "disabled");
 
     now = new Date("2026-12-22T10:02:00.000Z");
-    const restored = await updateTask(alice, task.id, { assigneeId: uid(carol.userId) });
+    // An ordinary edit never assigns a turned-off person, not even the previous one.
+    await expectInvalid(() => updateTask(alice, task.id, { assigneeId: uid(carol.userId) }), "disabled");
+    const undo = { assigneeId: uid(carol.userId), undo: { assigneeId: uid(bob.userId) } };
+    const restored = await updateTask(alice, task.id, undo);
     expect(restored.assigneeId).toBe(uid(carol.userId));
+    // Sending the same undo again changes nothing.
+    expect((await updateTask(alice, task.id, undo)).assignedAt).toBe(restored.assignedAt);
     expect(restored.assignedBy).toBe("alice");
     expect(restored.assignedAt).toBe(now.toISOString());
     expect(restored.assignmentSeenAt).toBe(now.toISOString());
@@ -178,7 +183,12 @@ describe("assigning tasks", () => {
     now = new Date("2026-12-22T10:04:00.000Z");
     await updateTask(alice, older.id, { assigneeId: uid(dave.userId) });
     await setDisabled(alice.db, uid(carol.userId), true);
-    await expectInvalid(() => updateTask(alice, older.id, { assigneeId: uid(carol.userId) }), "disabled");
+    // Carol had it before Bob, so taking back the change to Dave can't bring her back.
+    const backToCarol = (from: typeof bob) =>
+      updateTask(alice, older.id, { assigneeId: uid(carol.userId), undo: { assigneeId: uid(from.userId) } });
+    await expectInvalid(() => backToCarol(dave), "disabled");
+    await expect(backToCarol(bob)).rejects.toMatchObject({ code: "conflict" });
+    await expectInvalid(() => updateTask(alice, older.id, { undo: { assigneeId: null } }), "assigneeId");
   });
 
   it("uses the newest same-time assignee change when deciding who may be restored", async () => {
@@ -210,12 +220,104 @@ describe("assigning tasks", () => {
     await updateTask(alice, cannotRestore.id, { assigneeId: uid(dave.userId) });
     await setDisabled(alice.db, uid(carol.userId), true);
 
-    const restored = await updateTask(alice, canRestore.id, { assigneeId: uid(carol.userId) });
+    const undo = { assigneeId: uid(carol.userId), undo: { assigneeId: uid(dave.userId) } };
+    const restored = await updateTask(alice, canRestore.id, undo);
     expect(restored.assigneeId).toBe(uid(carol.userId));
-    await expectInvalid(
-      () => updateTask(alice, cannotRestore.id, { assigneeId: uid(carol.userId) }),
-      "disabled",
-    );
+    await expectInvalid(() => updateTask(alice, cannotRestore.id, undo), "disabled");
+  });
+
+  describe("undoing several assignee changes", () => {
+    async function setup() {
+      const alice = await createTestCtx({ actor: "alice" });
+      const people = ["bob", "carol", "dave"].map((actor) => createTestCtx({ db: alice.db, actor }));
+      const [bob, carol, dave] = (await Promise.all(people)).map((ctx) => uid(ctx.userId)) as [
+        string,
+        string,
+        string,
+      ];
+      const board = await createBoard(alice, { name: "Undo chain" });
+      const { id } = await createTask(alice, { boardId: board.id, title: "Chain" });
+      const give = (to: string | null) => updateTask(alice, id, { assigneeId: to });
+      /** Takes back the change that gave the task from `to` to `from`. */
+      const undo = async (from: string | null, to: string | null) =>
+        (await updateTask(alice, id, { assigneeId: to, undo: { assigneeId: from } })).assigneeId;
+      return { alice, id, bob, carol, dave, give, undo };
+    }
+
+    it("takes back two and three changes in a row", async () => {
+      const { bob, carol, give, undo } = await setup();
+      await give(bob);
+      await give(carol);
+      expect(await undo(carol, bob)).toBe(bob);
+      expect(await undo(bob, null)).toBeNull();
+
+      await give(bob);
+      await give(null);
+      await give(carol);
+      expect(await undo(carol, null)).toBeNull();
+      expect(await undo(null, bob)).toBe(bob);
+      expect(await undo(bob, null)).toBeNull();
+    });
+
+    it("puts turned-off people back along the way, who had the task right before each change", async () => {
+      const { alice, bob, carol, give, undo } = await setup();
+      for (const person of [bob, carol, bob]) await give(person);
+      await setDisabled(alice.db, bob, true);
+      await setDisabled(alice.db, carol, true);
+      await expectInvalid(() => give(carol), "disabled");
+      expect(await undo(bob, carol)).toBe(carol);
+      expect(await undo(carol, bob)).toBe(bob);
+      expect(await undo(bob, null)).toBeNull();
+      // Everything is taken back, so nobody had it before.
+      await expectInvalid(() => undo(null, bob), "disabled");
+    });
+
+    it("undoes a change that was made again after an undo", async () => {
+      const { alice, bob, carol, give, undo } = await setup();
+      await give(bob);
+      await give(carol);
+      expect(await undo(carol, bob)).toBe(bob);
+      await give(carol);
+      await setDisabled(alice.db, bob, true);
+      expect(await undo(carol, bob)).toBe(bob);
+      expect(await undo(bob, null)).toBeNull();
+    });
+
+    it("refuses when somebody else has the task, or a turned-off person had it only long before", async () => {
+      const { alice, bob, carol, dave, give, undo } = await setup();
+      for (const person of [bob, carol, dave]) await give(person);
+      await expect(undo(carol, bob)).rejects.toMatchObject({ code: "conflict" });
+      await setDisabled(alice.db, bob, true);
+      await expectInvalid(() => undo(dave, bob), "disabled");
+      expect(await undo(dave, carol)).toBe(carol);
+      expect(await undo(carol, bob)).toBe(bob);
+    });
+
+    it("works mixed with undoing a bulk edit of the same task", async () => {
+      const { alice, id, bob, carol, dave, give, undo } = await setup();
+      const bulk = async (assigneeId: string) =>
+        String((await bulkUpdateTasks(alice, [id], { assigneeId })).batchId);
+      await give(carol);
+      await give(bob);
+      const toDave = await bulk(dave);
+      await give(alice.userId);
+      for (const person of [bob, carol, dave]) await setDisabled(alice.db, person, true);
+      expect(await undo(alice.userId, dave)).toBe(dave);
+      expect((await undoBatch(alice, toDave)).status).toBe("undone");
+      expect(await undo(bob, carol)).toBe(carol);
+      expect(await undo(carol, null)).toBeNull();
+
+      // Dave got the task back by hand, so his batch can be undone; that takes the later changes along.
+      for (const person of [bob, dave]) await setDisabled(alice.db, person, false);
+      await give(bob);
+      await give(alice.userId);
+      const again = await bulk(dave);
+      await give(null);
+      await give(dave);
+      await setDisabled(alice.db, bob, true);
+      expect((await undoBatch(alice, again)).status).toBe("undone");
+      expect(await undo(alice.userId, bob)).toBe(bob);
+    });
   });
 
   it("filters tasks, board cards and the calendar by me, unassigned and user ids", async () => {

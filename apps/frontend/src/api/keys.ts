@@ -20,6 +20,9 @@ export const queryKeys = {
   labels: (boardId: string) => ["board", boardId, "labels"] as const,
   properties: (boardId: string) => ["board", boardId, "properties"] as const,
   tasks: (query?: TaskQuery) => (query ? (["tasks", query] as const) : (["tasks"] as const)),
+  /** Every open task of one person, in the shape of a list; `all` keeps it apart from a single page. */
+  openTasksOf: (userId: string) =>
+    ["tasks", { assigneeId: userId, status: "open" } satisfies TaskQuery, "all"] as const,
   task: (idOrKey: string) => ["task", idOrKey] as const,
   taskSubtasks: (idOrKey: string) => ["task", idOrKey, "subtasks"] as const,
   taskTree: (idOrKey: string) => ["task", idOrKey, "tree"] as const,

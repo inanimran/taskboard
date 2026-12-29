@@ -182,6 +182,30 @@ describe("assigning api", () => {
     expect((await json<{ error: { code: string } }>(conflict)).error.code).toBe("idempotency_conflict");
   });
 
+  it("puts a turned-off person back only as an undo, and lists tasks without a date", async () => {
+    const { app, db, login } = await setupApp();
+    const { cookie } = await login();
+    const blair = await addAccount(db, "blair", "blair password");
+    const send = (path: string, method: string, body?: unknown) =>
+      app.request(`/api/v1${path}`, sessionInit(cookie, method, body));
+    const task = await json<{ id: string }>(
+      await send("/tasks", "POST", { title: "For Blair", assigneeId: blair.id }),
+    );
+    await send("/tasks", "POST", { title: "Dated", dueAt: "2026-12-23" });
+    const undated = await json<{ tasks: { id: string }[]; total: number }>(
+      await app.request("/api/v1/tasks?noDate=true", { headers: { Cookie: cookie } }),
+    );
+    expect(undated).toMatchObject({ tasks: [{ id: task.id }], total: 1 });
+
+    expect((await send(`/tasks/${task.id}`, "PATCH", { assigneeId: null })).status).toBe(200);
+    expect((await send(`/users/${blair.id}`, "PATCH", { disabled: true })).status).toBe(200);
+    expect((await send(`/tasks/${task.id}`, "PATCH", { assigneeId: blair.id })).status).toBe(400);
+    const undo = { assigneeId: blair.id, undo: { assigneeId: null } };
+    const restored = await send(`/tasks/${task.id}`, "PATCH", undo);
+    expect(restored.status).toBe(200);
+    expect(await json(restored)).toMatchObject({ assignee: { username: "blair", disabled: true } });
+  });
+
   it("adds open task counts to the admin GET /users answer only", async () => {
     const { app, db, login } = await setupApp();
     const { cookie: ownerCookie } = await login();

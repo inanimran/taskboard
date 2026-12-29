@@ -1,17 +1,20 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { BoardCards, CalendarTask, HomeTaskGroups, Task } from "@taskboard/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../client";
 import { queryKeys } from "../keys";
+import { openTasksQuery } from "../queries";
 import { markAssignmentsSeen } from "./home";
 import {
   adjustUserOpenTasks,
   type CachedTask,
   matchesCardsQuery,
   placeTask,
+  removeTask,
   restoreTask,
   snapshotTask,
 } from "./taskCaches";
+import { beginTaskWrite, commitTask, endTaskWrite, predictTask, rollBackTaskWrite } from "./taskWrites";
 
 const NOW = "2026-03-02T12:00:00.000Z";
 const ME = "u1";
@@ -328,5 +331,146 @@ describe("assignment caches", () => {
     expect(home()?.counts.assignedToYou).toBe(0);
     expect(home()?.today.map((t) => t.id)).toEqual(["n"]);
     expect(qc.getQueryData<Task>(queryKeys.task("n"))?.assignmentSeenAt).toBe(NOW);
+  });
+
+  it("loads Home again after clearing a notice stopped its request, also when that fails", async () => {
+    vi.spyOn(api.assignments, "markSeen")
+      .mockResolvedValueOnce({ seen: ["n"] })
+      .mockRejectedValueOnce(new Error("offline"));
+    const answers: Array<(home: HomeTaskGroups) => void> = [];
+    const observer = new QueryObserver<HomeTaskGroups>(qc, {
+      queryKey: HOME,
+      queryFn: () => new Promise((resolve) => answers.push(resolve)),
+    });
+    const stop = observer.subscribe(() => undefined);
+    expect(answers).toHaveLength(1);
+
+    // The page opened on the task, so the first Home request is still on its way.
+    await markAssignmentsSeen(qc, ["n"]);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1]?.(emptyHome({ today: [rowOf(task("n", { assigneeId: ME }))] }));
+    await vi.waitFor(() => expect(home()?.today.map((t) => t.id)).toEqual(["n"]));
+
+    void observer.refetch();
+    await vi.waitFor(() => expect(answers).toHaveLength(3));
+    await expect(markAssignmentsSeen(qc, ["n"])).rejects.toThrow("offline");
+    await vi.waitFor(() => expect(answers).toHaveLength(4));
+    stop();
+  });
+
+  it("keeps reminders and questions inherited from a turned-off person when their task is edited", () => {
+    const DAVE = "u4";
+    qc.setQueryData(queryKeys.auth, { user: { id: ME, username: "alice", role: "owner" }, token: null });
+    const users = [
+      { id: ME, username: "alice", role: "owner", disabled: false },
+      { id: BOB, username: "bob", role: "member", disabled: false },
+      { id: DAVE, username: "dave", role: "member", disabled: true },
+    ];
+    qc.setQueryData(queryKeys.users, users);
+    const inherited = task("i", {
+      assigneeId: DAVE,
+      assignee: { id: DAVE, username: "dave", disabled: true },
+      createdByUserId: DAVE,
+      remindedAt: NOW,
+    });
+    const show = () =>
+      qc.setQueryData(
+        HOME,
+        emptyHome({
+          reminders: [rowOf(inherited)],
+          needsYou: [{ comment: { id: "c1", authorUserId: DAVE } as never, task: rowOf(inherited) }],
+        }),
+      );
+    show();
+    placeTask(qc, { ...inherited, title: "Renamed" }, { before: inherited, predicted: true });
+    expect(home()?.reminders.map((t) => t.title)).toEqual(["Renamed"]);
+    expect(home()?.needsYou.map((q) => q.task.title)).toEqual(["Renamed"]);
+
+    // Bob wrote both, so without an assignee they wait for him and not for whoever sees the edit.
+    show();
+    const bobs = { ...inherited, createdByUserId: BOB, assigneeId: null, assignee: null };
+    placeTask(qc, bobs, { before: inherited, predicted: true });
+    expect(home()?.reminders).toEqual([]);
+  });
+
+  it("takes a task out of Next up and the No date list as soon as it no longer belongs there", () => {
+    const next = queryKeys.tasks({ status: "open", assigneeId: ["me", "unassigned"], limit: 1 });
+    const undated = queryKeys.tasks({ status: "open", noDate: true, limit: 100 });
+    const mine = task("a", { assigneeId: ME, dueAt: null });
+    qc.setQueryData(next, { tasks: [mine], total: 1 });
+    qc.setQueryData(undated, { tasks: [mine], total: 1 });
+    const snapshot = snapshotTask(qc, mine.id);
+
+    placeTask(qc, { ...mine, assigneeId: BOB }, { before: mine, predicted: true });
+    expect(qc.getQueryData(next)).toEqual({ tasks: [], total: 0 });
+    expect(qc.getQueryData(undated)).toMatchObject({ total: 1 });
+    restoreTask(snapshot, { qc });
+    expect(qc.getQueryData(next)).toEqual({ tasks: [mine], total: 1 });
+
+    placeTask(qc, { ...mine, dueAt: "2026-03-05" }, { before: mine, predicted: true });
+    expect(qc.getQueryData(undated)).toEqual({ tasks: [], total: 0 });
+    restoreTask(snapshot, { qc });
+    expect(qc.getQueryData(undated)).toEqual({ tasks: [mine], total: 1 });
+  });
+
+  describe("with a turned-off person's open tasks cached", () => {
+    const theirs = (id: string) => task(id, { assigneeId: BOB, title: `Task ${id}` });
+    const listed = () => qc.getQueryData(openTasksQuery(BOB).queryKey);
+    const titles = () => listed()?.tasks.map((t) => t.title);
+
+    beforeEach(async () => {
+      const tasks = ["a", "b", "c", "d"].map(theirs);
+      vi.spyOn(api.tasks, "list").mockResolvedValue({ tasks, total: 4 });
+      await qc.fetchQuery(openTasksQuery(BOB));
+    });
+
+    it("saves other tasks as usual", () => {
+      const mine = task("m", { assigneeId: ME });
+      qc.setQueryData(queryKeys.task("m"), mine);
+      const write = beginTaskWrite(qc, "m");
+      predictTask(qc, write, { ...mine, title: "Renamed" });
+      expect(qc.getQueryData<Task>(queryKeys.task("m"))?.title).toBe("Renamed");
+      expect(commitTask(qc, { ...mine, title: "Renamed" }, write)).toBe(true);
+      endTaskWrite(qc, write, false);
+      expect(titles()).toHaveLength(4);
+    });
+
+    it("keeps that list in step with every kind of change, and puts it back on failure", () => {
+      placeTask(qc, { ...theirs("a"), title: "Renamed" }, { predicted: true });
+      expect(titles()).toEqual(["Renamed", "Task b", "Task c", "Task d"]);
+      placeTask(qc, { ...theirs("b"), status: "done", completedAt: NOW }, { predicted: true });
+      placeTask(qc, { ...theirs("c"), assigneeId: ME }, { predicted: true });
+      expect(listed()).toMatchObject({ tasks: [{ id: "a" }, { id: "d" }], total: 2 });
+      const write = beginTaskWrite(qc, "d");
+      removeTask(qc, theirs("d"), { predicted: true });
+      expect(titles()).toEqual(["Renamed"]);
+      rollBackTaskWrite(qc, write);
+      endTaskWrite(qc, write, false);
+      expect(titles()).toEqual(["Renamed", "Task d"]);
+    });
+  });
+
+  it("saves in spite of cached data of an unknown shape, and reports that once", () => {
+    const report = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const mine = task("m", { assigneeId: ME });
+    qc.setQueryData(queryKeys.task("m"), mine);
+    const odd = [
+      ["tasks", "odd"],
+      ["home", "odd"],
+      ["calendar", "odd"],
+      ["boards", "odd"],
+    ];
+    odd.push(["board", "b1", "cards", "odd"], ["task", "m", "subtasks"]);
+    for (const [index, key] of odd.entries()) qc.setQueryData(key, index % 2 ? null : { odd: true });
+    qc.setQueryData(["tasks", "list"], [mine]);
+
+    const write = beginTaskWrite(qc, "m");
+    predictTask(qc, write, { ...mine, title: "Renamed" });
+    rollBackTaskWrite(qc, write);
+    commitTask(qc, { ...mine, title: "Renamed" }, write);
+    endTaskWrite(qc, write, false);
+    removeTask(qc, mine);
+    expect(qc.getQueryData<Task>(queryKeys.task("m"))?.title).toBe("Renamed");
+    expect(report).toHaveBeenCalledTimes(odd.length + 1);
   });
 });

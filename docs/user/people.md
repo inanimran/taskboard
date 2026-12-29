@@ -29,7 +29,7 @@ history stay. Turning them back on lets them sign in again. Turning off an admin
 
 ## Forgotten passwords
 
-On the sign-in page, choose **Forgot your password? Ask an admin for a reset link.** Ask an owner or admin to make a
-reset link from your **…** menu. An admin can also set a new password for a member directly.
+If you forgot your password, ask the owner or an admin for a reset link. They choose **Create reset link** in your
+**…** menu on the People page and send it to you. An admin can also set a new password for a member directly.
 
 If nobody can sign in, use the server command in [Install and settings](install.md#accounts).

@@ -142,18 +142,23 @@ export function assignmentColumnsFor(
   };
 }
 
-/** The enabled accounts among these ids, with their usernames. */
+/**
+ * The enabled accounts among these ids, with their usernames. Call it after the board and task locks: it
+ * locks the accounts in id order, so none is turned off before the tasks given to them are written.
+ */
 export async function activeUsers(
   ctx: Ctx,
   ids: string[],
 ): Promise<Map<string, { id: string; username: string }>> {
   const out = new Map<string, { id: string; username: string }>();
-  for (const chunk of chunks([...new Set(ids)])) {
+  for (const chunk of chunks([...new Set(ids)].sort())) {
     if (!chunk.length) continue;
     const rows = await ctx.db
       .select({ id: schema.users.id, username: schema.users.username })
       .from(schema.users)
-      .where(and(inArray(schema.users.id, chunk), isNull(schema.users.disabledAt)));
+      .where(and(inArray(schema.users.id, chunk), isNull(schema.users.disabledAt)))
+      .orderBy(sql`${schema.users.id} collate "C" asc`)
+      .for("share");
     for (const row of rows) out.set(row.id, row);
   }
   return out;

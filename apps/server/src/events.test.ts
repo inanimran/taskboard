@@ -1,5 +1,6 @@
 import type { ChangeEvent } from "@taskboard/core";
 import * as schema from "@taskboard/database/schema";
+import { updateUserAdmin } from "@taskboard/platform";
 import { describe, expect, it, vi } from "vitest";
 import type { ServerEvent } from "./events";
 import {
@@ -500,6 +501,38 @@ describe("SSE", () => {
     } finally {
       await alexReader.cancel().catch(() => {});
       await blairReader.cancel().catch(() => {});
+    }
+    await streamsClosed(events);
+  });
+
+  it("asks the database only for streams that may receive an event", async () => {
+    const { app, events, db, login, user } = await setupApp();
+    const other = await addAccount(db, "other", "other password");
+    const { cookie } = await login();
+    const { cookie: otherCookie } = await login("other", "other password");
+    const readers = [];
+    for (const headers of [{ Cookie: cookie }, { Cookie: cookie }, { Cookie: otherCookie }]) {
+      const reader = (await app.request("/api/v1/events", { headers })).body?.getReader();
+      if (!reader) throw new Error("expected an SSE stream body");
+      await reader.read();
+      readers.push(reader);
+    }
+    const select = vi.spyOn(db, "select");
+    const event = { entity: "setting", id: "personal", boardId: null, action: "updated" } as const;
+    try {
+      const received = readers[2]?.read();
+      events.publish({ ...event }, { userIds: [other.id], sessionsOnly: true });
+      expect(new TextDecoder().decode((await received)?.value)).toContain('"id":"personal"');
+      expect(select).toHaveBeenCalledTimes(1);
+
+      // The one named is still checked against the account as it is now.
+      await updateUserAdmin(db, other.id, { disabled: true }, { actorId: user.id });
+      events.publish({ ...event }, { userIds: [other.id], sessionsOnly: true });
+      events.publish({ ...event, id: "shared" });
+      expect(new TextDecoder().decode((await readers[2]?.read())?.value)).toContain('"id":"shared"');
+    } finally {
+      select.mockRestore();
+      for (const reader of readers) await reader.cancel();
     }
     await streamsClosed(events);
   });

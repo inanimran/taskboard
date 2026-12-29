@@ -7,6 +7,7 @@ import type {
   UserLink,
 } from "@taskboard/client";
 import { api } from "../client";
+import { refreshAfterUserChange } from "../eventEffects";
 import { queryKeys } from "../keys";
 
 export function useUserLinks(enabled = true) {
@@ -27,13 +28,9 @@ export function useAllTokens(enabled = true) {
   });
 }
 
-function useRefreshPeople() {
+function useRefreshPeople({ onTasks = false } = {}) {
   const qc = useQueryClient();
-  return () => {
-    void qc.invalidateQueries({ queryKey: queryKeys.users });
-    void qc.invalidateQueries({ queryKey: queryKeys.userLinks });
-    void qc.invalidateQueries({ queryKey: queryKeys.tokens });
-  };
+  return () => refreshAfterUserChange(qc, { onTasks });
 }
 
 export function useCreateUser() {
@@ -47,7 +44,7 @@ export function useCreateUser() {
 }
 
 export function useUpdateUser() {
-  const refresh = useRefreshPeople();
+  const refresh = useRefreshPeople({ onTasks: true });
   return useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: UpdateUserInput }) => api.users.update(id, patch),
     onSettled: refresh,
@@ -55,9 +52,12 @@ export function useUpdateUser() {
 }
 
 export function useSetUserPassword() {
+  // A new password also revokes that person's open reset link.
+  const refresh = useRefreshPeople();
   return useMutation({
     gcTime: 0,
     mutationFn: ({ id, password }: { id: string; password: string }) => api.users.setPassword(id, password),
+    onSettled: refresh,
   });
 }
 

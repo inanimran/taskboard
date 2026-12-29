@@ -185,6 +185,7 @@ export const taskPatchSchema = z
     addDependsOn: z.array(idSchema).max(200).optional(),
     removeDependsOn: z.array(idSchema).max(200).optional(),
     expected: taskPatchExpectedSchema.optional(),
+    undo: z.object({ assigneeId: idSchema.nullable() }).strict().optional(),
   })
   .strict();
 
@@ -231,6 +232,7 @@ export const taskQuerySchema = z
     assigneeId: z.union([idSchema, z.array(idSchema)]).optional(),
     dueFrom: dateStringSchema.optional(),
     dueTo: dateStringSchema.optional(),
+    noDate: z.union([z.boolean(), z.stringbool()]).optional(),
     parentTaskId: idSchema.nullish(),
     q: z.string().max(200).optional(),
     property: z.string().min(1).max(100).optional(),

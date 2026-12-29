@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { MeResponse, SetupAccountInput, SetupStatus, UserListItem } from "@taskboard/client";
 import { isMultiUser } from "../../lib/assigning";
 import { api, isApiError, signOutLocally } from "../client";
+import { refreshAfterUserChange } from "../eventEffects";
 import { queryKeys } from "../keys";
 import { meQuery } from "../queries";
 
@@ -76,6 +77,7 @@ export function useChangePassword() {
       api.auth.changePassword(current, next),
     onSuccess: (res) => {
       qc.setQueryData<MeResponse>(queryKeys.auth, { user: res.user, token: null });
+      refreshAfterUserChange(qc, { onTasks: false });
     },
   });
 }
@@ -92,6 +94,7 @@ export function useChangeUsername() {
         user: res.user,
         token: prev?.token ?? null,
       }));
+      refreshAfterUserChange(qc, { onTasks: true });
     },
   });
 }
@@ -108,6 +111,7 @@ export function useChangeEmail() {
         user: res.user,
         token: prev?.token ?? null,
       }));
+      refreshAfterUserChange(qc, { onTasks: false });
     },
   });
 }

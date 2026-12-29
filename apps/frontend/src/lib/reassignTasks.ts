@@ -1,4 +1,4 @@
-import type { Task } from "@taskboard/client";
+import type { Task, TaskListResult } from "@taskboard/client";
 
 /** The server accepts at most this many task ids in one bulk request. */
 export const BULK_REASSIGN_MAX = 5000;
@@ -52,9 +52,9 @@ export async function reassignTasksInBulk(
       try {
         const result = (await undo(batch.batchId)) as BulkUndoLike | undefined;
         if (result?.status === "partially_undone") {
-          const skipped = result.skipped?.length ?? 0;
+          // Each skipped entry is a task that could not go back, so it stayed moved.
           const total = typeof result.tasks === "number" ? result.tasks : batch.tasks;
-          movedTasks += Math.max(0, total - skipped);
+          movedTasks += Math.min(total, Math.max(1, result.skipped?.length ?? 0));
         }
       } catch {
         movedTasks += batch.tasks;
@@ -102,9 +102,9 @@ export async function fetchAllOpenTasks(
     status: "open";
     limit: number;
     offset: number;
-  }) => Promise<{ tasks: Task[]; total: number }>,
+  }) => Promise<TaskListResult>,
   pageSize = 500,
-): Promise<Task[]> {
+): Promise<TaskListResult> {
   const size = Math.min(500, Math.max(1, Math.floor(pageSize)));
   const byId = new Map<string, Task>();
   let offset = 0;
@@ -116,5 +116,5 @@ export async function fetchAllOpenTasks(
     offset += page.tasks.length;
     if (page.tasks.length === 0) break;
   } while (offset < total);
-  return [...byId.values()];
+  return { tasks: [...byId.values()], total: byId.size };
 }

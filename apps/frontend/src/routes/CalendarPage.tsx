@@ -126,6 +126,7 @@ export function CalendarPage() {
     {
       status: "open",
       parentTaskId: null,
+      noDate: true,
       limit: 100,
       ...(assigneeId !== undefined ? { assigneeId } : {}),
     },
@@ -133,10 +134,7 @@ export function CalendarPage() {
   );
   const noDateTasks = useMemo(
     () =>
-      (noDateData?.tasks ?? [])
-        .filter((task) => !task.dueAt)
-        .sort((a, b) => (b.createdAt ?? "").localeCompare(a.createdAt ?? ""))
-        .map((task) => ({ ...task, day: "", at: null }) as unknown as CalendarTask),
+      (noDateData?.tasks ?? []).map((task) => ({ ...task, day: "", at: null }) as unknown as CalendarTask),
     [noDateData],
   );
 

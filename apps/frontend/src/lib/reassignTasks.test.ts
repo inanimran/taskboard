@@ -85,6 +85,21 @@ describe("reassigning open tasks", () => {
     ).rejects.toMatchObject({ name: "ReassignRollbackError", movedTasks: 1 });
   });
 
+  it.each([1, 3])("counts the %i of 3 tasks that stayed moved after a partial rollback", async (stayed) => {
+    const bulk = vi
+      .fn()
+      .mockResolvedValueOnce({ batchId: "batch-1", tasks: 3 })
+      .mockRejectedValueOnce(new Error("offline"));
+    const undo = async () => ({
+      status: "partially_undone",
+      skipped: Array.from({ length: stayed }, () => "assigneeId"),
+      tasks: 3,
+    });
+    await expect(
+      reassignTasksInBulk(["t1", "t2", "t3", "t4"], "u-bob", bulk, undo, { chunkSize: 3 }),
+    ).rejects.toMatchObject({ name: "ReassignRollbackError", movedTasks: stayed });
+  });
+
   it("combines undo answers and reports how many tasks went back", async () => {
     expect(
       await undoReassignBatches(["a", "b"], async (id) =>
@@ -113,7 +128,8 @@ describe("reassigning open tasks", () => {
       total: 3,
     }));
     const list = vi.fn(async ({ offset }: { offset: number }) => pages[offset] ?? { tasks: [], total: 3 });
-    const tasks = await fetchAllOpenTasks("u-off", list, 1);
+    const { tasks, total } = await fetchAllOpenTasks("u-off", list, 1);
+    expect(total).toBe(3);
     expect(tasks.map((task) => task.id)).toEqual(["t0", "t1", "t2"]);
     expect(list).toHaveBeenCalledTimes(3);
   });

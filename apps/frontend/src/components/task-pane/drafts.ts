@@ -1,10 +1,17 @@
 import type { MeResponse } from "@taskboard/client";
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
-import { onAccountChange, onSignOut, queryClient } from "../../api/client";
+import { currentAccount, onAccountChange, onSignOut, queryClient } from "../../api/client";
 import { queryKeys } from "../../api/keys";
 import { randomId } from "../../api/ownEvents";
 
-const PREFIX = "taskboard-draft:";
+const ROOT = "taskboard-draft:";
+
+/**
+ * Where an account's drafts are stored. Each has its own place, so a tab that still shows the previous
+ * person neither reads, overwrites nor clears what the one signed in now has typed.
+ */
+const prefixOf = (account = currentAccount()) => `${ROOT}${account ?? "nobody"}:`;
+
 export const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const listeners = new Set<() => void>();
 const storageListeners = new Map<string, Set<() => void>>();
@@ -99,30 +106,34 @@ export function parseDraftRecord(raw: string | null): DraftRecord | null {
 
 export function readDraftRecord(key: string): DraftRecord | null {
   try {
-    return parseDraftRecord(localStorage.getItem(`${PREFIX}${key}`));
+    return parseDraftRecord(localStorage.getItem(`${prefixOf()}${key}`));
   } catch {
     return null;
   }
 }
 
-export function pruneExpiredDraft(key: string): void {
+function pruneExpired(name: string): void {
   try {
-    const raw = localStorage.getItem(`${PREFIX}${key}`);
-    if (raw !== null && parseDraftRecord(raw) === null) localStorage.removeItem(`${PREFIX}${key}`);
+    const raw = localStorage.getItem(name);
+    if (raw !== null && parseDraftRecord(raw) === null) localStorage.removeItem(name);
   } catch {
     try {
-      localStorage.removeItem(`${PREFIX}${key}`);
+      localStorage.removeItem(name);
     } catch {
       // Ignore storage access errors.
     }
   }
 }
 
-/** Removes every expired draft, once when the app starts. */
+export function pruneExpiredDraft(key: string): void {
+  pruneExpired(`${prefixOf()}${key}`);
+}
+
+/** Removes every expired draft, whoever wrote it, once when the app starts. */
 export function sweepExpiredDrafts(): void {
   try {
-    const keys = Object.keys(localStorage).filter((key) => key.startsWith(PREFIX));
-    for (const key of keys) pruneExpiredDraft(key.slice(PREFIX.length));
+    const names = Object.keys(localStorage).filter((name) => name.startsWith(ROOT));
+    for (const name of names) pruneExpired(name);
   } catch {
     // Ignore storage access errors.
   }
@@ -140,7 +151,7 @@ export function writeDraftRecord(
   if (!draftBlock.blocked) {
     try {
       if (record === null) {
-        localStorage.removeItem(`${PREFIX}${key}`);
+        localStorage.removeItem(`${prefixOf()}${key}`);
       } else {
         const payload: DraftRecord = {
           value: record.value,
@@ -149,7 +160,7 @@ export function writeDraftRecord(
           idempotencyKey: record.idempotencyKey ?? null,
           savedAt: Date.now(),
         };
-        localStorage.setItem(`${PREFIX}${key}`, JSON.stringify(payload));
+        localStorage.setItem(`${prefixOf()}${key}`, JSON.stringify(payload));
       }
     } catch {
       // Ignore storage access errors in private mode.
@@ -158,14 +169,19 @@ export function writeDraftRecord(
   emit();
 }
 
-/** Removes all stored drafts and forgets their sends. Used on a deliberate sign-out. */
-export function clearDrafts(): void {
+function removeStoredDrafts(account: string | null): void {
   try {
-    const keys = Object.keys(localStorage).filter((key) => key.startsWith(PREFIX));
-    for (const key of keys) localStorage.removeItem(key);
+    const prefix = prefixOf(account);
+    const names = Object.keys(localStorage).filter((name) => name.startsWith(prefix));
+    for (const name of names) localStorage.removeItem(name);
   } catch {
     // Ignore storage access errors.
   }
+}
+
+/** Removes the drafts of the account this tab showed until now, and forgets their sends. */
+function clearDrafts(account: string | null): void {
+  removeStoredDrafts(account);
   senderStates.clear();
   emit();
 }
@@ -173,11 +189,13 @@ export function clearDrafts(): void {
 /** Whether any stored draft has text waiting to be sent or saved. */
 export function hasUnsavedDraftText(): boolean {
   try {
+    const prefix = prefixOf();
     return Object.keys(localStorage)
-      .filter((key) => key.startsWith(PREFIX))
-      .some((key) => {
-        if (key === `${PREFIX}new-board:request`) return false;
-        const record = readDraftRecord(key.slice(PREFIX.length));
+      .filter((name) => name.startsWith(prefix))
+      .some((name) => {
+        const key = name.slice(prefix.length);
+        if (key === "new-board:request") return false;
+        const record = readDraftRecord(key);
         return Boolean(record?.value.trim());
       });
   } catch {
@@ -214,11 +232,12 @@ export function useStoredDraft(key: string): [string | null, (value: string | nu
  */
 export function readDraftRecords(prefix: string): Map<string, DraftRecord> {
   try {
-    const start = `${PREFIX}${prefix}`;
+    const mine = prefixOf();
+    const start = `${mine}${prefix}`;
     const found = Object.keys(localStorage)
       .filter((key) => key.startsWith(start))
       .flatMap((key) => {
-        const record = readDraftRecord(key.slice(PREFIX.length));
+        const record = readDraftRecord(key.slice(mine.length));
         return record ? [[key.slice(start.length), record] as const] : [];
       });
     return new Map(found.sort(([, a], [, b]) => a.savedAt - b.savedAt));
@@ -230,12 +249,13 @@ export function readDraftRecords(prefix: string): Map<string, DraftRecord> {
 /** A task's stored texts, one per field that has any. */
 function readTaskDrafts(taskId: string): Array<{ field: string; value: string }> {
   try {
-    const prefix = `${PREFIX}${taskId}:`;
+    const mine = prefixOf();
+    const prefix = `${mine}${taskId}:`;
     return Object.keys(localStorage)
       .filter((key) => key.startsWith(prefix))
       .sort()
       .flatMap((key) => {
-        const value = readDraft(key.slice(PREFIX.length));
+        const value = readDraft(key.slice(mine.length));
         return value?.trim() ? [{ field: key.slice(prefix.length), value }] : [];
       });
   } catch {
@@ -458,9 +478,12 @@ if (typeof window !== "undefined") {
   draftChannel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel("taskboard-drafts");
   if (draftChannel) {
     draftChannel.onmessage = (event) => {
-      if (event.data === "signed-out") {
+      if (event.data?.signedOut !== undefined) {
+        const account = event.data.signedOut as string | null;
+        // It can arrive late, when this tab already shows somebody else.
+        if (account !== currentAccount()) return removeStoredDrafts(account);
         draftBlock = draftBlockAfterSignOut(draftBlock, true);
-        clearDrafts();
+        clearDrafts(account);
       } else if (event.data === "signed-in") {
         const me = queryClient.getQueryData<MeResponse | null>(queryKeys.auth);
         if (draftBlock.blocked || (!me?.user && !me?.token))
@@ -476,8 +499,9 @@ if (typeof window !== "undefined") {
       }
       return;
     }
-    if (!event.key.startsWith(PREFIX)) return;
-    storedChange(event.key.slice(PREFIX.length), parseDraftRecord(event.newValue));
+    const prefix = prefixOf();
+    if (!event.key.startsWith(prefix)) return;
+    storedChange(event.key.slice(prefix.length), parseDraftRecord(event.newValue));
   });
   queryClient.getQueryCache().subscribe((event) => {
     if (event.type !== "updated" || event.query.queryKey[0] !== queryKeys.auth[0]) return;
@@ -499,10 +523,9 @@ if (typeof window !== "undefined") {
 onSignOut((deliberate) => {
   if (!deliberate) return;
   draftBlock = draftBlockAfterSignOut(draftBlock, true);
-  clearDrafts();
-  draftChannel?.postMessage("signed-out");
+  const account = currentAccount();
+  clearDrafts(account);
+  draftChannel?.postMessage({ signedOut: account });
 });
 
-onAccountChange(() => {
-  clearDrafts();
-});
+onAccountChange(clearDrafts);

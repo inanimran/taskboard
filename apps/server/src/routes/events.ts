@@ -51,10 +51,12 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         ) {
           return false;
         }
+        // Most events are for one person; only a stream that may receive it asks the database.
+        const named = audience.userIds?.includes(streamAuth.userId) ?? false;
+        if (!named && !audience.roles?.length) return false;
         const user = await getUser(db, streamAuth.userId);
         if (!user || user.disabledAt !== null) return false;
-        if (audience.userIds?.includes(user.id)) return true;
-        return Boolean(audience.roles?.includes(user.role));
+        return named || Boolean(audience.roles?.includes(user.role));
       };
 
       const send = (event: ServerEvent) => {

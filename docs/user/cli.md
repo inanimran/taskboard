@@ -9,10 +9,10 @@ pnpm install
 alias taskboard="$PWD/apps/cli/node_modules/.bin/tsx $PWD/apps/cli/src/main.ts"
 ```
 
-Create an API token in Settings, then sign in once:
+Create an agent key in Settings, then sign in once:
 
 ```bash
-taskboard login --url http://<your-server>:4820 --token <your-token>
+taskboard login --url http://<your-server>:4820 --token <your-key>
 ```
 
 This saves both in `~/.config/taskboard/config.json`. `TASKBOARD_URL` and `TASKBOARD_TOKEN` work too.
@@ -41,9 +41,9 @@ taskboard rm WEB-12 --yes
 ```
 
 `done` with several tasks completes the ones it can. It prints an error for each of the others and then exits
-with 1. Without a connection or a valid token it stops at the first one.
+with 1. Without a connection or a valid key it stops at the first one.
 
-People are named by username or `@username`. `me` means the person who owns the API token, and `users` lists people
+People are named by username or `@username`. `me` means the person who owns the agent key, and `users` lists people
 you can assign. Every command has `--help`.
 
 ## In scripts

@@ -73,11 +73,11 @@ taskboard is made for a home network or a VPN such as Tailscale. Don't put it on
 
 ## Connect an agent
 
-Create an API token in Settings, then add taskboard to your agent. For Claude Code:
+Create an agent key in Settings, then add taskboard to your agent. For Claude Code:
 
 ```bash
 claude mcp add --scope user --transport http taskboard http://<your-server>:4820/mcp \
-  --header "Authorization: Bearer <your-token>"
+  --header "Authorization: Bearer <your-key>"
 ```
 
 [Connect an agent](docs/user/mcp.md) has the settings for Codex, OpenCode and other agents and what they can do.
@@ -86,6 +86,7 @@ claude mcp add --scope user --transport http taskboard http://<your-server>:4820
 
 - [Install and settings](docs/user/install.md)
 - [People and accounts](docs/user/people.md)
+- [Assigning tasks](docs/user/assigning.md)
 - [Connect an agent (MCP)](docs/user/mcp.md)
 - [Set up taskboard with an agent](docs/user/agents.md)
 - [Command line](docs/user/cli.md)

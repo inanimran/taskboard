@@ -442,6 +442,75 @@ it("serializes assigning with turning the account off and leaves a valid row bot
   expect(problems.rows).toEqual([]);
 });
 
+it.each([
+  ["duplicate", (ctx: Ctx, id: string) => duplicateTask(ctx, id)],
+  ["repeat", (ctx: Ctx, id: string) => completeTask(ctx, id)],
+])("never gives a %s to an account that is being turned off", async (_name, copy) => {
+  const ctx = await setup({ actor: "owner", role: "owner" });
+  const bob = await createTestCtx({ db: ctx.db, actor: "bob" });
+  const ownerId = String(ctx.userId);
+  const bobId = String(bob.userId);
+  const board = await createBoard(ctx, { name: "Copies" });
+  const task = await createTask(ctx, {
+    boardId: board.id,
+    title: "Weekly",
+    dueAt: "2026-03-02",
+    recurrence: "weekly",
+    assigneeId: bobId,
+  });
+  const outcome = await race(
+    ctx,
+    (c) => updateUserAdmin(c.db, bobId, { disabled: true }, { actorId: ownerId }),
+    (c) => copy(c, task.id),
+  );
+  expect(outcome.error).toBeUndefined();
+  const rows = await ctx.db.select({ id: A.id, assigneeId: A.assigneeId }).from(A);
+  expect(rows).toHaveLength(2);
+  expect(rows.find((row) => row.id !== task.id)?.assigneeId).toBeNull();
+});
+
+it.each([
+  ["one task with both below it", (ctx: Ctx, parent: string) => completeTask(ctx, parent)],
+  [
+    "both in one bulk edit",
+    (ctx: Ctx, _parent: string, ids: string[]) => bulkUpdateTasks(ctx, ids, { complete: true }),
+  ],
+])("locks the people of repeating tasks in the order account changes do: %s", async (_name, complete) => {
+  const ctx = await setup({ actor: "owner", role: "owner" });
+  const people = [
+    await createTestCtx({ db: ctx.db, actor: "bob" }),
+    await createTestCtx({ db: ctx.db, actor: "carol" }),
+  ];
+  const [low, high] = people.map(({ userId }) => String(userId)).sort();
+  const board = await createBoard(ctx, { name: "Lock order" });
+  const parent = await createTask(ctx, { boardId: board.id, title: "Parent" });
+  const ids: string[] = [];
+  // The first to repeat belongs to the last account in id order.
+  for (const assigneeId of [high, low]) {
+    const repeating = { title: "Weekly", dueAt: "2026-03-02", recurrence: "weekly", assigneeId };
+    ids.push((await createTask(ctx, { ...repeating, parentTaskId: parent.id })).id);
+  }
+  // As an account change does: it has the first account and then wants the second.
+  let change: Ctx | undefined;
+  const lockUser = (c: Ctx, id: string | undefined) =>
+    c.db.execute(sql`select id from users where id = ${id} for no key update nowait`);
+  const outcome = await race(
+    ctx,
+    async (c) => {
+      change = c;
+      await lockUser(c, low);
+    },
+    (c) => complete(c, parent.id, ids),
+    // Not granted when the completion already holds it while waiting for the first.
+    async () => {
+      if (change) await lockUser(change, high);
+    },
+  );
+  expect(outcome.error).toBeUndefined();
+  const open = await ctx.db.select({ assigneeId: A.assigneeId }).from(A).where(eq(A.status, "open"));
+  expect(open.flatMap((row) => row.assigneeId ?? []).sort()).toEqual([low, high]);
+});
+
 it("lets two assignments to one person run together while turning that account off waits", async () => {
   const ctx = await setup({ actor: "owner", role: "owner" });
   const ownerId = ctx.userId;

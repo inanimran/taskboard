@@ -12,8 +12,10 @@ import type {
   TaskBreadcrumbItem,
   TaskDependencyRef,
   TaskListResult,
+  TaskQuery,
   UserListItem,
 } from "@taskboard/client";
+import { type PersonRef, questionRecipient, reminderRecipient } from "../../lib/assigning";
 import { addDays, compareDueAt, dayKey, dueDay, dueState, isDateOnly, safeTimezone } from "../../lib/date";
 import { noteMotion } from "../../lib/motion";
 import { queryKeys } from "../keys";
@@ -108,19 +110,17 @@ function mapLists(view: TaskView, data: unknown, map: Mapper): unknown {
   return map(data as CachedTask[], "");
 }
 
-/** Whether an attention row still belongs on this person's Home after an assignee change. */
-function attentionAllowed(
-  kind: "reminders" | "needsYou" | "assignedToYou",
-  task: CachedTask,
-  myUserId: string | undefined,
-): boolean {
-  if (kind === "assignedToYou") {
-    if (task.status !== "open" || task.assignmentSeenAt !== null) return false;
-    return myUserId ? task.assigneeId === myUserId : task.assigneeId !== null;
-  }
-  // A task given to somebody else leaves my reminders and questions at once.
-  return !myUserId || task.assigneeId === null || task.assigneeId === myUserId;
+type Viewer = Pick<Placing, "me" | "users">;
+
+/** Whether an open task shows the notice that it was assigned to me. */
+function isNewToMe(task: CachedTask, { me }: Viewer): boolean {
+  if (task.status !== "open" || task.assignmentSeenAt !== null) return false;
+  return me ? task.assigneeId === me.id : task.assigneeId !== null;
 }
+
+/** A reminder or question that now waits for somebody else leaves Home; one nobody can place stays. */
+const staysWithMe = (recipient: PersonRef | null, { me }: Viewer) =>
+  !me || !recipient || recipient.id === me.id;
 
 /**
  * Home's reminders, open questions and assignment notices repeat tasks that are also in a group, or
@@ -130,8 +130,10 @@ function mapHomeAttention(
   home: HomeTaskGroups,
   id: string,
   map: (task: CachedTask) => CachedTask | null,
-  { myUserId, candidate }: { myUserId?: string; candidate?: CachedTask } = {},
+  viewer: Viewer,
+  candidate?: CachedTask,
 ) {
+  const { me, users } = viewer;
   // Data from an older server or cache may not have these lists.
   const { reminders = [], needsYou = [], assignedToYou = [] } = home;
   type Row = HomeTaskGroups["today"][number];
@@ -139,7 +141,7 @@ function mapHomeAttention(
   const nextReminders = reminders.flatMap((t) => {
     if (t.id !== id) return [t];
     const next = map(t) as Row | null;
-    const keep = next && attentionAllowed("reminders", next, myUserId) ? next : null;
+    const keep = next && staysWithMe(reminderRecipient(next, users, me), viewer) ? next : null;
     if (keep !== t) remindersChanged = true;
     return keep ? [keep] : [];
   });
@@ -147,7 +149,7 @@ function mapHomeAttention(
   const nextQuestions = needsYou.flatMap((q) => {
     if (q.task.id !== id) return [q];
     const task = map(q.task) as Row | null;
-    if (!task || !attentionAllowed("needsYou", task, myUserId)) {
+    if (!task || !staysWithMe(questionRecipient(q.comment, task.assignee, users, me), viewer)) {
       questionsChanged = true;
       return [];
     }
@@ -160,12 +162,12 @@ function mapHomeAttention(
     const mapped = assignedToYou.flatMap((t) => {
       if (t.id !== id) return [t];
       const next = map(t) as Row | null;
-      const keep = next && attentionAllowed("assignedToYou", next, myUserId) ? next : null;
+      const keep = next && isNewToMe(next, viewer) ? next : null;
       if (keep !== t) assignedChanged = true;
       return keep ? [keep] : [];
     });
     nextAssigned = mapped;
-  } else if (candidate && attentionAllowed("assignedToYou", candidate, myUserId)) {
+  } else if (candidate && isNewToMe(candidate, viewer)) {
     nextAssigned = [candidate as Row, ...assignedToYou].slice(0, HOME_CAP);
     assignedChanged = true;
   }
@@ -187,11 +189,40 @@ function mapHomeAttention(
 /** Home's assignment notice holds at most this many rows. */
 const HOME_CAP = 20;
 
+/** Whether cached data looks like what the code below expects under its key. */
+function hasKnownShape({ queryKey, state }: Query): boolean {
+  if (queryKey[0] === "boards") return Array.isArray(state.data);
+  const view = viewOf(queryKey);
+  if (!view) return true;
+  const data = state.data as Record<string, unknown> | null;
+  if (view === "cards") {
+    const columns = data?.columns as BoardCards["columns"] | undefined;
+    return Array.isArray(columns) && columns.every((column) => Array.isArray(column?.tasks));
+  }
+  if (view === "home")
+    return Boolean(data?.counts) && HOME_GROUPS.every((name) => Array.isArray(data?.[name]));
+  return Array.isArray(view === "search" ? data?.tasks : data);
+}
+
+const reportedShapes = new WeakSet<Query>();
+
+/**
+ * The cached queries with data. One that doesn't fit its key is left out, because it must never stop a
+ * save; it is a mistake in the code all the same, so development says so.
+ */
 const taskQueries = (qc: QueryClient) =>
   qc
     .getQueryCache()
     .getAll()
-    .filter((query) => query.state.data !== undefined);
+    .filter((query) => {
+      if (query.state.data === undefined) return false;
+      if (hasKnownShape(query)) return true;
+      if (import.meta.env.DEV && !reportedShapes.has(query)) {
+        reportedShapes.add(query);
+        console.error("Cached data does not fit its key", query.queryKey);
+      }
+      return false;
+    });
 
 /** A row without the fields its view added, which mean nothing in other views. */
 function plainTask(row: CachedTask & Partial<ViewFields>): CachedTask {
@@ -254,10 +285,7 @@ export function patchTask(qc: QueryClient, idOrKey: string, patch: (task: Cached
       const id = findTaskInCaches(qc, idOrKey)?.id ?? idOrKey;
       writeQuery(
         query,
-        mapHomeAttention(home, id, (t) => mergeTask(t, patch(t)), {
-          myUserId: placing.myUserId,
-          candidate: patched,
-        }),
+        mapHomeAttention(home, id, (t) => mergeTask(t, patch(t)), placing, patched),
       );
     } else if (view) writeQuery(query, mapLists(view, data, replace));
     else if (query.queryKey[0] === "task" && query.queryKey.length === 2) {
@@ -368,15 +396,23 @@ function homeGroupOf(task: CachedTask, tz: string, myUserId?: string): HomeGroup
   return (dueDay(task.dueAt, tz) ?? "") <= addDays(dayKey(new Date(), tz), 7) ? "upcoming" : null;
 }
 
-type Placing = { tz: string | undefined; boards: BoardListResult | undefined; myUserId: string | undefined };
+type Placing = {
+  tz: string | undefined;
+  boards: BoardListResult | undefined;
+  me: MeResponse["user"] | undefined;
+  myUserId: string | undefined;
+  users: UserListItem[];
+};
 
 function placingOf(qc: QueryClient): Placing {
   const settings = qc.getQueryData<Settings>(queryKeys.settings);
-  const me = qc.getQueryData<MeResponse>(queryKeys.auth);
+  const me = qc.getQueryData<MeResponse>(queryKeys.auth)?.user;
   return {
     tz: settings && safeTimezone(settings.personal.timezone),
     boards: qc.getQueryData<BoardListResult>(queryKeys.boards()),
-    myUserId: me?.user?.id,
+    me,
+    myUserId: me?.id,
+    users: qc.getQueryData<UserListItem[]>(queryKeys.users) ?? [],
   };
 }
 
@@ -389,7 +425,13 @@ function targetList(
   task: CachedTask,
   { tz, boards, myUserId }: Placing,
 ): string | null | undefined {
-  if (view === "search") return undefined;
+  if (view === "search") {
+    // Where a task joins such a list only the server knows, but some changes surely take it out.
+    const { noDate, assigneeId, status } = (key[1] ?? {}) as TaskQuery;
+    if (status && status !== "all" && status !== task.status) return null;
+    if (noDate !== undefined && noDate !== !task.dueAt) return null;
+    return matchesAssigneeQuery(assigneeId, task, myUserId) === false ? null : undefined;
+  }
   if (view === "subtasks") {
     if (!task.parentTaskId) return null;
     if (key[1] === task.parentTaskId) return "";
@@ -521,7 +563,7 @@ export function placeTask(
     });
     if (view !== "home" || target === undefined) {
       writeQuery(query, placed);
-      if (target === undefined && !predicted) refetchQueries(qc, [query]);
+      if ((target === undefined || view === "search") && !predicted) refetchQueries(qc, [query]);
       continue;
     }
 
@@ -529,10 +571,7 @@ export function placeTask(
     const home = moveHomeCount(data as HomeTaskGroups, placed as HomeTaskGroups, from ?? null, target);
     writeQuery(
       query,
-      mapHomeAttention(home, task.id, (t) => mergeTask(t, task), {
-        myUserId: placing.myUserId,
-        candidate: task,
-      }),
+      mapHomeAttention(home, task.id, (t) => mergeTask(t, task), placing, task),
     );
     if (!predicted) refillHome(qc, query);
   }
@@ -593,7 +632,7 @@ export function removeTask(
     const home = moveHomeCount(data as HomeTaskGroups, removed as HomeTaskGroups, from, null);
     writeQuery(
       query,
-      mapHomeAttention(home, task.id, () => null, { myUserId: placing.myUserId }),
+      mapHomeAttention(home, task.id, () => null, placing),
     );
     if (!predicted) refillHome(qc, query);
   }
@@ -650,7 +689,7 @@ export function dropDeletedTask(
     if (task !== root || !rowsRemoved) removeTask(qc, task);
   }
   if (rowsRemoved)
-    for (const query of qc.getQueryCache().findAll({ queryKey: queryKeys.home() })) refillHome(qc, query);
+    for (const query of taskQueries(qc)) if (query.queryKey[0] === "home") refillHome(qc, query);
   for (const query of qc.getQueryCache().findAll({ queryKey: ["task"] })) {
     const key = String(query.queryKey[1]);
     if ([...deleted.values()].some((task) => matchesTask(task, key))) removeWhenUnused(qc, query);
@@ -717,9 +756,9 @@ export function adjustBoardCounts(
       return [0, 0] as const;
     return [1, dueState(task.dueAt, { tz, now }) === "overdue" ? 1 : 0] as const;
   };
-  for (const query of qc.getQueryCache().findAll({ queryKey: queryKeys.boards() })) {
-    const boards = query.state.data as BoardListResult | undefined;
-    if (!boards) continue;
+  for (const query of taskQueries(qc)) {
+    if (query.queryKey[0] !== "boards") continue;
+    const boards = query.state.data as BoardListResult;
     let changed = false;
     const next = boards.map((board) => {
       // The old share is what the server counted when it answered, before more tasks became overdue.

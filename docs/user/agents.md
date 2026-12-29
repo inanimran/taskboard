@@ -16,7 +16,7 @@ in order. If something is not as described, stop and tell the user instead of wo
 - Never delete or overwrite an existing `postgres` folder, `.env` or database.
 - The user chooses the username, email and password in the browser. Don't ask for the password or create the account yourself.
 - Don't open taskboard to the internet: no router, firewall, tunnel or public proxy changes.
-- Don't repeat the API token in your messages, and don't write it to a file that is committed to git.
+- Don't repeat the agent key in your messages, and don't write it to a file that is committed to git.
 - Ask before you install software or use `sudo`.
 
 ## 1. Ask the user
@@ -67,12 +67,12 @@ code, and ask them to:
 
 1. open the address, enter the code and choose a username, email and password
 2. create a first board
-3. open Settings, create an API token named after you, for example "Claude", and give it to you
+3. open Settings, create an agent key named after you, for example "Claude", and give it to you
 
 The address is `http://<ip>:4820` with the machine's address on the home network or VPN. Use `localhost` only when the
 user sits at that machine.
 
-If the user prefers not to paste the token here, give them the command from step 4 with `<token>` in it, so they can
+If the user prefers not to paste the key here, give them the command from step 4 with `<key>` in it, so they can
 run it themselves.
 
 ## 4. Connect yourself
@@ -82,12 +82,12 @@ OpenCode and others:
 https://raw.githubusercontent.com/inanimran/taskboard/main/docs/user/mcp.md
 
 - Address: `http://<address>:4820/mcp`
-- Header: `Authorization: Bearer <token>`
+- Header: `Authorization: Bearer <key>`
 
-Test the address and token before you go on. This must answer with the token's name:
+Test the address and key before you go on. This must answer with the key's name:
 
 ```bash
-curl -fsS -H "Authorization: Bearer <token>" http://<address>:4820/api/v1/auth/me
+curl -fsS -H "Authorization: Bearer <key>" http://<address>:4820/api/v1/auth/me
 ```
 
 MCP servers are usually loaded when a session starts, so ask the user to start a new one.

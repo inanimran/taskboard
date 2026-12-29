@@ -4,7 +4,7 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { TRASH_TYPES, type TrashType } from "../constants";
 import { type Ctx, emitChange, StartOver, snapshot, tx } from "../ctx";
-import { canRestoreComment } from "./commentAccess";
+import { restorableComments } from "./commentAccess";
 import { emitDependencyNeighborUpdates, pruneRestoredDependencyCycles } from "./dependencies";
 import { purgeIdempotencyKeys } from "./idempotency";
 import { lockBoardList, lockBoards, lockFound, lockTasks } from "./locks";
@@ -519,16 +519,7 @@ export async function restoreBatch(
     }
     if (root.type === "comment") {
       await assertParentLive(ctx, "task", rootRow.taskId as string, batchId);
-      if (
-        !(await canRestoreComment(
-          ctx,
-          {
-            authorUserId: (rootRow.authorUserId as string | null) ?? null,
-            authorLabel: (rootRow.authorLabel as string | null) ?? null,
-          },
-          (rootRow.deletedByUserId as string | null) ?? null,
-        ))
-      ) {
+      if (!(await restorableComments(ctx, [commentOwnership(rootRow)])).size) {
         throw new ServiceError("forbidden", "You can only restore your own comments.");
       }
     }
@@ -663,6 +654,13 @@ export async function restoreBatch(
   });
 }
 
+const commentOwnership = (row: AnyRow) => ({
+  id: row.id,
+  authorUserId: (row.authorUserId as string | null) ?? null,
+  authorLabel: (row.authorLabel as string | null) ?? null,
+  deletedByUserId: (row.deletedByUserId as string | null) ?? null,
+});
+
 export type TrashItem = {
   type: TrashType;
   id: string;
@@ -775,14 +773,7 @@ async function readTrash(
       deletedAt: row.deletedAt,
       deletedBy: row.deletedBy ?? "",
       batchId: batchIdOf("comment", row.id),
-      canRestore: await canRestoreComment(
-        ctx,
-        {
-          authorUserId: (row.authorUserId as string | null) ?? null,
-          authorLabel: (row.authorLabel as string | null) ?? null,
-        },
-        (row.deletedByUserId as string | null) ?? null,
-      ),
+      canRestore: false,
     });
   }
 
@@ -790,7 +781,13 @@ async function readTrash(
   const total = items.length;
   const offset = Math.max(0, Math.floor(opts.offset ?? 0));
   const limit = Math.max(1, Math.floor(opts.limit ?? 50));
-  return { items: items.slice(offset, offset + limit), total };
+  const page = items.slice(offset, offset + limit);
+  // Only the comments on this page need their writers looked up.
+  const shown = new Set(page.filter((item) => item.type === "comment").map((item) => item.id));
+  const comments = commentRows.filter((row) => shown.has(row.id)).map(commentOwnership);
+  const restorable = new Set([...(await restorableComments(ctx, comments))].map(({ id }) => id));
+  for (const item of page) if (restorable.has(item.id)) item.canRestore = true;
+  return { items: page, total };
 }
 
 /** Trash batches with a row deleted before `cutoff`, and the boards they are on. */

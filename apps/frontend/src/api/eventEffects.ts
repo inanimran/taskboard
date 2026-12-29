@@ -1,3 +1,4 @@
+import type { QueryClient } from "@tanstack/react-query";
 import { queryKeys } from "./keys";
 
 export type EventQueryPlan = {
@@ -25,7 +26,26 @@ export function accountEventQueryKeys(entity: string): readonly (readonly unknow
 /** A user change that can alter names or who can be assigned refreshes task views too. */
 export function userEventQueryKeys(action: string): readonly (readonly unknown[])[] | null {
   if (action !== "updated") return null;
-  return [queryKeys.home(), queryKeys.tasks(), queryKeys.calendar(), ["board"]];
+  return [
+    queryKeys.home(),
+    queryKeys.tasks(),
+    queryKeys.calendar(),
+    queryKeys.activityUnseen,
+    ["board"],
+    ["task"],
+  ];
+}
+
+/**
+ * Refreshes in the tab that changed an account what the event refreshes in the others; it ignores its own.
+ * `onTasks` is for changes that show on tasks: a name, a role, or turning somebody on or off.
+ */
+export function refreshAfterUserChange(qc: QueryClient, { onTasks }: { onTasks: boolean }): void {
+  const keys = [
+    ...(accountEventQueryKeys("user") ?? []),
+    ...(onTasks ? (userEventQueryKeys("updated") ?? []) : []),
+  ];
+  for (const queryKey of keys) void qc.invalidateQueries({ queryKey });
 }
 
 /** "Got it" and opening a task only touch Home and the sidebar count, never boards. */

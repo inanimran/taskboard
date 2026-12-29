@@ -152,6 +152,12 @@ export async function completeTask(
     }
     let spawned: Task | null = null;
     const spawnedOccurrences: Array<{ sourceId: string; task: Task }> = [];
+    // Each occurrence locks its assignees; several of them lock all at once first, to keep to id order.
+    if (candidates.length > 1)
+      await activeUserIds(
+        ctx,
+        locked.flatMap((row) => row.assigneeId ?? []),
+      );
     for (const taskId of candidates) {
       const occurrence = await spawnNext(ctx, taskId, new Date(at));
       if (occurrence) {

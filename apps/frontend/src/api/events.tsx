@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { retryUnsavedDrafts } from "../components/task-pane/autosave";
 import { noteMotion } from "../lib/motion";
 import { useToast } from "../ui";
-import { api, errorMessage, isApiError, setLiveUpdates, signOutLocally } from "./client";
+import { api, errorMessage, setLiveUpdates, signOutLocally } from "./client";
 import { eventFlushDelay } from "./eventBatching";
 import {
   accountEventQueryKeys,
@@ -16,6 +16,7 @@ import {
   taskAttentionQueryKeys,
   userEventQueryKeys,
 } from "./eventEffects";
+import { startEventStream } from "./eventStream";
 import { confirmReminders } from "./hooks/home";
 import { dropDeletedTask, findTaskInCaches, mentionsTask, resolveBoardKeys } from "./hooks/taskCaches";
 import { noteForeignChange } from "./hooks/taskWrites";
@@ -54,8 +55,6 @@ export function useEventStream(enabled = true): EventStreamStatus {
     let pendingBoardCards = false;
     let flushTimer: ReturnType<typeof setTimeout> | undefined;
     let lastFlushAt: number | null = null;
-    let closedHandled = false;
-    let disposed = false;
     let openedOnce = false;
     let disconnected = false;
     const startedAt = Date.now();
@@ -127,17 +126,7 @@ export function useEventStream(enabled = true): EventStreamStatus {
       if (plan.keys.length === 0) scheduleFlush();
     };
 
-    const handleClosed = async () => {
-      if (closedHandled || disposed) return;
-      closedHandled = true;
-      let unauthorized = false;
-      try {
-        const me = await api.auth.me();
-        if (!me.user && !me.token) unauthorized = true;
-      } catch (err) {
-        if (isApiError(err) && err.status === 401) unauthorized = true;
-      }
-      if (disposed || !unauthorized) return;
+    const handleSignedOut = () => {
       signOutLocally();
       toastRef.current({
         title: "Session expired",
@@ -151,7 +140,6 @@ export function useEventStream(enabled = true): EventStreamStatus {
       setStatus(nextStatus);
       setLiveUpdates(nextStatus === "open");
       if (nextStatus === "open") {
-        closedHandled = false;
         // Later openings come with their own resync event.
         if (!openedOnce && Date.now() - startedAt > SLOW_OPEN_MS) handleEvent({ type: "resync" });
         openedOnce = true;
@@ -159,7 +147,6 @@ export function useEventStream(enabled = true): EventStreamStatus {
         disconnected = false;
       } else {
         disconnected = true;
-        if (nextStatus === "closed") void handleClosed();
       }
     };
 
@@ -317,16 +304,23 @@ export function useEventStream(enabled = true): EventStreamStatus {
 
     const onOnline = () => retryUnsavedDrafts("notes");
     window.addEventListener("online", onOnline);
-    const unsubscribe = api.subscribe(handleEvent, { onStatus: handleStatus });
+    const stopStream = startEventStream({
+      subscribe: api.subscribe,
+      me: api.auth.me,
+      onEvent: handleEvent,
+      onStatus: handleStatus,
+      // Another person's answer also clears what was loaded for the previous one.
+      onSession: (me) => qc.setQueryData(queryKeys.auth, me),
+      onSignedOut: handleSignedOut,
+    });
     return () => {
-      disposed = true;
       window.removeEventListener("online", onOnline);
       if (flushTimer !== undefined) {
         clearTimeout(flushTimer);
         flushTimer = undefined;
       }
       setLiveUpdates(false);
-      unsubscribe();
+      stopStream();
     };
   }, [enabled, qc]);
 

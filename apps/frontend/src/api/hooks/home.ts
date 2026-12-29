@@ -1,5 +1,12 @@
 import { type QueryClient, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { AgentChangesResult, HomeQuestion, HomeTaskGroups, Settings, Task } from "@taskboard/client";
+import type {
+  AgentChangesResult,
+  HomeQuestion,
+  HomeTaskGroups,
+  Settings,
+  Task,
+  TaskQuery,
+} from "@taskboard/client";
 import { ringOf } from "../../lib/dayRing";
 import { noteMotion } from "../../lib/motion";
 import { api } from "../client";
@@ -128,6 +135,8 @@ export async function markAssignmentsSeen(qc: QueryClient, ids: string[]): Promi
     }
     throw error;
   } finally {
+    // The Home request stopped above may have been the one bringing this very task, or the first one.
+    refreshHome(qc);
     void qc.invalidateQueries({ queryKey: queryKeys.activityUnseen });
   }
 }
@@ -266,9 +275,12 @@ export function useMoveDueDates() {
   };
 }
 
-/** The first open task due on or after `from`, for a day and a week without any. */
+/**
+ * The first open task due on or after `from`, for a day and a week without any. Mine or nobody's, like
+ * the rest of Home.
+ */
 export function useNextDatedTask(from: string, enabled: boolean) {
-  const query = { status: "open", dueFrom: from, limit: 1 } as const;
+  const query: TaskQuery = { status: "open", dueFrom: from, assigneeId: ["me", "unassigned"], limit: 1 };
   return useQuery({
     queryKey: queryKeys.tasks(query),
     queryFn: () => api.tasks.list(query),

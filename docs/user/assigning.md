@@ -35,6 +35,9 @@ assigns a task to you, **Assigned to you** appears above your day. Opening the t
 A reminder goes to one person: the assignee; if they are turned off or there is no assignee, the creator; if they
 are turned off too, the owner. The reminder picker says who will get it only when that is not you.
 
+A question from an agent goes to the assignee; if they are turned off or there is no assignee, the agent's owner; if
+they are turned off too, the server owner. Anyone can answer it.
+
 Turning an account off keeps its tasks, comments and history. Those tasks still show the person muted with
 **(turned off)**, and they cannot be picked for new assignments. The turn-off dialog says how many open tasks the
 person still has, and the People list shows that count on a turned-off person's row. Click the count to see those

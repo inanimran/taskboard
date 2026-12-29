@@ -1,7 +1,8 @@
 import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
 import { eq } from "drizzle-orm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { tx } from "../ctx";
 import {
   createBoard,
   createComment,
@@ -157,5 +158,27 @@ describe("comment restore permission", () => {
       code: "forbidden",
     });
     expect((await restoreComment(owner, agentWrittenManagerDeleted.id)).restored.comment).toBe(1);
+  });
+
+  it("reads the accounts once for a page of the trash, however many comments are in it", async () => {
+    const { db } = await useTestDb();
+    const owner = await createTestCtx({ db, actor: "owner", role: "owner" });
+    const member = await createTestCtx({ db, actor: "member", role: "member" });
+    const board = await createBoard(owner, { name: "Full trash" });
+    const task = await createTask(owner, { boardId: board.id, title: "Task" });
+    for (let i = 0; i < 6; i += 1) {
+      const comment = await createComment(i % 2 ? member : owner, task.id, `Comment ${i}`);
+      await deleteComment(i % 2 ? member : owner, comment.id);
+    }
+    const all = await listTrash(member);
+    expect(all.items.filter((item) => item.canRestore)).toHaveLength(3);
+
+    await tx(member, async (ctx) => {
+      const select = vi.spyOn(ctx.db, "select");
+      const page = await listTrash(ctx, { limit: 4, offset: 1 });
+      expect(page).toEqual({ items: all.items.slice(1, 5), total: 6 });
+      // One for each of the four kinds of trash, my role and the writers' roles.
+      expect(select).toHaveBeenCalledTimes(6);
+    });
   });
 });

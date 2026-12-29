@@ -116,7 +116,9 @@ describe("assignment live events", () => {
       queryKeys.home(),
       queryKeys.tasks(),
       queryKeys.calendar(),
+      queryKeys.activityUnseen,
       ["board"],
+      ["task"],
     ]);
   });
 

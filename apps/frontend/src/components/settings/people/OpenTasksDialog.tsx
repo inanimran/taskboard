@@ -5,6 +5,7 @@ import { invalidateBoardViews } from "../../../api/board-hooks";
 import { api, errorMessage } from "../../../api/client";
 import { useBoards } from "../../../api/hooks";
 import { queryKeys } from "../../../api/keys";
+import { openTasksQuery } from "../../../api/queries";
 import {
   fetchAllOpenTasks,
   ReassignRollbackError,
@@ -39,11 +40,10 @@ export function OpenTasksDialog({ user, onClose }: { user: AdminUser | null; onC
   const [assignOpen, setAssignOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const tasksQuery = useQuery({
-    queryKey: ["tasks", "assignee-open", user?.id ?? ""],
+    ...openTasksQuery(user?.id ?? ""),
     enabled: Boolean(user),
-    queryFn: () => fetchAllOpenTasks(user?.id ?? "", (query) => api.tasks.list(query)),
   });
-  const tasks = tasksQuery.data ?? [];
+  const tasks = tasksQuery.data?.tasks ?? [];
 
   const userId = user?.id;
   useEffect(() => {
@@ -60,15 +60,15 @@ export function OpenTasksDialog({ user, onClose }: { user: AdminUser | null; onC
     try {
       // Fetch again right before sending, so a task someone else just moved is not overwritten.
       const current = await fetchAllOpenTasks(user.id, (query) => api.tasks.list(query));
-      qc.setQueryData(["tasks", "assignee-open", user.id], current);
-      if (current.length === 0) {
+      qc.setQueryData(queryKeys.openTasksOf(user.id), current);
+      if (current.tasks.length === 0) {
         invalidateBoardViews(qc);
         void qc.invalidateQueries({ queryKey: queryKeys.users });
         setError(`No open tasks to reassign from ${user.username} anymore.`);
         return;
       }
       const result = await reassignTasksInBulk(
-        current.map((task) => task.id),
+        current.tasks.map((task) => task.id),
         target?.id ?? null,
         (input) => api.tasks.bulk(input),
         (batchId) => api.tasks.undoBatch(batchId),
@@ -109,7 +109,7 @@ export function OpenTasksDialog({ user, onClose }: { user: AdminUser | null; onC
         },
         onUndone: () => {
           void qc.invalidateQueries({ queryKey: queryKeys.users });
-          void qc.invalidateQueries({ queryKey: ["tasks", "assignee-open", user.id] });
+          void qc.invalidateQueries({ queryKey: queryKeys.openTasksOf(user.id) });
         },
       });
       onClose();
@@ -117,7 +117,7 @@ export function OpenTasksDialog({ user, onClose }: { user: AdminUser | null; onC
       if (err instanceof ReassignRollbackError) {
         invalidateBoardViews(qc);
         void qc.invalidateQueries({ queryKey: queryKeys.users });
-        void qc.invalidateQueries({ queryKey: ["tasks", "assignee-open", user.id] });
+        void qc.invalidateQueries({ queryKey: queryKeys.openTasksOf(user.id) });
         const unit = err.movedTasks === 1 ? "task was" : "tasks were";
         setError(
           `Could not reassign all the tasks: ${err.movedTasks} ${unit} already moved and could not be put back. The list and count have been refreshed.`,

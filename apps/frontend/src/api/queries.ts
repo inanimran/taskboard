@@ -12,6 +12,7 @@ import type {
 import { cardsQueryFor } from "../components/board/filters";
 import { parseBoardSearch } from "../components/board/search";
 import { buildMondayMonthGrid, dayKey, safeTimezone, stepYearMonth } from "../lib/date";
+import { fetchAllOpenTasks } from "../lib/reassignTasks";
 import { api, recoverInterval } from "./client";
 import { withPendingDefaultStages } from "./defaultStages";
 import { queryKeys } from "./keys";
@@ -101,6 +102,13 @@ export const subtasksQuery = (idOrKey: string) =>
   queryOptions({
     queryKey: queryKeys.taskSubtasks(idOrKey),
     queryFn: () => api.tasks.subtasks(idOrKey),
+  });
+
+/** Every open task of one person, however many pages that takes. */
+export const openTasksQuery = (userId: string) =>
+  queryOptions({
+    queryKey: queryKeys.openTasksOf(userId),
+    queryFn: () => fetchAllOpenTasks(userId, (query) => api.tasks.list(query)),
   });
 
 export const calendarQuery = (query: CalendarQuery) =>

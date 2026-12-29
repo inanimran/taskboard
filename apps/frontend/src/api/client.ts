@@ -135,6 +135,12 @@ function writeAccountMarker(key: string): void {
 
 /** The account whose data this browser last held; kept across sign-out to keep one person's drafts. */
 let activeAccount = readAccountMarker();
+
+/** The account this tab shows. Another tab may already know of a newer one. */
+export function currentAccount(): string | null {
+  return activeAccount;
+}
+
 const accountChangeListeners = new Set<(previous: string) => void>();
 
 /** Runs `listener` when a different account signs in in this browser. */
@@ -203,16 +209,17 @@ queryClient.getQueryCache().subscribe((event) => {
   if (event.action.type !== "success") return;
   const next = accountKeyOf(event.query.state.data as MeResponse | null | undefined);
   if (!next) return;
-  if (activeAccount !== null && activeAccount !== next) {
+  const previous = activeAccount;
+  activeAccount = next;
+  if (previous !== null && previous !== next) {
     requestGeneration += 1;
     // Pending mutations of the previous account are no longer ours to show or wait for.
     queryClient.getMutationCache().clear();
     queryClient.removeQueries({
       predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0],
     });
-    for (const listener of [...accountChangeListeners]) listener(activeAccount);
+    for (const listener of [...accountChangeListeners]) listener(previous);
   }
-  activeAccount = next;
   writeAccountMarker(next);
 });
 

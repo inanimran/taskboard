@@ -20,7 +20,7 @@ class FakeStorage {
   }
 }
 
-const PREFIX = "taskboard-draft:default-stage:";
+const PREFIX = "taskboard-draft:nobody:default-stage:";
 const list = (...names: string[]): DefaultStage[] => names.map((name) => ({ name, color: null }));
 let storage: FakeStorage;
 /** Every change to the storage, in order. */
@@ -215,12 +215,6 @@ describe("following another tab", () => {
 describe("changing accounts", () => {
   it("drops the previous account's stages and unsaved names when another account signs in", async () => {
     const tab = await openTab("A", "B");
-    const id = tab.idAt(1);
-    tab.type(id, "Mine");
-    tab.typeNew("N", "Review");
-    expect(tab.names()).toEqual(["A", "B"]);
-    expect(draftKeys().length).toBeGreaterThan(0);
-
     const user = (userId: string) => ({
       id: userId,
       username: userId,
@@ -230,10 +224,17 @@ describe("changing accounts", () => {
       createdAt: "2026-01-01T00:00:00.000Z",
     });
     tab.qc.setQueryData(tab.keys.auth, { user: user("alex"), token: null });
+    const stored = () => Object.keys(storage).filter((key) => key.includes(":default-stage:"));
+    const id = tab.idAt(1);
+    tab.type(id, "Mine");
+    tab.typeNew("N", "Review");
+    expect(tab.names()).toEqual(["A", "B"]);
+    expect(stored().length).toBeGreaterThan(0);
+
     tab.qc.setQueryData(tab.keys.auth, { user: user("blair"), token: null });
 
     expect(tab.names()).toEqual([]);
     expect(tab.newNames()).toEqual([]);
-    expect(draftKeys()).toEqual([]);
+    expect(stored()).toEqual([]);
   });
 });

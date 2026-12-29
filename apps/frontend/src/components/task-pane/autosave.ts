@@ -197,6 +197,7 @@ export class AutosaveSession {
 
   /** A best-effort save as the page is hidden or closed; never starts over a save in flight. */
   flush = (): void => {
+    if (this.discarded) return;
     // Another tab may have overwritten and removed the shared slot since this one wrote it.
     if (isDirty(this.state) && readDraftRecord(this.key) === null) {
       const record = { value: this.state.text, base: this.state.base, sent: this.state.sent };

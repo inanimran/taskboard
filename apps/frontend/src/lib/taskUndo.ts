@@ -31,6 +31,8 @@ export function undoPatch(
     if (!isUntouched(field)) return null;
     Object.assign(undo, { [field]: before[field] ?? null });
   }
+  // Tells the server which change this takes back, so it may put back a person turned off since.
+  if (patch.assigneeId !== undefined) undo.undo = { assigneeId: saved.assigneeId ?? null };
   for (const id of Object.keys(patch.properties ?? {})) {
     if (!sameValue(current.properties?.[id], saved.properties?.[id])) return null;
     undo.properties = { ...undo.properties, [id]: before.properties?.[id] ?? null };

@@ -22,6 +22,7 @@ import {
 } from "./properties";
 import { reminderStateFor } from "./reminders";
 import {
+  activeUserIds,
   type BatchOp,
   dueColumns,
   dueFieldsOf,
@@ -177,6 +178,13 @@ export async function bulkUpdateTasks(
       board: changesStructure ? "change" : "share",
       boards: boardId ? [boardId] : [],
     });
+    // Every completed task may repeat and lock its assignees, so lock them all in id order first.
+    if (patch.complete && changesStructure) {
+      await activeUserIds(ctx, [
+        ...[...locked.values()].flatMap((row) => row.assigneeId ?? []),
+        ...(patch.assigneeId ? [patch.assigneeId] : []),
+      ]);
+    }
     return new Set(locked.keys());
   };
   const prepare = async (readCtx: Ctx, lockAssignee: boolean, lockedIds?: ReadonlySet<string>) => {
@@ -1508,7 +1516,7 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
           boardId: current.boardId,
           action: "task.updated",
           batchId,
-          details: { changes: { assigneeId: { from: current.assigneeId, to: from } } },
+          details: { changes: { assigneeId: { from: current.assigneeId, to: from } }, undo: true },
         });
         continue;
       }

@@ -65,11 +65,13 @@ it("puts the assignee back only while nobody changed it since", () => {
     undoPatch({ assigneeId: "u2" }, { assigneeId: "u1" }, { assigneeId: "u2" }, { assigneeId: "u2" }),
   ).toEqual({
     assigneeId: "u1",
+    undo: { assigneeId: "u2" },
   });
   expect(
     undoPatch({ assigneeId: "u2" }, { assigneeId: null }, { assigneeId: "u2" }, { assigneeId: "u2" }),
   ).toEqual({
     assigneeId: null,
+    undo: { assigneeId: "u2" },
   });
   expect(
     undoPatch({ assigneeId: "u2" }, { assigneeId: "u1" }, { assigneeId: "u2" }, { assigneeId: "u3" }),
