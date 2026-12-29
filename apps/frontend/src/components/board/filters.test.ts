@@ -325,3 +325,84 @@ describe("usableSearch", () => {
     expect(result.sort).toBe(sort);
   });
 });
+
+describe("assignee filters", () => {
+  const users = [
+    { id: "u1", username: "alice", disabled: false },
+    { id: "u2", username: "bob", disabled: false },
+    { id: "u3", username: "ex.dev", disabled: true },
+  ] as const;
+
+  it("parses and writes assignee ids in the address", () => {
+    const search = parseBoardSearch({ assignee: "me,unassigned,u2" });
+    expect(search.assigneeIds).toEqual(["me", "unassigned", "u2"]);
+    expect(activeFilterCount(search)).toBe(1);
+    expect(patchBoardSearch({ assignee: "me,unassigned,u2" }, { assigneeIds: [] })).not.toHaveProperty(
+      "assignee",
+    );
+    expect(patchBoardSearch({}, { assigneeIds: ["unassigned", "me"] }).assignee).toBe("unassigned,me");
+  });
+
+  it("sends sorted assignee ids to the cards query and searches names", () => {
+    expect(
+      cardsQueryFor({ ...EMPTY_FILTERS, assigneeIds: ["unassigned", "me", "u2"] }, "2026-01-01"),
+    ).toEqual({ status: "open", assigneeId: ["me", "u2", "unassigned"] });
+    const task = { ...card("1", "Fix login"), assignee: { id: "u2", username: "bob", disabled: false } };
+    expect(matchesText(task as unknown as Task, "bob")).toBe(true);
+    expect(matchesText(task as unknown as Task, "login bob")).toBe(true);
+    expect(matchesText(task as unknown as Task, "alice")).toBe(false);
+  });
+
+  it("hides the assignee filter with one account, unless the address names one", () => {
+    const base = {
+      filters: EMPTY_FILTERS,
+      labels: [],
+      properties: [],
+      hasDependencies: false,
+      hasQuestions: false,
+    };
+    expect(boardFilterDefs(base).some((def) => def.key === "assignee")).toBe(false);
+    expect(
+      boardFilterDefs({ ...base, filters: { ...EMPTY_FILTERS, assigneeIds: ["me"] } }).some(
+        (def) => def.key === "assignee",
+      ),
+    ).toBe(true);
+    const def = boardFilterDefs({
+      ...base,
+      filters: { ...EMPTY_FILTERS, assigneeIds: ["me", "unassigned", "u3"] },
+      multiUser: true,
+      users: [...users],
+      me: { id: "u1", username: "alice" },
+      boardAssigneeIds: ["u3"],
+    }).find((item) => item.key === "assignee");
+    expect(def?.value).toBe("Me, Unassigned, ex.dev");
+    expect(def?.options.map((option) => [option.label, option.user?.disabled ?? null])).toEqual([
+      ["Me", null],
+      ["Unassigned", null],
+      ["bob", false],
+      ["ex.dev", true],
+    ]);
+    expect(def?.searchable).toBe(false);
+  });
+
+  it("leaves out turned-off people who own no loaded task and makes large lists searchable", () => {
+    const many = Array.from({ length: 11 }, (_, i) => ({
+      id: `p${i}`,
+      username: `person${String(i).padStart(2, "0")}`,
+      disabled: i === 3,
+    }));
+    const def = boardFilterDefs({
+      filters: { ...EMPTY_FILTERS, assigneeIds: ["me"] },
+      labels: [],
+      properties: [],
+      hasDependencies: false,
+      hasQuestions: false,
+      multiUser: true,
+      users: many,
+      me: { id: "me-id", username: "me" },
+    }).find((item) => item.key === "assignee");
+    expect(def?.searchable).toBe(true);
+    expect(def?.options.some((option) => option.user?.id === "p3")).toBe(false);
+    expect(def?.options.some((option) => option.user?.id === "p10")).toBe(true);
+  });
+});

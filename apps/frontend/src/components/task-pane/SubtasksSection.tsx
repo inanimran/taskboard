@@ -2,17 +2,20 @@ import type { Task } from "@taskboard/client";
 import { ArrowDown, ArrowUp, GripVertical, Plus } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api/client";
-import { useCreateTask, useReorderTasks, useSettings, useTaskSubtasks } from "../../api/hooks";
+import { useCreateTask, useMultiUser, useReorderTasks, useSettings, useTaskSubtasks } from "../../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { cn } from "../../lib/cn";
 import { dueState, formatDue, timeFormatOf } from "../../lib/date";
 import { TINT_MS } from "../../lib/motion";
 import { useKeptFocus } from "../../lib/taskFocus";
+import { useCoarsePointer } from "../../lib/useMediaQuery";
+import { useTaskActions } from "../../lib/useTaskActions";
 import { useTaskCompletion } from "../../lib/useTaskCompletion";
 import { Button, useToast } from "../../ui";
 import { SubtaskRing } from "../board/TaskMeta";
 import { CompleteButton } from "./CompleteButton";
 import { useDraftSender } from "./drafts";
+import { SubtaskAssignee } from "./SubtaskAssignee";
 import { useTaskGone } from "./taskGone";
 
 export interface SubtasksSectionProps {
@@ -28,12 +31,15 @@ const SUBTASK_ROWS = {
 export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
   const { data: subtasks = [] } = useTaskSubtasks(task.id);
   const { data: settings } = useSettings();
+  const multiUser = useMultiUser();
+  const coarse = useCoarsePointer();
   const tz = settings?.personal.timezone ?? "UTC";
   const timeFormat = timeFormatOf(settings?.personal.timeFormat);
 
   const gone = useTaskGone();
   const createTask = useCreateTask();
   const toggleDone = useTaskCompletion();
+  const actions = useTaskActions();
   const reorderTasks = useReorderTasks();
   const { toast } = useToast();
 
@@ -230,38 +236,59 @@ export function SubtasksSection({ task, onOpenTask }: SubtasksSectionProps) {
 
                 <CompleteButton task={sub} disabled={gone} onToggle={() => toggleDone(sub, !isDone)} />
 
-                <button
-                  type="button"
-                  data-subtask-open=""
-                  title={sub.identifier}
-                  onClick={() => onOpenTask(sub.identifier)}
-                  className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] pr-[5px] pl-[3px] text-left text-sm pointer-coarse:text-[length:var(--tb-text-body)]"
-                >
-                  <span
-                    className={cn(
-                      "min-w-0 flex-1 truncate",
-                      isDone ? "text-ink-muted line-through decoration-ink-muted/60" : "text-ink",
-                    )}
-                  >
-                    {sub.title ?? "Untitled task"}
-                  </span>
-                  {sub.progress.total > 0 && (
-                    <span className="flex shrink-0 items-center gap-1 text-2xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
-                      <SubtaskRing progress={sub.progress} />
-                      {sub.progress.done}/{sub.progress.total}
-                    </span>
+                <div
+                  className={cn(
+                    "flex h-full min-w-0 flex-1 items-center gap-1.5",
+                    !coarse && subtasks.length > 1 && !gone && "pr-12",
                   )}
-                  {dueText && (
+                >
+                  <button
+                    type="button"
+                    data-subtask-open=""
+                    title={sub.identifier}
+                    onClick={() => onOpenTask(sub.identifier)}
+                    className="flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-[var(--radius-sm)] pl-[3px] text-left text-sm pointer-coarse:text-[length:var(--tb-text-body)]"
+                  >
                     <span
                       className={cn(
-                        "shrink-0 text-xs tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]",
+                        "min-w-0 flex-1 truncate",
+                        isDone ? "text-ink-muted line-through decoration-ink-muted/60" : "text-ink",
+                      )}
+                    >
+                      {sub.title ?? "Untitled task"}
+                    </span>
+                    {sub.progress.total > 0 && (
+                      <span className="flex shrink-0 items-center gap-1 text-2xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                        <SubtaskRing progress={sub.progress} />
+                        {sub.progress.done}/{sub.progress.total}
+                      </span>
+                    )}
+                  </button>
+                  {multiUser && sub.assignee && (
+                    <SubtaskAssignee
+                      sub={sub}
+                      coarse={coarse}
+                      onOpenTask={() => onOpenTask(sub.identifier)}
+                      onPick={(user) => actions.setAssignee(sub, user?.id ?? null, user)}
+                    />
+                  )}
+                  {dueText && (
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenTask(sub.identifier);
+                      }}
+                      className={cn(
+                        "shrink-0 cursor-pointer pr-[5px] text-xs tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]",
                         overdue ? "text-danger" : "text-ink-muted",
                       )}
                     >
                       {dueText}
-                    </span>
+                    </button>
                   )}
-                </button>
+                </div>
 
                 {subtasks.length > 1 && !gone && (
                   // Over the end of the row, so nothing in it moves.

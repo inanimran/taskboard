@@ -19,7 +19,7 @@ const toChange = ({ field, label, from, to }: AgentFieldChange): Change => ({
 /** The feed sends names with its values, so nothing needs looking up. */
 const namesFor = (tz: string, timeFormat: TimeFormat): HistoryNames => {
   const none = () => undefined;
-  return { stage: none, board: none, label: none, task: none, tz, timeFormat };
+  return { stage: none, board: none, label: none, task: none, user: none, tz, timeFormat };
 };
 
 /**

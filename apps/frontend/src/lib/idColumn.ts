@@ -23,3 +23,11 @@ export function idColumnWidth(identifiers: Iterable<string>): string {
   if (widest === 0) return `${MIN_WIDTH}px`;
   return `max(${MIN_WIDTH}px, ${Number(widest.toFixed(2))}ch)`;
 }
+
+/** A conservative pixel width for the id column, used to decide the list's minimum width. */
+export function idColumnPixels(identifiers: Iterable<string>): number {
+  let widest = 0;
+  for (const identifier of identifiers) widest = Math.max(widest, estimate(identifier));
+  if (widest === 0) return MIN_WIDTH;
+  return Math.max(MIN_WIDTH, Math.ceil(widest * 8));
+}

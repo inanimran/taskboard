@@ -169,8 +169,8 @@ export function validateUsername(username: string): string {
   if (!USERNAME_CHARS.test(value)) {
     throw new ServiceError("invalid", "Use only the letters a to z, numbers, dots, dashes and underscores");
   }
-  if (value === "system") {
-    throw new ServiceError("invalid", 'username cannot be "system"');
+  if (["system", "me", "unassigned", "none", "owner"].includes(value)) {
+    throw new ServiceError("invalid", `username cannot be "${value}"`);
   }
   return value;
 }

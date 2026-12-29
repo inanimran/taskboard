@@ -9,6 +9,7 @@ import { registerMiscTools } from "./misc";
 import { registerPropertyTools } from "./properties";
 import { registerStageTools } from "./stages";
 import { registerTaskTools } from "./tasks";
+import { registerUserTools } from "./users";
 
 export function registerTools(server: McpServer, ctx: Ctx): void {
   const protocol = server.server;
@@ -44,5 +45,6 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
   registerPropertyTools(server, ctx);
   registerTaskTools(server, ctx);
   registerCommentTools(server, ctx);
+  registerUserTools(server, ctx);
   registerMiscTools(server, ctx);
 }

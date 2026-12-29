@@ -14,6 +14,7 @@ const names: HistoryNames = {
   board: () => undefined,
   label: (id) => ({ l1: "design", l2: "bug" })[id],
   task: () => undefined,
+  user: (id) => ({ u1: "alice", u2: "bob" })[id],
   tz: "UTC",
 };
 let n = 0;
@@ -312,4 +313,39 @@ it("decides whether a description can be restored now, after asking, or not at a
   expect(notesRestoreAction(null, null, null)).toBe("hidden");
   expect(notesRestoreAction(undefined, "new", "new")).toBe("hidden");
   expect(notesRestoreAction("old", "new", null)).toBe("ask");
+});
+
+it("describes assignment changes with snapshotted or looked-up names", () => {
+  const change = (at: string, from: unknown, to: unknown, extra: Record<string, unknown> = {}) =>
+    entry(at, "task.updated", { changes: { assigneeId: { from, to, ...extra } } });
+  expect(
+    lines([
+      change("08:00:00", null, "u1", { fromUser: null, toUser: { id: "u1", username: "alice" } }),
+      change("08:10:00", "u1", "u2", {
+        fromUser: { id: "u1", username: "alice" },
+        toUser: { id: "u2", username: "bob" },
+      }),
+      change("08:20:00", "u1", null, { fromUser: { id: "u1", username: "alice" }, toUser: null }),
+    ]),
+  ).toEqual([
+    "token:Claude: assigned this to alice",
+    "token:Claude: reassigned this from alice to bob",
+    "token:Claude: unassigned alice",
+  ]);
+  expect(
+    lines([
+      change("08:00:00", null, "u1"),
+      change("08:10:00", "u1", "u2"),
+      change("08:20:00", "u2", null),
+      change("08:30:00", "u1", "u2", {
+        fromUser: { id: "u1", username: "alice" },
+        toUser: { id: "u2", username: "carol" },
+      }),
+    ]),
+  ).toEqual([
+    "token:Claude: assigned this to alice",
+    "token:Claude: reassigned this from alice to bob",
+    "token:Claude: unassigned bob",
+    "token:Claude: reassigned this from alice to carol",
+  ]);
 });

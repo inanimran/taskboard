@@ -49,7 +49,14 @@ import {
   renderTaskDetail,
   stageNamesFor,
 } from "../render";
-import { requireTask, resolveBoard, resolveLabelIds, resolveStage } from "../resolve";
+import {
+  requireTask,
+  resolveAssignee,
+  resolveAssigneeId,
+  resolveBoard,
+  resolveLabelIds,
+  resolveStage,
+} from "../resolve";
 import { boardRef, labelRef, runTool, stageRef, taskRef } from "./shared";
 
 type MoveTargetInput = {
@@ -100,12 +107,19 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "List tasks",
       description:
-        'Query tasks across boards with filters: board, stage, label, status, priority, due range, free text, parent, waiting, needs_you and answered. Pick open tasks that are not waiting (status="open", waiting=false) when choosing work. answered=true lists tasks where you asked a question and the owner replied since without a later comment from you; use it to pick up replies. Returns tasks with identifier, stage name, labels, needs_you, subtask progress and open_dependencies, plus open_questions and answers (owner replies to your question that are not open questions, cleared after your next comment). Use get_task for full detail.',
+        'Query tasks across boards with filters: board, stage, label, assignee, status, priority, due range, free text, parent, waiting, needs_you and answered. Pick open tasks that are not waiting (status="open", waiting=false) when choosing work. answered=true lists tasks where you asked a question and the owner replied since without a later comment from you; use it to pick up replies. Returns tasks with identifier, stage name, assignee, labels, needs_you, subtask progress and open_dependencies, plus open_questions and answers (owner replies to your question that are not open questions, cleared after your next comment). Use get_task for full detail.',
       inputSchema: z
         .object({
           board: boardRef.optional().describe("Filter by board id or key."),
           stage: stageRef.optional().describe("Filter by stage id or name."),
           label: labelRef.optional().describe("Filter by label id or name."),
+          assignee: z
+            .string()
+            .min(1)
+            .optional()
+            .describe(
+              'Filter by username, user id, "me" / "owner" (the person who owns your API key), or "unassigned".',
+            ),
           status: taskQuerySchema.shape.status.describe("Filter by open/done; defaults to all."),
           priority: taskQuerySchema.shape.priority,
           due_from: taskQuerySchema.shape.dueFrom.describe(
@@ -157,6 +171,12 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
         const stage = args.stage !== undefined ? await resolveStage(ctx, board?.id, args.stage) : undefined;
         const labelId =
           args.label !== undefined ? (await resolveLabelIds(ctx, board?.id, [args.label]))[0] : undefined;
+        const assignee =
+          args.assignee !== undefined
+            ? await resolveAssignee(ctx, args.assignee, { allowDisabled: true, allowUnassigned: true })
+            : undefined;
+        const assigneeId =
+          assignee === undefined ? undefined : assignee.kind === "unassigned" ? "unassigned" : assignee.id;
         const parentTaskId =
           args.parent === undefined
             ? undefined
@@ -167,6 +187,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           boardId: board?.id,
           stageId: stage?.id,
           labelId,
+          assigneeId,
           status: args.status,
           priority: args.priority,
           dueFrom: args.due_from,
@@ -297,7 +318,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Create task",
       description:
-        "Create a task (or a subtask under parent). Accepts board, stage, labels, parent and depends_on tasks by id or identifier on the same board. Use get_board for names.",
+        "Create a task (or a subtask under parent). Accepts board, stage, assignee, labels, parent and depends_on tasks by id or identifier on the same board. Use get_board for names and list_users for people.",
       inputSchema: z
         .object({
           title: taskCreateSchema.shape.title.describe("Task title; subtasks may be untitled."),
@@ -308,6 +329,14 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
             .describe("Stage id or name on the board; defaults to the board's first stage."),
           status: taskCreateSchema.shape.status,
           priority: taskCreateSchema.shape.priority,
+          assignee: z
+            .string()
+            .min(1)
+            .nullable()
+            .optional()
+            .describe(
+              'Person to assign: username, user id, or "me" (the person who owns your API key); null or "unassigned" leaves it unassigned.',
+            ),
           due_at: taskCreateSchema.shape.dueAt.describe("Due date (YYYY-MM-DD) or ISO instant with offset."),
           remind_offset: taskCreateSchema.shape.remindOffset.describe(
             "Minutes before due to remind; requires a due date.",
@@ -374,6 +403,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
             labelIds = await resolveLabelIds(ctx, board.id, args.labels);
           }
         }
+        const assigneeId = await resolveAssigneeId(ctx, args.assignee);
         const input = taskCreateSchema.parse({
           title: args.title,
           notes: args.notes,
@@ -381,6 +411,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           stageId,
           status: args.status,
           priority: args.priority,
+          assigneeId,
           dueAt: args.due_at,
           remindOffset: args.remind_offset,
           recurrence: args.recurrence,
@@ -399,7 +430,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Update task",
       description:
-        "Edit a task's fields, move it between boards/stages/parents, or replace its labels. Only send the fields you mean to change; null clears nullable fields. When changing notes, pass the notes you started from as expected_notes: if they changed since, nothing is saved and the current notes are returned. Use add_depends_on/remove_depends_on to change dependencies without overwriting someone else's change, or depends_on to replace the full list.",
+        "Edit a task's fields, assign it, move it between boards/stages/parents, or replace its labels. Only send the fields you mean to change; null clears nullable fields. When changing notes, pass the notes you started from as expected_notes: if they changed since, nothing is saved and the current notes are returned. Use add_depends_on/remove_depends_on to change dependencies without overwriting someone else's change, or depends_on to replace the full list.",
       inputSchema: z
         .object({
           task: taskRef,
@@ -414,6 +445,12 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
               "The notes you started from; if the notes changed since, the edit is refused and the current notes are returned. Pass null when you started from empty notes.",
             ),
           priority: taskPatchSchema.shape.priority,
+          assignee: z
+            .string()
+            .min(1)
+            .nullable()
+            .optional()
+            .describe('New assignee: username, user id, or "me" (the key owner); null unassigns.'),
           due_at: taskPatchSchema.shape.dueAt.describe(
             "New due date (YYYY-MM-DD) or ISO instant; null clears it.",
           ),
@@ -470,10 +507,12 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           args.labels !== undefined
             ? await resolveLabelIds(ctx, target.targetBoardId, args.labels)
             : undefined;
+        const assigneeId = await resolveAssigneeId(ctx, args.assignee);
         const patch = taskPatchSchema.parse({
           title: args.title,
           notes: args.notes,
           priority: args.priority,
+          assigneeId,
           dueAt: args.due_at,
           remindOffset: args.remind_offset,
           recurrence: args.recurrence,

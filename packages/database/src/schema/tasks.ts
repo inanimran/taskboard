@@ -57,6 +57,14 @@ export const tasks = t(
     parentTaskId: text("parent_task_id").references((): AnyPgColumn => tasks.id, { onDelete: "cascade" }),
     position: integer("position").notNull().default(0),
     completedAt: timestamp("completed_at"),
+    /** Assigned person; null = unassigned. Accounts are never deleted, only disabled. */
+    assigneeId: text("assignee_id").references(() => users.id),
+    /** When the current assignee was set; null when unassigned. */
+    assignedAt: timestamp("assigned_at"),
+    /** Actor label ("bob", "token:claude") who made the current assignment; null when unassigned. */
+    assignedBy: text("assigned_by"),
+    /** When the assignee opened or dismissed the assignment notice; set to assignedAt on self-assign. */
+    assignmentSeenAt: timestamp("assignment_seen_at"),
     /** Actor label of the creator (username or token name). */
     createdBy: text("created_by"),
     createdByUserId: text("created_by_user_id").references(() => users.id),
@@ -71,6 +79,13 @@ export const tasks = t(
     check("tasks_status_check", sql`${tbl.status} in ('open', 'done')`),
     check("tasks_priority_check", sql`${tbl.priority} in ('none', 'low', 'normal', 'high')`),
     check("tasks_due_check", sql`not (${tbl.dueDate} is not null and ${tbl.dueAt} is not null)`),
+    check(
+      "tasks_assignment_check",
+      sql`(${tbl.assigneeId} is not null) or (${tbl.assignedAt} is null and ${tbl.assignedBy} is null and ${tbl.assignmentSeenAt} is null)`,
+    ),
+    index("tasks_assignee_open_idx")
+      .on(tbl.assigneeId, tbl.createdAt)
+      .where(sql`${tbl.deletedAt} is null and ${tbl.status} = 'open'`),
     /** Numbers are unique per board and never reused, so a soft-deleted task keeps its own. */
     uniqueIndex("tasks_board_number_unique").on(tbl.boardId, tbl.number),
     index("tasks_parent_idx").on(tbl.parentTaskId, tbl.position),

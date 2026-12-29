@@ -198,8 +198,9 @@ export function preloadCalendar(qc: QueryClient, month: string | undefined): voi
 export function preloadAdjacentMonths(qc: QueryClient, grid: CalendarQuery): void {
   // The grid spans whole weeks, so its first days can belong to the previous month; day 15 can't.
   const middle = new Date((Date.parse(grid.from) + Date.parse(grid.to)) / 2).toISOString().slice(0, 7);
+  const assignee = grid.assigneeId !== undefined ? { assigneeId: grid.assigneeId } : {};
   for (const step of [1, -1]) {
     const { from, to } = buildMondayMonthGrid(stepYearMonth(middle, step));
-    void qc.prefetchQuery(calendarQuery({ from, to }));
+    void qc.prefetchQuery(calendarQuery({ from, to, ...assignee }));
   }
 }

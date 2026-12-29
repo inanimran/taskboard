@@ -403,7 +403,7 @@ describe("SSE", () => {
         },
         body: JSON.stringify({
           code: "ABCD-EFGH",
-          username: "owner",
+          username: "root",
           email: "owner@example.com",
           password: "correct horse",
         }),

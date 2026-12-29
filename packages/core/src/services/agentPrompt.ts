@@ -30,7 +30,8 @@ function renderSubtasks(nodes: TaskTreeNode[], depth = 0): string[] {
   for (const node of nodes) {
     const mark = node.status === "done" ? "[x]" : "[ ]";
     const indent = "  ".repeat(depth);
-    lines.push(`${indent}- ${mark} ${node.identifier} ${node.title ?? "Untitled task"}`);
+    const assignee = node.assignee ? ` (@${node.assignee.username})` : "";
+    lines.push(`${indent}- ${mark} ${node.identifier} ${node.title ?? "Untitled task"}${assignee}`);
     if (node.subtasks.length) lines.push(...renderSubtasks(node.subtasks, depth + 1));
   }
   return lines;
@@ -68,6 +69,9 @@ async function writeAgentPrompt(ctx: Ctx, idOrIdentifier: string): Promise<strin
   const details = [`Task: ${heading}`];
   if (board) details.push(`Board: ${board.name} (${board.key})`);
   if (stage) details.push(`Stage: ${stage.name}`);
+  if (task.assignee) {
+    details.push(`Assignee: ${task.assignee.username}${task.assignee.disabled ? " (disabled)" : ""}`);
+  }
   if (task.priority && task.priority !== "none") {
     details.push(`Priority: ${task.priority.charAt(0).toUpperCase()}${task.priority.slice(1)}`);
   }

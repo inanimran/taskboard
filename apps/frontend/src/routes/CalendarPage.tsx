@@ -7,6 +7,7 @@ import { errorMessage, isApiError } from "../api/client";
 import {
   useCalendar,
   useMoveTaskToDay,
+  useMultiUser,
   useSettings,
   useTaskStages,
   useTasks,
@@ -14,6 +15,7 @@ import {
 } from "../api/hooks";
 import { calendarQuery } from "../api/queries";
 import { useTopBar } from "../components/AppShell";
+import { CalendarAssigneeFilter } from "../components/calendar/CalendarAssigneeFilter";
 import { CalendarQuickAdd } from "../components/calendar/CalendarQuickAdd";
 import { CalendarTaskLine } from "../components/calendar/CalendarTaskLine";
 import {
@@ -25,6 +27,7 @@ import {
   stepWeekStart,
 } from "../components/calendar/calendarWeeks";
 import { PageState } from "../components/states/PageState";
+import { calendarAssigneeQuery } from "../lib/calendarFilter";
 import { cn } from "../lib/cn";
 import { addDays, dayKey, formatCalendarDay, formatMonthDay, safeTimezone, timeFormatOf } from "../lib/date";
 import { useHotkey } from "../lib/hotkeys";
@@ -33,7 +36,7 @@ import { type Direction, focusRowElement, rowsIn, useKeptFocus, useTaskSurface }
 import { useIsMobile } from "../lib/useMediaQuery";
 import { useOpenTask } from "../lib/useOpenTask";
 import { useSettling } from "../lib/useSettling";
-import { Button, Popover, PopoverContent, PopoverList, PopoverTrigger, Spinner, useToast } from "../ui";
+import { Button, Kbd, Popover, PopoverContent, PopoverList, PopoverTrigger, Spinner, useToast } from "../ui";
 
 const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] as const;
 const NO_DATE = "no-date";
@@ -64,6 +67,8 @@ export function CalendarPage() {
   const tz = safeTimezone(settings?.personal.timezone);
   const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const isNarrow = useIsMobile();
+  const multiUser = useMultiUser();
+  const [assigneeFilter, setAssigneeFilter] = useState("all");
   const { toast } = useToast();
   const qc = useQueryClient();
 
@@ -81,9 +86,11 @@ export function CalendarPage() {
   const [keyboardFocus, setKeyboardFocus] = useState(false);
 
   const targetGrid = useMemo(() => buildFiveWeekGrid(viewStart), [viewStart]);
+  const assigneeId = calendarAssigneeQuery(assigneeFilter);
   const { data, isPlaceholderData, error, refetch, isFetching } = useCalendar({
     from: targetGrid.from,
     to: targetGrid.to,
+    assigneeId,
   });
 
   const [loadedStart, setLoadedStart] = useState(viewStart);
@@ -116,7 +123,12 @@ export function CalendarPage() {
 
   const noDateEnabled = drawerOpen && !isNarrow;
   const { data: noDateData, isPending: noDatePending } = useTasks(
-    { status: "open", parentTaskId: null, limit: 100 },
+    {
+      status: "open",
+      parentTaskId: null,
+      limit: 100,
+      ...(assigneeId !== undefined ? { assigneeId } : {}),
+    },
     { enabled: noDateEnabled },
   );
   const noDateTasks = useMemo(
@@ -140,7 +152,9 @@ export function CalendarPage() {
     byDay[NO_DATE] = noDateTasks;
     return byDay;
   }, [displayGrid.weeks, tasks, noDateTasks]);
-  const { shown, tinted } = useSettling<CalendarTask>(lists, { resetKey: displayStart });
+  const { shown, tinted } = useSettling<CalendarTask>(lists, {
+    resetKey: `${displayStart} ${assigneeFilter}`,
+  });
   const entriesOf = (day: string) => shown[day] ?? NO_ENTRIES;
 
   const agendaDays = displayGrid.weeks
@@ -196,9 +210,11 @@ export function CalendarPage() {
     for (const delta of [-7, 7]) {
       const start = stepWeekStart(viewStart, delta);
       const grid = buildFiveWeekGrid(start);
-      void qc.prefetchQuery(calendarQuery({ from: grid.from, to: grid.to }));
+      void qc.prefetchQuery(
+        calendarQuery({ from: grid.from, to: grid.to, ...(assigneeId !== undefined ? { assigneeId } : {}) }),
+      );
     }
-  }, [qc, data, isPlaceholderData, viewStart]);
+  }, [qc, data, isPlaceholderData, viewStart, assigneeId]);
 
   // Measure the week row height so each day shows as many lines as fit.
   // biome-ignore lint/correctness/useExhaustiveDependencies: re-measure when the grid remounts on a new range
@@ -480,7 +496,7 @@ export function CalendarPage() {
     group: "Calendar",
   });
   useHotkey(
-    "u",
+    "o",
     () => {
       setDrawerOpen((open) => !open);
     },
@@ -589,6 +605,7 @@ export function CalendarPage() {
         <div data-task-list className="min-h-0 space-y-0.5 overflow-hidden">
           {visible.map(({ item: task, state }) => (
             <CalendarTaskLine
+              multiUser={multiUser}
               key={task.id}
               task={task}
               state={state}
@@ -631,6 +648,7 @@ export function CalendarPage() {
                 <PopoverList>
                   {dayTasks.map((task) => (
                     <CalendarTaskLine
+                      multiUser={multiUser}
                       key={task.id}
                       task={task}
                       tz={tz}
@@ -678,7 +696,18 @@ export function CalendarPage() {
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {multiUser && (
+            <div className="min-w-0 max-sm:w-full">
+              <CalendarAssigneeFilter
+                value={assigneeFilter}
+                onChange={setAssigneeFilter}
+                onClosedFocus={() =>
+                  isNarrow ? null : (cellRefs.current.get(focusedDayRef.current) ?? null)
+                }
+              />
+            </div>
+          )}
           <Button
             size="sm"
             variant="secondary"
@@ -780,6 +809,7 @@ export function CalendarPage() {
                     <div data-task-list className="space-y-0.5">
                       {entries.map(({ item: task, state }) => (
                         <CalendarTaskLine
+                          multiUser={multiUser}
                           key={task.id}
                           task={task}
                           state={state}
@@ -874,6 +904,7 @@ export function CalendarPage() {
                 ) : (
                   entriesOf(NO_DATE).map(({ item: task, state }) => (
                     <CalendarTaskLine
+                      multiUser={multiUser}
                       key={task.id}
                       task={task}
                       state={state}
@@ -907,12 +938,13 @@ export function CalendarPage() {
             <button
               type="button"
               aria-label="Open no date tasks"
-              title="No date (U)"
+              title="No date (O)"
               onClick={() => setDrawerOpen(true)}
               className="flex w-7 shrink-0 cursor-pointer flex-col items-center gap-2 rounded-[var(--radius-lg)] border border-border bg-surface py-2 text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
             >
               <CalendarIcon className="h-3.5 w-3.5" aria-hidden="true" />
               <span className="text-2xs font-medium [writing-mode:vertical-rl]">No date</span>
+              <Kbd variant="plain">o</Kbd>
             </button>
           )}
         </div>

@@ -8,7 +8,7 @@ import { addDays, dayKey, isDateString, parseRecurrence, zonedTimeToUtc } from "
 import { nextWeekDay, safeTimezone } from "./date";
 
 export type QuickAddPriority = "low" | "normal" | "high";
-export type QuickAddTokenKind = "date" | "time" | "priority" | "label" | "board" | "recurrence";
+export type QuickAddTokenKind = "date" | "time" | "priority" | "label" | "board" | "recurrence" | "assignee";
 
 export type QuickAddToken = {
   kind: QuickAddTokenKind;
@@ -24,6 +24,7 @@ export type UnknownLabel = { name: string; start: number; end: number };
 
 export type QuickAddBoard = { id: string; key: string; name: string };
 export type QuickAddLabel = { id: string; name: string; boardId: string };
+export type QuickAddUser = { id: string; username: string };
 
 export type QuickAddOptions = {
   tz: string;
@@ -39,6 +40,11 @@ export type QuickAddOptions = {
   defaultBoardId?: string;
   /** Fixes the board: a `+BOARD` token is still removed from the title but not applied. */
   lockedBoardId?: string;
+  /** Enabled people; `@name` only parses when more than one account exists. */
+  users?: QuickAddUser[];
+  /** Overrides the account count: true when more than one account exists, even if only you are enabled. */
+  multiUser?: boolean;
+  currentUserId?: string;
 };
 
 export type QuickAddResult = {
@@ -50,6 +56,9 @@ export type QuickAddResult = {
   labelIds: string[];
   boardKey?: string;
   boardId?: string;
+  assigneeId?: string;
+  /** "you" for the signed-in person, else the username. */
+  assigneeName?: string;
   /** A `+BOARD` token was typed where the board is locked. */
   boardIgnored: boolean;
   /** The archived board that a `+BOARD` token names. */
@@ -335,6 +344,30 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddR
   const boardIgnored = Boolean(typedBoard && options.lockedBoardId);
   const targetBoardId = options.lockedBoardId ?? typedBoard?.id ?? options.defaultBoardId;
   const labels = (options.labels ?? []).filter((l) => !targetBoardId || l.boardId === targetBoardId);
+  const users = options.users ?? [];
+  const member = options.multiUser ?? users.length > 1;
+  // A trailing dot, comma and the like end an @name only before whitespace or the end of the text, so
+  // "@bob.jones" stays text unless that is someone's full name.
+  const assigneeEnd = /^(?:$|\s|[,.;:!?)]+(?=$|\s))/;
+  const assigneeHit = (rest: string) => {
+    if (!member) return null;
+    if (options.currentUserId && rest.toLowerCase().startsWith("@me")) {
+      const length = 3;
+      if (assigneeEnd.test(rest.slice(length))) return { id: options.currentUserId, length };
+    }
+    if (!rest.startsWith("@")) return null;
+    const lower = rest.toLowerCase();
+    let best: { id: string; length: number } | null = null;
+    for (const user of users) {
+      if (!user.username) continue;
+      const length = 1 + user.username.length;
+      if (best && best.length >= length) continue;
+      if (lower.startsWith(user.username.toLowerCase(), 1) && assigneeEnd.test(rest.slice(length))) {
+        best = { id: user.id, length };
+      }
+    }
+    return best;
+  };
 
   // Pass 2: every family. Labels repeat; the first date, time, priority, board and recurrence win.
   const taken = new Set<QuickAddTokenKind>();
@@ -350,6 +383,10 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddR
     if (label) return accept({ kind: "label", length: label.length, value: label.item.id }, escaped);
     const board = findBoard(rest);
     if (board) return accept({ kind: "board", length: board.length, value: board.item.id }, escaped);
+    const assignee = assigneeHit(rest);
+    if (assignee) {
+      return accept({ kind: "assignee", length: assignee.length, value: assignee.id }, escaped);
+    }
     const unknown = UNKNOWN_LABEL.exec(rest);
     if (unknown?.[1]) {
       if (!escaped) unknownLabels.push({ name: unknown[1], start, end: start + unknown[0].length });
@@ -374,6 +411,12 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddR
     value: h.value,
   }));
   const tokenValue = (kind: QuickAddTokenKind) => tokens.find((t) => t.kind === kind)?.value;
+  const assigneeId = tokenValue("assignee");
+  const assigneeName = assigneeId
+    ? assigneeId === options.currentUserId
+      ? "you"
+      : users.find((user) => user.id === assigneeId)?.username
+    : undefined;
   const labelIds = [...new Set(tokens.filter((t) => t.kind === "label").map((t) => t.value))];
   const recurrence = tokenValue("recurrence");
   const recurrenceText = tokens.find((t) => t.kind === "recurrence")?.text;
@@ -388,6 +431,8 @@ export function parseQuickAdd(text: string, options: QuickAddOptions): QuickAddR
     labelIds,
     boardKey: boardIgnored ? undefined : typedBoard?.key,
     boardId: boardIgnored ? undefined : typedBoard?.id,
+    assigneeId,
+    assigneeName,
     boardIgnored,
     archivedBoard: archivedBoards.find((b) => b.id === firstBoard?.value),
     recurrence,

@@ -2,6 +2,7 @@ import { DndContext, DragOverlay } from "@dnd-kit/core";
 import { horizontalListSortingStrategy, SortableContext } from "@dnd-kit/sortable";
 import type { BoardCards, BoardProperty, Task } from "@taskboard/client";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
+import { useMultiUser } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import type { DueOptions } from "../../lib/date";
 import { isGone } from "../../lib/settling";
@@ -202,7 +203,11 @@ export const KanbanBoard = memo(function KanbanBoard({
   }, []);
 
   const onToggleDone = useStableTaskCompletion();
-  const cardContext = useMemo(() => ({ onToggleDone, filterProperty }), [onToggleDone, filterProperty]);
+  const multiUser = useMultiUser();
+  const cardContext = useMemo(
+    () => ({ onToggleDone, filterProperty, multiUser }),
+    [onToggleDone, filterProperty, multiUser],
+  );
   const { onFocusCapture, boardRef } = useCardKeys(snapshot, isDragging, drag.place);
 
   const activeTask = drag.activeTaskId ? (taskById.get(drag.activeTaskId) ?? null) : null;

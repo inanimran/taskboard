@@ -7,6 +7,7 @@ import { cn } from "../../lib/cn";
 import type { DueOptions } from "../../lib/date";
 import { ariaKeysFor } from "../../lib/taskKeys";
 import { PILL_CLASS } from "../../ui/Badge";
+import { Avatar } from "../Avatar";
 import { StageCompleteButton, type TaskStage } from "../StageIcon";
 import { DependencyPill } from "./DependencyPill";
 import { CARD_PREFIX } from "./kanbanIds";
@@ -24,10 +25,16 @@ export type CardContextValue = {
   onToggleDone: (task: Task, nextDone: boolean) => void;
   /** The property the board is filtered by; its value then shows on every card. */
   filterProperty: BoardProperty | null;
+  /** More than one account exists, so assignee avatars show. */
+  multiUser: boolean;
 };
 
 /** What every card on the board shares, read once by the board instead of once per card. */
-export const CardContext = createContext<CardContextValue>({ onToggleDone: () => {}, filterProperty: null });
+export const CardContext = createContext<CardContextValue>({
+  onToggleDone: () => {},
+  filterProperty: null,
+  multiUser: false,
+});
 
 /** Named labels only get the room the facts about the work leave: with four facts they become dots. */
 const labelRoom = (facts: number) => (facts >= 4 ? 0 : facts === 3 ? 2 : 3);
@@ -69,7 +76,7 @@ export const TaskCardBody = memo(function TaskCardBody({
   stage?: TaskStage | null;
 }) {
   const done = task.status === "done";
-  const { onToggleDone, filterProperty } = useContext(CardContext);
+  const { onToggleDone, filterProperty, multiUser } = useContext(CardContext);
   const facts = [
     task.needsYou,
     task.dueAt,
@@ -92,6 +99,14 @@ export const TaskCardBody = memo(function TaskCardBody({
           <RecurrenceIcon recurrence={task.recurrence} />
           <AgentChangedMark changed={task.agentChanged} />
           <PriorityIcon priority={task.priority} />
+          {multiUser && task.assignee && (
+            <Avatar
+              user={task.assignee}
+              size="md"
+              title={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+              label={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+            />
+          )}
         </span>
       </div>
       <p
@@ -117,7 +132,6 @@ export const TaskCardBody = memo(function TaskCardBody({
   );
 });
 
-const KEYS = ariaKeysFor("board");
 const cardBase = "block w-full rounded-[var(--radius-lg)] border px-3 py-2 text-left outline-none";
 
 /** The lifted copy that follows the pointer while dragging. */
@@ -163,6 +177,13 @@ export const SortableTaskCard = memo(function SortableTaskCard({
 }) {
   // Only the id travels with the drag; the board looks the task up when it needs it.
   const data = useMemo(() => ({ type: "card" as const, taskId: task.id }), [task.id]);
+  const { multiUser } = useContext(CardContext);
+  const keys = ariaKeysFor("board", multiUser);
+  const assigneeLabel = task.assignee
+    ? `, assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`
+    : multiUser
+      ? ", unassigned"
+      : "";
   const { attributes, listeners, setNodeRef, transform, transition, isDragging, active } = useSortable({
     id: `${CARD_PREFIX}${task.id}`,
     data,
@@ -189,11 +210,11 @@ export const SortableTaskCard = memo(function SortableTaskCard({
       onKeyDown={onKeyDown}
       onClick={() => onOpen(task.identifier)}
       aria-roledescription="Draggable task"
-      aria-label={`${task.identifier} ${task.title ?? "Untitled task"}`}
+      aria-label={`${task.identifier} ${task.title ?? "Untitled task"}${assigneeLabel}`}
       data-task-id={task.id}
       data-ghost={gone ? task.id : undefined}
       inert={gone}
-      aria-keyshortcuts={KEYS}
+      aria-keyshortcuts={keys}
       style={{ transform: CSS.Translate.toString(transform), transition }}
       className={cn(
         cardBase,

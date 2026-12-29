@@ -1,9 +1,10 @@
 import * as schema from "@taskboard/database/schema";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { type Ctx, snapshot } from "../ctx";
 import { addDays, dayKey, dueDay, zonedTimeToUtc } from "../time";
 import { loadCommentMentions, type TaskMentionRef } from "./mentions";
 import { newestOpenQuestionsByTask, type QuestionRow } from "./questions";
+import { reminderRecipientSql } from "./reminders";
 import { loadReadContext, type TaskCard, type TaskRow, toTaskCard } from "./shared";
 
 const A = schema.tasks;
@@ -18,6 +19,7 @@ export type HomeTaskCounts = {
   upcoming: number;
   noDate: number;
   doneToday: number;
+  assignedToYou: number;
 };
 
 export type HomeQuestion = { comment: QuestionRow & { mentions: TaskMentionRef[] }; task: HomeTask };
@@ -28,9 +30,11 @@ export type HomeTaskGroups = {
   upcoming: HomeTask[];
   noDate: HomeTask[];
   doneToday: HomeTask[];
-  /** Fired reminders the owner has not confirmed yet, oldest reminder first. */
+  /** Fired reminders the current recipient has not confirmed yet, oldest reminder first. */
   reminders: HomeTask[];
-  /** Newest open question per task, newest question first. */
+  /** Open tasks assigned to the caller with an unseen assignment notice, newest first. */
+  assignedToYou: HomeTask[];
+  /** Newest open question per task waiting on the caller, newest question first. */
   needsYou: HomeQuestion[];
   /** True totals for each group before `noDate` and `doneToday` are capped. */
   counts: HomeTaskCounts;
@@ -38,9 +42,9 @@ export type HomeTaskGroups = {
 
 /**
  * The Home groups across boards as card-shaped rows (no notes): overdue, today, the next 7 days,
- * open top-level tasks with no due date, and tasks completed today. `noDate` and `doneToday` are
- * capped at 20 newest first; `counts` carries the true totals. Day boundaries use `ctx.tz` so a
- * task due at 23:30 local lands on that local day rather than the UTC one.
+ * open undated top-level tasks plus undated subtasks assigned to me, and tasks completed today.
+ * `noDate` and `doneToday` are capped at 20 newest first; `counts` carries the true totals. Day
+ * boundaries use `ctx.tz` so a task due at 23:30 local lands on that local day rather than the UTC one.
  */
 export async function homeTaskGroups(ctx: Ctx, asOf: Date = ctx.now()): Promise<HomeTaskGroups> {
   return await snapshot(ctx, (ctx) => readHome(ctx, asOf));
@@ -55,12 +59,15 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
   const startTomorrow = zonedTimeToUtc(addDays(today, 1), "00:00", tz).toISOString();
   const startIn8 = zonedTimeToUtc(addDays(today, 8), "00:00", tz).toISOString();
   const activeBoard = sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`;
+  const mineOrUnassigned = ctx.userId
+    ? sql`(${A.assigneeId} = ${ctx.userId} or ${A.assigneeId} is null)`
+    : sql`true`;
 
   const readOpen = async (where: ReturnType<typeof sql>) =>
     ctx.db
       .select()
       .from(A)
-      .where(and(liveTask, activeBoard, eq(A.status, "open"), where))
+      .where(and(liveTask, activeBoard, eq(A.status, "open"), mineOrUnassigned, where))
       .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
 
   const overdue = await readOpen(
@@ -76,9 +83,10 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
     liveTask,
     activeBoard,
     eq(A.status, "open"),
+    mineOrUnassigned,
     isNull(A.dueAt),
     isNull(A.dueDate),
-    isNull(A.parentTaskId),
+    ctx.userId ? or(isNull(A.parentTaskId), eq(A.assigneeId, ctx.userId)) : isNull(A.parentTaskId),
   );
   const noDate = await ctx.db
     .select()
@@ -92,6 +100,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
     liveTask,
     activeBoard,
     eq(A.status, "done"),
+    mineOrUnassigned,
     sql`${A.completedAt} >= ${startToday}::timestamptz`,
     sql`${A.completedAt} < ${startTomorrow}::timestamptz`,
   );
@@ -108,9 +117,38 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
     .select()
     .from(A)
     .where(
-      and(liveTask, activeBoard, eq(A.status, "open"), isNotNull(A.remindedAt), isNull(A.reminderSeenAt)),
+      and(
+        liveTask,
+        activeBoard,
+        eq(A.status, "open"),
+        isNotNull(A.remindedAt),
+        isNull(A.reminderSeenAt),
+        ctx.userId
+          ? sql`${reminderRecipientSql(A.assigneeId, A.createdByUserId)} = ${ctx.userId}`
+          : sql`false`,
+      ),
     )
     .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
+  const assignedWhere = ctx.userId
+    ? and(
+        liveTask,
+        activeBoard,
+        eq(A.status, "open"),
+        eq(A.assigneeId, ctx.userId),
+        isNull(A.assignmentSeenAt),
+      )
+    : undefined;
+  const assignedRows = assignedWhere
+    ? await ctx.db
+        .select()
+        .from(A)
+        .where(assignedWhere)
+        .orderBy(desc(A.assignedAt), desc(A.createdAt), sql`${A.id} collate "C" desc`)
+        .limit(CAPPED_GROUP_LIMIT)
+    : [];
+  const [assignedCount] = assignedWhere
+    ? await ctx.db.select({ n: sql<number>`count(*)` }).from(A).where(assignedWhere)
+    : [{ n: 0 }];
   const questionRows = await newestOpenQuestionsByTask(ctx);
   const questionMentions = await loadCommentMentions(
     ctx,
@@ -118,7 +156,12 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
   );
   const allRows = [...overdue, ...todayRows, ...upcoming, ...noDate, ...doneToday];
   const readRows = new Map<string, TaskRow>();
-  for (const row of [...allRows, ...reminderRows, ...questionRows.map((item) => item.task)]) {
+  for (const row of [
+    ...allRows,
+    ...reminderRows,
+    ...assignedRows,
+    ...questionRows.map((item) => item.task),
+  ]) {
     readRows.set(row.id, row);
   }
   const readList = [...readRows.values()];
@@ -186,6 +229,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
     noDate: noDate.map(home),
     doneToday: doneToday.map(home),
     reminders: reminderRows.map(home),
+    assignedToYou: assignedRows.map(home),
     needsYou: questionRows.map((item) => ({
       comment: {
         ...item.comment,
@@ -193,7 +237,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
       },
       task: home(item.task),
     })),
-    counts: { overdue: 0, today: 0, upcoming: 0, noDate: 0, doneToday: 0 },
+    counts: { overdue: 0, today: 0, upcoming: 0, noDate: 0, doneToday: 0, assignedToYou: 0 },
   };
   sortByDue(out.reminders);
   out.needsYou.sort((a, b) => b.comment.createdAt.localeCompare(a.comment.createdAt));
@@ -208,6 +252,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
     upcoming: out.upcoming.length,
     noDate: Number(noDateTotal),
     doneToday: Number(doneTodayTotal),
+    assignedToYou: Number(assignedCount?.n ?? 0),
   };
   return out;
 }

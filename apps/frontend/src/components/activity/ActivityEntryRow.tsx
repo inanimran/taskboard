@@ -40,7 +40,7 @@ export const ActivityEntryRow = memo(function ActivityEntryRow({
   const { changes, comments } = useMemo(() => summarizeEvents(events), [events]);
   // The feed comes with names for every id, so nothing needs looking up.
   const names = useMemo<HistoryNames>(
-    () => ({ stage: EMPTY, board: EMPTY, label: EMPTY, task: EMPTY, tz, timeFormat }),
+    () => ({ stage: EMPTY, board: EMPTY, label: EMPTY, task: EMPTY, user: EMPTY, tz, timeFormat }),
     [tz, timeFormat],
   );
   const identifier = task.deleted ? null : task.identifier;

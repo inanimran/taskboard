@@ -5,7 +5,7 @@ import { errorMessage, isApiError } from "../../api/client";
 import { queryKeys } from "../../api/keys";
 import { useToast } from "../../ui";
 
-type UndoResult = { status?: string; skipped?: string[] } | undefined;
+type UndoResult = { status?: string; skipped?: string[]; tasks?: number; restored?: number } | undefined;
 
 /**
  * Shows a toast with an Undo action. The undo runs outside any component's mutation so it still works
@@ -22,12 +22,15 @@ export function useUndoToast() {
       undoMessage,
       undo,
       onUndone,
+      partialDescription,
     }: {
       title: string;
       description?: string;
       undoMessage?: string;
       undo: () => Promise<UndoResult>;
       onUndone?: () => void;
+      /** Words for a partially undone change; defaults to counting the kept fields. */
+      partialDescription?: (result: { skipped?: string[]; tasks?: number; restored?: number }) => string;
     }) => {
       toast({
         title,
@@ -43,7 +46,9 @@ export function useUndoToast() {
               if (result && result.status === "partially_undone") {
                 toast({
                   title: "Partly undone",
-                  description: `${result.skipped?.length ?? 0} changes were edited again since and were kept.`,
+                  description:
+                    partialDescription?.(result) ??
+                    `${result.skipped?.length ?? 0} changes were edited again since and were kept.`,
                 });
                 onUndone?.();
                 return false;

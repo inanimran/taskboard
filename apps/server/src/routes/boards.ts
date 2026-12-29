@@ -102,6 +102,9 @@ boardRoutes.post("/boards/:id/star", async (c) => {
 });
 
 boardRoutes.get("/boards/:id/cards", async (c) => {
-  const query = parseQuery(c, boardCardsQuerySchema, { lists: ["labelId"] });
+  const query = parseQuery(c, boardCardsQuerySchema, {
+    lists: ["labelId", "assigneeId"],
+    nonEmpty: ["assigneeId"],
+  });
   return c.json(await boardCards(c.get("ctx"), c.req.param("id"), query));
 });

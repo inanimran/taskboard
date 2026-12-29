@@ -25,9 +25,13 @@ taskboard boards
 taskboard ls --board WEB --due week
 taskboard ls --status all --q login --label bug
 
-taskboard add "Fix login redirect" --board WEB --priority high --due friday --label bug
+taskboard add "Fix login redirect" --board WEB --priority high --due friday --label bug --assignee alice
 taskboard show WEB-12
 taskboard edit WEB-12 --due 2026-12-30
+taskboard edit WEB-12 --assignee me
+taskboard edit WEB-12 --assignee none
+taskboard ls --assignee unassigned
+taskboard users --all
 taskboard move WEB-12 --stage Done
 taskboard comment WEB-12 "Waiting on review"
 
@@ -39,7 +43,8 @@ taskboard rm WEB-12 --yes
 `done` with several tasks completes the ones it can. It prints an error for each of the others and then exits
 with 1. Without a connection or a valid token it stops at the first one.
 
-Every command has `--help`.
+People are named by username or `@username`. `me` means the person who owns the API token, and `users` lists people
+you can assign. Every command has `--help`.
 
 ## In scripts
 

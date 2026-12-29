@@ -427,8 +427,8 @@ describe("startup settings", () => {
     try {
       await first.waitFor(/taskboard listening/);
       const secondPort = await freePort();
-      second = launch({ ...baseEnv(testDb.url, secondPort) });
-      const code = await second.waitForExit(25_000);
+      second = launch({ ...baseEnv(testDb.url, secondPort), TASKBOARD_TEST_LOCK_WAIT_MS: "150" });
+      const code = await second.waitForExit(10_000);
       expect(code).toBe(1);
       expect(second.output()).toContain("another taskboard server is already using this database");
     } finally {

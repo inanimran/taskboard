@@ -1,12 +1,12 @@
 import { canManageMember } from "@taskboard/platform";
 import type { Ctx } from "../ctx";
 import { memberRole } from "./memberRole";
-import { isOwnerActor } from "./questions";
+import { isHumanActor } from "./questions";
 
 export type CommentAuthor = { authorUserId: string | null; authorLabel: string | null };
 
 async function canManageWriter(ctx: Ctx, comment: CommentAuthor): Promise<boolean> {
-  if (!isOwnerActor(ctx.actor)) return false;
+  if (!isHumanActor(ctx.actor)) return false;
   if (ctx.userId === null || !comment.authorUserId) return false;
   const actorRole = await memberRole(ctx, ctx.userId);
   const authorRole = await memberRole(ctx, comment.authorUserId, { includeDisabled: true });
@@ -16,7 +16,7 @@ async function canManageWriter(ctx: Ctx, comment: CommentAuthor): Promise<boolea
 /** Whether the context's actor may delete this comment. The actor must still be enabled. */
 export async function canManageComment(ctx: Ctx, comment: CommentAuthor): Promise<boolean> {
   if (ctx.userId === null) return false;
-  const actorIsAgent = !isOwnerActor(ctx.actor);
+  const actorIsAgent = !isHumanActor(ctx.actor);
   const ownsComment = actorIsAgent
     ? comment.authorUserId === ctx.userId && comment.authorLabel === ctx.actor
     : comment.authorUserId === ctx.userId;

@@ -32,7 +32,7 @@ describe("attention api", () => {
       tz: sharedTz,
       sharedTz,
     };
-    expect((await fireDueReminders(systemCtx, now)).map((item) => item.id)).toEqual([task.id]);
+    expect((await fireDueReminders(systemCtx, now)).map((item) => item.task.id)).toEqual([task.id]);
     const homeWithReminder = await json<{ reminders: { id: string }[] }>(
       await app.request("/api/v1/home", { headers: { Cookie: cookie } }),
     );

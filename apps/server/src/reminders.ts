@@ -63,7 +63,9 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
       const at = now();
       const ctx = await systemCtx(db, now, events);
       const fired = await fireDueReminders(ctx, at);
-      for (const task of fired) events.publish({ type: "reminder", task });
+      for (const { task, recipientId } of fired) {
+        events.publish({ type: "reminder", task }, recipientId ? { userIds: [recipientId] } : undefined);
+      }
       if (fired.length > 0) log.info({ component: "reminders" }, `fired ${fired.length}`);
     });
 

@@ -16,7 +16,7 @@ import { createResolver } from "../resolve";
 
 export const help = `Usage: taskboard show KEY-N
 
-Show a task: fields, labels, mentions, notes, subtasks and the last 5 comments.
+Show a task: fields, assignee, labels, mentions, notes, subtasks and the last 5 comments.
 
 Write @WEB-12 in notes or comments to link another task.
 
@@ -32,7 +32,8 @@ function renderTree(nodes: TaskTreeNode[], colors: Colors, depth = 0): string[] 
     const box = node.status === "done" ? "[x]" : "[ ]";
     const indent = "  ".repeat(depth);
     const title = node.title ?? "(untitled)";
-    const line = `${indent}${box} ${node.identifier}  ${title}`;
+    const assignee = node.assignee ? ` ${colors.dim(`@${node.assignee.username}`)}` : "";
+    const line = `${indent}${box} ${node.identifier}  ${title}${assignee}`;
     lines.push(node.status === "done" ? colors.dim(line) : line);
     lines.push(...renderTree(node.subtasks, colors, depth + 1));
   }
@@ -82,6 +83,10 @@ export async function run(args: string[]): Promise<void> {
   field("Status", task.status === "done" ? colors.green(task.status) : task.status);
   field("Board", board ? `${board.key} (${board.name})` : task.boardId);
   field("Stage", stage ? stage.name : "-");
+  field(
+    "Assignee",
+    task.assignee ? `${task.assignee.username}${task.assignee.disabled ? " (disabled)" : ""}` : "-",
+  );
   field("Priority", task.priority === "none" ? "-" : task.priority);
   if (task.dueAt) {
     const due = dueDisplay(task.dueAt, ctx.now, tz, timeFormat);

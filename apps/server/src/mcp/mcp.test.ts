@@ -112,6 +112,7 @@ describe("mcp", () => {
           "list_properties",
           "list_tasks",
           "list_trash",
+          "list_users",
           "move_task",
           "move_task_to_day",
           "reopen_task",
@@ -485,6 +486,136 @@ describe("mcp", () => {
     expect(blairBoards.map((board) => board.id)).toEqual([first.id, second.id]);
     expect(blairBoards[0]).toMatchObject({ starred: false, isDefault: true });
     expect(blairBoards[1]).toMatchObject({ starred: false, isDefault: false });
+  });
+
+  it("assigns by username, me and unassigned, lists users, and reports bad names", async () => {
+    const { app, db, login } = await setupApp();
+    const { cookie } = await login();
+    const blair = await addAccount(db, "blair", "blair password");
+    const token = await createToken(app, cookie, "assigner");
+    const client = await connect(app, token);
+    try {
+      const listed = await client.callTool({ name: "list_users", arguments: {} });
+      expect(listed.isError).toBeFalsy();
+      const users = JSON.parse(toolText(listed)) as {
+        owner: { id: string; username: string };
+        users: { id: string; username: string; disabled: boolean }[];
+      };
+      expect(users.owner.username).toBe("alex");
+      expect(users.users.map((user) => user.username).sort()).toEqual(["alex", "blair"]);
+      expect(users.users.every((user) => user.disabled === false)).toBe(true);
+
+      await client.callTool({ name: "create_board", arguments: { name: "People", key: "PPL" } });
+      const forBlair = await client.callTool({
+        name: "create_task",
+        arguments: { title: "Blair's", board: "PPL", assignee: "blair" },
+      });
+      expect(forBlair.isError).toBeFalsy();
+      const task = JSON.parse(toolText(forBlair)) as {
+        task: { identifier: string; assignee: string };
+      };
+      expect(task.task.assignee).toBe("blair");
+
+      const listByBlair = await client.callTool({
+        name: "list_tasks",
+        arguments: { board: "PPL", assignee: "blair" },
+      });
+      expect((JSON.parse(toolText(listByBlair)) as { tasks: { identifier: string }[] }).tasks).toHaveLength(
+        1,
+      );
+
+      const forMe = await client.callTool({
+        name: "create_task",
+        arguments: { title: "Mine", board: "PPL", assignee: "me" },
+      });
+      expect((JSON.parse(toolText(forMe)) as { task: { assignee: string } }).task.assignee).toBe("alex");
+
+      const unassigned = await client.callTool({
+        name: "create_task",
+        arguments: { title: "Nobody", board: "PPL", assignee: null },
+      });
+      const unassignedTask = JSON.parse(toolText(unassigned)) as {
+        task: { identifier: string; assignee?: string };
+      };
+      expect(unassignedTask.task.assignee).toBeUndefined();
+      const listUnassigned = await client.callTool({
+        name: "list_tasks",
+        arguments: { board: "PPL", assignee: "unassigned" },
+      });
+      expect(
+        (JSON.parse(toolText(listUnassigned)) as { tasks: { identifier: string }[] }).tasks.map(
+          (item) => item.identifier,
+        ),
+      ).toEqual([unassignedTask.task.identifier]);
+
+      const updated = await client.callTool({
+        name: "update_task",
+        arguments: { task: unassignedTask.task.identifier, assignee: "@blair" },
+      });
+      expect((JSON.parse(toolText(updated)) as { task: { assignee: string } }).task.assignee).toBe("blair");
+      const cleared = await client.callTool({
+        name: "update_task",
+        arguments: { task: unassignedTask.task.identifier, assignee: null },
+      });
+      expect(
+        (JSON.parse(toolText(cleared)) as { task: { assignee?: string } }).task.assignee,
+      ).toBeUndefined();
+
+      const bulk = await client.callTool({
+        name: "bulk_update_tasks",
+        arguments: { tasks: [unassignedTask.task.identifier], assignee: "me" },
+      });
+      expect(bulk.isError).toBeFalsy();
+
+      const calendar = await client.callTool({
+        name: "calendar",
+        arguments: { from: "2026-01-01", to: "2026-12-31", assignee: "alex" },
+      });
+      expect(calendar.isError).toBeFalsy();
+
+      const home = await client.callTool({ name: "home", arguments: {} });
+      const homeBody = JSON.parse(toolText(home)) as {
+        owner: string;
+        no_date: { identifier: string; assignee?: string }[];
+      };
+      expect(homeBody.owner).toBe("alex");
+      expect(homeBody).not.toHaveProperty("assigned_to_owner");
+      expect(homeBody.no_date.some((item) => item.assignee === "blair")).toBe(false);
+
+      const disabled = await app.request(
+        `/api/v1/users/${blair.id}`,
+        sessionInit(cookie, "PATCH", { disabled: true }),
+      );
+      expect(disabled.status).toBe(200);
+      const refused = await client.callTool({
+        name: "create_task",
+        arguments: { title: "Off", board: "PPL", assignee: "blair" },
+      });
+      expect(refused.isError).toBe(true);
+      expect(toolText(refused)).toMatch(/disabled.*alex/);
+      const unknown = await client.callTool({
+        name: "create_task",
+        arguments: { title: "Who", board: "PPL", assignee: "@nobody" },
+      });
+      expect(unknown.isError).toBe(true);
+      expect(toolText(unknown)).toMatch(/User not found.*Active users: alex/);
+      const disabledFilter = await client.callTool({
+        name: "list_tasks",
+        arguments: { board: "PPL", assignee: "blair" },
+      });
+      expect(disabledFilter.isError).toBeFalsy();
+      expect((JSON.parse(toolText(disabledFilter)) as { tasks: unknown[] }).tasks).toHaveLength(1);
+      const withDisabled = await client.callTool({
+        name: "list_users",
+        arguments: { include_disabled: true },
+      });
+      const all = JSON.parse(toolText(withDisabled)) as {
+        users: { username: string; disabled: boolean }[];
+      };
+      expect(all.users.find((user) => user.username === "blair")?.disabled).toBe(true);
+    } finally {
+      await client.close();
+    }
   });
 
   it("adds a question with suggested answers and returns them in comments", async () => {

@@ -49,7 +49,7 @@ describe("missed reminders", () => {
       });
 
     const confirmed = await make("Confirm me");
-    expect((await fireDueReminders(ctx, now)).map((t) => t.id)).toEqual([confirmed.id]);
+    expect((await fireDueReminders(ctx, now)).map((item) => item.task.id)).toEqual([confirmed.id]);
     expect((await homeTaskGroups(ctx, now)).reminders.map((t) => t.id)).toEqual([confirmed.id]);
     expect((await getTask(ctx, confirmed.id))?.remindedAt).toBe(now.toISOString());
     expect((await getTask(ctx, confirmed.id))?.reminderSeenAt).toBeNull();

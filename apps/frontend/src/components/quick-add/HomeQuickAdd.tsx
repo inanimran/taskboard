@@ -2,7 +2,7 @@ import type { Task } from "@taskboard/client";
 import { ArrowUp } from "lucide-react";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { onAccountChange, onSignOut } from "../../api/client";
-import { useBoards, useStages } from "../../api/hooks";
+import { useBoards, useMe, useMultiUser, useStages } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import { useIsMobile } from "../../lib/useMediaQuery";
 import { useOpenTask } from "../../lib/useOpenTask";
@@ -28,6 +28,7 @@ onSignOut(clearLastBoard);
  */
 export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }) {
   const { data: boards = [] } = useBoards();
+  const multiUser = useMultiUser();
   const [boardId, setBoardId] = useState(lastBoardId);
   const [labelsActive, setLabelsActive] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -124,7 +125,11 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
         ) : receipt ? (
           <Receipt key={receipt.id} task={receipt} onGone={() => setReceipt(null)} />
         ) : focused ? (
-          <span className="tb-fade-in truncate">Type tomorrow, !high, #label, +board</span>
+          <span className="tb-fade-in truncate">
+            {multiUser
+              ? "Type tomorrow, !high, #label, +board, @person"
+              : "Type tomorrow, !high, #label, +board"}
+          </span>
         ) : null}
       </div>
     </div>
@@ -134,6 +139,7 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
 /** Where the last task went. The next one replaces it, and it fades by itself. */
 function Receipt({ task, onGone }: { task: Task; onGone: () => void }) {
   const { data: boards = [] } = useBoards();
+  const { data: me } = useMe();
   const { data: stages = [] } = useStages(task.boardId);
   const { openTask } = useOpenTask();
   const [paused, setPaused] = useState(false);
@@ -142,6 +148,7 @@ function Receipt({ task, onGone }: { task: Task; onGone: () => void }) {
   onGoneRef.current = onGone;
   const board = boards.find((b) => b.id === task.boardId)?.name;
   const stage = stages.find((s) => s.id === task.stageId)?.name;
+  const forPerson = task.assignee && task.assignee.id !== me?.user?.id ? task.assignee.username : null;
 
   useEffect(() => {
     if (paused) {
@@ -173,6 +180,7 @@ function Receipt({ task, onGone }: { task: Task; onGone: () => void }) {
             {stage && <span className="@max-md/home:hidden">, {stage}</span>}
           </span>
         )}
+        {forPerson && <span className="shrink-0"> for {forPerson}</span>}
       </p>
       <button
         type="button"

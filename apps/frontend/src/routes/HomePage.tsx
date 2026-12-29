@@ -7,6 +7,7 @@ import {
   useCreateBoard,
   useDayRing,
   useHome,
+  useMultiUser,
   useNextDatedTask,
   useSettings,
   useTaskStages,
@@ -16,6 +17,7 @@ import { useTopBar } from "../components/AppShell";
 import { useNow } from "../components/board/useNow";
 import { DayRing } from "../components/DayRing";
 import { AgentReview, type AgentReviewHandle } from "../components/home/AgentReview";
+import { AssignedToYou } from "../components/home/AssignedToYou";
 import { Collapse } from "../components/home/Collapse";
 import { HomeTaskRow, type RowHandlers } from "../components/home/HomeTaskRow";
 import {
@@ -61,6 +63,7 @@ const SECTIONS: ReadonlyArray<{ key: HomeSectionKey; title: string }> = [
 const SECTION_LIMIT = 12;
 const NARROW_OVERDUE_LIMIT = 5;
 const NO_TASKS: HomeTask[] = [];
+const NO_ASSIGNED: HomeTask[] = [];
 const NO_QUESTIONS: NonNullable<HomeTaskGroups["needsYou"]> = [];
 const NO_SECTIONS = {};
 
@@ -204,6 +207,7 @@ function HomeContents({
   today: string;
 }) {
   const { openTask } = useOpenTask();
+  const multiUser = useMultiUser();
   const complete = useTaskCompletion();
   const move = useMoveToDay(tz);
   const nesting = useNesting();
@@ -251,6 +255,10 @@ function HomeContents({
     [home?.reminders],
   );
   const questions = useMemo(() => home?.needsYou ?? NO_QUESTIONS, [home?.needsYou]);
+  const assignedToYou = useMemo(
+    () => (multiUser ? (home?.assignedToYou ?? NO_ASSIGNED) : NO_ASSIGNED),
+    [home?.assignedToYou, multiUser],
+  );
   const idColumn = useMemo(
     () => idColumnWidth(SECTIONS.flatMap(({ key }) => (shown[key] ?? []).map(({ item }) => item.identifier))),
     [shown],
@@ -334,6 +342,7 @@ function HomeContents({
             timeFormat={timeFormat}
             now={now}
             appear={appear}
+            multiUser={multiUser}
             onOpen={(task) => openTask(task.identifier)}
             onTomorrow={(task) => move.moveOne(task, quickDueDay("tomorrow", new Date(), tz))}
           />
@@ -345,6 +354,14 @@ function HomeContents({
             appear={appear}
             onOpen={(task) => openTask(task.identifier)}
           />
+          {multiUser && (
+            <AssignedToYou
+              assigned={assignedToYou}
+              now={now}
+              appear={appear}
+              onOpen={(task) => openTask(task.identifier)}
+            />
+          )}
           <AgentReview
             ref={reviewRef}
             changes={agentChanges}
@@ -451,6 +468,7 @@ function HomeContents({
                           tz={tz}
                           timeFormat={timeFormat}
                           now={now}
+                          multiUser={multiUser}
                         />
                       )}
                       {isOpen && canShowMore && (
@@ -487,6 +505,7 @@ function TaskList({
   tz,
   timeFormat,
   now,
+  multiUser,
 }: {
   section: HomeSectionKey;
   entries: Array<Entry<HomeTask>>;
@@ -500,6 +519,7 @@ function TaskList({
   tz: string;
   timeFormat: ReturnType<typeof timeFormatOf>;
   now: Date;
+  multiUser: boolean;
 }) {
   const tasks = entries.map(({ item }) => item);
   const states = new Map(entries.map(({ item, state }) => [item.id, state]));
@@ -527,6 +547,7 @@ function TaskList({
             state={moving || state === "held" ? state : state && "held"}
             tinted={tinted.has(task.id) && state !== "held" && state !== "closing"}
             handlers={handlers}
+            multiUser={multiUser}
           />
         );
       })}

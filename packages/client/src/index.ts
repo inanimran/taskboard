@@ -9,6 +9,7 @@ import type {
   AgentPromptResult,
   AgentSeenInput,
   ApiTokenRecord,
+  AssignmentSeenResult,
   BatchUndoResult,
   Board,
   BoardCards,
@@ -702,6 +703,11 @@ export function createClient(options: ClientOptions) {
     reminders: {
       confirm: (ids: string[]) =>
         request<ReminderConfirmResult>("/reminders/confirm", { method: "POST", body: { ids } }),
+    },
+
+    assignments: {
+      markSeen: (ids: string[]) =>
+        request<AssignmentSeenResult>("/assignments/seen", { method: "POST", body: { ids } }),
     },
 
     agentChanges: {

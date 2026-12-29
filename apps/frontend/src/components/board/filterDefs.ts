@@ -1,4 +1,4 @@
-import type { BoardProperty, Label } from "@taskboard/client";
+import type { BoardProperty, Label, UserListItem } from "@taskboard/client";
 import {
   CalendarDays,
   CircleDot,
@@ -8,6 +8,7 @@ import {
   type LucideIcon,
   SlidersHorizontal,
   Tag,
+  User,
 } from "lucide-react";
 import {
   type BoardFilters,
@@ -41,10 +42,14 @@ export type FilterOption = {
   patch: Partial<BoardFilters>;
   /** Colour dot in front of the label; null is the neutral dot. */
   color?: string | null;
+  /** A person shown with an initials avatar instead of a colour dot. */
+  user?: { id: string; username: string; disabled?: boolean } | null;
+  /** The dashed person outline for the Unassigned option. */
+  unassigned?: boolean;
 };
 
 export type FilterDef = {
-  key: "priority" | "labels" | "due" | "status" | "property" | "waiting" | "needsYou";
+  key: "assignee" | "priority" | "labels" | "due" | "status" | "property" | "waiting" | "needsYou";
   label: string;
   /** What its chip is called when that differs: a property filter goes by the property's name. */
   chipName?: string;
@@ -60,6 +65,8 @@ export type FilterDef = {
   toggle?: Partial<BoardFilters>;
   options: FilterOption[];
   emptyText?: string;
+  /** Many people: the submenu gets its own search field. */
+  searchable?: boolean;
 };
 
 const toggled = <T>(list: readonly T[], value: T): T[] =>
@@ -85,14 +92,92 @@ export function boardFilterDefs({
   properties,
   hasDependencies,
   hasQuestions,
+  multiUser = false,
+  users = [],
+  me = null,
+  boardAssigneeIds = [],
 }: {
   filters: BoardFilters;
   labels: readonly Label[];
   properties: readonly BoardProperty[];
   hasDependencies: boolean;
   hasQuestions: boolean;
+  multiUser?: boolean;
+  users?: readonly UserListItem[];
+  me?: { id: string; username: string } | null;
+  boardAssigneeIds?: readonly string[];
 }): FilterDef[] {
-  const defs: FilterDef[] = [
+  const assigneeName = (id: string) => {
+    if (id === "me") return "Me";
+    if (id === "unassigned") return "Unassigned";
+    return users.find((user) => user.id === id)?.username ?? id;
+  };
+  const defs: FilterDef[] = [];
+  if (multiUser || filters.assigneeIds.length > 0) {
+    const enabled = users
+      .filter((user) => !user.disabled && user.id !== me?.id)
+      .sort((a, b) => a.username.localeCompare(b.username));
+    const shownDisabled = users
+      .filter(
+        (user) =>
+          user.disabled &&
+          user.id !== me?.id &&
+          (boardAssigneeIds.includes(user.id) || filters.assigneeIds.includes(user.id)),
+      )
+      .sort((a, b) => a.username.localeCompare(b.username));
+    const toggle = (id: string) => ({
+      assigneeIds: filters.assigneeIds.includes(id)
+        ? filters.assigneeIds.filter((item) => item !== id)
+        : [...filters.assigneeIds, id],
+    });
+    const options: FilterOption[] = [];
+    if (me) {
+      options.push({
+        key: "me",
+        label: "Me",
+        user: me,
+        checked: filters.assigneeIds.includes("me"),
+        patch: toggle("me"),
+      });
+    }
+    options.push({
+      key: "unassigned",
+      label: "Unassigned",
+      unassigned: true,
+      checked: filters.assigneeIds.includes("unassigned"),
+      patch: toggle("unassigned"),
+    });
+    for (const user of enabled) {
+      options.push({
+        key: user.id,
+        label: user.username,
+        user: { id: user.id, username: user.username, disabled: false },
+        checked: filters.assigneeIds.includes(user.id),
+        patch: toggle(user.id),
+      });
+    }
+    for (const user of shownDisabled) {
+      options.push({
+        key: user.id,
+        label: user.username,
+        user: { id: user.id, username: user.username, disabled: true },
+        checked: filters.assigneeIds.includes(user.id),
+        patch: toggle(user.id),
+      });
+    }
+    defs.push({
+      key: "assignee",
+      label: "Assignee",
+      icon: User,
+      value: filters.assigneeIds.map(assigneeName).join(", "),
+      active: filters.assigneeIds.length > 0,
+      cleared: { assigneeIds: [] },
+      multiple: true,
+      options,
+      searchable: users.length > 10,
+    });
+  }
+  defs.push(
     {
       key: "priority",
       label: "Priority",
@@ -158,7 +243,7 @@ export function boardFilterDefs({
         patch: { status },
       })),
     },
-  ];
+  );
   if (properties.length > 0) {
     const property = properties.find((item) => item.id === filters.prop);
     defs.push({

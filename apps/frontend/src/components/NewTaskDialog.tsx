@@ -1,5 +1,6 @@
-import { type FormEvent, useEffect, useRef, useState } from "react";
-import { useBoards } from "../api/hooks";
+import { ChevronDown } from "lucide-react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { useBoards, useMe, useMultiUser, useUsers } from "../api/hooks";
 import {
   Button,
   Dialog,
@@ -9,8 +10,13 @@ import {
   DialogHeader,
   DialogTitle,
   Kbd,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   Select,
 } from "../ui";
+import { AssigneePicker } from "./AssigneePicker";
+import { Avatar, UnassignedIcon } from "./Avatar";
 import { HighlightedInput } from "./quick-add/HighlightedInput";
 import { QuickAddHelp } from "./quick-add/QuickAddHelp";
 import { QuickAddSummary } from "./quick-add/QuickAddSummary";
@@ -24,12 +30,18 @@ export interface NewTaskDialogProps {
 
 export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDialogProps) {
   const { data: boards = [] } = useBoards();
+  const multiUser = useMultiUser();
+  const { data: users = [] } = useUsers();
+  const { data: me } = useMe();
   const [boardId, setBoardId] = useState("");
+  const [assigneeId, setAssigneeId] = useState<string | null>(null);
+  const [assigneeOpen, setAssigneeOpen] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const quick = useQuickAdd({
     place: "dialog",
     defaultBoardId: boardId || undefined,
     labelsEnabled: open,
+    assigneeId,
     onSubmitted: (keepOpen) => {
       if (keepOpen) inputRef.current?.focus();
       else onOpenChange(false);
@@ -52,8 +64,31 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
   }, [open, defaultBoardId, boards]);
 
   useEffect(() => {
-    if (!open) setText("");
+    if (!open) {
+      setText("");
+      setAssigneeId(null);
+      setAssigneeOpen(false);
+    }
   }, [open, setText]);
+
+  const parsedAssigneeId = quick.parsed.assigneeId ?? null;
+  const selectedAssigneeId = parsedAssigneeId ?? assigneeId;
+  const selectedUser = useMemo(() => {
+    if (!selectedAssigneeId) return null;
+    const listed = users.find((user) => user.id === selectedAssigneeId);
+    if (listed) return { id: listed.id, username: listed.username, disabled: false };
+    if (selectedAssigneeId === me?.user?.id && me?.user) {
+      return { id: me.user.id, username: me.user.username, disabled: false };
+    }
+    if (parsedAssigneeId) {
+      const name =
+        quick.parsed.assigneeName === "you"
+          ? (me?.user?.username ?? "You")
+          : (quick.parsed.assigneeName ?? "…");
+      return { id: selectedAssigneeId, username: name, disabled: false };
+    }
+    return null;
+  }, [users, me?.user, selectedAssigneeId, parsedAssigneeId, quick.parsed.assigneeName]);
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
@@ -90,21 +125,84 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
             </div>
             <QuickAddSummary quick={quick} className="min-h-5 px-0.5" />
           </div>
-          {boards.length > 0 && (
-            <div>
-              <label
-                htmlFor="new-task-board"
-                className="mb-1 block text-xs font-medium text-ink pointer-coarse:text-[length:var(--tb-text-secondary)]"
-              >
-                Board
-              </label>
-              <Select
-                id="new-task-board"
-                value={quick.board?.id ?? boardId}
-                onValueChange={setBoardId}
-                disabled={Boolean(quick.parsed.boardId)}
-                options={boards.map((b) => ({ value: b.id, label: `${b.name} (${b.key})` }))}
-              />
+          {(boards.length > 0 || multiUser) && (
+            <div className={multiUser ? "grid grid-cols-1 gap-2 sm:grid-cols-2" : undefined}>
+              {boards.length > 0 && (
+                <div className="min-w-0">
+                  <label
+                    htmlFor="new-task-board"
+                    className="mb-1 block text-xs font-medium text-ink pointer-coarse:text-[length:var(--tb-text-secondary)]"
+                  >
+                    Board
+                  </label>
+                  <Select
+                    id="new-task-board"
+                    value={quick.board?.id ?? boardId}
+                    onValueChange={setBoardId}
+                    disabled={Boolean(quick.parsed.boardId)}
+                    options={boards.map((b) => ({ value: b.id, label: `${b.name} (${b.key})` }))}
+                  />
+                </div>
+              )}
+              {multiUser && (
+                <div className="min-w-0">
+                  <label
+                    htmlFor="new-task-assignee"
+                    className="mb-1 block text-xs font-medium text-ink pointer-coarse:text-[length:var(--tb-text-secondary)]"
+                  >
+                    Assignee
+                  </label>
+                  <Popover open={assigneeOpen} onOpenChange={setAssigneeOpen}>
+                    <PopoverTrigger asChild>
+                      <button
+                        id="new-task-assignee"
+                        type="button"
+                        disabled={Boolean(parsedAssigneeId)}
+                        aria-haspopup="listbox"
+                        aria-expanded={assigneeOpen}
+                        className="inline-flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border-strong bg-surface px-3 text-sm text-ink hover:border-border-strong focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-surface-hover pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-body)]"
+                      >
+                        <span className="flex min-w-0 flex-1 items-center gap-2 text-left">
+                          {selectedUser ? (
+                            <>
+                              <Avatar user={selectedUser} size="md" />
+                              <span className="min-w-0 truncate" title={selectedUser.username}>
+                                {selectedUser.id === me?.user?.id
+                                  ? `${selectedUser.username} (you)`
+                                  : selectedUser.username}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <UnassignedIcon size="md" />
+                              <span className="truncate">Unassigned</span>
+                            </>
+                          )}
+                        </span>
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+                      </button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="w-60 p-2">
+                      <AssigneePicker
+                        value={selectedAssigneeId}
+                        current={
+                          selectedUser
+                            ? {
+                                id: selectedUser.id,
+                                username: selectedUser.username,
+                                disabled: false,
+                              }
+                            : null
+                        }
+                        onPick={(user) => {
+                          setAssigneeId(user?.id ?? null);
+                          setAssigneeOpen(false);
+                        }}
+                      />
+                    </PopoverContent>
+                  </Popover>
+                </div>
+              )}
             </div>
           )}
           <DialogFooter>

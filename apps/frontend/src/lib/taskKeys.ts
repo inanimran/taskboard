@@ -29,6 +29,8 @@ export const TASK_KEYS = {
   stage: { keys: ["s"], label: "Set stage" },
   priority: { keys: ["p"], label: "Set priority" },
   labels: { keys: ["b"], label: "Set labels" },
+  assignee: { keys: ["u"], label: "Set assignee" },
+  assignToMe: { keys: ["i"], label: "Assign to me" },
   editTitle: { keys: ["f2"], label: "Edit title" },
   moveLeft: {
     keys: ["shift+arrowleft"],
@@ -74,9 +76,11 @@ const ariaKey = (combo: string) =>
     .join("+");
 
 /** For a row's `aria-keyshortcuts`: what acts on it, without the keys that only move the focus. */
-export const ariaKeysFor = (place: TaskPlace): string =>
+export const ariaKeysFor = (place: TaskPlace, multiUser = true): string =>
   TASK_ACTIONS.slice(TASK_ACTIONS.indexOf("open"))
-    .filter((action) => worksIn(action, place))
+    .filter(
+      (action) => worksIn(action, place) && (multiUser || (action !== "assignee" && action !== "assignToMe")),
+    )
     .map((action) => ariaKey(keyOf(action)))
     .join(" ");
 

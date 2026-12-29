@@ -29,6 +29,8 @@ import { syncMentions } from "./mentions";
 import { applyTaskProperties, migrateTaskPropertyValues, type PropertyChangeMap } from "./properties";
 import { reminderStateAfterEdit, reminderStateFor } from "./reminders";
 import {
+  activeUsers,
+  assignmentColumnsFor,
   diff,
   dueColumns,
   dueFieldsOf,
@@ -78,6 +80,7 @@ function diffTaskRows(before: typeof A.$inferSelect, after: typeof A.$inferSelec
   const changes: Record<string, unknown> = {};
   let dueAdded = false;
   for (const [key, change] of Object.entries(raw)) {
+    if (key === "assignedAt" || key === "assignedBy" || key === "assignmentSeenAt") continue;
     if (key === "dueDate" || key === "dueAt") {
       if (dueAdded) continue;
       dueAdded = true;
@@ -156,6 +159,51 @@ async function lockForNewTask(
   return { parent: null, boardId, stageId: first.id };
 }
 
+/**
+ * Checks that an assignee exists and is enabled, locking their account row after the task's locks
+ * so a concurrent disable waits (or this waits for it) and the task never lands on a just-disabled
+ * account. Re-sending the current assignee is a no-op, even when that account is disabled.
+ */
+export async function validateAssignee(
+  ctx: Ctx,
+  assigneeId: string | null | undefined,
+  currentAssigneeId?: string | null,
+  opts: { lock?: boolean; taskId?: string; onDisabledRestored?: () => void } = {},
+): Promise<string | null> {
+  if (assigneeId === null || assigneeId === undefined) return null;
+  if (currentAssigneeId !== undefined && assigneeId === currentAssigneeId) return assigneeId;
+  const query = ctx.db
+    .select({ id: schema.users.id, username: schema.users.username, disabledAt: schema.users.disabledAt })
+    .from(schema.users)
+    .where(eq(schema.users.id, assigneeId))
+    .limit(1);
+  const [user] = opts.lock === false ? await query : await query.for("share");
+  if (!user) throw new ServiceError("invalid", "assigneeId: user not found");
+  if (user.disabledAt !== null) {
+    const canRestore =
+      currentAssigneeId !== undefined &&
+      opts.taskId !== undefined &&
+      (await latestAssigneeFromActivity(ctx, opts.taskId)) === assigneeId;
+    if (!canRestore) throw new ServiceError("invalid", `assigneeId: "${user.username}" is disabled`);
+    opts.onDisabledRestored?.();
+  }
+  return user.id;
+}
+
+/** The `from` of the newest recorded assignee change of a task, or null when there is none. */
+async function latestAssigneeFromActivity(ctx: Ctx, taskId: string): Promise<string | null> {
+  const result = await ctx.db.execute<{ from_id: string | null }>(sql`
+    select ${schema.taskActivity.details}->'changes'->'assigneeId'->>'from' as from_id
+    from ${schema.taskActivity}
+    where ${schema.taskActivity.taskId} = ${taskId}
+      and json_typeof(${schema.taskActivity.details}->'changes'->'assigneeId') = 'object'
+    order by ${schema.taskActivity.at} desc, ${schema.taskActivity.seq} desc
+    limit 1
+  `);
+  const value = result.rows[0]?.from_id;
+  return typeof value === "string" ? value : null;
+}
+
 export type NewTask = {
   title?: string | null;
   notes?: string | null;
@@ -168,6 +216,7 @@ export type NewTask = {
   recurrence?: string | null;
   parentTaskId?: string | null;
   position?: number;
+  assigneeId?: string | null;
   /** Labels to attach atomically; each must belong to the task's board. */
   labelIds?: string[];
   /** Property values keyed by property id or exact property name. */
@@ -179,6 +228,7 @@ export type NewTask = {
 export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
   return await tx(ctx, async (ctx) => {
     const { parent, boardId, stageId } = await lockForNewTask(ctx, input);
+    const assigneeId = await validateAssignee(ctx, input.assigneeId);
     const labelIds = input.labelIds?.length ? await validateLabelIds(ctx, boardId, input.labelIds) : [];
     const due = normalizeTaskDue(input.dueAt, ctx.tz);
     const title = validateTitle(input.title);
@@ -206,6 +256,7 @@ export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
       ));
     const number = await allocateTaskNumber(ctx, boardId);
     const notes = normalizeNotes(input.notes);
+    const assignment = assignmentColumnsFor(ctx, assigneeId, nowIso);
     await ctx.db.insert(A).values({
       id,
       number,
@@ -225,6 +276,8 @@ export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
       parentTaskId: parent?.id ?? null,
       position,
       completedAt: status === "done" ? nowIso : null,
+      assigneeId,
+      ...assignment,
       createdBy: ctx.actor,
       createdByUserId: ctx.userId,
       createdAt: nowIso,
@@ -262,7 +315,12 @@ export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
         },
       });
     }
-    await logActivity(ctx, { taskId: id, boardId, action: "task.created", details: { title: row.title } });
+    await logActivity(ctx, {
+      taskId: id,
+      boardId,
+      action: "task.created",
+      details: { title: row.title, ...(row.assigneeId ? { assigneeId: row.assigneeId } : {}) },
+    });
     return await taskDto(ctx, row);
   });
 }
@@ -273,6 +331,7 @@ export type TaskPatchExpected = {
 };
 
 export type TaskPatch = {
+  assigneeId?: string | null;
   title?: string | null;
   notes?: string | null;
   priority?: TaskPriority | "none";
@@ -365,13 +424,30 @@ export async function updateTaskInTx(
   ctx: Ctx,
   idOrIdentifier: string,
   patch: TaskPatch,
-  opts: { before?: TaskRow; collectActivity?: PendingActivity[] } = {},
+  opts: { before?: TaskRow; collectActivity?: PendingActivity[]; assigneeChecked?: boolean } = {},
 ): Promise<typeof A.$inferSelect> {
   const before = opts.before ?? (await lockForChange(ctx, idOrIdentifier, patch));
   const id = before.id;
+  const nowIso = ctx.now().toISOString();
   const beforeDue = dueFieldsOf(before);
   let dueAfter: string | null = beforeDue.dueAt;
   const values: Partial<typeof A.$inferInsert> = {};
+  if (patch.assigneeId !== undefined) {
+    let restoredDisabled = false;
+    const nextAssigneeId = opts.assigneeChecked
+      ? (patch.assigneeId ?? null)
+      : await validateAssignee(ctx, patch.assigneeId, before.assigneeId, {
+          taskId: before.id,
+          onDisabledRestored: () => {
+            restoredDisabled = true;
+          },
+        });
+    if (nextAssigneeId !== before.assigneeId) {
+      values.assigneeId = nextAssigneeId;
+      Object.assign(values, assignmentColumnsFor(ctx, nextAssigneeId, nowIso));
+      if (restoredDisabled) values.assignmentSeenAt = nowIso;
+    }
+  }
   if (patch.title !== undefined) values.title = validateTitle(patch.title);
   if (patch.notes !== undefined) values.notes = normalizeNotes(patch.notes);
 
@@ -532,7 +608,6 @@ export async function updateTaskInTx(
     }
   }
 
-  const nowIso = ctx.now().toISOString();
   if (Object.keys(values).length) {
     values.updatedAt = nowIso;
     await ctx.db.update(A).set(values).where(eq(A.id, id));
@@ -1048,6 +1123,7 @@ type DuplicateNode = {
   recurrenceClock: string | null;
   parentTaskId: string | null;
   position: number;
+  assigneeId: string | null;
   depth: number;
 };
 
@@ -1062,7 +1138,7 @@ async function liveSubtreeRows(ctx: Ctx, rootId: string): Promise<DuplicateNode[
     select t.id, t.title, t.notes, t.board_id as "boardId", t.stage_id as "stageId", t.priority,
       t.due_date as "dueDate", t.due_at as "dueAt", t.remind_offset as "remindOffset",
       t.recurrence, t.recurrence_day as "recurrenceDay", t.recurrence_clock as "recurrenceClock",
-      t.parent_task_id as "parentTaskId", t.position, d.depth
+      t.parent_task_id as "parentTaskId", t.position, t.assignee_id as "assigneeId", d.depth
     from tasks t join d on d.id = t.id
     order by d.depth, t.position, t.created_at, t.id collate "C"
     limit ${MAX_DUPLICATE_SUBTREE + 1}
@@ -1088,6 +1164,10 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
     }
     const position = await positionAfterRow(ctx, root, root.id);
     const nodeIds = nodes.map((node) => node.id);
+    const enabledAssignees = await activeUsers(
+      ctx,
+      nodes.map((node) => node.assigneeId).filter((id): id is string => Boolean(id)),
+    );
     const labelsByTask = new Map<string, string[]>();
     const propertiesByTask = new Map<string, Array<{ propertyId: string; value: unknown }>>();
     const mentionsByTask = new Map<string, Array<{ targetTaskId: string; text: string }>>();
@@ -1172,6 +1252,10 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
       const number = numbers[index];
       usedByBoard.set(node.boardId, index + 1);
       if (number === undefined) throw new ServiceError("not_found", "Board not found");
+      const copiedAssignee =
+        node.assigneeId && enabledAssignees.has(node.assigneeId) ? node.assigneeId : null;
+      const copiedAssigneeRef = copiedAssignee ? enabledAssignees.get(copiedAssignee) : undefined;
+      const assignment = assignmentColumnsFor(ctx, copiedAssignee, nowIso);
       taskRows.push({
         id: newId,
         number,
@@ -1191,6 +1275,8 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
         parentTaskId,
         position: isRoot ? position : node.position,
         completedAt: null,
+        assigneeId: copiedAssignee,
+        ...assignment,
         createdBy: ctx.actor,
         createdByUserId: ctx.userId,
         createdAt: nowIso,
@@ -1222,7 +1308,15 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
         action: "task.created",
         actor: ctx.actor,
         userId: ctx.userId,
-        details: { title },
+        details: {
+          title,
+          ...(copiedAssigneeRef
+            ? {
+                assigneeId: copiedAssignee,
+                assignee: { id: copiedAssigneeRef.id, username: copiedAssigneeRef.username },
+              }
+            : {}),
+        },
         batchId: null,
         at: ctx.now().toISOString(),
       });
@@ -1262,6 +1356,35 @@ export async function restoreTask(ctx: Ctx, idOrIdentifier: string) {
   return await tx(ctx, async (ctx) => {
     const id = await resolveTaskId(ctx, idOrIdentifier, { includeTrashed: true });
     return await restoreBatch(ctx, batchIdOf("task", id));
+  });
+}
+
+/**
+ * Clears the "Assigned to you" notice for the caller's own open tasks. Pure read state: it
+ * does not touch updatedAt or log activity. Idempotent; returns the ids that changed.
+ */
+export async function markAssignmentsSeen(ctx: Ctx, ids: string[]): Promise<string[]> {
+  return await tx(ctx, async (ctx) => {
+    if (!ctx.userId) throw new ServiceError("forbidden", "An account is needed to mark assignments seen");
+    const userId = ctx.userId;
+    const unique = [...new Set(ids)];
+    const rows = await lockTasks(ctx, unique);
+    const nowIso = ctx.now().toISOString();
+    const seen: string[] = [];
+    for (const id of unique) {
+      const row = rows.get(id);
+      if (!row || row.deletedAt || row.assigneeId !== userId || row.assignmentSeenAt) continue;
+      await ctx.db.update(A).set({ assignmentSeenAt: nowIso }).where(eq(A.id, id));
+      emitChange(ctx, {
+        entity: "task",
+        id: row.id,
+        boardId: row.boardId,
+        action: "assignment_seen",
+        audience: { userIds: [userId] },
+      });
+      seen.push(row.id);
+    }
+    return seen;
   });
 }
 

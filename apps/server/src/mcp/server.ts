@@ -38,7 +38,8 @@ const INSTRUCTIONS =
   "open dependencies first. Write @WEB-12 in notes or a comment to link another task. Labels are per " +
   "board and must already exist; create them with create_label first. Pass board when a stage, label or " +
   "property name exists on several boards. A property's type cannot change after creation. Comment on a task as you " +
-  "make progress; to ask the owner, add a comment with needs_answer=true: ask one clear question, then " +
+  'make progress; assign tasks with assignee by username, user id or "me" (the key owner), and use list_users ' +
+  "to see people. To ask the owner, add a comment with needs_answer=true: ask one clear question, then " +
   "continue with other work and pick up replies with list_tasks answered=true (or get_task answers: " +
   "owner replies to your question that are not open questions, absent after your next comment or when " +
   "the question was dismissed). Call complete_task when " +

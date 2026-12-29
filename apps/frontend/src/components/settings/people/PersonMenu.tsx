@@ -19,6 +19,7 @@ export type PersonMenuHandlers = {
   onKeys: (user: AdminUser) => void;
   onTurnOff: (user: AdminUser) => void;
   onTurnOn: (user: AdminUser) => void;
+  onOpenTasks?: (user: AdminUser) => void;
 };
 
 export function PersonMenu({

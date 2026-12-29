@@ -2,11 +2,20 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { Label, NewTask, Task } from "@taskboard/client";
 import { type KeyboardEvent, useMemo, useState } from "react";
 import { errorMessage, isApiError } from "../../api/client";
-import { useArchivedBoards, useBoard, useBoards, useCreateLabel, useSettings } from "../../api/hooks";
+import {
+  useArchivedBoards,
+  useBoard,
+  useBoards,
+  useCreateLabel,
+  useMe,
+  useSettings,
+  useUsers,
+} from "../../api/hooks";
 import { type QuickCreateVars, useLabelsOfBoards, useQuickCreateTask } from "../../api/hooks/quickAdd";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { queryKeys } from "../../api/keys";
 import { randomId } from "../../api/ownEvents";
+import { isMultiUser } from "../../lib/assigning";
 import { safeTimezone, timeFormatOf } from "../../lib/date";
 import { parseQuickAdd } from "../../lib/quickAdd";
 import { useOpenTask } from "../../lib/useOpenTask";
@@ -47,6 +56,8 @@ export type UseQuickAddOptions = {
   onCreated?: (task: Task) => void;
   /** Called right after Enter queues a task; `keepOpen` is true for Shift/Cmd/Ctrl+Enter. */
   onSubmitted?: (keepOpen: boolean) => void;
+  /** Chosen in the new-task dialog when the title names no `@person`. */
+  assigneeId?: string | null;
 };
 
 /**
@@ -66,6 +77,7 @@ export function useQuickAdd({
   quiet = false,
   onCreated,
   onSubmitted,
+  assigneeId: chosenAssigneeId,
 }: UseQuickAddOptions) {
   const qc = useQueryClient();
   const boardsQuery = useBoards();
@@ -73,6 +85,14 @@ export function useQuickAdd({
   const lockedBoard = useBoard(lockedBoardId ?? "");
   const archivedBoards = useArchivedBoards({ enabled: labelsEnabled && !lockedBoardId });
   const { data: settings } = useSettings();
+  const { data: me } = useMe();
+  const { data: users = [] } = useUsers();
+  const multiUser = isMultiUser(users);
+  const activeUsers = useMemo(
+    () =>
+      multiUser ? users.filter((user) => !user.disabled).map(({ id, username }) => ({ id, username })) : [],
+    [multiUser, users],
+  );
   const tz = safeTimezone(settings?.personal.timezone);
   const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const boardIds = useMemo(
@@ -102,8 +122,22 @@ export function useQuickAdd({
         labels,
         defaultBoardId: fallbackBoardId,
         lockedBoardId,
+        users: activeUsers,
+        multiUser,
+        currentUserId: me?.user?.id,
       }),
-    [text, tz, boards, archivedBoards, labels, fallbackBoardId, lockedBoardId],
+    [
+      text,
+      tz,
+      boards,
+      archivedBoards,
+      labels,
+      fallbackBoardId,
+      lockedBoardId,
+      activeUsers,
+      multiUser,
+      me?.user?.id,
+    ],
   );
   const board = boards.find((b) => b.id === (lockedBoardId ?? parsed.boardId ?? fallbackBoardId));
 
@@ -180,6 +214,7 @@ export function useQuickAdd({
     }
     const position = nextPosition?.();
     const due = parsed.due ?? defaultDue;
+    const assigneeId = parsed.assigneeId ?? chosenAssigneeId ?? undefined;
     const input: NewTask & { boardId: string } = {
       title: parsed.title,
       boardId: board.id,
@@ -188,6 +223,7 @@ export function useQuickAdd({
       ...(parsed.priority ? { priority: parsed.priority } : {}),
       ...(parsed.recurrence ? { recurrence: parsed.recurrence } : {}),
       ...(parsed.labelIds.length ? { labelIds: parsed.labelIds } : {}),
+      ...(assigneeId ? { assigneeId } : {}),
       ...(position !== undefined ? { position } : {}),
     };
     const source = editingFailedId ? findFailedAdd(editingFailedId) : undefined;

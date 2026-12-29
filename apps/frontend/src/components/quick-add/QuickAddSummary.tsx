@@ -66,6 +66,12 @@ export function QuickAddSummary({ quick, className }: { quick: QuickAdd; classNa
   }
   for (const name of parsed.labelNames) parts.push({ key: `label-${name}`, text: `#${name}` });
   if (parsed.boardId && board) parts.push({ key: "board", text: board.name });
+  if (parsed.assigneeName) {
+    parts.push({
+      key: "assignee",
+      text: parsed.assigneeName === "you" ? "Assigned to you" : `Assigned to ${parsed.assigneeName}`,
+    });
+  }
   if (parsed.recurrence) parts.push({ key: "recurrence", text: recurrenceLabel(parsed.recurrence) });
 
   const hasFailed = quick.failedAdds.length > 0;

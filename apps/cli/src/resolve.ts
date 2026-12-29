@@ -1,4 +1,12 @@
-import type { BoardListResult, BoardStage, Label, Task, TaskboardClient } from "@taskboard/client";
+import type {
+  BoardListResult,
+  BoardStage,
+  Label,
+  MeResponse,
+  Task,
+  TaskboardClient,
+  UserListItem,
+} from "@taskboard/client";
 import { CliError } from "./errors";
 
 type BoardWithCounts = BoardListResult[number];
@@ -7,10 +15,14 @@ export type Resolver = {
   boards(): Promise<BoardListResult>;
   stages(boardId: string): Promise<BoardStage[]>;
   labels(boardId: string): Promise<Label[]>;
+  users(): Promise<UserListItem[]>;
+  me(): Promise<MeResponse>;
 };
 
 export function createResolver(client: TaskboardClient): Resolver {
   let boardsPromise: Promise<BoardListResult> | undefined;
+  let usersPromise: Promise<UserListItem[]> | undefined;
+  let mePromise: Promise<MeResponse> | undefined;
   const stagesCache = new Map<string, Promise<BoardStage[]>>();
   const labelsCache = new Map<string, Promise<Label[]>>();
   return {
@@ -33,6 +45,14 @@ export function createResolver(client: TaskboardClient): Resolver {
         labelsCache.set(boardId, pending);
       }
       return pending;
+    },
+    users: () => {
+      usersPromise ??= client.users.list();
+      return usersPromise;
+    },
+    me: () => {
+      mePromise ??= client.auth.me();
+      return mePromise;
     },
   };
 }
@@ -66,6 +86,46 @@ export function pickLabel(labels: Label[], ref: string, boardLabel = "this board
   if (match) return match;
   const valid = labels.length ? labels.map((label) => label.name).join(", ") : "(no labels)";
   throw new CliError(`Unknown label "${ref}" on ${boardLabel}. Valid labels: ${valid}`);
+}
+
+export type ResolveAssigneeOptions = {
+  allowNone?: boolean;
+  allowUnassigned?: boolean;
+  allowDisabled?: boolean;
+};
+
+/** Resolves a person by username or id, "me"/"owner" (the key's owner), "none" or "unassigned". */
+export async function resolveAssignee(
+  resolver: Resolver,
+  ref: string,
+  opts: ResolveAssigneeOptions = {},
+): Promise<string | null> {
+  const raw = ref.trim();
+  const needle = raw.startsWith("@") ? raw.slice(1) : raw;
+  const lower = needle.toLowerCase();
+  if (!needle) throw new CliError("Assignee cannot be empty");
+  if (opts.allowNone && lower === "none") return null;
+  if (opts.allowUnassigned && lower === "unassigned") return "unassigned";
+  if (lower === "me" || lower === "owner") {
+    const me = await resolver.me();
+    const id = me.user?.id ?? me.token?.userId;
+    if (!id) throw new CliError("Could not find the account that owns this API token");
+    return id;
+  }
+  const users = await resolver.users();
+  const found =
+    users.find((user) => user.id === needle) ?? users.find((user) => user.username.toLowerCase() === lower);
+  const active = users
+    .filter((user) => !user.disabled)
+    .map((user) => user.username)
+    .join(", ");
+  if (!found) {
+    throw new CliError(`Unknown person "${needle}". Active people: ${active || "(none)"}`);
+  }
+  if (found.disabled && !opts.allowDisabled) {
+    throw new CliError(`Person "${found.username}" is turned off. Active people: ${active || "(none)"}`);
+  }
+  return found.id;
 }
 
 export async function resolveBoard(resolver: Resolver, ref: string): Promise<BoardWithCounts> {

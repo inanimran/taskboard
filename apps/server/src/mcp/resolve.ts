@@ -17,11 +17,80 @@ import {
   ServiceError,
   type Task,
 } from "@taskboard/core";
+import { getUser, listUsers } from "@taskboard/platform";
 
 export async function requireTask(ctx: Ctx, ref: string): Promise<Task> {
   const task = await getTask(ctx, ref);
   if (!task) throw new ServiceError("not_found", `Task not found: ${ref}`);
   return task;
+}
+
+export type AssigneeResolution = { kind: "user"; id: string; username: string } | { kind: "unassigned" };
+
+function activeUsernames(users: Awaited<ReturnType<typeof listUsers>>): string {
+  return (
+    users
+      .filter((user) => user.disabledAt === null)
+      .map((user) => user.username)
+      .sort()
+      .join(", ") || "(none)"
+  );
+}
+
+/**
+ * Resolves a person by username, id, leading @, "me"/"owner" (the key's owner) or "unassigned".
+ * Unknown and turned-off names fail with the choices listed.
+ */
+export async function resolveAssignee(
+  ctx: Ctx,
+  ref: string,
+  opts: { allowDisabled?: boolean; allowUnassigned?: boolean } = {},
+): Promise<AssigneeResolution> {
+  const raw = ref.trim();
+  const needle = raw.startsWith("@") ? raw.slice(1) : raw;
+  const lower = needle.toLowerCase();
+  if (!needle) throw new ServiceError("invalid", 'assignee: enter a username, a user id, or "me"');
+  if (lower === "me" || lower === "owner") {
+    if (!ctx.userId) throw new ServiceError("not_found", "No owner for this API key");
+    const owner = await getUser(ctx.db, ctx.userId);
+    if (!owner) throw new ServiceError("not_found", "Owner account not found");
+    if (owner.disabledAt !== null && !opts.allowDisabled) {
+      const all = await listUsers(ctx.db);
+      throw new ServiceError(
+        "invalid",
+        `assignee: "${owner.username}" is disabled. Active users: ${activeUsernames(all)}`,
+      );
+    }
+    return { kind: "user", id: owner.id, username: owner.username };
+  }
+  if (opts.allowUnassigned && (lower === "unassigned" || lower === "none")) {
+    return { kind: "unassigned" };
+  }
+  const all = await listUsers(ctx.db);
+  const found =
+    all.find((user) => user.id === needle) ?? all.find((user) => user.username.toLowerCase() === lower);
+  if (!found) {
+    throw new ServiceError("not_found", `User not found: "${needle}". Active users: ${activeUsernames(all)}`);
+  }
+  if (found.disabledAt !== null && !opts.allowDisabled) {
+    throw new ServiceError(
+      "invalid",
+      `assignee: "${found.username}" is disabled. Active users: ${activeUsernames(all)}`,
+    );
+  }
+  return { kind: "user", id: found.id, username: found.username };
+}
+
+/** Resolves an assignee for writes: undefined stays omitted, null or "unassigned" clears it. */
+export async function resolveAssigneeId(
+  ctx: Ctx,
+  ref: string | null | undefined,
+  opts: { allowDisabled?: boolean } = {},
+): Promise<string | null | undefined> {
+  if (ref === undefined) return undefined;
+  if (ref === null) return null;
+  const found = await resolveAssignee(ctx, ref, { ...opts, allowUnassigned: true });
+  return found.kind === "unassigned" ? null : found.id;
 }
 
 /** Resolves a board id or key (case-insensitive). */

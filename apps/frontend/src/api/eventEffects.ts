@@ -22,6 +22,18 @@ export function accountEventQueryKeys(entity: string): readonly (readonly unknow
   return null;
 }
 
+/** A user change that can alter names or who can be assigned refreshes task views too. */
+export function userEventQueryKeys(action: string): readonly (readonly unknown[])[] | null {
+  if (action !== "updated") return null;
+  return [queryKeys.home(), queryKeys.tasks(), queryKeys.calendar(), ["board"]];
+}
+
+/** "Got it" and opening a task only touch Home and the sidebar count, never boards. */
+export function taskAttentionQueryKeys(action: string): readonly (readonly unknown[])[] | null {
+  if (action !== "reminder_confirmed" && action !== "assignment_seen") return null;
+  return [queryKeys.home(), queryKeys.activityUnseen];
+}
+
 /** What a personal/shared setting event refreshes. */
 export function settingEventPlan(id: string, action: string): EventQueryPlan | null {
   if (id === "agentSeenAt") {

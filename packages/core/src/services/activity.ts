@@ -66,6 +66,16 @@ async function boardRefOf(ctx: Ctx, raw: unknown): Promise<{ id: string; name: s
   return { id: raw, name: row?.name ?? raw };
 }
 
+async function userRefOf(ctx: Ctx, raw: unknown): Promise<{ id: string; username: string } | null> {
+  if (typeof raw !== "string" || !raw) return null;
+  const [row] = await ctx.db
+    .select({ id: schema.users.id, username: schema.users.username })
+    .from(schema.users)
+    .where(eq(schema.users.id, raw))
+    .limit(1);
+  return { id: raw, username: row?.username ?? raw };
+}
+
 async function taskRefOf(ctx: Ctx, raw: unknown): Promise<ActivityTaskRef | null> {
   if (typeof raw !== "string" || !raw) return null;
   const [row] = await ctx.db
@@ -127,6 +137,14 @@ async function enrichChanges(ctx: Ctx, changes: Dict): Promise<Dict> {
       toLabels: Object.hasOwn(labels, "toLabels") ? labels.toLabels : await labelRefsOf(ctx, labels.to),
     };
   }
+  const assignee = changes.assigneeId;
+  if (isDict(assignee) && (!Object.hasOwn(assignee, "fromUser") || !Object.hasOwn(assignee, "toUser"))) {
+    next.assigneeId = {
+      ...assignee,
+      fromUser: Object.hasOwn(assignee, "fromUser") ? assignee.fromUser : await userRefOf(ctx, assignee.from),
+      toUser: Object.hasOwn(assignee, "toUser") ? assignee.toUser : await userRefOf(ctx, assignee.to),
+    };
+  }
   return next;
 }
 
@@ -168,6 +186,13 @@ export async function enrichActivityDetails(
   }
   if (Array.isArray(details.droppedLabelIds) && !Object.hasOwn(out, "droppedLabels")) {
     out.droppedLabels = await labelRefsOf(ctx, details.droppedLabelIds);
+  }
+  if (
+    action === "task.created" &&
+    typeof details.assigneeId === "string" &&
+    !Object.hasOwn(out, "assignee")
+  ) {
+    out.assignee = await userRefOf(ctx, details.assigneeId);
   }
   if (
     action.startsWith("task_comment.") &&

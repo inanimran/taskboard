@@ -46,9 +46,13 @@ Start a new session afterwards, and ask the agent to list your boards.
 
 ## What agents can do
 
-Agents can do what you can do with tasks: read, create, edit, move, complete and delete them, and work with boards,
-labels and comments. Deleted things go to the trash, so you can bring them back. Stars and the default board are
-personal to you; agents can read them in board lists, but you change them in the browser.
+Agents can do what you can do with tasks: read, create, edit, assign, move, complete and delete them, and work with
+boards, labels and comments. Deleted things go to the trash, so you can bring them back. Stars and the default board
+are personal to you; agents can read them in board lists, but you change them in the browser.
+
+- **Assigning tasks.** Pass `assignee` with a username or user id, or `"me"` for the person who owns the agent's key.
+  `list_users` shows the people and who the key belongs to. `list_tasks` and `calendar` can filter by assignee or
+  `"unassigned"`; `null` unassigns a task.
 
 - **You see what they did.** Home lists the tasks agents changed since you last looked. A description that was
   overwritten can be restored from the task's history.

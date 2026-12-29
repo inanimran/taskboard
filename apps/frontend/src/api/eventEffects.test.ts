@@ -4,6 +4,8 @@ import {
   boardEventChangesDefault,
   boardEventPlan,
   settingEventPlan,
+  taskAttentionQueryKeys,
+  userEventQueryKeys,
 } from "./eventEffects";
 import { queryKeys } from "./keys";
 
@@ -103,6 +105,27 @@ describe("board lifecycle default refreshes", () => {
     }
     for (const action of ["updated", "starred", "unstarred"]) {
       expect(boardEventChangesDefault(action)).toBe(false);
+    }
+  });
+});
+
+describe("assignment live events", () => {
+  it("refreshes task views when a user is updated, but not for other user events", () => {
+    expect(userEventQueryKeys("created")).toBeNull();
+    expect(userEventQueryKeys("updated")).toEqual([
+      queryKeys.home(),
+      queryKeys.tasks(),
+      queryKeys.calendar(),
+      ["board"],
+    ]);
+  });
+
+  it("refreshes only Home and the unseen count for confirmed reminders and seen assignments", () => {
+    for (const action of ["reminder_confirmed", "assignment_seen"]) {
+      expect(taskAttentionQueryKeys(action)).toEqual([queryKeys.home(), queryKeys.activityUnseen]);
+    }
+    for (const action of ["updated", "created", "deleted", "completed", "reminder"]) {
+      expect(taskAttentionQueryKeys(action)).toBeNull();
     }
   });
 });

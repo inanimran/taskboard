@@ -105,7 +105,7 @@ describe("personal settings API", () => {
         headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
         body: JSON.stringify({
           code: "ABCD-EFGH",
-          username: "owner",
+          username: "root",
           email: "owner@example.com",
           password: "correct horse",
           timezone: "Asia/Tokyo",
@@ -147,7 +147,7 @@ describe("personal settings API", () => {
         headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
         body: JSON.stringify({
           code: "ABCD-EFGH",
-          username: "owner",
+          username: "root",
           email: "owner@example.com",
           password: "correct horse",
           timezone: "Asia/Tokyo",

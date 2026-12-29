@@ -1,6 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
-import { canManageMember } from "@taskboard/core/browser";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {
   useActivity,
@@ -73,8 +72,7 @@ export function HistorySection({
   const { data: board } = useBoard(task.boardId);
   const boardArchived = Boolean(board?.archivedAt);
   const { data: me } = useMe();
-  const canSeeRoles = canManageMember(me?.user?.role ?? null, "member");
-  const { data: directory = [] } = useUsers(canSeeRoles);
+  const { data: directory = [] } = useUsers();
   const rolesByUser = useMemo(
     () =>
       new Map(directory.map((user) => [user.id, "role" in user && user.role ? user.role : null] as const)),
@@ -98,10 +96,11 @@ export function HistorySection({
       board: (id) => boards.find((board) => board.id === id)?.name,
       label: (id) => labels.find((label) => label.id === id)?.name,
       task: (id) => related.get(id) ?? findTaskInCaches(qc, id)?.identifier,
+      user: (id) => directory.find((user) => user.id === id)?.username,
       tz,
       timeFormat,
     };
-  }, [qc, task.dependsOn, task.requiredBy, stages, boards, labels, tz, timeFormat]);
+  }, [qc, task.dependsOn, task.requiredBy, stages, boards, labels, directory, tz, timeFormat]);
 
   // Earlier items appear above; what was on screen stays there.
   const sectionRef = useRef<HTMLElement | null>(null);
@@ -299,6 +298,8 @@ export function HistorySection({
               ownUsername={me?.user?.username}
               ownUserId={me?.user?.id}
               ownRole={me?.user?.role ?? null}
+              assignee={task.assignee}
+              users={directory}
               authorRole={
                 item.comment.authorUserId
                   ? (rolesByUser.get(item.comment.authorUserId) ?? undefined)

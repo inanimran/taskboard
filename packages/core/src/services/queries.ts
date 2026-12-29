@@ -1,12 +1,13 @@
+import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { and, asc, eq, getTableColumns, isNull, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import { type Ctx, snapshot } from "../ctx";
 import { parseTaskIdentifier } from "../identifiers";
 import { addDays, isDateString, zonedTimeToUtc } from "../time";
 import { requireBoard, resolveBoardId } from "./boards";
 import { type BoardProperty, type PropertyValue, parsePropertyFilterValue } from "./properties";
-import { answeredQuestionSql, hasOpenQuestionSql } from "./questions";
+import { answeredQuestionSql, hasOpenQuestionSql, isHumanActor } from "./questions";
 import { loadReadContext, type Task, type TaskCard, type TaskPriority, toTask, toTaskCard } from "./shared";
 import { resolveBoardIdForKey } from "./taskIdentifiers";
 import { resolveTaskId } from "./taskRows";
@@ -26,6 +27,8 @@ export type TaskFilters = {
   priority?: TaskPriority | "none";
   /** One label id or several (a task matches any of them). */
   labelId?: string | string[];
+  /** "me", "unassigned" or a user id, or several (a task matches any of them). */
+  assigneeId?: string | string[];
   /** Inclusive YYYY-MM-DD bounds on the due day in the ctx time zone. */
   dueFrom?: string;
   dueTo?: string;
@@ -153,6 +156,53 @@ function labelIdsOf(value: string | string[] | undefined): string[] {
   ];
 }
 
+function assigneeIdsOf(value: string | string[]): string[] {
+  const values = Array.isArray(value) ? value : [value];
+  return [
+    ...new Set(
+      values
+        .flatMap((item) => item.split(","))
+        .map((item) => item.trim())
+        .filter(Boolean),
+    ),
+  ];
+}
+
+/** Filter clause for "me", "unassigned" or user ids; multiple values OR together. */
+export function assigneeFilterSql(ctx: Ctx, value: string | string[] | undefined): SQL | undefined {
+  if (value === undefined) return undefined;
+  const parts: SQL[] = [];
+  for (const item of assigneeIdsOf(value)) {
+    if (item === "unassigned") parts.push(sql`${A.assigneeId} is null`);
+    else if (item === "me") {
+      if (ctx.userId) parts.push(sql`${A.assigneeId} = ${ctx.userId}`);
+    } else parts.push(sql`${A.assigneeId} = ${item}`);
+  }
+  if (!parts.length) return sql`false`;
+  return sql`(${sql.join(parts, sql` or `)})`;
+}
+
+/** Open live tasks per assignee, in one grouped query. */
+export async function openTaskCountsByAssignee(db: Db): Promise<Map<string, number>> {
+  const rows = await db
+    .select({ assigneeId: A.assigneeId, n: sql<number>`count(*)` })
+    .from(A)
+    .where(
+      and(
+        isNull(A.deletedAt),
+        eq(A.status, "open"),
+        isNotNull(A.assigneeId),
+        sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`,
+      ),
+    )
+    .groupBy(A.assigneeId);
+  const out = new Map<string, number>();
+  for (const row of rows) {
+    if (row.assigneeId) out.set(row.assigneeId, Number(row.n));
+  }
+  return out;
+}
+
 /** Builds the shared task-list WHERE clauses from filters; reused by listTasks and boardCards. */
 export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQL[]> {
   const where: SQL[] = [liveTask];
@@ -165,6 +215,8 @@ export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQ
   const status = filters.status ?? "all";
   if (status !== "all") where.push(eq(A.status, status));
   if (filters.priority) where.push(eq(A.priority, filters.priority));
+  const assigneeWhere = assigneeFilterSql(ctx, filters.assigneeId);
+  if (assigneeWhere) where.push(assigneeWhere);
   const labelIds = labelIdsOf(filters.labelId);
   if (labelIds.length) {
     where.push(
@@ -215,7 +267,8 @@ export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQ
     where.push(filters.waiting ? waitingExpr : sql`not (${waitingExpr})`);
   }
   if (filters.needsYou !== undefined) {
-    const questionExpr = hasOpenQuestionSql(A.id);
+    const recipient = isHumanActor(ctx.actor) && ctx.userId !== null ? ctx.userId : null;
+    const questionExpr = hasOpenQuestionSql(A.id, recipient);
     where.push(filters.needsYou ? questionExpr : sql`not (${questionExpr})`);
   }
   if (filters.answered !== undefined) {
@@ -312,6 +365,8 @@ export type BoardCardsOptions = {
   priority?: TaskPriority | "none";
   /** One label id or several (a task matches any of them). */
   labelId?: string | string[];
+  /** "me", "unassigned" or a user id, or several (a task matches any of them). */
+  assigneeId?: string | string[];
   dueFrom?: string;
   dueTo?: string;
   property?: string;
@@ -350,6 +405,7 @@ async function readBoardCards(ctx: Ctx, boardId: string, opts: BoardCardsOptions
     q: opts.q,
     priority: opts.priority,
     labelId: opts.labelId,
+    assigneeId: opts.assigneeId,
     dueFrom: opts.dueFrom,
     dueTo: opts.dueTo,
     property: opts.property,

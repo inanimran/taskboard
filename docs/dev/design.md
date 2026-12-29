@@ -87,6 +87,11 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - Colour carries meaning: accent for the primary action, today and selection; red for overdue, high
   priority and delete. Labels stay neutral with a coloured dot. `star` is the one warning-orange mark.
 - Text contrast is at least 4.5:1 in both themes; icons at least 3:1, including on hover.
+- People's avatars use eight calm tones, picked deterministically from the account id (FNV-1a, so a rename
+  keeps the tone): Indigo, Blue, Teal, Green, Amber, Rose, Violet and Slate. Each tone has its own light and
+  dark background, ink and border tokens (`--tb-avatar-0-*` to `--tb-avatar-7-*`), with text contrast above
+  4.5:1 in both themes; status colours are never used for avatars. Turned-off people stay grey on
+  `surface-subtle` with a dashed border, and an unassigned person is a dashed outline, not a tone.
 
 ## Depth
 

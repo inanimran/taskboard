@@ -8,12 +8,13 @@ import {
   RotateCcw,
   Tag,
   Trash2,
+  User,
   X,
 } from "lucide-react";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useBoardLabels, useBulkTasks } from "../../api/board-hooks";
 import { api, errorMessage } from "../../api/client";
-import { useBoards } from "../../api/hooks";
+import { useBoards, useMultiUser } from "../../api/hooks";
 import { addDays, type DueOptions, dayKey, nextWeekDay, safeTimezone } from "../../lib/date";
 import { noteMotion } from "../../lib/motion";
 import {
@@ -33,8 +34,12 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
   Kbd,
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   useToast,
 } from "../../ui";
+import { AssigneePicker } from "../AssigneePicker";
 import { DayPicker } from "../DayPicker";
 import { StageIcon } from "../StageIcon";
 import { useUndoToast } from "./undo";
@@ -50,7 +55,11 @@ const PRIORITY_OPTIONS: Array<{ value: Task["priority"]; label: string }> = [
 
 /** On phones the count and the cross get a line of their own, and each action its name under its icon. */
 const ACTION =
-  "max-sm:h-13! max-sm:min-w-0 max-sm:flex-auto max-sm:flex-col max-sm:gap-1! max-sm:px-0.5! max-sm:text-xs! max-sm:font-normal pointer-coarse:max-lg:h-13! pointer-coarse:max-lg:min-w-0 pointer-coarse:max-lg:flex-auto pointer-coarse:max-lg:flex-col pointer-coarse:max-lg:gap-1! pointer-coarse:max-lg:px-0.5! pointer-coarse:max-lg:text-xs! pointer-coarse:max-lg:font-normal pointer-coarse:max-sm:[&>svg]:h-[var(--tb-icon)]! pointer-coarse:max-sm:[&>svg]:w-[var(--tb-icon)]! pointer-coarse:max-lg:[&>svg]:h-[var(--tb-icon)]! pointer-coarse:max-lg:[&>svg]:w-[var(--tb-icon)]!";
+  "max-sm:h-13! max-sm:min-w-11 max-sm:flex-none max-sm:flex-col max-sm:gap-1! max-sm:px-1! max-sm:text-xs! max-sm:font-normal pointer-coarse:max-lg:h-13! pointer-coarse:max-lg:min-w-11 pointer-coarse:max-lg:flex-none pointer-coarse:max-lg:flex-col pointer-coarse:max-lg:gap-1! pointer-coarse:max-lg:px-1! pointer-coarse:max-lg:text-xs! pointer-coarse:max-lg:font-normal pointer-coarse:max-sm:[&>svg]:h-[var(--tb-icon)]! pointer-coarse:max-sm:[&>svg]:w-[var(--tb-icon)]! pointer-coarse:max-lg:[&>svg]:h-[var(--tb-icon)]! pointer-coarse:max-lg:[&>svg]:w-[var(--tb-icon)]!";
+
+/** The action buttons scroll sideways on phones, so every one keeps a 44px touch target. */
+const ACTIONS_ROW =
+  "contents max-sm:order-0 max-sm:flex max-sm:w-full max-sm:items-stretch max-sm:gap-0.5 max-sm:overflow-x-auto max-sm:[scrollbar-width:none] max-sm:[&::-webkit-scrollbar]:hidden pointer-coarse:max-lg:order-0 pointer-coarse:max-lg:flex pointer-coarse:max-lg:w-full pointer-coarse:max-lg:items-stretch pointer-coarse:max-lg:gap-0.5 pointer-coarse:max-lg:overflow-x-auto pointer-coarse:max-lg:[scrollbar-width:none] pointer-coarse:max-lg:[&::-webkit-scrollbar]:hidden";
 
 export interface BulkBarProps {
   boardId: string;
@@ -85,6 +94,8 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear, onHeightCh
   const undoToast = useUndoToast();
   const [pickDateOpen, setPickDateOpen] = useState(false);
   const [pickedDate, setPickedDate] = useState("");
+  const [assignOpen, setAssignOpen] = useState(false);
+  const multiUser = useMultiUser();
 
   if (selected.length === 0) return null;
   const tz = safeTimezone(dueOpts.tz);
@@ -151,170 +162,197 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear, onHeightCh
           className="mx-0.5 hidden h-5 w-px bg-border sm:block pointer-coarse:max-lg:hidden!"
           aria-hidden="true"
         />
-
-        {anyOpen && (
-          <Button
-            size="sm"
-            variant="ghost"
-            className={ACTION}
-            onClick={() => run({ complete: true }, "Completed")}
-          >
-            <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Complete</span>
-          </Button>
-        )}
-        {anyDone && (
-          <Button
-            size="sm"
-            variant="ghost"
-            className={ACTION}
-            onClick={() => run({ reopen: true }, "Reopened")}
-          >
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>Reopen</span>
-          </Button>
-        )}
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost" className={ACTION}>
-              <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Move</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="center" side="top">
-            <DropdownMenuLabel>Stage</DropdownMenuLabel>
-            {stages.map((stage, index) => (
-              <DropdownMenuItem key={stage.id} onSelect={() => run({ stageId: stage.id }, "Moved")}>
-                <StageIcon index={index} count={stages.length} color={stage.color} />
-                {stage.name}
-              </DropdownMenuItem>
-            ))}
-            {otherBoards.length > 0 && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuSub>
-                  <DropdownMenuSubTrigger>
-                    <ArrowRightLeft className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
-                    Move to board
-                  </DropdownMenuSubTrigger>
-                  <DropdownMenuSubContent>
-                    {otherBoards.map((board) => (
-                      <DropdownMenuItem
-                        key={board.id}
-                        onSelect={() =>
-                          run({ boardId: board.id }, "Moved", { clear: true, suffix: ` to ${board.name}` })
-                        }
-                      >
-                        <span className="truncate">{board.name}</span>
-                        <span className="ml-auto text-2xs tabular-nums text-ink-muted">{board.key}</span>
-                      </DropdownMenuItem>
-                    ))}
-                  </DropdownMenuSubContent>
-                </DropdownMenuSub>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost" className={ACTION}>
-              <Flag className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Priority</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="center" side="top">
-            {PRIORITY_OPTIONS.map((option) => (
-              <DropdownMenuItem
-                key={option.value}
-                onSelect={() => run({ priority: option.value }, "Updated")}
-              >
-                {option.label}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost" className={ACTION}>
-              <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Due</span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="center" side="top">
-            <DropdownMenuItem onSelect={() => run({ dueAt: today }, "Updated")}>Today</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => run({ dueAt: addDays(today, 1) }, "Updated")}>
-              Tomorrow
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => run({ dueAt: nextWeekDay(tz, now) }, "Updated")}>
-              Next week
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => {
-                setPickedDate(today);
-                setPickDateOpen(true);
-              }}
+        <div className={ACTIONS_ROW}>
+          {anyOpen && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className={ACTION}
+              onClick={() => run({ complete: true }, "Completed")}
             >
-              Pick a date…
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onSelect={() => run({ dueAt: null }, "Updated")}>
-              Clear due date
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button size="sm" variant="ghost" className={ACTION} disabled={labels.length === 0}>
-              <Tag className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Labels</span>
+              <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Complete</span>
             </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="center" side="top">
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Add label</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                {labels.map((label) => (
-                  <DropdownMenuItem
-                    key={label.id}
-                    onSelect={() => run({ addLabelIds: [label.id] }, "Updated")}
-                  >
-                    <LabelSwatch color={label.color} />
-                    {label.name}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger>Remove label</DropdownMenuSubTrigger>
-              <DropdownMenuSubContent>
-                {labels.map((label) => (
-                  <DropdownMenuItem
-                    key={label.id}
-                    onSelect={() => run({ removeLabelIds: [label.id] }, "Updated")}
-                  >
-                    <LabelSwatch color={label.color} />
-                    {label.name}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          )}
+          {anyDone && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className={ACTION}
+              onClick={() => run({ reopen: true }, "Reopened")}
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Reopen</span>
+            </Button>
+          )}
 
-        <Button
-          size="sm"
-          variant="ghost"
-          className={`${ACTION} text-danger! hover:text-danger!`}
-          onClick={() => run({ delete: true }, "Deleted", { clear: true })}
-        >
-          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-          <span>Delete</span>
-        </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="ghost" className={ACTION}>
+                <Columns3 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Move</span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="center" side="top">
+              <DropdownMenuLabel>Stage</DropdownMenuLabel>
+              {stages.map((stage, index) => (
+                <DropdownMenuItem key={stage.id} onSelect={() => run({ stageId: stage.id }, "Moved")}>
+                  <StageIcon index={index} count={stages.length} color={stage.color} />
+                  {stage.name}
+                </DropdownMenuItem>
+              ))}
+              {otherBoards.length > 0 && (
+                <>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuSub>
+                    <DropdownMenuSubTrigger>
+                      <ArrowRightLeft className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                      Move to board
+                    </DropdownMenuSubTrigger>
+                    <DropdownMenuSubContent>
+                      {otherBoards.map((board) => (
+                        <DropdownMenuItem
+                          key={board.id}
+                          onSelect={() =>
+                            run({ boardId: board.id }, "Moved", { clear: true, suffix: ` to ${board.name}` })
+                          }
+                        >
+                          <span className="truncate">{board.name}</span>
+                          <span className="ml-auto text-2xs tabular-nums text-ink-muted">{board.key}</span>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuSubContent>
+                  </DropdownMenuSub>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
 
+          {multiUser && (
+            <Popover open={assignOpen} onOpenChange={setAssignOpen}>
+              <PopoverTrigger asChild>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className={ACTION}
+                  aria-expanded={assignOpen}
+                  aria-haspopup="dialog"
+                >
+                  <User className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Assign</span>
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent side="top" align="center" className="w-60 p-2">
+                <AssigneePicker
+                  onPick={(user) => {
+                    setAssignOpen(false);
+                    run({ assigneeId: user?.id ?? null }, user ? "Assigned" : "Unassigned", {
+                      suffix: user ? ` to ${user.username}` : "",
+                    });
+                  }}
+                />
+              </PopoverContent>
+            </Popover>
+          )}
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="ghost" className={ACTION}>
+                <Flag className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Priority</span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="center" side="top">
+              {PRIORITY_OPTIONS.map((option) => (
+                <DropdownMenuItem
+                  key={option.value}
+                  onSelect={() => run({ priority: option.value }, "Updated")}
+                >
+                  {option.label}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="ghost" className={ACTION}>
+                <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Due</span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="center" side="top">
+              <DropdownMenuItem onSelect={() => run({ dueAt: today }, "Updated")}>Today</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => run({ dueAt: addDays(today, 1) }, "Updated")}>
+                Tomorrow
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => run({ dueAt: nextWeekDay(tz, now) }, "Updated")}>
+                Next week
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                onSelect={() => {
+                  setPickedDate(today);
+                  setPickDateOpen(true);
+                }}
+              >
+                Pick a date…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => run({ dueAt: null }, "Updated")}>
+                Clear due date
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button size="sm" variant="ghost" className={ACTION} disabled={labels.length === 0}>
+                <Tag className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Labels</span>
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="center" side="top">
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>Add label</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  {labels.map((label) => (
+                    <DropdownMenuItem
+                      key={label.id}
+                      onSelect={() => run({ addLabelIds: [label.id] }, "Updated")}
+                    >
+                      <LabelSwatch color={label.color} />
+                      {label.name}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+              <DropdownMenuSub>
+                <DropdownMenuSubTrigger>Remove label</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  {labels.map((label) => (
+                    <DropdownMenuItem
+                      key={label.id}
+                      onSelect={() => run({ removeLabelIds: [label.id] }, "Updated")}
+                    >
+                      <LabelSwatch color={label.color} />
+                      {label.name}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <Button
+            size="sm"
+            variant="ghost"
+            className={`${ACTION} text-danger! hover:text-danger!`}
+            onClick={() => run({ delete: true }, "Deleted", { clear: true })}
+          >
+            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Delete</span>
+          </Button>
+        </div>
         <span
           className="mx-0.5 hidden h-5 w-px bg-border sm:block pointer-coarse:max-lg:hidden!"
           aria-hidden="true"
@@ -324,7 +362,7 @@ export function BulkBar({ boardId, cards, selected, dueOpts, onClear, onHeightCh
           variant="ghost"
           onClick={onClear}
           aria-label="Clear selection"
-          className="max-sm:-order-1 max-sm:min-w-7 max-sm:px-0! pointer-coarse:max-sm:min-w-[var(--tb-control-h)] pointer-coarse:max-lg:-order-1 pointer-coarse:max-lg:min-w-[var(--tb-control-h)] pointer-coarse:max-lg:px-0! pointer-coarse:[&>svg]:h-[var(--tb-icon)]! pointer-coarse:[&>svg]:w-[var(--tb-icon)]!"
+          className="max-sm:-order-1 max-sm:min-w-11 max-sm:px-0! pointer-coarse:max-sm:min-w-[var(--tb-control-h)] pointer-coarse:max-lg:-order-1 pointer-coarse:max-lg:min-w-[var(--tb-control-h)] pointer-coarse:max-lg:px-0! pointer-coarse:[&>svg]:h-[var(--tb-icon)]! pointer-coarse:[&>svg]:w-[var(--tb-icon)]!"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
           <Kbd variant="plain" className="max-sm:hidden pointer-coarse:hidden">

@@ -194,6 +194,8 @@ type QueryTransforms = {
   nullable?: string[];
   /** Repeatable/comma-separated query keys, exposed as a list of non-empty strings. */
   lists?: string[];
+  /** List query keys that fail with 400 when present but empty. */
+  nonEmpty?: string[];
 };
 
 export function parseQuery<T extends z.ZodType>(
@@ -206,12 +208,15 @@ export function parseQuery<T extends z.ZodType>(
     if (raw[key] === "null") raw[key] = null;
   }
   for (const key of transforms.lists ?? []) {
-    const values = (c.req.queries(key) ?? [])
+    const queries = c.req.queries(key);
+    const values = (queries ?? [])
       .flatMap((value) => value.split(","))
       .map((value) => value.trim())
       .filter(Boolean);
     if (values.length) raw[key] = values;
-    else delete raw[key];
+    else if (queries !== undefined && transforms.nonEmpty?.includes(key)) {
+      throw new ApiError(400, "invalid", `${key}: cannot be empty`);
+    } else delete raw[key];
   }
   return schema.parse(raw);
 }

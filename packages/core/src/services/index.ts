@@ -21,6 +21,7 @@ export * from "./reminders";
 export type {
   ReminderEvent,
   Task,
+  TaskAssigneeRef,
   TaskCard,
   TaskDependencyRef,
   TaskLabelRef,
@@ -28,7 +29,7 @@ export type {
   TaskProgress,
   TaskStatus,
 } from "./shared";
-export { dueColumns, dueFieldsOf } from "./shared";
+export { assignmentColumnsFor, dueColumns, dueFieldsOf } from "./shared";
 export * from "./stages";
 export * from "./taskIdentifiers";
 export { resolveTaskId, taskDescendantIds } from "./taskRows";

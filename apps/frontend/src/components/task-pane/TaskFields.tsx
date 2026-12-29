@@ -1,7 +1,7 @@
 import type { PropertyType, Task } from "@taskboard/client";
 import { Bell, Calendar, Flag, Link2, Repeat, Tag } from "lucide-react";
 import { type ReactNode, type Ref, useImperativeHandle, useRef, useState } from "react";
-import { useBoardProperties, useSettings, useStages } from "../../api/hooks";
+import { useBoardProperties, useMultiUser, useSettings, useStages } from "../../api/hooks";
 import { PROPERTY_TYPE_META } from "../../api/hooks/properties";
 import { timeFormatOf } from "../../lib/date";
 import { keyOf } from "../../lib/taskKeys";
@@ -9,6 +9,7 @@ import { useTaskActions } from "../../lib/useTaskActions";
 import type { TaskMenuKind } from "../task-keys/TaskMenu";
 import { useTaskDrafts } from "./drafts";
 import { type AddableField, AddChip } from "./fields/AddChip";
+import { AssigneeChip } from "./fields/AssigneeChip";
 import { ChipSlot, PropertyRow } from "./fields/Chip";
 import { DependsOnLine, RequiredByLine } from "./fields/DependencyLines";
 import { DueChip } from "./fields/DueChip";
@@ -26,6 +27,7 @@ const FIELD_OF: Record<TaskMenuKind, string> = {
   stage: "stage",
   priority: "priority",
   labels: "labels",
+  assignee: "assignee",
 };
 
 /** The task's properties as a calm two-column list. Empty ones wait in the last row, "+ Add". */
@@ -35,6 +37,7 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
   const stagesLoading = Boolean(task.stageId) && stagesQuery.data === undefined;
   const { data: properties = [] } = useBoardProperties(task.boardId);
   const { data: settings } = useSettings();
+  const multiUser = useMultiUser();
   const tz = settings?.personal.timezone ?? "UTC";
   const sharedTz = settings?.shared.timezone ?? tz;
   const timeFormat = timeFormatOf(settings?.personal.timeFormat);
@@ -153,6 +156,14 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
             </div>
           </PropertyRow>
         </ChipSlot>
+
+        {multiUser && (
+          <PropertyRow label="Assignee">
+            <div className="-ml-[7px] flex flex-wrap items-center gap-x-1">
+              <AssigneeChip task={task} {...menu("assignee")} />
+            </div>
+          </PropertyRow>
+        )}
 
         <ChipSlot {...slot("due")}>
           <PropertyRow label="Due">

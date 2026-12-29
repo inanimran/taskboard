@@ -1,4 +1,5 @@
 import {
+  assignmentSeenSchema,
   buildAgentPrompt,
   bulkUpdateSchema,
   bulkUpdateTasks,
@@ -11,6 +12,7 @@ import {
   getTask,
   listSubtasks,
   listTasks,
+  markAssignmentsSeen,
   moveTask,
   moveTaskToDay,
   moveTaskToDaySchema,
@@ -42,7 +44,11 @@ import { type AppEnv, parseBody, parseIdempotencyKey, parseQuery, requireSession
 export const taskRoutes = new Hono<AppEnv>();
 
 taskRoutes.get("/tasks", async (c) => {
-  const query = parseQuery(c, taskQuerySchema, { nullable: ["parentTaskId"] });
+  const query = parseQuery(c, taskQuerySchema, {
+    nullable: ["parentTaskId"],
+    lists: ["assigneeId"],
+    nonEmpty: ["assigneeId"],
+  });
   const { limit, offset, ...filters } = query;
   return c.json(await listTasks(c.get("ctx"), filters, { limit, offset }));
 });
@@ -75,6 +81,7 @@ taskRoutes.post("/tasks", async (c) => {
     remindOffset: input.remindOffset ?? null,
     recurrence: input.recurrence ?? null,
     parentTaskId,
+    assigneeId: input.assigneeId ?? null,
     labelIds: input.labelIds ? [...new Set(input.labelIds)].sort() : [],
     properties: input.properties ?? {},
     dependsOn,
@@ -104,6 +111,12 @@ taskRoutes.post("/reminders/confirm", async (c) => {
   requireSession(c);
   const { ids } = await parseBody(c, reminderConfirmSchema);
   return c.json({ confirmed: await confirmReminders(c.get("ctx"), ids) });
+});
+
+taskRoutes.post("/assignments/seen", async (c) => {
+  requireSession(c);
+  const { ids } = await parseBody(c, assignmentSeenSchema);
+  return c.json({ seen: await markAssignmentsSeen(c.get("ctx"), ids) });
 });
 
 taskRoutes.post("/batches/:id/undo", async (c) => {

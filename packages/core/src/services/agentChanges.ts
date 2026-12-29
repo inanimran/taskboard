@@ -14,9 +14,8 @@ import { enrichActivityDetails } from "./activity";
 import {
   type AgentActivityRow,
   agentDisplayName,
-  listUnseenAgentActivity,
+  listUnseenAgentActivityWithLineage,
   openQuestionOnlyRoots,
-  taskLineage,
 } from "./agentActivity";
 import { chunks, isDict } from "./util";
 
@@ -131,6 +130,14 @@ function boardRef(raw: unknown): AgentEntityRef | null {
   return null;
 }
 
+function userRef(raw: unknown): AgentEntityRef | null {
+  if (isDict(raw) && typeof raw.id === "string") {
+    return { id: raw.id, name: typeof raw.username === "string" ? raw.username : raw.id };
+  }
+  if (typeof raw === "string" && raw) return { id: raw, name: raw };
+  return null;
+}
+
 function commentBodyFromEvent(details: Record<string, unknown>, bodies: Map<string, string>): string | null {
   const commentId = typeof details.commentId === "string" ? details.commentId : null;
   if (commentId && bodies.has(commentId)) return bodies.get(commentId) ?? null;
@@ -148,17 +155,13 @@ export async function getAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
 }
 
 async function readAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
-  const rows = await listUnseenAgentActivity(ctx);
-  const questionOnlyRoots = await openQuestionOnlyRoots(ctx, rows);
+  const { rows, lineage } = await listUnseenAgentActivityWithLineage(ctx);
+  const questionOnlyRoots = await openQuestionOnlyRoots(ctx, rows, lineage);
   const marker = await getAgentSeenCursor(ctx);
   if (!rows.length) {
     return { entries: [], total: 0, latestEventId: null, seenAt: marker?.at ?? null };
   }
 
-  const lineage = await taskLineage(
-    ctx,
-    rows.map((row) => row.taskId),
-  );
   const rootOf = (taskId: string): string => {
     const chain = lineage.get(taskId) ?? [taskId];
     return chain.at(-1) ?? taskId;
@@ -439,6 +442,16 @@ async function readAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
             break;
           case "labels":
             applyLabels(labelRefs(from, rawChange.fromLabels), labelRefs(to, rawChange.toLabels), scope);
+            break;
+          case "assigneeId":
+            applyField(
+              key("assignee"),
+              "assignee",
+              "Assignee",
+              userRef(rawChange.fromUser ?? from),
+              userRef(rawChange.toUser ?? to),
+              scope,
+            );
             break;
           default:
             break;

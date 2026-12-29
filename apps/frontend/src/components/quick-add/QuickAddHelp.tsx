@@ -1,8 +1,9 @@
 import { CircleHelp } from "lucide-react";
+import { useMultiUser } from "../../api/hooks";
 import { cn } from "../../lib/cn";
 import { Kbd, Popover, PopoverContent, PopoverTrigger } from "../../ui";
 
-const SYNTAX: Array<{ term: string; examples: string[]; note?: string }> = [
+const BASE_SYNTAX: Array<{ term: string; examples: string[]; note?: string }> = [
   {
     term: "Priority",
     examples: ["!high", "!normal", "!low"],
@@ -11,6 +12,11 @@ const SYNTAX: Array<{ term: string; examples: string[]; note?: string }> = [
   { term: "Board", examples: ["+KEY", "+Name"] },
   { term: "Literal", examples: ["\\#bug"], note: "keeps it in the title" },
 ];
+const ASSIGNEE_SYNTAX: { term: string; examples: string[]; note?: string } = {
+  term: "Assignee",
+  examples: ["@alice", "@me"],
+};
+const SYNTAX_WITH_ASSIGNEE = BASE_SYNTAX.toSpliced(1, 0, ASSIGNEE_SYNTAX);
 
 const KEYS: Array<{ keys: string; action: string }> = [
   { keys: "enter", action: "Create" },
@@ -20,6 +26,8 @@ const KEYS: Array<{ keys: string; action: string }> = [
 
 /** The `?` button inside a quick-add field, listing the syntax. */
 export function QuickAddHelp({ className }: { className?: string }) {
+  const multiUser = useMultiUser();
+  const syntax = multiUser ? SYNTAX_WITH_ASSIGNEE : BASE_SYNTAX;
   return (
     <Popover>
       <PopoverTrigger
@@ -45,7 +53,7 @@ export function QuickAddHelp({ className }: { className?: string }) {
       >
         <p className="text-sm font-medium text-ink">Type details right into the title</p>
         <dl className="grid grid-cols-[3.25rem_1fr] gap-x-2 gap-y-2 text-xs">
-          {SYNTAX.map(({ term, examples, note }) => (
+          {syntax.map(({ term, examples, note }) => (
             <div key={term} className="contents">
               <dt className="pt-px text-ink-muted">{term}</dt>
               <dd className="flex flex-wrap items-center gap-1">

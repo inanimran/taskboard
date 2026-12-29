@@ -59,3 +59,19 @@ it("names everything that goes with a date", () => {
   expect(clearedWithDate({ remindOffset: 0 })).toBe("date and reminder");
   expect(clearedWithDate({ recurrence: "daily", remindOffset: 15 })).toBe("date, repeat and reminder");
 });
+
+it("puts the assignee back only while nobody changed it since", () => {
+  expect(
+    undoPatch({ assigneeId: "u2" }, { assigneeId: "u1" }, { assigneeId: "u2" }, { assigneeId: "u2" }),
+  ).toEqual({
+    assigneeId: "u1",
+  });
+  expect(
+    undoPatch({ assigneeId: "u2" }, { assigneeId: null }, { assigneeId: "u2" }, { assigneeId: "u2" }),
+  ).toEqual({
+    assigneeId: null,
+  });
+  expect(
+    undoPatch({ assigneeId: "u2" }, { assigneeId: "u1" }, { assigneeId: "u2" }, { assigneeId: "u3" }),
+  ).toBeNull();
+});

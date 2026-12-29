@@ -19,7 +19,7 @@ export const FIELD_BLOCK_TRIGGER_CLS =
 
 /** Inline clickable value inside a shared row (e.g. Stage + Priority, or Due + Reminder + Repeat). */
 export const FIELD_INLINE_TRIGGER_CLS =
-  "inline-flex min-h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] px-1.5 py-1 text-left text-xs text-ink transition-colors duration-100 hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-surface-hover pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:gap-2 pointer-coarse:px-2 pointer-coarse:py-2 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)]";
+  "inline-flex min-h-6 max-w-full cursor-pointer items-center gap-1.5 rounded-[var(--radius-md)] px-1.5 py-0.5 text-left text-xs text-ink transition-colors duration-100 hover:bg-surface-hover disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-surface-hover pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:gap-2 pointer-coarse:px-2 pointer-coarse:py-2 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:[&>svg]:h-[var(--tb-icon-sm)] pointer-coarse:[&>svg]:w-[var(--tb-icon-sm)]";
 
 /** Quiet action button aligned with a column edge (`+ Add`, add dependency). */
 export const FIELD_GHOST_CLS =

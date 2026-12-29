@@ -1,8 +1,17 @@
+import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { useBulkTasks } from "../../api/board-hooks";
 import { api, errorMessage } from "../../api/client";
-import { useBoard, useBoards, useDuplicateTask, useTaskBreadcrumb, useTaskSubtasks } from "../../api/hooks";
+import {
+  markAssignmentsSeen,
+  useBoard,
+  useBoards,
+  useDuplicateTask,
+  useMe,
+  useTaskBreadcrumb,
+  useTaskSubtasks,
+} from "../../api/hooks";
 import {
   actionIdempotencyKey,
   IDEMPOTENCY_GONE_MESSAGE,
@@ -48,8 +57,10 @@ export function TaskPaneContent({
   gone = false,
   onClose,
 }: TaskPaneContentProps) {
+  const qc = useQueryClient();
   const { openTask } = useOpenTask();
   const { toast } = useToast();
+  const { data: me } = useMe();
 
   const { data: board } = useBoard(task.boardId);
   const { data: boards = [] } = useBoards();
@@ -87,6 +98,27 @@ export function TaskPaneContent({
     duplicateTaskIdRef.current = task.id;
     duplicateAttemptRef.current = null;
   }, [task.id]);
+
+  // Opening a task assigned to me clears its "Assigned to you" notice once.
+  const markedSeenRef = useRef<string | null>(null);
+  const viewerId = me?.user?.id;
+  useEffect(() => {
+    if (gone || !viewerId) return;
+    if (task.assigneeId !== viewerId || task.assignmentSeenAt !== null) return;
+    if (markedSeenRef.current === task.id) return;
+    markedSeenRef.current = task.id;
+    void markAssignmentsSeen(qc, [task.id]).catch((error: unknown) => {
+      toast({
+        title: "Could not mark the assignment as seen",
+        description: errorMessage(error),
+        variant: "danger",
+        group: {
+          key: "failed:assignment-seen",
+          title: (count) => `Could not mark ${count} assignments as seen`,
+        },
+      });
+    });
+  }, [gone, viewerId, task.id, task.assigneeId, task.assignmentSeenAt, qc, toast]);
 
   const handleDuplicate = async () => {
     const version = duplicateTaskVersion(task, subtasks);

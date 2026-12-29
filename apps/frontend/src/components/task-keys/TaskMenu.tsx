@@ -13,12 +13,13 @@ import {
   PopoverAnchor,
   PopoverContent,
 } from "../../ui";
+import { AssigneePicker } from "../AssigneePicker";
 import { DayPicker } from "../DayPicker";
 import { LabelPicker } from "../task-pane/fields/LabelPicker";
 import { PRIORITIES, PriorityItems } from "../task-pane/fields/PriorityChip";
 import { StageItems } from "../task-pane/fields/StageChip";
 
-export type TaskMenuKind = "stage" | "priority" | "labels" | "date";
+export type TaskMenuKind = "stage" | "priority" | "labels" | "date" | "assignee";
 export type OpenTaskMenu = {
   kind: TaskMenuKind;
   task: Omit<Task, "notes">;
@@ -101,8 +102,8 @@ export function TaskMenu({
       <PopoverContent
         align={align}
         sideOffset={2}
-        aria-label={`${kind === "date" ? "Date" : "Labels"} of ${task.identifier}`}
-        className={kind === "date" ? "p-2" : "w-54 p-2"}
+        aria-label={`${kind === "date" ? "Date" : kind === "assignee" ? "Assignee" : "Labels"} of ${task.identifier}`}
+        className={kind === "date" ? "p-2" : kind === "assignee" ? "w-60 p-2" : "w-54 p-2"}
         // Both put the focus in the right place themselves.
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={onCloseAutoFocus}
@@ -117,6 +118,8 @@ export function TaskMenu({
               else actions.clearDay(task);
             }}
           />
+        ) : kind === "assignee" ? (
+          <TaskAssignee task={task} actions={actions} onPicked={onClose} />
         ) : (
           <TaskLabels task={task} />
         )}
@@ -162,4 +165,26 @@ function TaskDay({ task, onPick }: { task: MenuTask; onPick: (day: string | null
 function TaskLabels({ task }: { task: MenuTask }) {
   const { data = task } = useTask(task.id);
   return <LabelPicker task={data} />;
+}
+
+function TaskAssignee({
+  task,
+  actions,
+  onPicked,
+}: {
+  task: MenuTask;
+  actions: TaskActions;
+  onPicked: () => void;
+}) {
+  const { data = task } = useTask(task.id);
+  return (
+    <AssigneePicker
+      value={data.assigneeId}
+      current={data.assignee}
+      onPick={(user) => {
+        actions.setAssignee(data, user?.id ?? null, user);
+        onPicked();
+      }}
+    />
+  );
 }

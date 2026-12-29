@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { type Ctx, emitChange, snapshot, tx } from "../ctx";
+import { type Ctx, emitChange, StartOver, snapshot, tx } from "../ctx";
 import { logActivities, logActivity, type PendingActivity } from "./activity";
 import { firstStage, requireActiveBoard, resolveBoardId } from "./boards";
 import { completeTask, reopenQuestionsAnsweredByCompletion, reopenTask } from "./completion";
@@ -38,7 +38,14 @@ import {
   subtreeRepeats,
   taskDescendantIds,
 } from "./taskRows";
-import { boardMoveReach, deleteTask, type TaskPatch, undoBoardMoveInTx, updateTaskInTx } from "./tasks";
+import {
+  boardMoveReach,
+  deleteTask,
+  type TaskPatch,
+  undoBoardMoveInTx,
+  updateTaskInTx,
+  validateAssignee,
+} from "./tasks";
 import { batchIdOf, restoreBatch, trashedTaskIds } from "./trash";
 import { chunks, insertMany } from "./util";
 
@@ -54,6 +61,7 @@ export type BulkPatch = {
   reopen?: boolean;
   stageId?: string | null;
   boardId?: string | null;
+  assigneeId?: string | null;
   dueAt?: string | null;
   remindOffset?: number | null;
   recurrence?: string | null;
@@ -145,7 +153,7 @@ export async function bulkUpdateTasks(
     return { rows, unknown };
   };
   /** Locks the selected tasks and what the edit reaches, before `prepare` reads them to decide. */
-  const lock = async (ctx: Ctx) => {
+  const lock = async (ctx: Ctx): Promise<Set<string>> => {
     const boardId = patch.boardId ? await resolveBoardId(ctx, patch.boardId) : null;
     const selected = (await findRows(ctx)).rows.map((row) => row.id);
     const dependsOn: string[] = [];
@@ -165,14 +173,23 @@ export async function bulkUpdateTasks(
       return [...selected, ...dependsOn, ...below];
     };
     // A task that only starts to repeat meanwhile makes `completeTask` start over.
-    await lockFound(ctx, find, {
+    const locked = await lockFound(ctx, find, {
       board: changesStructure ? "change" : "share",
       boards: boardId ? [boardId] : [],
     });
+    return new Set(locked.keys());
   };
-  const prepare = async (readCtx: Ctx) => {
+  const prepare = async (readCtx: Ctx, lockAssignee: boolean, lockedIds?: ReadonlySet<string>) => {
     const { rows, unknown } = await findRows(readCtx);
     if (unknown.length) throw new ServiceError("invalid", `ids: unknown task ${unknown.join(", ")}`);
+    if (lockedIds) {
+      const newlyFound = rows.filter((row) => !lockedIds.has(row.id)).map((row) => row.id);
+      if (newlyFound.length) throw new StartOver(newlyFound);
+    }
+    const assigneeId =
+      patch.assigneeId !== undefined
+        ? await validateAssignee(readCtx, patch.assigneeId, undefined, { lock: lockAssignee })
+        : undefined;
     if (patch.boardId !== undefined || patch.complete) {
       const depthOf = async (row: TaskRow): Promise<number> => {
         let depth = 0;
@@ -204,16 +221,16 @@ export async function bulkUpdateTasks(
     if (patch.priority !== undefined) validatePriority(patch.priority);
     const withSubtasks = Boolean(patch.complete || patch.delete || patchBoardId !== undefined);
     const subtasks = withSubtasks ? (await bulkSubtreeIds(readCtx, rows)).length : 0;
-    return { rows, patchBoardId, subtasks };
+    return { rows, patchBoardId, subtasks, assigneeId };
   };
   if (opts.dryRun) {
-    const { rows, subtasks } = await snapshot(ctx, prepare);
+    const { rows, subtasks } = await snapshot(ctx, (ctx) => prepare(ctx, false));
     return { batchId: null, dryRun: true, tasks: rows.length, subtasks };
   }
 
   return await tx(ctx, async (ctx) => {
-    await lock(ctx);
-    const { rows, patchBoardId, subtasks } = await prepare(ctx);
+    const lockedIds = await lock(ctx);
+    const { rows, patchBoardId, subtasks, assigneeId } = await prepare(ctx, true, lockedIds);
     const batchId = randomUUID();
     const ops: BatchOp[] = [];
     const recorded = new Map<string, BatchOp>();
@@ -517,6 +534,10 @@ export async function bulkUpdateTasks(
         taskPatch.boardId = patchBoardId;
         touched.push("boardId");
       }
+      if (assigneeId !== undefined) {
+        taskPatch.assigneeId = assigneeId;
+        touched.push("assigneeId");
+      }
       if (patch.dueAt !== undefined) {
         taskPatch.dueAt = patch.dueAt;
         touched.push("dueAt");
@@ -611,6 +632,7 @@ export async function bulkUpdateTasks(
         after = await updateTaskInTx(ctx, row.id, taskPatch, {
           ...(patchBoardId === undefined || !row.parentTaskId ? { before: row } : {}),
           ...(collectTaskActivity ? { collectActivity: pendingTaskActivity } : {}),
+          ...(assigneeId !== undefined ? { assigneeChecked: true } : {}),
         });
       }
       for (const [ownerId, beforeIds] of dependencyBefore) {
@@ -1460,6 +1482,36 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         continue;
       }
 
+      if (op.field === "assigneeId") {
+        const snap = await snapshotRow(op.taskId);
+        if (!snap) continue;
+        const current = await anyTaskRow(ctx, op.taskId);
+        if (!current) continue;
+        if (JSON.stringify(snap.assigneeId ?? null) !== JSON.stringify(op.to ?? null)) {
+          skipOp("assigneeId", op.taskId);
+          continue;
+        }
+        const from = typeof op.from === "string" ? op.from : null;
+        await ctx.db
+          .update(A)
+          .set({
+            assigneeId: from,
+            assignedAt: from ? nowIso : null,
+            assignedBy: from ? ctx.actor : null,
+            assignmentSeenAt: from ? nowIso : null,
+            updatedAt: nowIso,
+          })
+          .where(eq(A.id, op.taskId));
+        emitChange(ctx, { entity: "task", id: op.taskId, boardId: current.boardId, action: "updated" });
+        await logActivity(ctx, {
+          taskId: op.taskId,
+          boardId: current.boardId,
+          action: "task.updated",
+          batchId,
+          details: { changes: { assigneeId: { from: current.assigneeId, to: from } } },
+        });
+        continue;
+      }
       const snap = await snapshotRow(op.taskId);
       if (!snap) continue;
       if (!INVERSE_FIELDS.has(op.field)) continue;

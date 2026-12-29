@@ -7,12 +7,13 @@ import { enrichActivityDetails } from "./activity";
 import {
   agentDisplayName,
   isEffectiveAgentActivity,
-  listUnseenAgentActivity,
+  listUnseenAgentActivityWithLineage,
   openQuestionOnlyRoots,
   taskLineage,
 } from "./agentActivity";
 import { resolveBoardId } from "./boards";
 import { openQuestionTaskIds } from "./questions";
+import { reminderRecipientSql } from "./reminders";
 import { chunks } from "./util";
 
 const A = schema.taskActivity;
@@ -66,11 +67,12 @@ export type ActivityFeedEntry = {
 };
 
 export type ActivityUnseenCounts = {
-  /** Distinct top-level tasks counted once across the three categories. */
+  /** Distinct top-level tasks counted once across the categories. */
   count: number;
   agentChanges: number;
   questions: number;
   reminders: number;
+  assignments: number;
 };
 
 export type ActivityFeedResult = {
@@ -340,10 +342,10 @@ export async function activityUnseenCounts(ctx: Ctx): Promise<ActivityUnseenCoun
 }
 
 async function readUnseenCounts(ctx: Ctx): Promise<ActivityUnseenCounts> {
-  const rows = await listUnseenAgentActivity(ctx);
-  const questionOnlyRoots = await openQuestionOnlyRoots(ctx, rows);
+  const { rows, lineage: agentLineage } = await listUnseenAgentActivityWithLineage(ctx);
+  const questionOnlyRoots = await openQuestionOnlyRoots(ctx, rows, agentLineage);
   const agentIds = [...new Set(rows.map((row) => row.taskId))];
-  const questionIds = [...(await openQuestionTaskIds(ctx))];
+  const questionIds = [...(await openQuestionTaskIds(ctx, undefined, { recipientOnly: true }))];
   const reminderRows = await ctx.db
     .select({ id: T.id })
     .from(T)
@@ -354,12 +356,32 @@ async function readUnseenCounts(ctx: Ctx): Promise<ActivityUnseenCounts> {
         eq(T.status, "open"),
         isNotNull(T.remindedAt),
         isNull(T.reminderSeenAt),
+        ctx.userId
+          ? sql`${reminderRecipientSql(T.assigneeId, T.createdByUserId)} = ${ctx.userId}`
+          : sql`false`,
       ),
     );
   const reminderIds = reminderRows.map((row) => row.id);
+  const assignmentRows = ctx.userId
+    ? await ctx.db
+        .select({ id: T.id })
+        .from(T)
+        .where(
+          and(
+            isNull(T.deletedAt),
+            sql`not exists (select 1 from boards b where b.id = ${T.boardId} and b.archived_at is not null)`,
+            eq(T.status, "open"),
+            eq(T.assigneeId, ctx.userId),
+            isNull(T.assignmentSeenAt),
+          ),
+        )
+    : [];
+  const assignmentIds = assignmentRows.map((row) => row.id);
 
-  const allIds = [...new Set([...agentIds, ...questionIds, ...reminderIds])];
-  const lineage = allIds.length ? await taskLineage(ctx, allIds) : new Map<string, string[]>();
+  const allIds = [...new Set([...agentIds, ...questionIds, ...reminderIds, ...assignmentIds])];
+  const missing = allIds.filter((id) => !agentLineage.has(id));
+  const extraLineage = missing.length ? await taskLineage(ctx, missing) : new Map<string, string[]>();
+  const lineage = new Map([...agentLineage, ...extraLineage]);
   const roots = (ids: string[]): Set<string> => {
     const out = new Set<string>();
     for (const id of ids) {
@@ -372,11 +394,13 @@ async function readUnseenCounts(ctx: Ctx): Promise<ActivityUnseenCounts> {
   for (const root of questionOnlyRoots) agentRoots.delete(root);
   const questionRoots = roots(questionIds);
   const reminderRoots = roots(reminderIds);
-  const union = new Set([...agentRoots, ...questionRoots, ...reminderRoots]);
+  const assignmentRoots = roots(assignmentIds);
+  const union = new Set([...agentRoots, ...questionRoots, ...reminderRoots, ...assignmentRoots]);
   return {
     count: union.size,
     agentChanges: agentRoots.size,
     questions: questionRoots.size,
     reminders: reminderRoots.size,
+    assignments: assignmentRoots.size,
   };
 }

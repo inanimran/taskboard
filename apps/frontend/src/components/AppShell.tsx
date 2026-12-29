@@ -12,9 +12,10 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { keptAccountKey } from "../api/accountKey";
 import { isApiError } from "../api/client";
 import { useEventStream } from "../api/events";
-import { useMe, useTask } from "../api/hooks";
+import { useMe, useTask, useUsers } from "../api/hooks";
 import { classifySession } from "../api/sessionState";
 import { APP_NAME } from "../lib/appName";
 import { backgroundModule, useBackgroundModule } from "../lib/backgroundModule";
@@ -88,6 +89,14 @@ export function TopBarActions({ children }: { children: ReactNode }) {
 }
 
 export function AppShell() {
+  const { data: me } = useMe();
+  const accountKey = useRef<string | null>(null);
+  accountKey.current = keptAccountKey(accountKey.current, me);
+  // A different account gets a fresh tree; the same person after an expired session keeps theirs.
+  return <AppShellBody key={accountKey.current ?? "signed-out"} />;
+}
+
+function AppShellBody() {
   const { data: me, error: meError, isLoading, refetch: refetchMe } = useMe();
   const navigate = useNavigate();
   const { closeTask } = useOpenTask();
@@ -148,6 +157,8 @@ export function AppShell() {
   const session = classifySession(me, meError);
   const isAuthed = session === "authenticated";
   const unavailable = session === "unreachable";
+  // One shared, always-warm people list for avatars, pickers and the board filter.
+  useUsers(isAuthed);
   const { data: openTaskData, error: openTaskError } = useTask(isAuthed ? taskParam : undefined);
 
   useEffect(() => {

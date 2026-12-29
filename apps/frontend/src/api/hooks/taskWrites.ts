@@ -5,6 +5,7 @@ import { queryKeys } from "../keys";
 import {
   addProgress,
   adjustBoardCounts,
+  adjustUserOpenTasks,
   type CachedTask,
   cancelTaskFetches,
   composeTaskDependencyChanges,
@@ -49,6 +50,8 @@ export type TaskWrite = {
   depChanges?: TaskDependencyChanges;
   /** Dependency fields this write's own prediction changed. */
   changedDeps?: DependencyFieldChanges;
+  /** This write changes the assignee, so Home's attention rows need a fresh server answer after it settles. */
+  assigneeChanged?: boolean;
 };
 
 /** Task writes in flight. Overlapping ones can answer out of order, so they end with a refetch. */
@@ -84,6 +87,7 @@ export function predictTask(qc: QueryClient, write: TaskWrite, task: CachedTask)
   if (write.before) {
     write.changedDeps = dependencyFieldChanges(write.before, task);
     write.depChanges = taskDependencyChanges(write.before, task);
+    if ((write.before.assigneeId ?? null) !== (task.assigneeId ?? null)) write.assigneeChanged = true;
   }
 }
 
@@ -142,11 +146,15 @@ export function endTaskWrite(qc: QueryClient, write: TaskWrite | undefined, refe
   writes.delete(write);
   const wasOverlapped = overlapped && writes.size === 0;
   if (writes.size === 0) overlapped = false;
-  if (refetch || wasOverlapped || write.raced) invalidateTaskViews(qc);
-  else {
+  if (refetch || wasOverlapped || write.raced) {
+    invalidateTaskViews(qc);
+    void qc.invalidateQueries({ queryKey: queryKeys.users, refetchType: "none" });
+  } else {
     refetchQueries(qc, write.stopped);
     void qc.invalidateQueries({ queryKey: queryKeys.activity() });
   }
+  // An own assignee change can move a reminder or open question onto my Home; ask for it once settled.
+  if (write.assigneeChanged) void qc.invalidateQueries({ queryKey: queryKeys.home() });
   // Tasks that mention this one show its title and stage, so refresh them after our own change too.
   invalidateMentioningTasks(qc, [write.key]);
 }
@@ -254,6 +262,7 @@ export function commitTask(qc: QueryClient, task: Task, write: TaskWrite): boole
   const { before } = write;
   placeTask(qc, resolved, { before: write.predicted ?? before });
   updateDependencyNeighbors(qc, resolved, { predicted: true });
+  adjustUserOpenTasks(qc, before ?? null, resolved);
   if (!before) return false;
   adjustBoardCounts(qc, before, resolved);
   // A new board renumbers the task and its subtasks; a new parent shifts progress on both sides.
@@ -268,6 +277,7 @@ export function commitNewTask(qc: QueryClient, task: Task): boolean {
   qc.setQueryData(queryKeys.task(task.identifier), task);
   placeTask(qc, task);
   adjustBoardCounts(qc, null, task);
+  adjustUserOpenTasks(qc, null, task);
   const done = task.progress.done + (task.status === "done" ? 1 : 0);
   return addProgress(qc, task.parentTaskId, { done, total: task.progress.total + 1 });
 }
@@ -298,5 +308,6 @@ export function commitCompleted(qc: QueryClient, write: TaskWrite): boolean {
   placeTask(qc, task, { before: write.predicted ?? write.before });
   updateDependencyNeighbors(qc, task, { predicted: true });
   adjustBoardCounts(qc, write.before, task);
+  adjustUserOpenTasks(qc, write.before, task);
   return addProgress(qc, task.parentTaskId, { done: 1, total: 0 });
 }

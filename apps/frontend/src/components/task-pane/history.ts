@@ -44,6 +44,7 @@ export type HistoryNames = {
   board: (id: string) => string | undefined;
   label: (id: string) => string | undefined;
   task: (id: string) => string | undefined;
+  user: (id: string) => string | undefined;
   tz: string;
   timeFormat?: TimeFormat;
 };
@@ -63,6 +64,7 @@ const FIELD_KEYS: Record<string, string> = {
   boardId: "board",
   parentTaskId: "parent",
   labels: "labels",
+  assigneeId: "assignee",
 };
 
 type FromTo = { from?: unknown; to?: unknown };
@@ -75,6 +77,12 @@ function sideValue(change: Record<string, unknown>, side: "from" | "to"): unknow
   const id = change[side] ?? null;
   const name = change[`${side}Name`];
   if (typeof id === "string" && typeof name === "string") return { id, name };
+  const user = change[`${side}User`];
+  if (user && typeof user === "object") {
+    const ref = user as { id?: unknown; username?: unknown; name?: unknown };
+    const username = typeof ref.username === "string" ? ref.username : ref.name;
+    return { id: ref.id, name: username };
+  }
   for (const kind of ["Labels", "Tasks", "Task", "Board"]) {
     if (change[side + kind]) return change[side + kind];
   }
@@ -498,6 +506,15 @@ export function describeChange(change: Change, names: HistoryNames): Phrase {
       if (isEmpty(to)) return ["made this a task of its own"];
       const parent = nameOf(to, names.task);
       return parent ? ["made this a subtask of ", { strong: parent }] : ["made this a subtask"];
+    }
+    case "assignee": {
+      const target = nameOf(to, names.user);
+      const source = nameOf(from, names.user);
+      if (isEmpty(to)) return source ? ["unassigned ", { strong: source }] : ["unassigned this"];
+      if (isEmpty(from)) return target ? ["assigned this to ", { strong: target }] : ["assigned this"];
+      if (!source) return target ? ["assigned this to ", { strong: target }] : ["assigned this"];
+      if (!target) return [`reassigned this from ${source}`];
+      return [`reassigned this from ${source} to `, { strong: target }];
     }
     case "labels":
     case "dependsOn": {

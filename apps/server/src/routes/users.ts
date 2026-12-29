@@ -1,4 +1,4 @@
-import { ServiceError, withIdempotency } from "@taskboard/core";
+import { openTaskCountsByAssignee, ServiceError, withIdempotency } from "@taskboard/core";
 import {
   adminSetUserPassword,
   canManageAccount,
@@ -16,7 +16,6 @@ import {
   type UserRole,
   type UserWithActivity,
   updateUserAdmin,
-  verifyPasswordById,
 } from "@taskboard/platform";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -109,8 +108,8 @@ export function userRoutes({ events }: { events: EventHub }) {
       auth.user.disabledAt === null &&
       canManageAccount(auth.user.role, "member")
     ) {
-      const users = await listUsersWithActivity(db);
-      return c.json(users.map(adminUser));
+      const [users, counts] = await Promise.all([listUsersWithActivity(db), openTaskCountsByAssignee(db)]);
+      return c.json(users.map((user) => ({ ...adminUser(user), openTasks: counts.get(user.id) ?? 0 })));
     }
     const users = await listUsers(db);
     return c.json(users.map(publicUser));
@@ -139,15 +138,8 @@ export function userRoutes({ events }: { events: EventHub }) {
       {
         key: idempotencyKey,
         kind: "user",
-        // Passwords never go into the stored request hash; a replay checks the password separately.
+        // The password is left out on purpose: a replay returns the account as it was first created.
         request: { username: input.username, email: input.email, role: input.role },
-        verify: async (readCtx, row) => {
-          try {
-            return (await verifyPasswordById(readCtx.db, row.id, input.password)) !== null;
-          } catch {
-            return false;
-          }
-        },
       },
       async (txCtx) => {
         const user = await createUser(txCtx.db, input, { actorId: auth.user.id });

@@ -1,5 +1,7 @@
 import type { Task } from "@taskboard/client";
 import { Bell, Check } from "lucide-react";
+import { useMe, useUsers } from "../../../api/hooks";
+import { reminderRecipient } from "../../../lib/assigning";
 import type { TimeFormat } from "../../../lib/date";
 import { formatReminderOffset, reminderAllDayHint } from "../../../lib/reminder";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../../../ui";
@@ -38,6 +40,11 @@ export function ReminderChip({
 
   const allDay = !task.dueHasTime;
   const allDayHint = reminderAllDayHint(timeFormat, tz, sharedTz);
+  const { data: users = [] } = useUsers();
+  const { data: me } = useMe();
+  const viewer = me?.user ? { id: me.user.id, username: me.user.username, role: me.user.role } : null;
+  const recipient = reminderRecipient(task, users, viewer);
+  const showRecipient = Boolean(recipient && recipient.id !== viewer?.id);
 
   return (
     <DropdownMenu open={open} onOpenChange={onOpenChange}>
@@ -69,6 +76,11 @@ export function ReminderChip({
             )}
           </DropdownMenuItem>
         ))}
+        {showRecipient && recipient && (
+          <p className="border-t border-border px-2 pt-1.5 pb-1 text-2xs text-ink-muted pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            Goes to <span className="font-medium text-ink-secondary">{recipient.username}</span>
+          </p>
+        )}
         {allDay && (
           <p className="px-2 pt-1 pb-1.5 text-2xs text-ink-muted pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-secondary)]">
             {allDayHint}

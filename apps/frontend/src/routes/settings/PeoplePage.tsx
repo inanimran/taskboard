@@ -17,6 +17,7 @@ import { CreateLinkDialog } from "../../components/settings/people/CreateLinkDia
 import { EditPersonDialog } from "../../components/settings/people/EditPersonDialog";
 import { LinkReadyDialog, type ReadyLink } from "../../components/settings/people/LinkReadyDialog";
 import { OpenLinksSection } from "../../components/settings/people/OpenLinksSection";
+import { OpenTasksDialog } from "../../components/settings/people/OpenTasksDialog";
 import { PeopleRoster } from "../../components/settings/people/PeopleRoster";
 import { PersonKeysDialog } from "../../components/settings/people/PersonKeysDialog";
 import { RoleDialog } from "../../components/settings/people/RoleDialog";
@@ -38,6 +39,7 @@ type PeopleDialog =
   | { type: "password"; user: AdminUser; focus: FocusKey }
   | { type: "keys"; user: AdminUser; focus: FocusKey }
   | { type: "turn-off"; user: AdminUser; focus: FocusKey }
+  | { type: "open-tasks"; user: AdminUser; focus: FocusKey }
   | null;
 
 function isAdminUser(user: UserListItem): user is AdminUser {
@@ -177,7 +179,7 @@ export function PeoplePage() {
     }
   };
 
-  const personDialog = (type: "edit" | "role" | "password" | "keys" | "turn-off") => {
+  const personDialog = (type: "edit" | "role" | "password" | "keys" | "turn-off" | "open-tasks") => {
     if (!dialog || dialog.type !== type) return null;
     return dialog.user;
   };
@@ -264,6 +266,7 @@ export function PeoplePage() {
               onKeys: (user) => setDialog({ type: "keys", user, focus: `person:${user.id}` }),
               onTurnOff: (user) => setDialog({ type: "turn-off", user, focus: `person:${user.id}` }),
               onTurnOn: (user) => void turnOn(user),
+              onOpenTasks: (user) => setDialog({ type: "open-tasks", user, focus: `person:${user.id}` }),
             }}
             highlightedId={highlightedId}
             onCreateLink={() => setDialog({ type: "create-link", focus: "create-link" })}
@@ -306,7 +309,12 @@ export function PeoplePage() {
         onRetry={() => void allTokensQuery.refetch()}
         onClose={closeDialog}
       />
-      <TurnOffDialog user={personDialog("turn-off")} onClose={closeDialog} />
+      <TurnOffDialog
+        user={personDialog("turn-off")}
+        onClose={closeDialog}
+        onTurnedOff={(user) => setDialog({ type: "open-tasks", user, focus: `person:${user.id}` })}
+      />
+      <OpenTasksDialog user={personDialog("open-tasks")} onClose={closeDialog} />
     </div>
   );
 }

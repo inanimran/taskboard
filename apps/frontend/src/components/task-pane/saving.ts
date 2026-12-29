@@ -1,6 +1,6 @@
 import { StaleWriteError, type Task, TaskboardApiError } from "@taskboard/client";
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { errorMessage, isApiError, queryClient } from "../../api/client";
+import { currentRequestGeneration, errorMessage, isApiError, queryClient } from "../../api/client";
 import { useUpdateTask } from "../../api/hooks";
 import { findTaskInCaches } from "../../api/hooks/taskCaches";
 import { queryKeys } from "../../api/keys";
@@ -78,6 +78,18 @@ async function saveKeepalive(id: string, body: string): Promise<Task> {
     throw new TaskboardApiError(response.status, code, message, details);
   }
   return payload as Task;
+}
+
+/**
+ * Stores a keepalive answer only if the account did not change while it was in flight. A late answer
+ * from the previous account must not land in the new account's cache; the saved text still counts.
+ */
+export function storeKeepaliveResult(result: Task, field: "title" | "notes", generation: number): string {
+  const savedText = result[field] ?? "";
+  if (currentRequestGeneration() !== generation) return savedText;
+  queryClient.setQueryData(queryKeys.task(result.id), result);
+  queryClient.setQueryData(queryKeys.task(result.identifier), result);
+  return savedText;
 }
 
 /**
@@ -175,10 +187,9 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
           } else {
             const body = JSON.stringify({ [field]: next, expected: { [field]: expected } });
             if (new TextEncoder().encode(body).length < KEEPALIVE_MAX_BYTES) {
+              const generation = currentRequestGeneration();
               const result = await saveKeepalive(task.id, body);
-              queryClient.setQueryData(queryKeys.task(result.id), result);
-              queryClient.setQueryData(queryKeys.task(result.identifier), result);
-              savedText = result[field] ?? "";
+              savedText = storeKeepaliveResult(result, field, generation);
             } else {
               const result = await updateTask.mutateAsync({
                 idOrKey: task.id,

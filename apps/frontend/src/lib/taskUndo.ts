@@ -1,7 +1,7 @@
 import type { Task, TaskPatch } from "@taskboard/client";
 
 type Fields = Partial<Omit<Task, "notes">>;
-const FIELDS = ["priority", "dueAt", "remindOffset", "recurrence"] as const;
+const FIELDS = ["priority", "dueAt", "remindOffset", "recurrence", "assigneeId"] as const;
 
 const isEmpty = (value: unknown) =>
   value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0);

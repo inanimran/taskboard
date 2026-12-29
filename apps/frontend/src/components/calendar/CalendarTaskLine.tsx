@@ -3,9 +3,8 @@ import { cn } from "../../lib/cn";
 import { dueState, formatDueTime, formatDueTimeShort, type TimeFormat } from "../../lib/date";
 import type { Entry } from "../../lib/settling";
 import { ariaKeysFor } from "../../lib/taskKeys";
+import { Avatar } from "../Avatar";
 import { StageIcon, type TaskStage } from "../StageIcon";
-
-const KEYS = ariaKeysFor("calendar");
 
 export function CalendarTaskLine({
   task,
@@ -15,6 +14,7 @@ export function CalendarTaskLine({
   fullTitle = false,
   heightClass,
   isDragging = false,
+  multiUser = false,
   state,
   tinted = false,
   onOpen,
@@ -28,6 +28,7 @@ export function CalendarTaskLine({
   fullTitle?: boolean;
   heightClass?: string;
   isDragging?: boolean;
+  multiUser?: boolean;
   /** On its way out or in, see `useSettling`. */
   state?: Entry<CalendarTask>["state"];
   tinted?: boolean;
@@ -35,17 +36,21 @@ export function CalendarTaskLine({
   onDragStart: () => void;
   onDragEnd: () => void;
 }) {
+  const keys = ariaKeysFor("calendar", multiUser);
   const isDone = task.status === "done";
   const overdue = !isDone && dueState(task.dueAt, { tz }) === "overdue";
   const draggable = !isDone;
   const timeText = task.at ? formatDueTime(task.at, tz, timeFormat) : null;
   const shortTimeText = task.at ? formatDueTimeShort(task.at, tz, timeFormat) : null;
+  const assigneeLabel = task.assignee
+    ? `, assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`
+    : "";
 
   const line = (
     <button
       type="button"
       data-task-id={task.id}
-      aria-keyshortcuts={KEYS}
+      aria-keyshortcuts={keys}
       inert={state === "closing"}
       draggable={draggable}
       onDragStart={(event) => {
@@ -60,7 +65,7 @@ export function CalendarTaskLine({
         event.stopPropagation();
         onOpen();
       }}
-      title={`${task.identifier}: ${task.title ?? "Untitled task"}${timeText ? ` · ${timeText}` : ""}`}
+      title={`${task.identifier}: ${task.title ?? "Untitled task"}${timeText ? ` · ${timeText}` : ""}${assigneeLabel}`}
       className={cn(
         "flex w-full min-w-0 items-center gap-1.5 rounded-[var(--radius-sm)] px-1 text-left text-sm text-ink outline-none transition-colors duration-100 pointer-coarse:gap-2 pointer-coarse:px-2 pointer-coarse:text-[length:var(--tb-text-body)]",
         "cursor-pointer hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent",
@@ -99,6 +104,15 @@ export function CalendarTaskLine({
       <span className={cn("min-w-0 flex-1", fullTitle ? "whitespace-normal break-words" : "truncate")}>
         {task.title ?? task.identifier}
       </span>
+      {multiUser && task.assignee && (
+        <span className={cn("inline-flex shrink-0 items-center", !fullTitle && "@max-[120px]:hidden")}>
+          <Avatar
+            user={task.assignee}
+            size="sm"
+            label={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+          />
+        </span>
+      )}
       {overdue && <span title="Overdue" className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger" />}
     </button>
   );

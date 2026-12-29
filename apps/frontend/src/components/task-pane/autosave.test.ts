@@ -246,6 +246,37 @@ it("gives merged failed text a new key when another tab replaced the draft", () 
   expect(nextDraftIdempotencyKey(replaced, merged, false, () => "key-new")).toBe("key-new");
 });
 
+it("keeps a running save and its text when the session expires for the same person", async () => {
+  const { queryClient, signOutLocally } = await import("../../api/client");
+  const { queryKeys } = await import("../../api/keys");
+  const auth = {
+    user: {
+      id: "account-a",
+      username: "alex",
+      email: "alex@example.com",
+      role: "member" as const,
+      disabledAt: null,
+      createdAt: "2026-01-01T00:00:00.000Z",
+    },
+    token: null,
+  };
+  queryClient.setQueryData(queryKeys.auth, auth);
+  const { session, close } = field("old");
+  session.type("mine");
+  void session.commit();
+  expect(session.getView()).toMatchObject({ saving: true });
+
+  signOutLocally();
+  queryClient.setQueryData(queryKeys.auth, auth);
+  answers[0]?.resolve("mine");
+  await settle();
+  expect(session.getView()).toMatchObject({ text: "mine", saving: false, unsaved: false });
+  const reopened = field("mine");
+  expect(reopened.session).toBe(session);
+  reopened.close();
+  close();
+});
+
 it("retries only failures that can pass", () => {
   expect(canRetrySave(new TaskboardApiError(0, "network", "offline"))).toBe(true);
   expect(canRetrySave(new TaskboardApiError(429, "rate_limited", "slow down"))).toBe(true);

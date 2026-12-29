@@ -26,6 +26,12 @@ function databaseWaitMs(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : DATABASE_WAIT_MS;
 }
 
+/** Only tests set the variable, so the second-server refusal test does not wait 15 seconds. */
+function serverLockWaitMs(): number {
+  const raw = Number(process.env.TASKBOARD_TEST_LOCK_WAIT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
+}
+
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -139,7 +145,7 @@ async function acquireLockWithPatience(
   let waitingLogged = false;
   for (;;) {
     try {
-      return await acquireServerLock(databaseUrl, { onLost });
+      return await acquireServerLock(databaseUrl, { onLost, timeoutMs: serverLockWaitMs() });
     } catch (err) {
       if (!isTransientDatabaseError(err)) throw err;
       if (!waitingLogged) {

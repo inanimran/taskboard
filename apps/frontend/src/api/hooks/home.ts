@@ -57,7 +57,7 @@ export function useMarkAgentChangesSeen() {
     },
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.agentChanges });
-      invalidateTaskViews(qc);
+      void qc.invalidateQueries({ queryKey: queryKeys.activityUnseen });
     },
   });
 }
@@ -81,6 +81,54 @@ export async function confirmReminders(qc: QueryClient, ids: string[]): Promise<
     throw error;
   } finally {
     invalidateTaskViews(qc);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Assignment notices
+// ---------------------------------------------------------------------------
+
+/**
+ * "Got it" or opening the task: unseen assignment notices leave Home at once and come back when
+ * the server refuses. Every cached copy of the task gets the seen stamp too.
+ */
+export async function markAssignmentsSeen(qc: QueryClient, ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const now = new Date().toISOString();
+  await qc.cancelQueries({ queryKey: queryKeys.home() });
+  const home = qc.getQueryData<HomeTaskGroups>(queryKeys.home());
+  const before = ids.map((id) => {
+    const task = findTaskInCaches(qc, id);
+    const notice = (home?.assignedToYou ?? []).find((entry) => entry.id === id) ?? null;
+    return {
+      id,
+      seenAt: task?.assignmentSeenAt ?? notice?.assignmentSeenAt ?? null,
+      notice,
+    };
+  });
+  for (const id of ids) patchTask(qc, id, (task) => ({ ...task, assignmentSeenAt: now }));
+  try {
+    await api.assignments.markSeen(ids);
+  } catch (error) {
+    for (const { id, seenAt, notice } of before) {
+      if (notice) {
+        setHome(qc, (current) => {
+          if ((current.assignedToYou ?? []).some((entry) => entry.id === id)) return current;
+          return {
+            ...current,
+            assignedToYou: [notice, ...(current.assignedToYou ?? [])].slice(0, 20),
+            counts: {
+              ...current.counts,
+              assignedToYou: (current.counts.assignedToYou ?? 0) + 1,
+            },
+          };
+        });
+      }
+      patchTask(qc, id, (task) => ({ ...task, assignmentSeenAt: seenAt }));
+    }
+    throw error;
+  } finally {
+    void qc.invalidateQueries({ queryKey: queryKeys.activityUnseen });
   }
 }
 

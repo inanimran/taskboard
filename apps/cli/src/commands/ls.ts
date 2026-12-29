@@ -5,6 +5,7 @@ import { UsageError } from "../errors";
 import { addDays, dayKey, dueDisplay, renderTable, toneColor, writeJson } from "../format";
 import {
   createResolver,
+  resolveAssignee,
   resolveBoard,
   resolveLabelAnyBoard,
   resolveLabelOnBoard,
@@ -21,6 +22,7 @@ Options:
   --board KEY             Filter by board key
   --stage NAME            Filter by stage name
   --label NAME            Filter by label name
+  --assignee NAME         Filter by username, id, me (the token's owner), none or unassigned
   --status open|done|all  Task status (default: open; all with --answered)
   --due overdue|today|week  Due date filter (your owner's time zone)
   --q TEXT                Search title and notes
@@ -37,6 +39,7 @@ const lsOptions = {
   board: { type: "string" },
   stage: { type: "string" },
   label: { type: "string" },
+  assignee: { type: "string" },
   status: { type: "string" },
   due: { type: "string" },
   q: { type: "string" },
@@ -99,12 +102,21 @@ export async function run(args: string[]): Promise<void> {
       ? (await resolveLabelOnBoard(resolver, board, labelRef)).id
       : (await resolveLabelAnyBoard(resolver, labelRef)).label.id;
   }
+  const assigneeRef = flagString(values, "assignee");
   const filters: TaskQuery = { status };
   if (values["needs-you"] === true) filters.needsYou = true;
   if (answered) filters.answered = true;
   if (board) filters.boardId = board.id;
   if (stageId) filters.stageId = stageId;
   if (labelId) filters.labelId = labelId;
+  if (assigneeRef !== undefined) {
+    const assignee = await resolveAssignee(resolver, assigneeRef, {
+      allowNone: true,
+      allowUnassigned: true,
+      allowDisabled: true,
+    });
+    filters.assigneeId = assignee === null ? "unassigned" : assignee;
+  }
   const q = flagString(values, "q");
   if (q) filters.q = q;
   if (due) {
@@ -153,35 +165,43 @@ export async function run(args: string[]): Promise<void> {
   const { timezone: zone, timeFormat } = await getDisplay();
   const stageNames = await stageNameMap(resolver, result.tasks);
   const dueTones = result.tasks.map((task) => dueDisplay(task.dueAt, ctx.now, zone, timeFormat));
+  const showAssignee = assigneeRef !== undefined || result.tasks.some((task) => Boolean(task.assignee));
+  const priorityColumn = showAssignee ? 3 : 2;
+  const dueColumn = showAssignee ? 4 : 3;
+  const titleColumn = showAssignee ? 5 : 4;
   const rows = result.tasks.map((task, index) => {
     const openDeps = (task.dependsOn ?? []).filter((dep) => dep.status === "open");
     const waits = openDeps.length ? ` (waits for ${openDeps.map((dep) => dep.identifier).join(", ")})` : "";
     return [
       task.identifier,
       task.stageId ? (stageNames.get(task.stageId) ?? "-") : "-",
+      ...(showAssignee ? [task.assignee ? task.assignee.username : "-"] : []),
       task.priority === "none" ? "-" : task.priority,
       dueTones[index]?.text ?? "-",
       `${task.title ?? "(untitled)"}${waits}`,
     ];
   });
-  const table = renderTable(["ID", "STAGE", "PRIORITY", "DUE", "TITLE"], rows, {
+  const headers = showAssignee
+    ? ["ID", "STAGE", "ASSIGNEE", "PRIORITY", "DUE", "TITLE"]
+    : ["ID", "STAGE", "PRIORITY", "DUE", "TITLE"];
+  const table = renderTable(headers, rows, {
     maxWidth: ctx.width,
-    flexColumn: 4,
+    flexColumn: titleColumn,
     colorHeader: ctx.colors.bold,
     colorCell: (row, column, value) => {
       const task = result.tasks[row];
       if (column === 0) return ctx.colors.cyan(value);
-      if (column === 2) {
+      if (column === priorityColumn) {
         if (task?.priority === "high") return ctx.colors.red(value);
         if (task?.priority === "normal") return ctx.colors.yellow(value);
         if (task?.priority === "low") return ctx.colors.dim(value);
         return ctx.colors.dim(value);
       }
-      if (column === 3) {
+      if (column === dueColumn) {
         const tone = dueTones[row]?.tone ?? "none";
         return toneColor(ctx.colors, tone)(value);
       }
-      if (column === 4 && task?.status === "done") return ctx.colors.dim(value);
+      if (column === titleColumn && task?.status === "done") return ctx.colors.dim(value);
       return value;
     },
   });

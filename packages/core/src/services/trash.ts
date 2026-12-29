@@ -135,6 +135,17 @@ async function cascadeTasks(
         isNull(schema.tasks.reminderSeenAt),
       ),
     );
+  // Trashing also clears any unseen assignment notice, without resurrecting it on restore.
+  await ctx.db
+    .update(schema.tasks)
+    .set({ assignmentSeenAt: sql`coalesce(${schema.tasks.assignmentSeenAt}, ${mark.deletedAt})` })
+    .where(
+      and(
+        inArray(schema.tasks.id, taskIds),
+        isNotNull(schema.tasks.assigneeId),
+        isNull(schema.tasks.assignmentSeenAt),
+      ),
+    );
   // Open questions on a trashed task are closed and stay closed after restore.
   await ctx.db
     .update(schema.taskComments)

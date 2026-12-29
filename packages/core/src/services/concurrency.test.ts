@@ -1,6 +1,7 @@
 import { closeDb, openDb } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
+import { updateUserAdmin } from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
 import { eq, isNull, sql } from "drizzle-orm";
 import { expect, it, onTestFinished } from "vitest";
@@ -388,6 +389,134 @@ it("starts over instead of waiting for a second lock while it holds the first", 
   );
   // The second run asks for both at once and may wait for them.
   expect(runs).toBe(2);
+});
+
+it("serializes assigning with turning the account off and leaves a valid row both ways", async () => {
+  const ctx = await setup({ actor: "owner", role: "owner" });
+  const ownerId = ctx.userId;
+  if (!ownerId) throw new Error("owner id missing");
+  const bob = await createTestCtx({ db: ctx.db, actor: "bob" });
+  const bobId = bob.userId;
+  if (!bobId) throw new Error("bob id missing");
+  const board = await createBoard(ctx, { name: "Assign off" });
+  const task = await createTask(ctx, { boardId: board.id, title: "Work" });
+
+  // The account is turned off first; the assignment waits, then sees it is disabled and fails.
+  const refused = await race(
+    ctx,
+    (c) => updateUserAdmin(c.db, bobId, { disabled: true }, { actorId: ownerId }),
+    (c) => updateTask(c, task.id, { assigneeId: bobId }),
+  );
+  expect(codeOf(refused)).toBe("invalid");
+  expect(await rowOf(ctx, task.id)).toMatchObject({
+    assigneeId: null,
+    assignedAt: null,
+    assignedBy: null,
+    assignmentSeenAt: null,
+  });
+  const [bobRow] = await ctx.db.select().from(schema.users).where(eq(schema.users.id, bobId));
+  expect(bobRow?.disabledAt).not.toBeNull();
+
+  // Assignment first; turning the account off waits and then disables it. The task keeps its assignee.
+  await updateUserAdmin(ctx.db, bobId, { disabled: false }, { actorId: ownerId });
+  const assigned = await race(
+    ctx,
+    (c) => updateTask(c, task.id, { assigneeId: bobId }),
+    (c) => updateUserAdmin(c.db, bobId, { disabled: true }, { actorId: ownerId }),
+  );
+  expect(assigned.error).toBeUndefined();
+  const row = await rowOf(ctx, task.id);
+  expect(row).toMatchObject({
+    assigneeId: bobId,
+    assignedBy: "owner",
+    assignmentSeenAt: null,
+  });
+  expect(row?.assignedAt).not.toBeNull();
+  const [bobAfter] = await ctx.db.select().from(schema.users).where(eq(schema.users.id, bobId));
+  expect(bobAfter?.disabledAt).not.toBeNull();
+  const problems = await ctx.db.execute(sql`
+    select id from tasks
+    where (assignee_id is not null) <> (assigned_at is not null)
+      or (assignee_id is not null and assigned_by is null)
+  `);
+  expect(problems.rows).toEqual([]);
+});
+
+it("lets two assignments to one person run together while turning that account off waits", async () => {
+  const ctx = await setup({ actor: "owner", role: "owner" });
+  const ownerId = ctx.userId;
+  if (!ownerId) throw new Error("owner id missing");
+  const bob = await createTestCtx({ db: ctx.db, actor: "bob" });
+  const bobId = bob.userId;
+  if (!bobId) throw new Error("bob id missing");
+  const { a, b } = await boardWithTasks(ctx, 2);
+
+  const held = await hold(ctx, (c) => updateTask(c, a.id, { assigneeId: bobId }));
+  let committed = false;
+  const commit = async () => {
+    if (committed) return;
+    committed = true;
+    await held.commit();
+  };
+  try {
+    const second = settle(updateTask(waiterOf(ctx), b.id, { assigneeId: bobId }));
+    const raced = await Promise.race([
+      second.then((outcome) => ({ outcome })),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_000)),
+    ]);
+    expect(raced).not.toBeNull();
+    expect((raced as { outcome: Outcome } | null)?.outcome.error).toBeUndefined();
+
+    const disabling = settle(
+      updateUserAdmin(waiterOf(ctx).db, bobId, { disabled: true }, { actorId: ownerId }),
+    );
+    await untilWaiting(ctx, held.pid);
+    await commit();
+    expect((await disabling).error).toBeUndefined();
+  } finally {
+    await commit();
+  }
+  const rows = await ctx.db.select({ id: A.id, assigneeId: A.assigneeId }).from(A);
+  expect(rows).toHaveLength(2);
+  expect(rows.every((row) => row.assigneeId === bobId)).toBe(true);
+});
+
+it("restarts a bulk edit when a task it did not lock becomes live while it waited", async () => {
+  const ctx = await setup({ actor: "owner", role: "owner" });
+  const first = await createBoard(ctx, { name: "First bulk board" });
+  const second = await createBoard(ctx, { name: "Second bulk board" });
+  const a = await createTask(ctx, { boardId: first.id, title: "Live" });
+  const b = await createTask(ctx, { boardId: second.id, title: "Trashed" });
+  await deleteTask(ctx, b.id);
+
+  const held = await hold(ctx, (c) => updateTask(c, a.id, { title: "Held" }));
+  const waiter = waiterOf(ctx);
+  let starts = 0;
+  const countedDb = new Proxy(waiter.db, {
+    get(target, prop, receiver) {
+      if (prop === "transaction") {
+        return (...args: unknown[]) => {
+          starts += 1;
+          return (target.transaction as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  }) as typeof waiter.db;
+  const waiting = settle(bulkUpdateTasks({ ...waiter, db: countedDb }, [a.id, b.id], { priority: "high" }));
+  try {
+    await untilWaiting(ctx, held.pid);
+    // A trashed id the edit skipped while locking becomes live before prepare reads.
+    await restoreTask(waiter, b.id);
+  } finally {
+    await held.commit();
+  }
+  const outcome = await waiting;
+  expect(outcome.error).toBeUndefined();
+  expect(starts).toBe(2);
+  expect((await getTask(ctx, a.id))?.priority).toBe("high");
+  expect((await getTask(ctx, b.id))?.priority).toBe("high");
 });
 
 it("answers reads while writes queue up for a board that stays locked", async () => {
@@ -809,7 +938,7 @@ it("does not remind about a task that was just moved to another day or completed
     },
     fire,
   );
-  expect((outcome.value as Task[]).map((task) => task.id)).toEqual([c.id]);
+  expect((outcome.value as Array<{ task: Task }>).map((item) => item.task.id)).toEqual([c.id]);
   expect(await fire(ctx)).toEqual([]);
 });
 

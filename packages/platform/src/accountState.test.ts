@@ -32,7 +32,7 @@ describe("account initialization seam", () => {
     const owner = await bootstrapUser(
       db,
       {
-        username: "owner",
+        username: "root",
         email: "owner@example.com",
         password: "correct horse",
         timezone: "Asia/Tokyo",
@@ -82,7 +82,7 @@ describe("account initialization seam", () => {
     const owner = await bootstrapUser(
       db,
       {
-        username: "owner",
+        username: "root",
         email: "owner@example.com",
         password: "correct horse",
         timezone: "Asia/Tokyo",
@@ -105,7 +105,7 @@ describe("account initialization seam", () => {
       bootstrapUser(
         db,
         {
-          username: "owner",
+          username: "root",
           email: "owner@example.com",
           password: "correct horse",
           timezone: "Mars/Olympus_Mons",

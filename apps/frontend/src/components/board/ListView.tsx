@@ -27,18 +27,19 @@ import {
   useState,
 } from "react";
 import { errorMessage } from "../../api/client";
-import { useMoveTask } from "../../api/hooks";
+import { useMoveTask, useMultiUser } from "../../api/hooks";
 import { useReorderProperties, useUpdateProperty } from "../../api/hooks/properties";
 import { subtasksQuery } from "../../api/queries";
 import { cn } from "../../lib/cn";
 import { type DueOptions, formatDue } from "../../lib/date";
 import { useHotkey } from "../../lib/hotkeys";
-import { idColumnWidth } from "../../lib/idColumn";
+import { idColumnPixels, idColumnWidth } from "../../lib/idColumn";
+import { LIST_INDENT, listLayout, stackedRowEstimate, stackedRowHasMeta } from "../../lib/listLayout";
 import type { Entry, SettledView } from "../../lib/settling";
 import { type Direction, restoreRowFocus, useKeptFocus, useTaskSurface } from "../../lib/taskFocus";
 import { ariaKeysFor } from "../../lib/taskKeys";
 import { LIST_OPEN_PREFIX, onTaskStorageCleared } from "../../lib/taskStorage";
-import { useCoarsePointer } from "../../lib/useMediaQuery";
+import { useCoarsePointer, useViewportWidth } from "../../lib/useMediaQuery";
 import { useSettling } from "../../lib/useSettling";
 import { useTaskActions } from "../../lib/useTaskActions";
 import { useStableTaskCompletion } from "../../lib/useTaskCompletion";
@@ -52,6 +53,7 @@ import {
   useToast,
 } from "../../ui";
 import { PILL_CLASS } from "../../ui/Badge";
+import { Avatar } from "../Avatar";
 import { StageCompleteButton, StageIcon, type TaskStage } from "../StageIcon";
 import { PageState } from "../states/PageState";
 import { TaskMenu, type TaskMenuKind } from "../task-keys/TaskMenu";
@@ -69,7 +71,7 @@ import { useReducedMotion } from "./useReducedMotion";
 /** Groups with more rows than this render through the virtualized window. */
 const VIRTUALIZE_AFTER = 30;
 const ROW_HEIGHT = 32;
-const NEST_INDENT = 16;
+const NEST_INDENT = LIST_INDENT;
 const NEST_ANIMATION_MS = 150;
 
 /** Widths the header and the rows share, so a column name always stands over its values. */
@@ -80,11 +82,11 @@ const COLUMN = {
   id: "hidden min-w-[var(--id-column,64px)] shrink-0 whitespace-nowrap sm:block",
   title: "flex min-w-0 flex-1 items-center gap-2",
   marks: "flex shrink-0 items-center justify-end sm:w-10 pointer-coarse:min-w-10",
+  assignee: "flex w-6 shrink-0 items-center justify-center pointer-coarse:w-10",
   due: "flex shrink-0 items-center",
   labels: "hidden min-w-0 shrink-0 items-center gap-1.5 overflow-hidden @min-[720px]/list:flex",
 };
 const ROW_LINE = "flex items-center gap-1.5 px-2 sm:gap-2 pointer-coarse:gap-0 pointer-coarse:px-1";
-const TITLE_MIN_WIDTH = 320;
 
 /** Scrolls the page up or down until the row is clear of the sticky header; never sideways. */
 function revealRow(row: HTMLElement) {
@@ -180,6 +182,7 @@ export const ListView = memo(function ListView({
 }: ListViewProps) {
   const listProps = useMemo(() => properties.filter((property) => property.showInList), [properties]);
   const hasProps = listProps.length > 0;
+  const multiUser = useMultiUser();
   const updateProperty = useUpdateProperty();
   const { toast } = useToast();
   const undoToast = useUndoToast();
@@ -481,6 +484,24 @@ export const ListView = memo(function ListView({
   const anchorRef = useRef<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollers = useRef(new Map<string, (index: number) => void>());
+  const viewportWidth = useViewportWidth();
+  const [containerWidth, setContainerWidth] = useState(() => {
+    if (typeof window === "undefined") return 1024;
+    return document.querySelector("main")?.clientWidth ?? window.innerWidth;
+  });
+  useLayoutEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const update = () => setContainerWidth(el.clientWidth);
+    update();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update);
+      return () => window.removeEventListener("resize", update);
+    }
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   /** Visible rows in display order, skipping collapsed groups and rows fading out. */
   const rows = useMemo(() => {
@@ -524,6 +545,38 @@ export const ListView = memo(function ListView({
   const labelsWidth = useMemo(() => labelColumnWidth(drawn), [drawn]);
   const dueWidth = useMemo(() => dueColumnWidth(drawn, dueOpts), [drawn, dueOpts]);
   const idColumn = useMemo(() => idColumnWidth(drawn.map((task) => task.identifier)), [drawn]);
+  const idWidth = useMemo(() => idColumnPixels(drawn.map((task) => task.identifier)), [drawn]);
+  const propertyWidths = useMemo(
+    () => listProps.map((property) => propertyColumnPixels(property.type)),
+    [listProps],
+  );
+  const layout = useMemo(
+    () =>
+      listLayout({
+        viewportWidth,
+        containerWidth,
+        hasCustomColumns: hasProps,
+        propertyWidths,
+        multiUser,
+        coarse,
+        dueWidth,
+        labelsWidth,
+        idWidth,
+        maxDepth,
+      }),
+    [
+      viewportWidth,
+      containerWidth,
+      hasProps,
+      propertyWidths,
+      multiUser,
+      coarse,
+      dueWidth,
+      labelsWidth,
+      idWidth,
+      maxDepth,
+    ],
+  );
 
   // Selection only ever covers rows that are on screen; filtering or completing drops the rest.
   const visibleSelection = useMemo(() => rows.filter((t) => selected.has(t.id)), [rows, selected]);
@@ -599,6 +652,35 @@ export const ListView = memo(function ListView({
     },
   });
   const moveTask = useMoveTask();
+  /** Brings a row back into view after a reorder, also when a virtualized row has to mount first. */
+  const revealMovedRef = useRef<(taskId: string) => void>(() => {});
+  const pendingRevealRef = useRef<string | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: rerun after the reordered rows render
+  useLayoutEffect(() => {
+    const taskId = pendingRevealRef.current;
+    if (!taskId) return;
+    pendingRevealRef.current = null;
+    revealMovedRef.current(taskId);
+  }, [builtRows, groups, rows]);
+  revealMovedRef.current = (taskId) => {
+    const el = containerRef.current?.querySelector<HTMLElement>(`[data-task-id="${taskId}"]:not([inert] *)`);
+    if (el) {
+      revealRow(el);
+      return;
+    }
+    for (const group of groups) {
+      const index = (builtRows.get(group.key) ?? []).findIndex((row) => row.task.id === taskId);
+      if (index < 0) continue;
+      scrollers.current.get(group.key)?.(index);
+      requestAnimationFrame(() => {
+        const next = containerRef.current?.querySelector<HTMLElement>(
+          `[data-task-id="${taskId}"]:not([inert] *)`,
+        );
+        if (next) revealRow(next);
+      });
+      return;
+    }
+  };
   /** Shift with an arrow: to the next stage, or past the row above or below. */
   const moveRow = (id: string, direction: Direction): string | null => {
     const node = nodeById.get(id);
@@ -625,6 +707,7 @@ export const ListView = memo(function ListView({
       const passed = siblings?.[at + step];
       if (!siblings || at < 0 || !passed) return null;
       const beyond = siblings[at + 2 * step];
+      pendingRevealRef.current = id;
       void moveWith(task, {
         move: direction === "down" ? { afterId: passed.id } : { beforeId: passed.id },
         predictedPosition: beyond ? (passed.position + beyond.position) / 2 : passed.position + step * 1000,
@@ -792,6 +875,8 @@ export const ListView = memo(function ListView({
       onFocusRow: setFocusedId,
       onCellEditingChange,
       onOpenMenu: openCellMenu,
+      multiUser,
+      stacked: layout.stacked,
     }),
     [
       dueOpts,
@@ -800,6 +885,8 @@ export const ListView = memo(function ListView({
       dueWidth,
       listProps,
       reducedMotion,
+      multiUser,
+      layout.stacked,
       handleRowClick,
       handleRowKeyDown,
       onToggleDone,
@@ -811,22 +898,6 @@ export const ListView = memo(function ListView({
     ],
   );
 
-  const listMinWidth = useMemo(() => {
-    const columns = [
-      coarse ? 40 : 16, // select
-      coarse ? 40 : 16, // chevron
-      coarse ? 40 : 24, // stage circle
-      TITLE_MIN_WIDTH + maxDepth * NEST_INDENT,
-      coarse ? 40 : 32, // robot and priority
-      dueWidth,
-      ...listProps.map((property) => propertyColumnPixels(property.type)),
-      ...(labelsWidth ? [labelsWidth] : []),
-    ];
-    const gaps = coarse ? 0 : columns.length * 8;
-    const fixed = columns.reduce((sum, width) => sum + width, gaps + (coarse ? 10 : 18)); // borders and side padding
-    return `calc(${fixed + 20}px + ${idColumn})`;
-  }, [coarse, labelsWidth, dueWidth, listProps, maxDepth, idColumn]);
-
   return (
     <div
       ref={containerRef}
@@ -836,7 +907,13 @@ export const ListView = memo(function ListView({
       style={
         {
           "--id-column": idColumn,
-          ...(hasProps ? { width: `max(calc(100% + 20px), ${listMinWidth})` } : {}),
+          // Phone rows fit the screen; wider layouts keep titles readable and scroll for custom columns.
+          width:
+            layout.minWidth === null
+              ? undefined
+              : hasProps
+                ? `max(calc(100% + 20px), ${layout.minWidth}px)`
+                : `max(100%, ${layout.minWidth}px)`,
           ...(anySelected && bulkHeight !== null
             ? {
                 paddingBottom: `max(80px, calc(${bulkHeight}px + max(16px, env(safe-area-inset-bottom)) + 12px))`,
@@ -849,17 +926,20 @@ export const ListView = memo(function ListView({
         <PageState title="No matching tasks" description="Try a different search or clear the filters." />
       ) : (
         <>
-          <ListHeader
-            boardId={boardId}
-            properties={properties}
-            listProps={listProps}
-            labelsWidth={labelsWidth}
-            dueWidth={dueWidth}
-            sort={sort}
-            onSortChange={onSortChange}
-            onManageProperties={onManageProperties}
-            onHideProperty={hideProperty}
-          />
+          {!layout.stacked && (
+            <ListHeader
+              boardId={boardId}
+              properties={properties}
+              listProps={listProps}
+              labelsWidth={labelsWidth}
+              dueWidth={dueWidth}
+              showAssignee={multiUser}
+              sort={sort}
+              onSortChange={onSortChange}
+              onManageProperties={onManageProperties}
+              onHideProperty={hideProperty}
+            />
+          )}
           <div className="mt-1 flex flex-col gap-3">
             {groups.map((group) => (
               <GroupSection
@@ -905,7 +985,6 @@ export const ListView = memo(function ListView({
 type ListRowView = ListRowNode & { state?: Entry<Task>["state"]; tinted: boolean };
 
 const NO_ROWS: ListRowView[] = [];
-const KEYS = ariaKeysFor("list");
 const subtasksKey = (parentId: string) => `subtasks:${parentId}`;
 const isGone = ({ state }: ListRowView) => state === "held" || state === "closing";
 
@@ -1112,6 +1191,7 @@ function ListHeader({
   listProps,
   labelsWidth,
   dueWidth,
+  showAssignee,
   sort,
   onSortChange,
   onManageProperties,
@@ -1122,6 +1202,7 @@ function ListHeader({
   listProps: BoardProperty[];
   labelsWidth: number;
   dueWidth: number;
+  showAssignee: boolean;
   sort: BoardSort | null;
   onSortChange: (sort: BoardSort | null) => void;
   onManageProperties: () => void;
@@ -1185,6 +1266,7 @@ function ListHeader({
               <span className={cn(COLUMN.title, "pointer-coarse:pl-1")}>Title</span>
             </div>
             <span className={COLUMN.marks} aria-hidden="true" />
+            {showAssignee && <span className={COLUMN.assignee} aria-hidden="true" />}
             <span className={COLUMN.due} style={{ width: dueWidth }}>
               Due
             </span>
@@ -1428,6 +1510,8 @@ type RowSharedProps = {
   dueWidth: number;
   listProps: BoardProperty[];
   reducedMotion: boolean;
+  multiUser: boolean;
+  stacked: boolean;
   onRowClick: (event: MouseEvent, task: Task) => void;
   onRowKeyDown: (event: KeyboardEvent<HTMLDivElement>, task: Task) => void;
   onToggleDone: (task: Task, nextDone: boolean) => void;
@@ -1459,11 +1543,19 @@ function VirtualRows({
   const getScrollElement = useCallback(() => anchorRef.current?.closest("main") ?? null, []);
   const rowHeight =
     typeof window !== "undefined" && window.matchMedia("(pointer: coarse)").matches ? 44 : ROW_HEIGHT;
+  const stacked = rowProps.stacked;
+  const stackedMeta = new Map(rows.map((row) => [row.task.id, stackedRowHasMeta(row.task)]));
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement,
     // Rows that leave give up their height while they fade.
-    estimateSize: (index) => (rows[index]?.state === "closing" ? 0 : rowHeight),
+    estimateSize: (index) => {
+      const row = rows[index];
+      if (!row) return rowHeight;
+      if (row.state === "closing") return 0;
+      if (stacked) return stackedRowEstimate(stackedMeta.get(row.task.id) ?? false, rowHeight > ROW_HEIGHT);
+      return rowHeight;
+    },
     overscan: 12,
     scrollMargin,
     scrollPaddingStart: rowHeight,
@@ -1472,7 +1564,7 @@ function VirtualRows({
   const moving = rows.some((row) => row.state === "closing" || row.state === "opening");
   const closingKey = rows.flatMap((row) => (row.state === "closing" ? [row.task.id] : [])).join();
   // biome-ignore lint/correctness/useExhaustiveDependencies: these are the rows whose size changed
-  useLayoutEffect(() => virtualizer.measure(), [closingKey, virtualizer]);
+  useLayoutEffect(() => virtualizer.measure(), [closingKey, stacked, virtualizer]);
 
   useLayoutEffect(() => {
     const anchor = anchorRef.current;
@@ -1514,12 +1606,14 @@ function VirtualRows({
           return (
             <div
               key={row.task.id}
+              data-index={item.index}
+              ref={stacked ? virtualizer.measureElement : undefined}
               className={cn(
                 "absolute left-0 top-0 w-full",
                 moving && "transition-transform duration-[180ms] ease-out",
               )}
               style={{
-                height: item.size,
+                ...(stacked ? {} : { height: item.size }),
                 transform: `translateY(${item.start - scrollMargin}px)`,
               }}
             >
@@ -1558,6 +1652,8 @@ const ListRow = memo(function ListRow({
   dueWidth,
   listProps,
   reducedMotion,
+  multiUser,
+  stacked,
   virtualized,
   onRowClick,
   onRowKeyDown,
@@ -1585,16 +1681,26 @@ const ListRow = memo(function ListRow({
   virtualized?: boolean;
 }) {
   const done = task.status === "done";
+  const keys = ariaKeysFor("list", multiUser);
+  const assigneeText = multiUser
+    ? task.assignee
+      ? `, assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`
+      : ", unassigned"
+    : "";
   const animation = reducedMotion
     ? undefined
     : closing
       ? virtualized
         ? "tb-row-fade-out pointer-events-none"
-        : "tb-row-close pointer-events-none"
+        : stacked
+          ? "tb-row-close-narrow pointer-events-none"
+          : "tb-row-close pointer-events-none"
       : animateIn
         ? virtualized
           ? "tb-row-fade-in"
-          : "tb-row-open"
+          : stacked
+            ? "tb-row-open-narrow"
+            : "tb-row-open"
         : undefined;
   const guideLines: Array<{ id: string; left: number }> = [];
   for (let level = 0; level < guideKey.length; level += 1) {
@@ -1607,7 +1713,8 @@ const ListRow = memo(function ListRow({
     <div
       inert={state === "held" || state === "closing"}
       className={cn(
-        "tb-row h-8 overflow-hidden pointer-coarse:h-[var(--tb-row-h)]",
+        "tb-row overflow-hidden",
+        stacked ? "" : "h-8 pointer-coarse:h-[var(--tb-row-h)]",
         state === "closing" && (virtualized ? "opacity-0" : "tb-row-leaving"),
         state === "opening" && (virtualized ? "starting:opacity-0" : "tb-row-arriving"),
         animation,
@@ -1618,8 +1725,8 @@ const ListRow = memo(function ListRow({
         role="listitem"
         tabIndex={isTabStop ? 0 : -1}
         data-task-id={task.id}
-        aria-keyshortcuts={KEYS}
-        aria-label={`${task.identifier} ${task.title ?? "Untitled task"}`}
+        aria-keyshortcuts={keys}
+        aria-label={`${task.identifier} ${task.title ?? "Untitled task"}${assigneeText}`}
         onMouseEnter={hasChildren ? () => onPreloadSubtasks(task) : undefined}
         onMouseDown={(event) => {
           // Shift-click selects a range of rows, not the text between them.
@@ -1629,8 +1736,13 @@ const ListRow = memo(function ListRow({
         onKeyDown={(event) => !closing && onRowKeyDown(event, task)}
         onFocus={(event) => event.target === event.currentTarget && onFocusRow(task.id)}
         className={cn(
-          ROW_LINE,
-          "group h-8 cursor-pointer text-sm outline-none pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-body)]",
+          stacked
+            ? "flex cursor-pointer items-start gap-1.5 px-2 py-1 text-sm outline-none pointer-coarse:gap-0 pointer-coarse:px-1 pointer-coarse:py-2.5 pointer-coarse:text-[length:var(--tb-text-body)]"
+            : cn(
+                ROW_LINE,
+                "group h-8 cursor-pointer text-sm outline-none pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-body)]",
+              ),
+          "group",
           "hover:bg-surface-hover focus-visible:bg-surface-hover focus-visible:shadow-[inset_2px_0_0_var(--tb-accent)]",
           isSelected && "bg-accent-soft hover:bg-accent-soft",
           closing && "pointer-events-none",
@@ -1642,6 +1754,7 @@ const ListRow = memo(function ListRow({
         <span
           className={cn(
             "flex w-4 shrink-0 transition-opacity pointer-coarse:w-10 pointer-coarse:justify-center",
+            stacked && "h-6 items-center",
             isSelected || anySelected ? "opacity-100" : "opacity-100 sm:opacity-0 sm:group-hover:opacity-100",
             "sm:group-focus-visible:opacity-100",
           )}
@@ -1653,159 +1766,314 @@ const ListRow = memo(function ListRow({
             aria-label={`Select ${task.identifier}`}
           />
         </span>
-        <div
-          className="relative flex h-full min-w-0 flex-1 items-center gap-1.5 sm:gap-2 pointer-coarse:gap-0"
-          style={{ paddingLeft: depth * NEST_INDENT }}
-        >
-          {depth > 0 && (
-            <>
-              {guideLines.map((line) => (
+        {stacked ? (
+          <div
+            className="relative flex min-w-0 flex-1 items-start"
+            style={{ paddingLeft: depth * NEST_INDENT }}
+          >
+            {depth > 0 && (
+              <>
+                {guideLines.map((line) => (
+                  <span
+                    key={line.id}
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-0 w-px bg-border"
+                    style={{ left: line.left }}
+                  />
+                ))}
                 <span
-                  key={line.id}
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-y-0 w-px bg-border"
-                  style={{ left: line.left }}
-                />
-              ))}
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "pointer-events-none absolute w-px bg-border",
-                  isLast ? "top-0 h-1/2" : "inset-y-0",
-                )}
-                style={{ left: (depth - 1) * NEST_INDENT + 7 }}
-              />
-              <span
-                aria-hidden="true"
-                className="pointer-events-none absolute h-px bg-border"
-                style={{
-                  left: (depth - 1) * NEST_INDENT + 7,
-                  top: "50%",
-                  width: NEST_INDENT - 7,
-                }}
-              />
-            </>
-          )}
-          <span className={cn(COLUMN.chevron, "items-center justify-center")}>
-            {hasChildren && (
-              <button
-                type="button"
-                aria-expanded={expanded}
-                aria-label={`${expanded ? "Hide" : "Show"} subtasks of ${task.identifier}`}
-                title={expanded ? "Hide subtasks" : "Show subtasks"}
-                onMouseEnter={() => onPreloadSubtasks(task)}
-                onMouseDown={(event) => event.stopPropagation()}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onToggleOpen(task);
-                }}
-                onKeyDown={(event) => event.stopPropagation()}
-                className="relative z-10 -mx-1 inline-flex h-6 w-6 max-w-none shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted outline-none transition-colors duration-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30 pointer-coarse:mx-0 pointer-coarse:h-10 pointer-coarse:w-10"
-              >
-                <ChevronRight
                   aria-hidden="true"
                   className={cn(
-                    "h-3.5 w-3.5 shrink-0 transition-transform duration-150 ease-out",
-                    expanded && "rotate-90",
+                    "pointer-events-none absolute w-px bg-border",
+                    isLast ? "top-0 h-1/2" : "inset-y-0",
                   )}
+                  style={{ left: (depth - 1) * NEST_INDENT + 7 }}
                 />
-              </button>
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute h-px bg-border"
+                  style={{
+                    left: (depth - 1) * NEST_INDENT + 7,
+                    top: "50%",
+                    width: NEST_INDENT - 7,
+                  }}
+                />
+              </>
             )}
-          </span>
-          <span className="inline-flex shrink-0 items-center justify-center pointer-coarse:w-10">
-            <StageCompleteButton task={task} stage={stage} onToggle={() => onToggleDone(task, !done)} />
-          </span>
-          <span
-            className={cn(
-              COLUMN.id,
-              "text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]",
-            )}
-          >
-            {task.identifier}
-          </span>
-          <div className={cn(COLUMN.title, "pointer-coarse:pl-1")}>
-            <span
-              title={task.title ?? undefined}
-              className={cn(
-                "min-w-0 truncate text-ink transition-colors duration-[140ms]",
-                done && "text-ink-muted line-through decoration-ink-muted/60",
-                !task.title && "italic text-ink-muted",
+            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center pointer-coarse:w-10">
+              <StageCompleteButton task={task} stage={stage} onToggle={() => onToggleDone(task, !done)} />
+            </span>
+            <div className="ml-1.5 flex min-w-0 flex-1 flex-col pointer-coarse:ml-1">
+              <div className="flex h-6 min-w-0 items-center gap-1.5 sm:gap-2 pointer-coarse:gap-1">
+                <span
+                  title={task.title ?? undefined}
+                  className={cn(
+                    "min-w-0 flex-1 truncate text-ink transition-colors duration-[140ms]",
+                    done && "text-ink-muted line-through decoration-ink-muted/60",
+                    !task.title && "italic text-ink-muted",
+                  )}
+                >
+                  {task.title ?? "Untitled task"}
+                </span>
+                {multiUser && task.assignee && (
+                  <button
+                    type="button"
+                    aria-label={`Assignee: ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+                    title={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onOpenMenu("assignee", task, event.currentTarget);
+                    }}
+                    className="tb-hit-40 inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                  >
+                    <Avatar
+                      user={task.assignee}
+                      size="md"
+                      label={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+                    />
+                  </button>
+                )}
+              </div>
+              {(task.priority !== "none" ||
+                Boolean(task.dueAt) ||
+                task.progress.total > 0 ||
+                Boolean(task.needsYou) ||
+                Boolean(task.agentChanged)) && (
+                <div className="mt-0.5 flex min-h-5 min-w-0 items-center gap-2 text-xs text-ink-muted pointer-coarse:gap-2.5 pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                  {task.agentChanged && <AgentChangedMark changed />}
+                  {task.priority !== "none" && (
+                    <button
+                      type="button"
+                      aria-label={`Priority: ${task.priority}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenMenu("priority", task, event.currentTarget);
+                      }}
+                      className="tb-hit-40 inline-flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                    >
+                      <PriorityIcon priority={task.priority} />
+                    </button>
+                  )}
+                  {task.dueAt && (
+                    <button
+                      type="button"
+                      aria-label={`Due date: ${formatDue(task.dueAt, dueOpts) ?? "empty"}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onOpenMenu("date", task, event.currentTarget);
+                      }}
+                      className="tb-hit-40 inline-flex min-h-4 min-w-0 cursor-pointer items-center rounded-[var(--radius-sm)] outline-none focus-visible:ring-2 focus-visible:ring-accent/30"
+                    >
+                      <DueChip
+                        task={task}
+                        dueOpts={dueOpts}
+                        className="h-4 border-0 bg-transparent px-0 text-xs pointer-coarse:text-[length:var(--tb-text-secondary)]"
+                      />
+                    </button>
+                  )}
+                  <SubtaskProgressButton
+                    progress={task.progress}
+                    expanded={expanded}
+                    identifier={task.identifier}
+                    onToggle={() => onToggleOpen(task)}
+                  />
+                  <NeedsYouPill needsYou={task.needsYou} />
+                </div>
               )}
-            >
-              {task.title ?? "Untitled task"}
-            </span>
-            <SubtaskProgressButton
-              progress={task.progress}
-              expanded={expanded}
-              identifier={task.identifier}
-              onToggle={() => onToggleOpen(task)}
-            />
-            <span className="ml-auto flex shrink-0 items-center gap-1.5">
-              <NeedsYouPill needsYou={task.needsYou} compact />
-              <DependencyPill task={task} className="max-sm:hidden" />
-            </span>
+            </div>
           </div>
-        </div>
-        <span className={COLUMN.marks}>
-          <AgentChangedMark changed={task.agentChanged} />
-          <button
-            type="button"
-            aria-label={`Priority: ${task.priority === "none" ? "none" : task.priority}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenMenu("priority", task, event.currentTarget);
-            }}
-            className={cn(
-              LIST_CELL_TRIGGER,
-              "group/cell relative w-3.5 shrink-0 justify-center before:absolute before:inset-y-0 before:-inset-x-1.5 pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:w-[var(--tb-hit-sm)] pointer-coarse:before:hidden",
-            )}
-          >
-            {task.priority === "none" ? <ListCellEmpty /> : <PriorityIcon priority={task.priority} />}
-          </button>
-        </span>
-        <span className={COLUMN.due} style={{ width: dueWidth }}>
-          <button
-            type="button"
-            aria-label={`Due date: ${formatDue(task.dueAt, dueOpts) ?? "empty"}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              onOpenMenu("date", task, event.currentTarget);
-            }}
-            className={cn(LIST_CELL_TRIGGER, "group/cell")}
-          >
-            {task.dueAt ? <DueChip task={task} dueOpts={dueOpts} /> : <ListCellEmpty />}
-          </button>
-        </span>
-        {listProps.map((property) => (
-          <ListPropertyCell
-            key={property.id}
-            task={task}
-            property={property}
-            tz={dueOpts.tz}
-            timeFormat={dueOpts.timeFormat}
-            onEditingChange={(open) => onCellEditingChange(task, `${task.id}:${property.id}`, open)}
-          />
-        ))}
-        {labelsWidth > 0 && (
-          <span className={COLUMN.labels} style={{ width: labelsWidth }}>
-            <button
-              type="button"
-              aria-label={`Labels: ${
-                task.labels.length ? task.labels.map((label) => label.name).join(", ") : "empty"
-              }`}
-              onClick={(event) => {
-                event.stopPropagation();
-                onOpenMenu("labels", task, event.currentTarget);
-              }}
-              className={cn(LIST_CELL_TRIGGER, "group/cell gap-1.5 overflow-hidden")}
+        ) : (
+          <>
+            <div
+              className="relative flex h-full min-w-0 flex-1 items-center gap-1.5 sm:gap-2 pointer-coarse:gap-0"
+              style={{ paddingLeft: depth * NEST_INDENT }}
             >
-              {task.labels.length ? (
-                <ListLabels labels={task.labels} width={labelsWidth} />
-              ) : (
-                <ListCellEmpty />
+              {depth > 0 && (
+                <>
+                  {guideLines.map((line) => (
+                    <span
+                      key={line.id}
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-y-0 w-px bg-border"
+                      style={{ left: line.left }}
+                    />
+                  ))}
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "pointer-events-none absolute w-px bg-border",
+                      isLast ? "top-0 h-1/2" : "inset-y-0",
+                    )}
+                    style={{ left: (depth - 1) * NEST_INDENT + 7 }}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute h-px bg-border"
+                    style={{
+                      left: (depth - 1) * NEST_INDENT + 7,
+                      top: "50%",
+                      width: NEST_INDENT - 7,
+                    }}
+                  />
+                </>
               )}
-            </button>
-          </span>
+              <span className={cn(COLUMN.chevron, "items-center justify-center")}>
+                {hasChildren && (
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    aria-label={`${expanded ? "Hide" : "Show"} subtasks of ${task.identifier}`}
+                    title={expanded ? "Hide subtasks" : "Show subtasks"}
+                    onMouseEnter={() => onPreloadSubtasks(task)}
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      onToggleOpen(task);
+                    }}
+                    onKeyDown={(event) => event.stopPropagation()}
+                    className="relative z-10 -mx-1 inline-flex h-6 w-6 max-w-none shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted outline-none transition-colors duration-100 hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30 pointer-coarse:mx-0 pointer-coarse:h-10 pointer-coarse:w-10"
+                  >
+                    <ChevronRight
+                      aria-hidden="true"
+                      className={cn(
+                        "h-3.5 w-3.5 shrink-0 transition-transform duration-150 ease-out",
+                        expanded && "rotate-90",
+                      )}
+                    />
+                  </button>
+                )}
+              </span>
+              <span className="inline-flex shrink-0 items-center justify-center pointer-coarse:w-10">
+                <StageCompleteButton task={task} stage={stage} onToggle={() => onToggleDone(task, !done)} />
+              </span>
+              <span
+                className={cn(
+                  COLUMN.id,
+                  "text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]",
+                )}
+              >
+                {task.identifier}
+              </span>
+              <div className={cn(COLUMN.title, "pointer-coarse:pl-1")}>
+                <span
+                  title={task.title ?? undefined}
+                  className={cn(
+                    "min-w-0 truncate text-ink transition-colors duration-[140ms]",
+                    done && "text-ink-muted line-through decoration-ink-muted/60",
+                    !task.title && "italic text-ink-muted",
+                  )}
+                >
+                  {task.title ?? "Untitled task"}
+                </span>
+                <SubtaskProgressButton
+                  progress={task.progress}
+                  expanded={expanded}
+                  identifier={task.identifier}
+                  onToggle={() => onToggleOpen(task)}
+                />
+                <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                  <NeedsYouPill needsYou={task.needsYou} compact />
+                  <DependencyPill task={task} className="max-sm:hidden" />
+                </span>
+              </div>
+            </div>
+            <span className={COLUMN.marks}>
+              <AgentChangedMark changed={task.agentChanged} />
+              <button
+                type="button"
+                aria-label={`Priority: ${task.priority === "none" ? "none" : task.priority}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenMenu("priority", task, event.currentTarget);
+                }}
+                className={cn(
+                  LIST_CELL_TRIGGER,
+                  "group/cell relative w-3.5 shrink-0 justify-center before:absolute before:inset-y-0 before:-inset-x-1.5 pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:w-[var(--tb-hit-sm)] pointer-coarse:before:hidden",
+                )}
+              >
+                {task.priority === "none" ? <ListCellEmpty /> : <PriorityIcon priority={task.priority} />}
+              </button>
+            </span>
+            {multiUser && (
+              <span className={COLUMN.assignee}>
+                <button
+                  type="button"
+                  aria-label={`Assignee: ${
+                    task.assignee
+                      ? `${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`
+                      : "empty"
+                  }`}
+                  title={
+                    task.assignee
+                      ? `Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`
+                      : "Unassigned"
+                  }
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenMenu("assignee", task, event.currentTarget);
+                  }}
+                  className={cn(
+                    LIST_CELL_TRIGGER,
+                    "group/cell relative w-6 shrink-0 justify-center pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:w-[var(--tb-hit-sm)]",
+                  )}
+                >
+                  {task.assignee ? (
+                    <Avatar
+                      user={task.assignee}
+                      size="md"
+                      label={`Assigned to ${task.assignee.username}${task.assignee.disabled ? " (turned off)" : ""}`}
+                    />
+                  ) : (
+                    <ListCellEmpty />
+                  )}
+                </button>
+              </span>
+            )}
+            <span className={COLUMN.due} style={{ width: dueWidth }}>
+              <button
+                type="button"
+                aria-label={`Due date: ${formatDue(task.dueAt, dueOpts) ?? "empty"}`}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onOpenMenu("date", task, event.currentTarget);
+                }}
+                className={cn(LIST_CELL_TRIGGER, "group/cell")}
+              >
+                {task.dueAt ? <DueChip task={task} dueOpts={dueOpts} /> : <ListCellEmpty />}
+              </button>
+            </span>
+            {listProps.map((property) => (
+              <ListPropertyCell
+                key={property.id}
+                task={task}
+                property={property}
+                tz={dueOpts.tz}
+                timeFormat={dueOpts.timeFormat}
+                onEditingChange={(open) => onCellEditingChange(task, `${task.id}:${property.id}`, open)}
+              />
+            ))}
+            {labelsWidth > 0 && (
+              <span className={COLUMN.labels} style={{ width: labelsWidth }}>
+                <button
+                  type="button"
+                  aria-label={`Labels: ${
+                    task.labels.length ? task.labels.map((label) => label.name).join(", ") : "empty"
+                  }`}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    onOpenMenu("labels", task, event.currentTarget);
+                  }}
+                  className={cn(LIST_CELL_TRIGGER, "group/cell gap-1.5 overflow-hidden")}
+                >
+                  {task.labels.length ? (
+                    <ListLabels labels={task.labels} width={labelsWidth} />
+                  ) : (
+                    <ListCellEmpty />
+                  )}
+                </button>
+              </span>
+            )}
+          </>
         )}
       </div>
     </div>

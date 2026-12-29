@@ -58,7 +58,7 @@ docker compose exec taskboard node /app/user.mjs
 Pick an account with `--user NAME_OR_EMAIL`; without it the command uses the owner account. Other options are
 `--username NAME`, `--email EMAIL`, `--enable` and `--password` (ask for a new password). Without any option it asks
 for a new password. The password is always read from the hidden prompt or one line of stdin, never passed as an
-argument. Setting a password signs out every browser for that account, and enables a disabled account only with
+argument. Setting a password signs out every browser for that account, and turns a turned-off account back on only with
 `--enable`. API tokens keep working.
 
 ## Logs

@@ -15,7 +15,15 @@ import {
 } from "../../../ui";
 import { FormAlert } from "../../FormAlert";
 
-export function TurnOffDialog({ user, onClose }: { user: AdminUser | null; onClose: () => void }) {
+export function TurnOffDialog({
+  user,
+  onClose,
+  onTurnedOff,
+}: {
+  user: AdminUser | null;
+  onClose: () => void;
+  onTurnedOff?: (user: AdminUser) => void;
+}) {
   const updateUser = useUpdateUser();
   const guard = useRequestGuard();
   const { toast } = useToast();
@@ -37,7 +45,14 @@ export function TurnOffDialog({ user, onClose }: { user: AdminUser | null; onClo
       const updated = await updateUser.mutateAsync({ id: user.id, patch: { disabled: true } });
       if (!claim.current()) return;
       toast({ title: `Turned off ${updated.username}` });
-      close();
+      if (onTurnedOff && (user.openTasks ?? 0) > 0) {
+        guard.cancel();
+        updateUser.reset();
+        setError(null);
+        onTurnedOff({ ...user, ...updated, disabled: true, openTasks: user.openTasks });
+      } else {
+        close();
+      }
     } catch (err) {
       if (claim.current()) setError(errorMessage(err, "Could not turn off the account."));
     } finally {
@@ -61,6 +76,11 @@ export function TurnOffDialog({ user, onClose }: { user: AdminUser | null; onClo
             <DialogDescription>
               They will be signed out right away and their agent keys will stop working. Their tasks, comments
               and history stay. You can turn the account back on any time.
+              {user.openTasks !== undefined
+                ? user.openTasks > 0
+                  ? ` ${user.username} still has ${user.openTasks} open ${user.openTasks === 1 ? "task" : "tasks"}. They stay with ${user.username} until someone reassigns them.`
+                  : ` ${user.username} has no open tasks.`
+                : ""}
               {user.role === "admin" && " Open links they created will also be revoked."}
             </DialogDescription>
           </DialogHeader>

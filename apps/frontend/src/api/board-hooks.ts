@@ -205,6 +205,7 @@ export function useBulkTasks() {
       noteMotion(ids, complete ? "complete" : "move");
       invalidateBoardViews(qc);
       void qc.invalidateQueries({ queryKey: queryKeys.trash() });
+      void qc.invalidateQueries({ queryKey: queryKeys.users, refetchType: "none" });
     },
   });
 }

@@ -62,6 +62,12 @@ describe("answers that arrive after the account changed", () => {
     const alexSettings = settings("alex");
     queryClient.setQueryData(queryKeys.settings, alexSettings);
 
+    const pendingMutation = queryClient.getMutationCache().build(queryClient, {
+      mutationFn: () => new Promise<string>(() => {}),
+    });
+    void pendingMutation.execute(undefined);
+    expect(queryClient.isMutating()).toBe(1);
+
     let applied = false;
     const pending = api.settings.update({ personal: { timeFormat: "12h" } }).then((updated) => {
       applied = true;
@@ -72,6 +78,8 @@ describe("answers that arrive after the account changed", () => {
     queryClient.setQueryData(queryKeys.auth, { user: user("blair"), token: null });
     const blairSettings = settings("blair");
     queryClient.setQueryData(queryKeys.settings, blairSettings);
+    expect(queryClient.isMutating()).toBe(0);
+    expect(queryClient.getMutationCache().getAll()).toEqual([]);
     answer(new Response(JSON.stringify(settings("alex-updated")), { status: 200 }));
     await flush();
     await flush();
@@ -121,5 +129,43 @@ describe("answers that arrive after the account changed", () => {
       }),
     );
     await expect(api.settings.get()).resolves.toEqual(settings("blair"));
+  });
+
+  it("keeps pending work when the same person signs in again after an expired session", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    const fetchSpy = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const { api, queryClient, signOutLocally } = await import("./client");
+    const { queryKeys } = await import("./keys");
+    const alex = { user: user("alex"), token: null };
+    queryClient.setQueryData(queryKeys.auth, alex);
+    const pendingMutation = queryClient.getMutationCache().build(queryClient, {
+      mutationFn: () => new Promise<string>(() => {}),
+    });
+    void pendingMutation.execute(undefined);
+
+    let applied = false;
+    const pending = api.settings.update({ personal: { timeFormat: "12h" } }).then((updated) => {
+      applied = true;
+      queryClient.setQueryData(queryKeys.settings, updated);
+    });
+
+    signOutLocally();
+    queryClient.setQueryData(queryKeys.auth, alex);
+    expect(queryClient.isMutating()).toBe(1);
+    expect(queryClient.getMutationCache().getAll()).toContain(pendingMutation);
+
+    answer(new Response(JSON.stringify(settings("alex-updated")), { status: 200 }));
+    await flush();
+    await flush();
+    expect(applied).toBe(true);
+    expect(queryClient.getQueryData(queryKeys.settings)).toEqual(settings("alex-updated"));
+    void pending;
   });
 });

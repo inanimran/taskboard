@@ -1,7 +1,7 @@
 # People and accounts
 
 The **People** page in Settings is for the owner and admins. It shows everyone on the server, open links, and the
-actions each person can use.
+actions each person can use. [Assigning tasks](assigning.md) covers giving tasks to people.
 
 ## Roles
 

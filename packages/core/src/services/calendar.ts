@@ -4,6 +4,7 @@ import { and, asc, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { type Ctx, snapshot, tx } from "../ctx";
 import { addDays, dueDay, isDateOnly, isDateString, zonedParts, zonedTimeToUtc } from "../time";
 import { lockTask } from "./locks";
+import { assigneeFilterSql } from "./queries";
 import { dueFieldsOf, loadReadContext, type Task, type TaskCard, taskDto, toTaskCard } from "./shared";
 import { updateTaskInTx } from "./tasks";
 
@@ -28,16 +29,27 @@ function validateRange(fromDay: string, toDay: string): void {
 }
 
 /** Tasks (all-day and timed) due on any day in the inclusive range, ordered by day then time. */
-export async function calendarTasks(ctx: Ctx, fromDay: string, toDay: string): Promise<CalendarTask[]> {
+export async function calendarTasks(
+  ctx: Ctx,
+  fromDay: string,
+  toDay: string,
+  filters: { assigneeId?: string | string[] } = {},
+): Promise<CalendarTask[]> {
   validateRange(fromDay, toDay);
-  return await snapshot(ctx, (ctx) => readCalendar(ctx, fromDay, toDay));
+  return await snapshot(ctx, (ctx) => readCalendar(ctx, fromDay, toDay, filters));
 }
 
-async function readCalendar(ctx: Ctx, fromDay: string, toDay: string): Promise<CalendarTask[]> {
+async function readCalendar(
+  ctx: Ctx,
+  fromDay: string,
+  toDay: string,
+  filters: { assigneeId?: string | string[] },
+): Promise<CalendarTask[]> {
   const fromWindow = addDays(fromDay, -1);
   const toWindow = addDays(toDay, 1);
   const fromIso = zonedTimeToUtc(fromWindow, "00:00", ctx.tz).toISOString();
   const toIso = zonedTimeToUtc(addDays(toDay, 2), "00:00", ctx.tz).toISOString();
+  const assigneeWhere = assigneeFilterSql(ctx, filters.assigneeId);
   const rows = await ctx.db
     .select()
     .from(A)
@@ -45,6 +57,7 @@ async function readCalendar(ctx: Ctx, fromDay: string, toDay: string): Promise<C
       and(
         liveTask,
         sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`,
+        assigneeWhere,
         or(
           and(
             isNotNull(A.dueDate),

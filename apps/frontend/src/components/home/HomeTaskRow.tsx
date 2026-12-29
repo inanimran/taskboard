@@ -13,13 +13,13 @@ import {
   Kbd,
   Tooltip,
 } from "../../ui";
+import { UnassignedIcon } from "../Avatar";
 import { PriorityIcon, SubtaskProgressButton } from "../board/TaskMeta";
 import type { TaskStage } from "../StageIcon";
 import { CompleteButton } from "../task-pane/CompleteButton";
 import type { HomeTask, QuickDay } from "./homeDates";
 import { ROW_ATTRIBUTE, type RowFocus } from "./useRowFocus";
 
-const KEYS = ariaKeysFor("home");
 const INDENT = 16;
 /** Row padding on the left, which the lines of nested rows start from. */
 const PADDING = 8;
@@ -63,6 +63,8 @@ export interface HomeTaskRowProps {
   state?: Entry<HomeTask>["state"];
   /** It was just added or moved here. */
   tinted: boolean;
+  /** Show the subtle unassigned cue on multi-user installs. */
+  multiUser: boolean;
   handlers: RowHandlers;
 }
 
@@ -80,6 +82,7 @@ export const HomeTaskRow = memo(function HomeTaskRow({
   animation,
   state,
   tinted,
+  multiUser,
   handlers,
 }: HomeTaskRowProps) {
   const { task, depth } = row;
@@ -90,12 +93,15 @@ export const HomeTaskRow = memo(function HomeTaskRow({
   const title = task.title ?? "Untitled task";
   const overdue = datePrefix === "Overdue: ";
   const lateDate = overdue && /^\d+ days?$/.test(date) ? `${date} late` : date;
+  const keys = ariaKeysFor("home", multiUser);
+  const showUnassigned = multiUser && !isDone && task.assigneeId === null;
   const hasMeta =
     task.priority !== "none" ||
     Boolean(date) ||
     Boolean(task.boardName) ||
     (depth === 0 && Boolean(task.parentTitle)) ||
-    task.progress.total > 0;
+    task.progress.total > 0 ||
+    showUnassigned;
   const pickAfterMenuRef = useRef(false);
 
   return (
@@ -141,7 +147,7 @@ export const HomeTaskRow = memo(function HomeTaskRow({
           data-task-id={task.id}
           role="button"
           tabIndex={0}
-          aria-keyshortcuts={KEYS}
+          aria-keyshortcuts={keys}
           onClick={() => handlers.open(task)}
           onKeyDown={(event) => {
             if (event.target !== event.currentTarget || event.key !== "Enter") return;
@@ -200,6 +206,12 @@ export const HomeTaskRow = memo(function HomeTaskRow({
                 {task.identifier}
               </span>
             </Tooltip>
+            {showUnassigned && (
+              <span className="ml-1 inline-flex shrink-0 items-center @max-md/home:hidden">
+                <UnassignedIcon size="xs" />
+                <span className="sr-only">Unassigned</span>
+              </span>
+            )}
             <span
               className={cn(
                 "ml-2 shrink-0 whitespace-nowrap text-right text-xs text-ink-secondary tabular-nums @md/home:w-20 pointer-coarse:text-[length:var(--tb-text-secondary)]",
@@ -212,6 +224,9 @@ export const HomeTaskRow = memo(function HomeTaskRow({
               <span className="@max-md/home:hidden">{date}</span>
               <span className="@md/home:hidden">{lateDate}</span>
             </span>
+            {showUnassigned && (
+              <span className="text-ink-muted @md/home:hidden @max-md/home:order-3">Unassigned</span>
+            )}
             <span
               title={task.boardName}
               className="hidden @max-md/home:order-4 @max-md/home:block @max-md/home:min-w-0 @max-md/home:shrink-[9999] @max-md/home:truncate"

@@ -552,7 +552,12 @@ export function authRoutes({
     }
     return c.json({
       user: null,
-      token: { id: auth.token.id, name: auth.token.name, prefix: auth.token.prefix },
+      token: {
+        id: auth.token.id,
+        name: auth.token.name,
+        prefix: auth.token.prefix,
+        userId: auth.token.userId,
+      },
     });
   });
 

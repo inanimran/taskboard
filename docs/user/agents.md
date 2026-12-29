@@ -107,6 +107,8 @@ The MCP server explains its tools itself. In short:
 
 - Start with `home` or `list_tasks`. To find work, use `status="open"` and `waiting=false`.
 - Read a task with `get_task` before you change it, and add a comment when you make progress.
+- To assign work, use `list_users` for people, then pass `assignee` as a username or `"me"` for your owner. `null`
+  unassigns. `list_tasks` takes an `assignee` filter, including `"unassigned"`.
 - When you need a decision, use `add_comment` with `needs_answer=true` and one clear question. Add up to four short
   `suggested_answers`, then continue with other work. `list_tasks` with `answered=true` shows the replies.
 - Use `complete_task` only when the work is really done.

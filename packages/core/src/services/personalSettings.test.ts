@@ -86,7 +86,7 @@ describe("personal and shared time zones", () => {
     // 00:00Z is 09:00 in Tokyo, but reminders use the shared UTC zone.
     expect(await fireDueReminders(ctx, new Date("2026-12-29T00:00:00.000Z"))).toEqual([]);
     expect(
-      (await fireDueReminders(ctx, new Date("2026-12-29T09:00:00.000Z"))).map((item) => item.id),
+      (await fireDueReminders(ctx, new Date("2026-12-29T09:00:00.000Z"))).map((item) => item.task.id),
     ).toEqual([task.id]);
   });
 

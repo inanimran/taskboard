@@ -1,13 +1,16 @@
 import { type UseMutationResult, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   CompleteOptions,
+  MeResponse,
   NewTask,
   Task,
+  TaskAssigneeRef,
   TaskMove,
   TaskPatch,
   TaskQuery,
   TaskReopenInput,
   TaskReorderInput,
+  UserListItem,
 } from "@taskboard/client";
 import { composeDueAt, safeTimezone, splitDue } from "../../lib/date";
 import { type MotionKind, noteMotion } from "../../lib/motion";
@@ -99,7 +102,7 @@ export function useCreateTask() {
  */
 function useTaskWrite<TVars extends { idOrKey: string; motion?: MotionKind }>(
   mutationFn: (vars: TVars) => Promise<Task>,
-  predict: (task: CachedTask, vars: TVars) => CachedTask,
+  predict: (task: CachedTask, vars: TVars, qc: ReturnType<typeof useQueryClient>) => CachedTask,
 ): UseMutationResult<Task, Error, TVars, TaskWrite> {
   const qc = useQueryClient();
   return useMutation({
@@ -108,7 +111,7 @@ function useTaskWrite<TVars extends { idOrKey: string; motion?: MotionKind }>(
       const write = beginTaskWrite(qc, vars.idOrKey);
       if (write.before) {
         noteMotion(write.key, vars.motion ?? "move");
-        const predicted = { ...predict(write.before, vars), updatedAt: new Date().toISOString() };
+        const predicted = { ...predict(write.before, vars, qc), updatedAt: new Date().toISOString() };
         predictTask(qc, write, predicted);
         predictDependencyNeighbors(qc, write, predicted);
       }
@@ -127,11 +130,53 @@ const movedTo = (task: CachedTask, { boardId, stageId }: Pick<TaskPatch, "boardI
   return moved ? { ...next, position: Number.MAX_SAFE_INTEGER } : {};
 };
 
+function predictedAssignee(
+  task: CachedTask,
+  assigneeId: string | null,
+  qc: ReturnType<typeof useQueryClient>,
+): Pick<Task, "assigneeId" | "assignee" | "assignedAt" | "assignedBy" | "assignmentSeenAt"> {
+  if (assigneeId === task.assigneeId) {
+    return {
+      assigneeId: task.assigneeId,
+      assignee: task.assignee,
+      assignedAt: task.assignedAt,
+      assignedBy: task.assignedBy,
+      assignmentSeenAt: task.assignmentSeenAt,
+    };
+  }
+  if (!assigneeId) {
+    return {
+      assigneeId: null,
+      assignee: null,
+      assignedAt: null,
+      assignedBy: null,
+      assignmentSeenAt: null,
+    };
+  }
+  const users = qc.getQueryData<UserListItem[]>(queryKeys.users) ?? [];
+  const listed = users.find((user) => user.id === assigneeId);
+  const me = qc.getQueryData<MeResponse>(queryKeys.auth)?.user;
+  const previous = task.assignee?.id === assigneeId ? task.assignee : null;
+  const assignee: TaskAssigneeRef = listed
+    ? { id: listed.id, username: listed.username, disabled: listed.disabled }
+    : previous
+      ? previous
+      : { id: assigneeId, username: "…", disabled: false };
+  const nowIso = new Date().toISOString();
+  return {
+    assigneeId,
+    assignee,
+    assignedAt: nowIso,
+    assignedBy: me?.username ?? null,
+    assignmentSeenAt: me?.id === assigneeId ? nowIso : null,
+  };
+}
+
 export function useUpdateTask() {
   return useTaskWrite(
     ({ idOrKey, patch }: { idOrKey: string; patch: TaskPatch; motion?: MotionKind }) =>
       api.tasks.update(idOrKey, patch),
-    (t, { patch }) => {
+    (t, { patch }, qc) => {
       const nextDue = patch.dueAt !== undefined ? (patch.dueAt ?? null) : t.dueAt;
       return {
         ...t,
@@ -147,6 +192,7 @@ export function useUpdateTask() {
         ...(patch.properties !== undefined
           ? { properties: mergePropertyPatch(t.properties, patch.properties) }
           : {}),
+        ...(patch.assigneeId !== undefined ? predictedAssignee(t, patch.assigneeId ?? null, qc) : {}),
         ...movedTo(t, patch),
       };
     },
@@ -370,6 +416,7 @@ export function useRestoreTask() {
       noteMotion(idOrKey, "move");
       invalidateTaskViews(qc);
       void qc.invalidateQueries({ queryKey: queryKeys.trash() });
+      void qc.invalidateQueries({ queryKey: queryKeys.users, refetchType: "none" });
     },
   });
 }

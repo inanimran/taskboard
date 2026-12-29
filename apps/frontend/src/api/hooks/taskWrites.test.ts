@@ -1,6 +1,6 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { StaleWriteError, type Task } from "@taskboard/client";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import { queryKeys } from "../keys";
 import type { CachedTask } from "./taskCaches";
 import {
@@ -111,5 +111,44 @@ it("refetches after a write only when its own task changed meanwhile", () => {
     noteForeignChange(changed);
     succeed(saving, { ...onServer, title: "A" });
     expect(qc.getQueryState(KEY)?.isInvalidated).toBe(refetches);
+  }
+});
+
+it("refetches Home only after an assignee write settles, never during its prediction", async () => {
+  const homeKey = queryKeys.home();
+  const homeData = {
+    overdue: [],
+    today: [],
+    upcoming: [],
+    noDate: [],
+    doneToday: [],
+    reminders: [],
+    needsYou: [],
+    assignedToYou: [],
+    counts: { overdue: 0, today: 0, upcoming: 0, noDate: 0, doneToday: 0, assignedToYou: 0 },
+  };
+  qc.setQueryData(homeKey, homeData);
+  qc.setQueryData(queryKeys.settings, { personal: { timezone: "UTC" }, shared: {} });
+  qc.setQueryData(queryKeys.boards(), [{ id: "b1", key: "WEB", name: "Website" }]);
+  let refetches = 0;
+  const stop = new QueryObserver(qc, {
+    queryKey: homeKey,
+    queryFn: async () => {
+      refetches += 1;
+      return homeData;
+    },
+    staleTime: Number.POSITIVE_INFINITY,
+  }).subscribe(() => undefined);
+  try {
+    await Promise.resolve();
+    const started = beginTaskWrite(qc, "t1");
+    predictTask(qc, started, { ...(started.before as CachedTask), assigneeId: "u2" });
+    await Promise.resolve();
+    expect(refetches).toBe(0);
+    expect(qc.getQueryState(homeKey)?.isInvalidated).toBe(false);
+    succeed(started, { ...onServer, assigneeId: "u2" } as Task);
+    await vi.waitFor(() => expect(refetches).toBe(1));
+  } finally {
+    stop();
   }
 });

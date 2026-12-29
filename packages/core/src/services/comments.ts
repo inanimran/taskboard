@@ -8,7 +8,7 @@ import { logActivity } from "./activity";
 import { canManageComment } from "./commentAccess";
 import { lockTask, lockTasks } from "./locks";
 import { loadCommentMentions, syncMentions, type TaskMentionRef } from "./mentions";
-import { answerOpenQuestions, isOwnerActor, reopenQuestionsAnsweredBy } from "./questions";
+import { answerOpenQuestions, isHumanActor, reopenQuestionsAnsweredBy } from "./questions";
 import { diff } from "./shared";
 import { resolveTaskId } from "./taskRows";
 import { batchIdOf, restoreBatch, softDelete } from "./trash";
@@ -123,8 +123,8 @@ export async function createComment(
       createdAt: nowIso,
       updatedAt: nowIso,
     });
-    // Any later comment by the owner answers questions that were open before it.
-    if (isOwnerActor(ctx.actor)) await answerOpenQuestions(ctx, task.id, nowIso, id);
+    // Any later comment by a person answers questions that were open before it.
+    if (isHumanActor(ctx.actor)) await answerOpenQuestions(ctx, task.id, nowIso, id);
     await syncMentions(ctx, task.id, id, text);
     const [comment] = await ctx.db.select().from(C).where(eq(C.id, id)).limit(1);
     if (!comment) throw new ServiceError("not_found", "Comment not found");
@@ -205,8 +205,8 @@ export async function updateComment(
   const expected = typeof input === "string" ? opts.expected : input.expected;
   return tx(ctx, async (ctx) => {
     const before = await lockComment(ctx, id);
-    const actorIsAgent = !isOwnerActor(ctx.actor);
-    const authorIsAgent = before.authorLabel ? !isOwnerActor(before.authorLabel) : false;
+    const actorIsAgent = !isHumanActor(ctx.actor);
+    const authorIsAgent = before.authorLabel ? !isHumanActor(before.authorLabel) : false;
     const samePerson =
       !actorIsAgent && !authorIsAgent && ctx.userId !== null && before.authorUserId === ctx.userId;
     const sameAgent = actorIsAgent && before.authorUserId === ctx.userId && before.authorLabel === ctx.actor;

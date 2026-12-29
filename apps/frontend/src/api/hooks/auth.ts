@@ -1,5 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { MeResponse, SetupAccountInput, SetupStatus, UserListItem } from "@taskboard/client";
+import { isMultiUser } from "../../lib/assigning";
 import { api, isApiError, signOutLocally } from "../client";
 import { queryKeys } from "../keys";
 import { meQuery } from "../queries";
@@ -15,6 +16,12 @@ export function useUsers(enabled = true) {
     enabled,
     staleTime: 60_000,
   });
+}
+
+/** More than one account exists, counting turned-off ones. Every assignee control keys off this. */
+export function useMultiUser(): boolean {
+  const { data } = useUsers();
+  return isMultiUser(data);
 }
 
 export function useSetupStatus(enabled: boolean) {

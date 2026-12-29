@@ -42,7 +42,7 @@ async function setup(): Promise<{ db: Db; owner: User }> {
   const db = await newDb();
   const owner = await bootstrapUser(
     db,
-    { username: "owner", email: "owner@example.com", password: "owner password" },
+    { username: "root", email: "owner@example.com", password: "owner password" },
     { cost: TEST_COST },
   );
   if (!owner) throw new Error("owner missing");
@@ -233,6 +233,24 @@ describe("users", () => {
     ).rejects.toThrow();
   });
 
+  it("reserves me, unassigned, none and owner as usernames", async () => {
+    for (const name of ["me", "ME", " unassigned ", "Unassigned", "none", "NONE", " owner ", "Owner"]) {
+      expect(() => validateUsername(name), JSON.stringify(name)).toThrow(/username cannot be/);
+    }
+    expect(validateUsername("  Alice ")).toBe("alice");
+    const { db, owner } = await setup();
+    await expect(
+      createUser(
+        db,
+        { username: "me", email: "me@example.com", password: "correct horse", role: "member" },
+        { actorId: owner.id, cost: TEST_COST },
+      ),
+    ).rejects.toMatchObject({ code: "invalid" });
+    await expect(
+      updateUserAdmin(db, owner.id, { username: "unassigned" }, { actorId: owner.id }),
+    ).rejects.toMatchObject({ code: "invalid" });
+  });
+
   it("updates only the given account and lists accounts oldest first", async () => {
     const db = await newDb();
     const first = await bootstrapUser(
@@ -290,7 +308,7 @@ describe("users", () => {
     await expect(
       createUser(
         db,
-        { username: "OWNER", email: "new@example.com", password: "correct horse", role: "member" },
+        { username: "ROOT", email: "new@example.com", password: "correct horse", role: "member" },
         { actorId: owner.id, cost: TEST_COST },
       ),
     ).rejects.toMatchObject({ code: "conflict", message: "That username is already taken" });
@@ -410,7 +428,7 @@ describe("users", () => {
     ).rejects.toMatchObject({ code: "forbidden" });
     const demoted = await updateUserAdmin(db, blair.id, { role: "member" }, { actorId: owner.id });
     await expect(
-      updateUserAdmin(db, blair.id, { username: "owner" }, { actorId: owner.id }),
+      updateUserAdmin(db, blair.id, { username: "root" }, { actorId: owner.id }),
     ).rejects.toMatchObject({ code: "conflict", message: "That username is already taken" });
     expect(demoted.role).toBe("member");
   });

@@ -1,6 +1,6 @@
 import type { BoardProperty, PropertyType } from "@taskboard/client";
 import { Check, ChevronRight, ListFilter, Search, X } from "lucide-react";
-import { type KeyboardEvent, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { PROPERTY_TYPE_META, parsePropertyNumber, parsePropertyUrl } from "../../api/hooks/properties";
 import { cn } from "../../lib/cn";
 import { isDateString } from "../../lib/date";
@@ -22,6 +22,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "../../ui";
+import { Avatar, UnassignedIcon } from "../Avatar";
 import type { FilterDef } from "./filterDefs";
 import type { BoardFilters } from "./search";
 
@@ -182,6 +183,8 @@ export function BoardFilterButton({
                   side={isMobile ? "bottom" : "left"}
                   align={isMobile ? "end" : "start"}
                   sideOffset={isMobile ? 4 : 8}
+                  collisionPadding={8}
+                  className="max-w-[min(18rem,calc(100vw-16px))]"
                 >
                   <FilterMenu def={def} filters={filters} properties={properties} onChange={onChange} />
                 </DropdownMenuContent>
@@ -278,7 +281,11 @@ export function BoardFilterChips({
                         <ChipText name={def.chipName ?? def.label} value={def.value} />
                       </button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="start">
+                    <DropdownMenuContent
+                      align="start"
+                      collisionPadding={8}
+                      className="max-w-[min(18rem,calc(100vw-16px))]"
+                    >
                       <FilterMenu def={def} filters={filters} properties={properties} onChange={onChange} />
                     </DropdownMenuContent>
                   </DropdownMenu>
@@ -561,6 +568,29 @@ function PropertyFilterOptions({
   );
 }
 
+function OptionMark({ option }: { option: FilterDef["options"][number] }) {
+  if (option.unassigned) return <UnassignedIcon size="sm" />;
+  if (option.user) {
+    return (
+      <Avatar
+        user={option.user}
+        size="sm"
+        label={`${option.user.username}${option.user.disabled ? " (turned off)" : ""}`}
+      />
+    );
+  }
+  if (option.color !== undefined) {
+    return (
+      <span
+        aria-hidden="true"
+        className="h-2 w-2 shrink-0 rounded-full bg-ink-muted"
+        style={option.color ? { backgroundColor: option.color } : undefined}
+      />
+    );
+  }
+  return null;
+}
+
 function FilterOptions({
   def,
   onChange,
@@ -571,21 +601,138 @@ function FilterOptions({
   if (def.options.length === 0) {
     return <p className="px-2 py-1.5 text-xs text-ink-muted">{def.emptyText}</p>;
   }
-  return def.options.map((option) => (
-    <DropdownMenuCheckboxItem
-      key={option.key}
-      checked={option.checked}
-      onSelect={def.multiple ? (event) => event.preventDefault() : undefined}
-      onCheckedChange={() => onChange(option.patch)}
-    >
-      {option.color !== undefined && (
-        <span
+  if (!def.searchable) {
+    return def.options.map((option) => (
+      <DropdownMenuCheckboxItem
+        key={option.key}
+        checked={option.checked}
+        onSelect={def.multiple ? (event) => event.preventDefault() : undefined}
+        onCheckedChange={() => onChange(option.patch)}
+      >
+        <OptionMark option={option} />
+        <span className="min-w-0 flex-1 truncate">{option.label}</span>
+        {option.user?.disabled && (
+          <span className="ml-auto shrink-0 text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            Turned off
+          </span>
+        )}
+      </DropdownMenuCheckboxItem>
+    ));
+  }
+  return <SearchableFilterOptions def={def} onChange={onChange} />;
+}
+
+function SearchableFilterOptions({
+  def,
+  onChange,
+}: {
+  def: FilterDef;
+  onChange: (patch: Partial<BoardFilters>) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const baseId = useId().replace(/:/g, "");
+  const listId = `filter-options-${baseId}`;
+  const optionId = (index: number) => `${listId}-opt-${index}`;
+  useEffect(() => {
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+  const needle = query.trim().toLowerCase();
+  const options = def.options.filter((option) => !needle || option.label.toLowerCase().includes(needle));
+  const activeIndex = options.length === 0 ? 0 : Math.min(active, options.length - 1);
+  const activeId = options[activeIndex] ? optionId(activeIndex) : undefined;
+  useEffect(() => {
+    if (!activeId) return;
+    rowsRef.current?.querySelector(`[id="${activeId}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [activeId]);
+  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      setActive((current) => Math.min(options.length - 1, current + 1));
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      setActive((current) => Math.max(0, current - 1));
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const option = options[activeIndex];
+      if (option) onChange(option.patch);
+    } else if (event.key !== "Escape") {
+      event.stopPropagation();
+    }
+  };
+  return (
+    <div className="w-60 max-w-full p-1">
+      <div className="relative border-b border-border pb-1">
+        <Search
+          className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
           aria-hidden="true"
-          className="h-2 w-2 shrink-0 rounded-full bg-ink-muted"
-          style={option.color ? { backgroundColor: option.color } : undefined}
         />
-      )}
-      {option.label}
-    </DropdownMenuCheckboxItem>
-  ));
+        <Input
+          ref={inputRef}
+          value={query}
+          onChange={(event) => {
+            setQuery(event.target.value);
+            setActive(0);
+          }}
+          onKeyDown={onKeyDown}
+          placeholder="Filter people…"
+          aria-label="Filter people"
+          role="combobox"
+          aria-expanded="true"
+          aria-controls={listId}
+          aria-activedescendant={activeId}
+          aria-autocomplete="list"
+          className="h-7 pl-7! text-sm pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:pl-9! pointer-coarse:text-[length:var(--tb-text-input)]"
+        />
+      </div>
+      <div
+        ref={rowsRef}
+        id={listId}
+        role="listbox"
+        aria-multiselectable="true"
+        aria-label="Assignee filter options"
+        className="tb-menu-scroll mt-1 max-h-56 overflow-y-auto [scrollbar-gutter:stable] pointer-coarse:max-h-[22rem]"
+      >
+        {options.length === 0 && <p className="px-2 py-2 text-xs text-ink-muted">No matching people</p>}
+        {options.map((option, index) => (
+          <button
+            key={option.key}
+            id={optionId(index)}
+            type="button"
+            role="option"
+            aria-selected={option.checked}
+            onMouseDown={(event) => event.preventDefault()}
+            onMouseMove={() => setActive(index)}
+            onClick={() => onChange(option.patch)}
+            className={cn(ROW, index === activeIndex && "bg-surface-hover")}
+          >
+            <span
+              aria-hidden="true"
+              className={cn(
+                "flex h-4 w-4 shrink-0 items-center justify-center rounded-[var(--radius-sm)] border",
+                option.checked
+                  ? "border-accent-solid bg-accent-solid text-accent-ink"
+                  : "border-border-strong bg-surface",
+              )}
+            >
+              {option.checked && <Check className="h-3 w-3 stroke-[2.5]" />}
+            </span>
+            <OptionMark option={option} />
+            <span className="min-w-0 flex-1 truncate" title={option.label}>
+              {option.label}
+            </span>
+            {option.user?.disabled && (
+              <span className="shrink-0 text-2xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                Turned off
+              </span>
+            )}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
 }

@@ -6,11 +6,13 @@ import type {
   BoardListResult,
   CalendarQuery,
   HomeTaskGroups,
+  MeResponse,
   Settings,
   Task,
   TaskBreadcrumbItem,
   TaskDependencyRef,
   TaskListResult,
+  UserListItem,
 } from "@taskboard/client";
 import { addDays, compareDueAt, dayKey, dueDay, dueState, isDateOnly, safeTimezone } from "../../lib/date";
 import { noteMotion } from "../../lib/motion";
@@ -106,25 +108,84 @@ function mapLists(view: TaskView, data: unknown, map: Mapper): unknown {
   return map(data as CachedTask[], "");
 }
 
+/** Whether an attention row still belongs on this person's Home after an assignee change. */
+function attentionAllowed(
+  kind: "reminders" | "needsYou" | "assignedToYou",
+  task: CachedTask,
+  myUserId: string | undefined,
+): boolean {
+  if (kind === "assignedToYou") {
+    if (task.status !== "open" || task.assignmentSeenAt !== null) return false;
+    return myUserId ? task.assigneeId === myUserId : task.assigneeId !== null;
+  }
+  // A task given to somebody else leaves my reminders and questions at once.
+  return !myUserId || task.assigneeId === null || task.assigneeId === myUserId;
+}
+
 /**
- * Home's reminders and open questions repeat tasks that are also in a group, or in none. They are
- * updated in place and only leave with the task itself; Home hides the ones that no longer apply.
+ * Home's reminders, open questions and assignment notices repeat tasks that are also in a group, or
+ * in none. They are updated in place and leave when the task or its assignee no longer applies.
  */
-function mapHomeAttention(home: HomeTaskGroups, id: string, map: (task: CachedTask) => CachedTask | null) {
+function mapHomeAttention(
+  home: HomeTaskGroups,
+  id: string,
+  map: (task: CachedTask) => CachedTask | null,
+  { myUserId, candidate }: { myUserId?: string; candidate?: CachedTask } = {},
+) {
   // Data from an older server or cache may not have these lists.
-  const { reminders = [], needsYou = [] } = home;
-  if (!reminders.some((t) => t.id === id) && !needsYou.some((q) => q.task.id === id)) return home;
+  const { reminders = [], needsYou = [], assignedToYou = [] } = home;
   type Row = HomeTaskGroups["today"][number];
+  let remindersChanged = false;
+  const nextReminders = reminders.flatMap((t) => {
+    if (t.id !== id) return [t];
+    const next = map(t) as Row | null;
+    const keep = next && attentionAllowed("reminders", next, myUserId) ? next : null;
+    if (keep !== t) remindersChanged = true;
+    return keep ? [keep] : [];
+  });
+  let questionsChanged = false;
+  const nextQuestions = needsYou.flatMap((q) => {
+    if (q.task.id !== id) return [q];
+    const task = map(q.task) as Row | null;
+    if (!task || !attentionAllowed("needsYou", task, myUserId)) {
+      questionsChanged = true;
+      return [];
+    }
+    if (task !== q.task) questionsChanged = true;
+    return [{ ...q, task }];
+  });
+  let assignedChanged = false;
+  let nextAssigned = assignedToYou;
+  if (assignedToYou.some((t) => t.id === id)) {
+    const mapped = assignedToYou.flatMap((t) => {
+      if (t.id !== id) return [t];
+      const next = map(t) as Row | null;
+      const keep = next && attentionAllowed("assignedToYou", next, myUserId) ? next : null;
+      if (keep !== t) assignedChanged = true;
+      return keep ? [keep] : [];
+    });
+    nextAssigned = mapped;
+  } else if (candidate && attentionAllowed("assignedToYou", candidate, myUserId)) {
+    nextAssigned = [candidate as Row, ...assignedToYou].slice(0, HOME_CAP);
+    assignedChanged = true;
+  }
+  if (!remindersChanged && !questionsChanged && !assignedChanged) return home;
+  const counts = { ...home.counts } as HomeTaskGroups["counts"];
+  if (assignedChanged) {
+    const delta = nextAssigned.length - assignedToYou.length;
+    if (delta) counts.assignedToYou = Math.max(0, (counts.assignedToYou ?? 0) + delta);
+  }
   return {
     ...home,
-    reminders: reminders.flatMap((t) => (t.id === id ? ((map(t) as Row | null) ?? []) : t)),
-    needsYou: needsYou.flatMap((q) => {
-      if (q.task.id !== id) return q;
-      const task = map(q.task) as Row | null;
-      return task ? { ...q, task } : [];
-    }),
+    ...(remindersChanged ? { reminders: nextReminders } : {}),
+    ...(questionsChanged ? { needsYou: nextQuestions } : {}),
+    ...(assignedChanged ? { assignedToYou: nextAssigned as HomeTaskGroups["assignedToYou"] } : {}),
+    ...(assignedChanged ? { counts } : {}),
   };
 }
+
+/** Home's assignment notice holds at most this many rows. */
+const HOME_CAP = 20;
 
 const taskQueries = (qc: QueryClient) =>
   qc
@@ -154,8 +215,10 @@ export function findTaskInCaches(qc: QueryClient, idOrKey: string): CachedTask |
       if (card) break;
     }
     if (view === "home" && !card) {
-      const { reminders = [], needsYou = [] } = state.data as HomeTaskGroups;
-      card = [...reminders, ...needsYou.map((q) => q.task)].find((t) => matchesTask(t, idOrKey));
+      const { reminders = [], needsYou = [], assignedToYou = [] } = state.data as HomeTaskGroups;
+      card = [...reminders, ...assignedToYou, ...needsYou.map((q) => q.task)].find((t) =>
+        matchesTask(t, idOrKey),
+      );
     }
   }
   return card && plainTask(card);
@@ -175,6 +238,9 @@ function mergeTask(entry: CachedTask, task: CachedTask): CachedTask {
 
 /** Changes one task wherever it is cached, without moving it between lists. */
 export function patchTask(qc: QueryClient, idOrKey: string, patch: (task: CachedTask) => CachedTask): void {
+  const placing = placingOf(qc);
+  const base = findTaskInCaches(qc, idOrKey);
+  const patched = base ? mergeTask(base, patch(base)) : undefined;
   const replace: Mapper = (tasks) => {
     const index = tasks.findIndex((t) => matchesTask(t, idOrKey));
     const entry = tasks[index];
@@ -188,7 +254,10 @@ export function patchTask(qc: QueryClient, idOrKey: string, patch: (task: Cached
       const id = findTaskInCaches(qc, idOrKey)?.id ?? idOrKey;
       writeQuery(
         query,
-        mapHomeAttention(home, id, (t) => mergeTask(t, patch(t))),
+        mapHomeAttention(home, id, (t) => mergeTask(t, patch(t)), {
+          myUserId: placing.myUserId,
+          candidate: patched,
+        }),
       );
     } else if (view) writeQuery(query, mapLists(view, data, replace));
     else if (query.queryKey[0] === "task" && query.queryKey.length === 2) {
@@ -221,17 +290,45 @@ function compareTasks(view: TaskView, list: string, tz?: string): (a: CachedTask
   return (a, b) => a.position - b.position || textOrder(a.createdAt, b.createdAt) || textOrder(a.id, b.id);
 }
 
+/** Whether a task fits an assignee filter ("me", "unassigned", ids); undefined if "me" is unknown. */
+export function matchesAssigneeQuery(
+  value: string | string[] | undefined,
+  task: Pick<CachedTask, "assigneeId">,
+  myUserId: string | undefined,
+): boolean | undefined {
+  if (value === undefined) return true;
+  const wanted = Array.isArray(value) ? value : value.split(",").map((part) => part.trim());
+  if (!wanted.length) return true;
+  let unknownMe = false;
+  const matches = wanted.some((item) => {
+    if (item === "unassigned") return task.assigneeId === null;
+    if (item === "me") {
+      if (!myUserId) {
+        unknownMe = true;
+        return false;
+      }
+      return task.assigneeId === myUserId;
+    }
+    return task.assigneeId === item;
+  });
+  if (matches) return true;
+  return unknownMe ? undefined : false;
+}
+
 /** Whether a card belongs in a filtered board view; undefined when only the server can tell. */
 export function matchesCardsQuery(
   query: BoardCardsQuery,
   task: CachedTask,
   tz: string | undefined,
+  myUserId?: string,
 ): boolean | undefined {
   if (query.limit !== undefined || query.offset !== undefined) return undefined;
   if (query.property || query.sortByProperty) return undefined;
   if (task.parentTaskId && !query.includeSubtasks) return false;
   if (query.status && query.status !== "all" && task.status !== query.status) return false;
   if (query.priority && task.priority !== query.priority) return false;
+  const assigneeMatch = matchesAssigneeQuery(query.assigneeId, task, myUserId);
+  if (assigneeMatch !== true) return assigneeMatch;
   if (query.labelId?.length) {
     const wanted = [query.labelId].flat();
     if (!task.labels.some((label) => wanted.includes(label.id))) return false;
@@ -255,24 +352,31 @@ export function matchesCardsQuery(
 }
 
 /** The Home group a task falls in, mirroring the server's day boundaries. */
-function homeGroupOf(task: CachedTask, tz: string): HomeGroup | null {
+function homeGroupOf(task: CachedTask, tz: string, myUserId?: string): HomeGroup | null {
+  if (myUserId && task.assigneeId !== null && task.assigneeId !== myUserId) return null;
   if (task.status === "done") {
     const day = task.completedAt ? dayKey(new Date(task.completedAt), tz) : null;
     return day === dayKey(new Date(), tz) ? "doneToday" : null;
   }
-  if (!task.dueAt) return task.parentTaskId ? null : "noDate";
+  if (!task.dueAt) {
+    // No date holds undated top-level tasks plus undated subtasks assigned to me.
+    if (!task.parentTaskId) return "noDate";
+    return myUserId && task.assigneeId === myUserId ? "noDate" : null;
+  }
   const state = dueState(task.dueAt, { tz });
   if (state === "overdue" || state === "today") return state;
   return (dueDay(task.dueAt, tz) ?? "") <= addDays(dayKey(new Date(), tz), 7) ? "upcoming" : null;
 }
 
-type Placing = { tz: string | undefined; boards: BoardListResult | undefined };
+type Placing = { tz: string | undefined; boards: BoardListResult | undefined; myUserId: string | undefined };
 
 function placingOf(qc: QueryClient): Placing {
   const settings = qc.getQueryData<Settings>(queryKeys.settings);
+  const me = qc.getQueryData<MeResponse>(queryKeys.auth);
   return {
     tz: settings && safeTimezone(settings.personal.timezone),
     boards: qc.getQueryData<BoardListResult>(queryKeys.boards()),
+    myUserId: me?.user?.id,
   };
 }
 
@@ -283,7 +387,7 @@ function targetList(
   key: readonly unknown[],
   data: unknown,
   task: CachedTask,
-  { tz, boards }: Placing,
+  { tz, boards, myUserId }: Placing,
 ): string | null | undefined {
   if (view === "search") return undefined;
   if (view === "subtasks") {
@@ -294,7 +398,7 @@ function targetList(
   }
   if (view === "cards") {
     if ((data as BoardCards).boardId !== task.boardId) return null;
-    const matches = matchesCardsQuery((key[3] ?? {}) as BoardCardsQuery, task, tz);
+    const matches = matchesCardsQuery((key[3] ?? {}) as BoardCardsQuery, task, tz, myUserId);
     if (!matches) return matches === undefined ? undefined : null;
     const list = listOfStage(task.stageId);
     return listsOf(view, data).some(([name]) => name === list) ? list : undefined;
@@ -302,8 +406,10 @@ function targetList(
   if (!tz || !boards) return undefined;
   // Home and the calendar leave out archived boards, which the boards list doesn't include.
   if (!boards.some((b) => b.id === task.boardId)) return null;
-  if (view === "home") return homeGroupOf(task, tz);
-  const { from, to } = (key[1] ?? {}) as Partial<CalendarQuery>;
+  if (view === "home") return homeGroupOf(task, tz, myUserId);
+  const { from, to, assigneeId } = (key[1] ?? {}) as Partial<CalendarQuery>;
+  const assigneeMatch = matchesAssigneeQuery(assigneeId, task, myUserId);
+  if (assigneeMatch !== true) return assigneeMatch === undefined ? undefined : null;
   const day = dueDay(task.dueAt, tz);
   return day && from && to && day >= from && day <= to ? "" : null;
 }
@@ -423,7 +529,10 @@ export function placeTask(
     const home = moveHomeCount(data as HomeTaskGroups, placed as HomeTaskGroups, from ?? null, target);
     writeQuery(
       query,
-      mapHomeAttention(home, task.id, (t) => mergeTask(t, task)),
+      mapHomeAttention(home, task.id, (t) => mergeTask(t, task), {
+        myUserId: placing.myUserId,
+        candidate: task,
+      }),
     );
     if (!predicted) refillHome(qc, query);
   }
@@ -484,7 +593,7 @@ export function removeTask(
     const home = moveHomeCount(data as HomeTaskGroups, removed as HomeTaskGroups, from, null);
     writeQuery(
       query,
-      mapHomeAttention(home, task.id, () => null),
+      mapHomeAttention(home, task.id, () => null, { myUserId: placing.myUserId }),
     );
     if (!predicted) refillHome(qc, query);
   }
@@ -536,7 +645,10 @@ export function dropDeletedTask(
   }
   noteMotion(deleted.keys(), "move");
   for (const id of deleted.keys()) deletingTasks.get(qc)?.delete(id);
-  for (const task of deleted.values()) if (task !== root || !rowsRemoved) removeTask(qc, task);
+  for (const task of deleted.values()) {
+    adjustUserOpenTasks(qc, task, null);
+    if (task !== root || !rowsRemoved) removeTask(qc, task);
+  }
   if (rowsRemoved)
     for (const query of qc.getQueryCache().findAll({ queryKey: queryKeys.home() })) refillHome(qc, query);
   for (const query of qc.getQueryCache().findAll({ queryKey: ["task"] })) {
@@ -565,6 +677,32 @@ export function addProgress(
     id = parent.parentTaskId;
   }
   return true;
+}
+
+/** Keeps the admin people list's open-task counts in step after one task changes, came or went. */
+export function adjustUserOpenTasks(
+  qc: QueryClient,
+  before: Pick<CachedTask, "status" | "assigneeId"> | null,
+  after: Pick<CachedTask, "status" | "assigneeId"> | null,
+): void {
+  const delta = new Map<string, number>();
+  const add = (task: Pick<CachedTask, "status" | "assigneeId"> | null, amount: number) => {
+    if (task?.status !== "open" || !task.assigneeId) return;
+    delta.set(task.assigneeId, (delta.get(task.assigneeId) ?? 0) + amount);
+  };
+  add(before, -1);
+  add(after, 1);
+  if (delta.size === 0) return;
+  const users = qc.getQueryData<UserListItem[]>(queryKeys.users);
+  if (!users) return;
+  let changed = false;
+  const next = users.map((user) => {
+    const change = delta.get(user.id) ?? 0;
+    if (!change || !("openTasks" in user) || user.openTasks === undefined) return user;
+    changed = true;
+    return { ...user, openTasks: Math.max(0, user.openTasks + change) };
+  });
+  if (changed) qc.setQueryData(queryKeys.users, next);
 }
 
 /** Updates the open and overdue counts of the boards list for a task that changed, came or went. */
@@ -907,6 +1045,11 @@ type SavedAttention = {
     sorted?: boolean;
   }>;
   needsYou: Array<{ index: number; entry: HomeTaskGroups["needsYou"][number]; order?: string[] }>;
+  assignedToYou: Array<{
+    index: number;
+    entry: HomeTaskGroups["assignedToYou"][number];
+    order?: string[];
+  }>;
 };
 export type TaskSnapshot = {
   id: string;
@@ -1095,6 +1238,8 @@ function snapshotDeps(snapshot: TaskSnapshot): DependencyFields {
     if (reminder) return depsOf(reminder);
     const question = attention.needsYou[0]?.entry;
     if (question) return depsOf(question.task);
+    const assigned = attention.assignedToYou[0]?.entry;
+    if (assigned) return depsOf(assigned);
   }
   return EMPTY_DEPS;
 }
@@ -1137,13 +1282,19 @@ export function snapshotTask(qc: QueryClient, id: string): TaskSnapshot {
         const reminderCompare = compareTasks("home", "", tz);
         const reminderSorted = isSorted(home.reminders ?? [], reminderCompare);
         const questionOrder = (home.needsYou ?? []).map((entry) => entry.task.id);
+        const assignedOrder = (home.assignedToYou ?? []).map((entry) => entry.id);
         const reminders = (home.reminders ?? []).flatMap((entry, index) =>
           entry.id === id ? [{ index, entry, order: reminderOrder, sorted: reminderSorted }] : [],
         );
         const needsYou = (home.needsYou ?? []).flatMap((entry, index) =>
           entry.task.id === id ? [{ index, entry, order: questionOrder }] : [],
         );
-        if (reminders.length || needsYou.length) attention.push([query, { reminders, needsYou }]);
+        const assignedToYou = (home.assignedToYou ?? []).flatMap((entry, index) =>
+          entry.id === id ? [{ index, entry, order: assignedOrder }] : [],
+        );
+        if (reminders.length || needsYou.length || assignedToYou.length) {
+          attention.push([query, { reminders, needsYou, assignedToYou }]);
+        }
       }
     } else if (query.queryKey[0] === "task" && query.queryKey.length === 2) {
       if (isTaskObject(data) && data.id === id) saved.push([query, data]);
@@ -1305,6 +1456,11 @@ export function restoreTask(
       order,
       entry: { ...entry, task: { ...entry.task, ...resolveDeps(current, depsOf(entry.task)) } },
     }));
+    const assignedSaved = (before.assignedToYou ?? []).map(({ index, entry, order }) => ({
+      index,
+      order,
+      entry: { ...entry, ...resolveDeps(current, depsOf(entry)) },
+    }));
     const tz = qc ? safeTimezone(qc.getQueryData<Settings>(queryKeys.settings)?.personal.timezone) : "UTC";
     const reminders = restoreSavedEntries(
       home.reminders,
@@ -1314,11 +1470,21 @@ export function restoreTask(
       compareTasks("home", "", tz),
     );
     const needsYou = restoreSavedEntries(home.needsYou, needsYouSaved, id, (entry) => entry.task.id);
-    if (reminders !== home.reminders || needsYou !== home.needsYou) {
+    const assignedBefore = home.assignedToYou ?? [];
+    const assignedToYou =
+      restoreSavedEntries(assignedBefore, assignedSaved, id, (entry) => entry.id) ?? assignedBefore;
+    if (reminders !== home.reminders || needsYou !== home.needsYou || assignedToYou !== assignedBefore) {
+      const counts = { ...home.counts } as HomeTaskGroups["counts"];
+      if (assignedToYou !== assignedBefore) {
+        const delta = assignedToYou.length - assignedBefore.length;
+        if (delta) counts.assignedToYou = Math.max(0, (counts.assignedToYou ?? 0) + delta);
+      }
       writeQuery(query, {
         ...home,
         ...(reminders !== home.reminders ? { reminders } : {}),
         ...(needsYou !== home.needsYou ? { needsYou } : {}),
+        ...(assignedToYou !== assignedBefore ? { assignedToYou } : {}),
+        counts,
       });
     }
   }

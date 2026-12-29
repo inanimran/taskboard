@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { useSettings } from "../../api/hooks";
+import { useMultiUser, useSettings } from "../../api/hooks";
 import { type CachedTask, findTaskInCaches, matchesTask } from "../../api/hooks/taskCaches";
 import { useCopyForAgent } from "../../lib/agentPrompt";
 import { quickDueDay, safeTimezone } from "../../lib/date";
@@ -48,6 +48,7 @@ const MENUS: Partial<Record<TaskAction, TaskMenuKind>> = {
   stage: "stage",
   priority: "priority",
   labels: "labels",
+  assignee: "assignee",
 };
 /** After the change is on screen, and before the next key. */
 const REFOCUS_MS = 60;
@@ -63,6 +64,7 @@ export function TaskKeys({ paneTask }: { paneTask: string | undefined }) {
   const copyForAgent = useCopyForAgent();
   const { openTask, closeTask } = useOpenTask();
   const { data: settings } = useSettings();
+  const multiUser = useMultiUser();
   const tz = safeTimezone(settings?.personal.timezone);
   const place = useSyncExternalStore(onSurfaceChange, currentPlace);
   const [menu, setMenu] = useState<OpenTaskMenu | null>(null);
@@ -91,6 +93,7 @@ export function TaskKeys({ paneTask }: { paneTask: string | undefined }) {
   const applies = (action: TaskAction, combo: string): boolean => {
     const surface = currentSurface();
     if (surface?.busy?.()) return false;
+    if ((action === "assignee" || action === "assignToMe") && !multiUser) return false;
     if (action in STEPS) {
       if (!surface || !worksIn(action, surface.place) || paneKeepsKeys()) return false;
       const active = document.activeElement;
@@ -164,6 +167,8 @@ export function TaskKeys({ paneTask }: { paneTask: string | undefined }) {
       case "editTitle":
         if (!pane) openTask(task.identifier);
         return editTitleOf(task.id);
+      case "assignToMe":
+        return actions.assignToMe(task);
       case "select":
         return currentSurface()?.select?.(task.id);
       case "copyForAgent":

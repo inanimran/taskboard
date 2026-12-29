@@ -23,6 +23,8 @@ export type BoardFilters = {
   q: string;
   priorities: Priority[];
   labelIds: string[];
+  /** "me", "unassigned" or a user id; a task matches any of them. */
+  assigneeIds: string[];
   due: DueFilter | null;
   status: StatusFilter;
   /** Tasks with open dependencies ("waiting") or none ("ready"). */
@@ -47,6 +49,7 @@ type RawBoardSearch = {
   q?: string;
   priority?: string;
   labels?: string;
+  assignee?: string;
   due?: string;
   status?: string;
   waiting?: string;
@@ -82,6 +85,7 @@ export function parseBoardSearch(search: Record<string, unknown>): BoardSearch {
     q: str(search.q),
     priorities: list(search.priority).filter((p): p is Priority => (PRIORITIES as string[]).includes(p)),
     labelIds: list(search.labels),
+    assigneeIds: list(search.assignee),
     due: oneOf(search.due, DUE_VALUES),
     status: oneOf(search.status, STATUS_VALUES) ?? "open",
     waiting: oneOf(search.waiting, WAITING_VALUES),
@@ -100,6 +104,7 @@ function toRaw(next: BoardSearch): RawBoardSearch {
     q: next.q.trim() ? next.q : undefined,
     priority: next.priorities.length ? next.priorities.join(",") : undefined,
     labels: next.labelIds.length ? next.labelIds.join(",") : undefined,
+    assignee: next.assigneeIds.length ? next.assigneeIds.join(",") : undefined,
     due: next.due ?? undefined,
     status: next.status === "open" ? undefined : next.status,
     waiting: next.waiting ?? undefined,
@@ -126,6 +131,7 @@ export function activeFilterCount(filters: BoardFilters): number {
     (filters.q.trim() ? 1 : 0) +
     (filters.priorities.length ? 1 : 0) +
     (filters.labelIds.length ? 1 : 0) +
+    (filters.assigneeIds.length ? 1 : 0) +
     (filters.due ? 1 : 0) +
     (filters.status !== "open" ? 1 : 0) +
     (filters.waiting ? 1 : 0) +
@@ -138,6 +144,7 @@ export const EMPTY_FILTERS: BoardFilters = {
   q: "",
   priorities: [],
   labelIds: [],
+  assigneeIds: [],
   due: null,
   status: "open",
   waiting: null,
@@ -159,6 +166,7 @@ export function useBoardSearch() {
       q: search.q,
       priorities: search.priorities,
       labelIds: search.labelIds,
+      assigneeIds: search.assigneeIds,
       due: search.due,
       status: search.status,
       waiting: search.waiting,

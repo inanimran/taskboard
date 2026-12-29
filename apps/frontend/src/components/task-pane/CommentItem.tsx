@@ -1,4 +1,10 @@
-import { StaleWriteError, type TaskComment, type UserRole } from "@taskboard/client";
+import {
+  StaleWriteError,
+  type TaskAssigneeRef,
+  type TaskComment,
+  type UserListItem,
+  type UserRole,
+} from "@taskboard/client";
 import { canManageMember } from "@taskboard/core/browser";
 import { CircleQuestionMark, Link2, Pencil, Trash2 } from "lucide-react";
 import { type FormEvent, memo, useEffect, useRef, useState } from "react";
@@ -10,6 +16,7 @@ import {
   useRestoreComment,
   useUpdateComment,
 } from "../../api/hooks";
+import { questionWaitsFor } from "../../lib/assigning";
 import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/cn";
 import { Button, Textarea, useToast } from "../../ui";
@@ -33,6 +40,8 @@ export const CommentItem = memo(function CommentItem({
   ownUserId,
   ownRole = null,
   authorRole,
+  assignee = null,
+  users = [],
   time,
   timeTitle,
   settled = false,
@@ -46,6 +55,8 @@ export const CommentItem = memo(function CommentItem({
   ownUserId: string | undefined;
   ownRole?: UserRole | null;
   authorRole?: UserRole;
+  assignee?: TaskAssigneeRef | null;
+  users?: readonly UserListItem[];
   time: string;
   timeTitle?: string;
   settled?: boolean;
@@ -331,7 +342,14 @@ export const CommentItem = memo(function CommentItem({
               sourceTaskId={taskId}
               className="text-sm text-ink pointer-coarse:text-[length:var(--tb-text-body)] [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
             />
-            {!boardArchived && <QuestionState comment={comment} />}
+            {!boardArchived && (
+              <QuestionState
+                comment={comment}
+                assignee={assignee}
+                users={users}
+                viewer={ownUserId ? { id: ownUserId, username: ownUsername, role: ownRole } : null}
+              />
+            )}
             <div className="hidden items-center -ml-2 pointer-coarse:flex">
               <button
                 type="button"
@@ -373,7 +391,17 @@ export const CommentItem = memo(function CommentItem({
 });
 
 /** Under an agent's question: that it waits for an answer, until there is one or it is dismissed. */
-function QuestionState({ comment }: { comment: TaskComment }) {
+function QuestionState({
+  comment,
+  assignee,
+  users,
+  viewer,
+}: {
+  comment: TaskComment;
+  assignee: TaskAssigneeRef | null;
+  users: readonly UserListItem[];
+  viewer: { id?: string | null; username?: string; role?: string | null } | null;
+}) {
   const gone = useTaskGone();
   const dismissComment = useDismissComment();
   const { toast } = useToast();
@@ -402,7 +430,7 @@ function QuestionState({ comment }: { comment: TaskComment }) {
       {isOpen ? (
         <span className="flex items-center gap-1 font-medium text-warning">
           <CircleQuestionMark className="h-3 w-3" aria-hidden="true" />
-          Waits for your answer
+          {questionWaitsFor(comment, assignee, users, viewer)}
         </span>
       ) : (
         <span className="text-ink-muted">Question dismissed</span>

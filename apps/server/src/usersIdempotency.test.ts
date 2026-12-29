@@ -222,7 +222,7 @@ describe("idempotency checks on account writes", () => {
     expect(await json(linkReplay)).toMatchObject({ error: { code: "forbidden" } });
   });
 
-  it("never hashes the password and rejects a retry with a different one", async () => {
+  it("answers a replay with another password like the right one and leaves the password alone", async () => {
     const { app, db, login } = await setupApp();
     const { cookie } = await login();
     const input = {
@@ -233,7 +233,7 @@ describe("idempotency checks on account writes", () => {
     };
     const first = await app.request("/api/v1/users", requestWithKey(cookie, "POST", input, "secret-person"));
     expect(first.status).toBe(201);
-    const created = await json<{ id: string }>(first);
+    const created = await json<{ id: string; username: string }>(first);
 
     const rows = await db.select().from(schema.idempotencyKeys);
     const row = rows.find((item) => item.key === "secret-person");
@@ -254,24 +254,37 @@ describe("idempotency checks on account writes", () => {
       }),
     );
 
-    const samePassword = await app.request(
-      "/api/v1/users",
-      requestWithKey(cookie, "POST", input, "secret-person"),
-    );
-    expect(samePassword.status).toBe(201);
-    expect(await json(samePassword)).toMatchObject({ id: created.id });
-
-    const differentPassword = await app.request(
+    const anotherPassword = await app.request(
       "/api/v1/users",
       requestWithKey(cookie, "POST", { ...input, password: "second secret password" }, "secret-person"),
     );
-    expect(differentPassword.status).toBe(409);
-    expect(await json(differentPassword)).toMatchObject({ error: { code: "idempotency_conflict" } });
+    expect(anotherPassword.status).toBe(201);
+    expect(await json(anotherPassword)).toMatchObject({
+      id: created.id,
+      username: created.username,
+    });
+    const rightPassword = await app.request(
+      "/api/v1/users",
+      requestWithKey(cookie, "POST", input, "secret-person"),
+    );
+    expect(rightPassword.status).toBe(201);
+    expect(await json(rightPassword)).toMatchObject({
+      id: created.id,
+      username: created.username,
+    });
 
     const listed = await json<Array<{ username: string }>>(
       await app.request("/api/v1/users", { headers: { Cookie: cookie } }),
     );
     expect(listed.filter((user) => user.username === "secretperson")).toHaveLength(1);
+    const signIn = (password: string) =>
+      app.request("/api/v1/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
+        body: JSON.stringify({ username: "secretperson", password }),
+      });
+    expect((await signIn("first secret password")).status).toBe(200);
+    expect((await signIn("second secret password")).status).toBe(401);
   });
 
   it("answers gone instead of minting again after the first link was used or revoked", async () => {
@@ -318,5 +331,24 @@ describe("idempotency checks on account writes", () => {
     );
     expect(revokedReplay.status).toBe(409);
     expect(await json(revokedReplay)).toMatchObject({ error: { code: "idempotency_gone" } });
+  });
+
+  it("answers gone for an expired link on replay with the same key", async () => {
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const { app, login } = await setupApp({ now: () => now });
+    const { cookie } = await login();
+    const invite = { kind: "invite", role: "member" };
+    const first = await app.request(
+      "/api/v1/users/links",
+      requestWithKey(cookie, "POST", invite, "expired-link-key"),
+    );
+    expect(first.status).toBe(201);
+    now = new Date(now.getTime() + 8 * 24 * 60 * 60 * 1000);
+    const replay = await app.request(
+      "/api/v1/users/links",
+      requestWithKey(cookie, "POST", invite, "expired-link-key"),
+    );
+    expect(replay.status).toBe(409);
+    expect(await json(replay)).toMatchObject({ error: { code: "idempotency_gone" } });
   });
 });

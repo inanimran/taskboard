@@ -46,6 +46,7 @@ import type {
   SettingsPatch,
   StagePatch,
   TaskActivityEntry,
+  TaskAssigneeRef,
   TaskBreadcrumbItem,
   TaskBulkResult,
   TaskCard,
@@ -72,7 +73,8 @@ export type ActivityListQuery = Omit<ActivityQuery, "limit"> & { limit?: number 
 export type ActivityFeedQuery = CoreActivityFeedQuery;
 export type AgentPromptResult = { prompt: string };
 export type ReminderConfirmResult = { confirmed: string[] };
-export type CalendarQuery = { from: string; to: string };
+export type AssignmentSeenResult = { seen: string[] };
+export type CalendarQuery = { from: string; to: string; assigneeId?: string | string[] };
 export type HomeQuery = { asOf?: string };
 export type TrashQuery = { type?: TrashType; limit?: number; offset?: number };
 export type CommentPageQuery = { limit?: number; offset?: number };
@@ -112,6 +114,8 @@ export type AdminUser = PublicUser & {
   disabledAt: string | null;
   createdAt: string;
   lastActivityAt: string | null;
+  /** Only in the admin answer of GET /users: open live tasks assigned to this person. */
+  openTasks?: number;
 };
 export type UserListItem = PublicUser | AdminUser;
 export type CreateUserInput = { username: string; email: string; password: string; role: UserRole };
@@ -144,7 +148,7 @@ export type AcceptLinkInput = {
 };
 export type MeResponse = {
   user: User | null;
-  token: Pick<ApiTokenRecord, "id" | "name" | "prefix"> | null;
+  token: (Pick<ApiTokenRecord, "id" | "name" | "prefix"> & { userId?: string }) | null;
 };
 export type TrashListResult = { items: TrashItem[]; total: number };
 export type CommentListResult = { comments: TaskComment[]; total: number };
@@ -212,6 +216,7 @@ export type {
   StagePatch,
   Task as CoreTask,
   TaskActivityEntry,
+  TaskAssigneeRef,
   TaskBreadcrumbItem,
   TaskBulkResult,
   TaskCard,

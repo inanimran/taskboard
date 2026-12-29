@@ -18,7 +18,7 @@ import { createContext, getTimezone } from "../context";
 import { UsageError } from "../errors";
 import { writeJson } from "../format";
 import { buildPropertyMap } from "../properties";
-import { createResolver, pickLabel } from "../resolve";
+import { createResolver, pickLabel, resolveAssignee } from "../resolve";
 
 export const help = `Usage: taskboard edit KEY-N [options]
 
@@ -27,6 +27,7 @@ Edit a task's fields.
 Options:
   --title TEXT           New title
   --priority LEVEL       low, normal, high or none
+  --assignee NAME        Person by username, @username, id, me (the token's owner), none or unassigned
   --due DATE             today, tomorrow, fri, Dec 28, YYYY-MM-DD or YYYY-MM-DDTHH:mm (optional time), or none
   --label NAME           Add a label; repeat for several
   --unlabel NAME         Remove a label; repeat for several
@@ -45,6 +46,7 @@ const editOptions = {
   ...commonOptions,
   title: { type: "string" },
   priority: { type: "string" },
+  assignee: { type: "string" },
   due: { type: "string" },
   label: { type: "string", multiple: true },
   unlabel: { type: "string", multiple: true },
@@ -64,6 +66,7 @@ export async function run(args: string[]): Promise<void> {
   if (positionals.length > 1) throw new UsageError("edit takes one task identifier");
   const title = flagString(values, "title");
   const priority = flagString(values, "priority");
+  const assignee = flagString(values, "assignee");
   if (
     priority !== undefined &&
     priority !== "low" &&
@@ -96,6 +99,7 @@ export async function run(args: string[]): Promise<void> {
   if (
     title === undefined &&
     priority === undefined &&
+    assignee === undefined &&
     due === undefined &&
     notesInput === undefined &&
     propFlags.length === 0 &&
@@ -105,13 +109,20 @@ export async function run(args: string[]): Promise<void> {
     removeDependsOn.length === 0
   ) {
     throw new UsageError(
-      "Nothing to edit: pass --title, --priority, --due, --notes, --prop, --label, --unlabel, --depends-on or --no-depends-on",
+      "Nothing to edit: pass --title, --priority, --assignee, --due, --notes, --prop, --label, --unlabel, --depends-on or --no-depends-on",
     );
   }
   const ctx = await createContext(flags);
   const patch: TaskPatch = {};
   if (title !== undefined) patch.title = title;
   if (priority !== undefined) patch.priority = priority;
+  if (assignee !== undefined) {
+    const resolved = await resolveAssignee(createResolver(ctx.client), assignee, {
+      allowNone: true,
+      allowUnassigned: true,
+    });
+    patch.assigneeId = resolved === "unassigned" ? null : resolved;
+  }
   if (due !== undefined) {
     const tz = dueNeedsTimezone(due) ? await getTimezone(ctx.client) : "";
     patch.dueAt = dueValue(due, tz, ctx.now);

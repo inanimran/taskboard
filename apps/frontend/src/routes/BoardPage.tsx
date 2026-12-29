@@ -3,7 +3,15 @@ import { Plus } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useBoardCardsView, useBoardLabels, useBoardStages } from "../api/board-hooks";
 import { errorMessage, isApiError } from "../api/client";
-import { useBoard, useBoardProperties, useBoards, useSettings } from "../api/hooks";
+import {
+  useBoard,
+  useBoardProperties,
+  useBoards,
+  useMe,
+  useMultiUser,
+  useSettings,
+  useUsers,
+} from "../api/hooks";
 import { TopBarActions, TopBarRow, useTopBar } from "../components/AppShell";
 import { BoardHeader, ViewSwitch } from "../components/board/BoardHeader";
 import { BoardLoading } from "../components/board/BoardLoading";
@@ -53,6 +61,9 @@ export function BoardPage() {
   const scrollByViewRef = useRef<Map<string, { mainTop: number; boardLeft: number }>>(new Map());
   const lastBoardIdRef = useRef(boardId);
   const { data: settings } = useSettings();
+  const multiUser = useMultiUser();
+  const { data: users = [] } = useUsers();
+  const { data: me } = useMe();
   const [newTaskOpen, setNewTaskOpen] = useState(false);
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -170,9 +181,39 @@ export function BoardPage() {
     () => Boolean(cards?.columns.some((col) => col.tasks.some((task) => task.needsYou))),
     [cards],
   );
+  const boardAssigneeIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const column of cards?.columns ?? []) {
+      for (const task of column.tasks) {
+        if (task.assigneeId) ids.add(task.assigneeId);
+      }
+    }
+    return [...ids];
+  }, [cards]);
   const filterDefs = useMemo(
-    () => boardFilterDefs({ filters: urlFilters, labels, properties, hasDependencies, hasQuestions }),
-    [urlFilters, labels, properties, hasDependencies, hasQuestions],
+    () =>
+      boardFilterDefs({
+        filters: urlFilters,
+        labels,
+        properties,
+        hasDependencies,
+        hasQuestions,
+        multiUser,
+        users,
+        me: me?.user ? { id: me.user.id, username: me.user.username } : null,
+        boardAssigneeIds,
+      }),
+    [
+      urlFilters,
+      labels,
+      properties,
+      hasDependencies,
+      hasQuestions,
+      multiUser,
+      users,
+      me?.user,
+      boardAssigneeIds,
+    ],
   );
   const clearFilters = () => {
     setText("");

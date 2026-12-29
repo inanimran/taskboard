@@ -21,6 +21,7 @@ import { writeJson } from "../format";
 import { buildPropertyMap } from "../properties";
 import {
   createResolver,
+  resolveAssignee,
   resolveBoard,
   resolveDefaultBoard,
   resolveLabelOnBoard,
@@ -35,6 +36,7 @@ Options:
   --board KEY            Board key (defaults to the default board)
   --stage NAME           Stage name (defaults to the board's first stage)
   --priority LEVEL       low, normal or high
+  --assignee NAME        Person by username, @username, id or me (the token's owner); none or unassigned leaves it open
   --due DATE             today, tomorrow, fri, Dec 28, YYYY-MM-DD or YYYY-MM-DDTHH:mm (optional time: 5pm, 17:30)
   --label NAME           Label name; repeat for several labels
   --depends-on KEY-N     Task this one waits for; repeat for several dependencies
@@ -53,6 +55,7 @@ const addOptions = {
   board: { type: "string" },
   stage: { type: "string" },
   priority: { type: "string" },
+  assignee: { type: "string" },
   due: { type: "string" },
   label: { type: "string", multiple: true },
   "depends-on": { type: "string", multiple: true },
@@ -67,6 +70,7 @@ export type AddArgs = {
   board?: string;
   stage?: string;
   priority?: "low" | "normal" | "high";
+  assignee?: string;
   due?: ReturnType<typeof parseDueInput>;
   labels: string[];
   dependsOn: string[];
@@ -99,6 +103,7 @@ export function parseAddArgs(args: string[]): AddArgs {
     board: flagString(values, "board"),
     stage: flagString(values, "stage"),
     priority,
+    assignee: flagString(values, "assignee"),
     due: dueRaw !== undefined ? parseDueInput(dueRaw) : undefined,
     labels,
     dependsOn,
@@ -145,6 +150,13 @@ export async function run(args: string[]): Promise<void> {
   }
   if (stageId) input.stageId = stageId;
   if (parsed.priority) input.priority = parsed.priority;
+  if (parsed.assignee !== undefined) {
+    const assigneeId = await resolveAssignee(resolver, parsed.assignee, {
+      allowNone: true,
+      allowUnassigned: true,
+    });
+    if (assigneeId !== null && assigneeId !== "unassigned") input.assigneeId = assigneeId;
+  }
   if (dueAt !== undefined) input.dueAt = dueAt;
   if (labelIds.length > 0) input.labelIds = labelIds;
   if (parsed.dependsOn.length > 0) input.dependsOn = parsed.dependsOn;

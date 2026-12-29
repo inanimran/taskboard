@@ -25,6 +25,48 @@ function RoleText({ role, className }: { role: UserRole; className?: string }) {
   );
 }
 
+function OpenTasksCount({
+  user,
+  canOpen,
+  onOpen,
+  className,
+}: {
+  user: AdminUser;
+  canOpen: boolean;
+  onOpen: () => void;
+  className?: string;
+}) {
+  const count = user.openTasks ?? 0;
+  const label = `${count} open ${count === 1 ? "task" : "tasks"}`;
+  const title = `${user.username} still has ${count} open ${count === 1 ? "task" : "tasks"}. They stay with ${user.username} until someone reassigns them.`;
+  if (!canOpen) {
+    return (
+      <span
+        className={cn(
+          "shrink-0 text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]",
+          className,
+        )}
+        title={title}
+      >
+        {label}
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      title={title}
+      className={cn(
+        "shrink-0 cursor-pointer rounded-[var(--radius-sm)] text-xs tabular-nums text-ink-secondary underline decoration-border-strong underline-offset-2 outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent/30 pointer-coarse:min-h-[var(--tb-hit-sm)] pointer-coarse:text-[length:var(--tb-text-secondary)]",
+        className,
+      )}
+    >
+      {label}
+    </button>
+  );
+}
+
 export function PersonRow({
   user,
   isSelf,
@@ -67,6 +109,13 @@ export function PersonRow({
               </span>
             )}
             {user.disabled && <Badge variant="neutral">Turned off</Badge>}
+            {user.disabled && (user.openTasks ?? 0) > 0 && (
+              <OpenTasksCount
+                user={user}
+                canOpen={Boolean(actions && handlers.onOpenTasks)}
+                onOpen={() => handlers.onOpenTasks?.(user)}
+              />
+            )}
           </div>
           <div
             className="truncate text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]"
@@ -136,6 +185,16 @@ export function PersonRow({
           )}
           <span aria-hidden="true">·</span>
           <span className="tabular-nums">{user.lastActivityAt ? `Active ${relatable}` : "Never active"}</span>
+          {user.disabled && (user.openTasks ?? 0) > 0 && (
+            <>
+              <span aria-hidden="true">·</span>
+              <OpenTasksCount
+                user={user}
+                canOpen={Boolean(actions && handlers.onOpenTasks)}
+                onOpen={() => handlers.onOpenTasks?.(user)}
+              />
+            </>
+          )}
         </div>
       </div>
     </li>

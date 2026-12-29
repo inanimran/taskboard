@@ -152,6 +152,7 @@ export const taskCreateSchema = z
     remindOffset: z.number().int().min(0).max(REMIND_MAX_MINUTES).nullish(),
     recurrence: z.string().max(100).nullish(),
     parentTaskId: idSchema.nullish(),
+    assigneeId: idSchema.nullish(),
     position: z.number().int().optional(),
     labelIds: z.array(idSchema).max(200).optional(),
     properties: propertyMapSchema.optional(),
@@ -177,6 +178,7 @@ export const taskPatchSchema = z
     parentTaskId: idSchema.nullish(),
     boardId: idSchema.optional(),
     stageId: idSchema.nullish(),
+    assigneeId: idSchema.nullish(),
     position: z.number().int().optional(),
     properties: propertyMapSchema.optional(),
     dependsOn: z.array(idSchema).max(200).optional(),
@@ -226,6 +228,7 @@ export const taskQuerySchema = z
     status: z.enum(["open", "done", "all"]).optional(),
     priority: prioritySchema.optional(),
     labelId: idSchema.optional(),
+    assigneeId: z.union([idSchema, z.array(idSchema)]).optional(),
     dueFrom: dateStringSchema.optional(),
     dueTo: dateStringSchema.optional(),
     parentTaskId: idSchema.nullish(),
@@ -249,6 +252,7 @@ export const boardCardsQuerySchema = z
     q: z.string().max(200).optional(),
     priority: prioritySchema.optional(),
     labelId: z.union([idSchema, z.array(idSchema)]).optional(),
+    assigneeId: z.union([idSchema, z.array(idSchema)]).optional(),
     dueFrom: dateStringSchema.optional(),
     dueTo: dateStringSchema.optional(),
     property: z.string().min(1).max(100).optional(),
@@ -277,6 +281,7 @@ const bulkPatchShape = {
   reopen: z.boolean().optional(),
   stageId: idSchema.nullish(),
   boardId: idSchema.optional(),
+  assigneeId: idSchema.nullish(),
   dueAt: z.string().max(64).nullish(),
   remindOffset: z.number().int().min(0).max(REMIND_MAX_MINUTES).nullish(),
   recurrence: z.string().max(100).nullish(),
@@ -357,6 +362,8 @@ export const commentCreateSchema = z
 
 export const reminderConfirmSchema = z.object({ ids: z.array(idSchema).min(1).max(500) }).strict();
 
+export const assignmentSeenSchema = z.object({ ids: z.array(idSchema).min(1).max(500) }).strict();
+
 const commentUpdateExpectedSchema = z.object({ body: z.string().max(20_000) }).strict();
 
 export const commentUpdateSchema = z
@@ -398,7 +405,13 @@ export const agentSeenSchema = z
     message: "Pass at (ISO time) or eventId",
   });
 
-export const calendarQuerySchema = z.object({ from: dateStringSchema, to: dateStringSchema }).strict();
+export const calendarQuerySchema = z
+  .object({
+    from: dateStringSchema,
+    to: dateStringSchema,
+    assigneeId: z.union([idSchema, z.array(idSchema)]).optional(),
+  })
+  .strict();
 
 export const moveTaskToDaySchema = z.object({ day: dateStringSchema }).strict();
 

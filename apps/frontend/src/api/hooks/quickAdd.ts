@@ -5,7 +5,15 @@ import {
   useQueries,
   useQueryClient,
 } from "@tanstack/react-query";
-import type { BoardCards, BoardStage, Label, NewTask, Task } from "@taskboard/client";
+import type {
+  BoardCards,
+  BoardStage,
+  Label,
+  MeResponse,
+  NewTask,
+  Task,
+  UserListItem,
+} from "@taskboard/client";
 import { api } from "../client";
 import { queryKeys } from "../keys";
 import { randomId } from "../ownEvents";
@@ -35,10 +43,16 @@ export type QuickCreateVars = {
   tz: string;
 };
 
+type AssignmentFields = Pick<
+  Task,
+  "assigneeId" | "assignee" | "assignedAt" | "assignedBy" | "assignmentSeenAt"
+>;
+
 function placeholderTask(
   { input, board, labels }: QuickCreateVars,
   tempId: string,
   stageId: string | null,
+  assignment: AssignmentFields,
 ): Task {
   const now = new Date().toISOString();
   const dueAt = input.dueAt ?? null;
@@ -64,6 +78,7 @@ function placeholderTask(
     parentTaskId: null,
     position: input.position ?? Number.MAX_SAFE_INTEGER,
     completedAt: null,
+    ...assignment,
     createdBy: null,
     createdByUserId: null,
     nextTaskId: null,
@@ -100,8 +115,37 @@ export function useQuickCreateTask() {
     onMutate: (vars) => {
       const write = beginTaskWrite(qc, `optimistic-${randomId()}`);
       const { stageId } = vars.input;
+      const assigneeId = vars.input.assigneeId ?? null;
+      const users = qc.getQueryData<UserListItem[]>(queryKeys.users) ?? [];
+      const listed = assigneeId ? users.find((user) => user.id === assigneeId) : undefined;
+      const me = qc.getQueryData<MeResponse>(queryKeys.auth)?.user;
+      const nowIso = new Date().toISOString();
+      const assignment: AssignmentFields = assigneeId
+        ? {
+            assigneeId,
+            assignee: {
+              id: assigneeId,
+              username: listed?.username ?? "…",
+              disabled: listed?.disabled ?? false,
+            },
+            assignedAt: nowIso,
+            assignedBy: me?.username ?? null,
+            assignmentSeenAt: me?.id === assigneeId ? nowIso : null,
+          }
+        : {
+            assigneeId: null,
+            assignee: null,
+            assignedAt: null,
+            assignedBy: null,
+            assignmentSeenAt: null,
+          };
       // No stage means the board's first stage.
-      const task = placeholderTask(vars, write.key, stageId ?? cachedFirstStageId(qc, vars.board.id));
+      const task = placeholderTask(
+        vars,
+        write.key,
+        stageId ?? cachedFirstStageId(qc, vars.board.id),
+        assignment,
+      );
       predictTask(qc, write, task);
       return write;
     },

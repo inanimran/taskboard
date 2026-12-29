@@ -23,6 +23,7 @@ export function Reminders({
   timeFormat,
   now,
   appear,
+  multiUser,
   onOpen,
   onTomorrow,
 }: {
@@ -32,6 +33,7 @@ export function Reminders({
   timeFormat: TimeFormat;
   now: Date;
   appear: boolean;
+  multiUser: boolean;
   onOpen: (task: HomeTask) => void;
   onTomorrow: (task: HomeTask) => void;
 }) {
@@ -105,6 +107,9 @@ export function Reminders({
                           </>
                         )}
                         {late && <span className="@max-md/home:hidden">, {late}</span>}
+                        {multiUser && task.assigneeId === null && (
+                          <span className="@max-md/home:hidden"> · Unassigned</span>
+                        )}
                       </span>
                     </button>
                     <div className="flex shrink-0 items-center gap-1 @max-md/home:mt-2.5 @max-md/home:w-full @max-md/home:gap-2">

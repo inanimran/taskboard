@@ -6,6 +6,31 @@ import { chunks } from "./util";
 
 const C = schema.taskComments;
 
+/**
+ * The one recipient of a question: an enabled assignee, else an enabled author (the agent's owner),
+ * else the installation owner. Shared by Home, the sidebar count and the needsYou filter.
+ */
+export function questionRecipientSql(
+  authorUserId: AnyPgColumn | SQL,
+  assigneeId: AnyPgColumn | SQL,
+): SQL<string | null> {
+  return sql<string | null>`coalesce(
+    (select a.id from users a where a.id = ${assigneeId} and a.disabled_at is null),
+    (select a.id from users a where a.id = ${authorUserId} and a.disabled_at is null),
+    (select a.id from users a where a.role = 'owner')
+  )`;
+}
+
+/** The recipient of an open question, with the comment and task in scope as `qc` and `t`. */
+function questionRecipientForTaskSql(
+  commentAlias = "task_comments",
+  taskAlias = "tasks",
+): SQL<string | null> {
+  const c = sql.raw(commentAlias);
+  const t = sql.raw(taskAlias);
+  return questionRecipientSql(sql`${c}.author_user_id`, sql`${t}.assignee_id`);
+}
+
 /** An open question on a live task whose board is not archived. */
 export function openQuestionWhere() {
   return and(
@@ -17,9 +42,10 @@ export function openQuestionWhere() {
   );
 }
 
-/** Correlated predicate for a task having at least one open question. */
-export function hasOpenQuestionSql(taskId: SQL | AnyPgColumn): SQL {
-  return sql`exists (select 1 from task_comments qc join tasks t on t.id = qc.task_id join boards b on b.id = t.board_id where qc.task_id = ${taskId} and qc.needs_answer and qc.answered_at is null and qc.dismissed_at is null and qc.deleted_at is null and t.deleted_at is null and b.archived_at is null)`;
+/** Correlated predicate for a task having at least one open question, optionally for one person. */
+export function hasOpenQuestionSql(taskId: SQL | AnyPgColumn, recipient?: string | null): SQL {
+  const forUser = recipient ? sql` and ${questionRecipientForTaskSql("qc", "t")} = ${recipient}` : sql``;
+  return sql`exists (select 1 from task_comments qc join tasks t on t.id = qc.task_id join boards b on b.id = t.board_id where qc.task_id = ${taskId} and qc.needs_answer and qc.answered_at is null and qc.dismissed_at is null and qc.deleted_at is null and t.deleted_at is null and b.archived_at is null${forUser})`;
 }
 
 type QuestionCommentRow = typeof C.$inferSelect;
@@ -30,8 +56,19 @@ function questionFields(row: QuestionCommentRow): QuestionRow {
   return comment;
 }
 
-/** All open question comments, oldest first, optionally limited to a set of tasks. */
-export async function listOpenQuestions(ctx: Ctx, taskIds?: string[]): Promise<QuestionRow[]> {
+/** All open question comments, oldest first, optionally limited to a set of tasks or one person. */
+export async function listOpenQuestions(
+  ctx: Ctx,
+  taskIds?: string[],
+  opts: { recipient?: string | null } = {},
+): Promise<QuestionRow[]> {
+  const recipientFilter = opts.recipient
+    ? sql`${questionRecipientSql(
+        C.authorUserId,
+        sql`(select t.assignee_id from tasks t where t.id = ${C.taskId})`,
+      )} = ${opts.recipient}`
+    : undefined;
+  const whereFor = (extra?: SQL) => and(openQuestionWhere(), recipientFilter, extra);
   if (taskIds) {
     const unique = [...new Set(taskIds)];
     if (!unique.length) return [];
@@ -42,25 +79,32 @@ export async function listOpenQuestions(ctx: Ctx, taskIds?: string[]): Promise<Q
           await ctx.db
             .select()
             .from(C)
-            .where(and(openQuestionWhere(), inArray(C.taskId, chunk)))
+            .where(whereFor(inArray(C.taskId, chunk)))
             .orderBy(asc(C.createdAt), asc(C.seq))
         ).map(questionFields),
       );
     }
     return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
-  return (await ctx.db.select().from(C).where(openQuestionWhere()).orderBy(asc(C.createdAt), asc(C.seq))).map(
+  return (await ctx.db.select().from(C).where(whereFor()).orderBy(asc(C.createdAt), asc(C.seq))).map(
     questionFields,
   );
 }
 
-/** Task ids that have at least one open question. */
-export async function openQuestionTaskIds(ctx: Ctx, taskIds?: string[]): Promise<Set<string>> {
-  const rows = await listOpenQuestions(ctx, taskIds);
+/** Task ids that have at least one open question for the viewer (any open question for agents). */
+export async function openQuestionTaskIds(
+  ctx: Ctx,
+  taskIds?: string[],
+  opts: { recipientOnly?: boolean } = {},
+): Promise<Set<string>> {
+  if (opts.recipientOnly && ctx.userId === null) return new Set();
+  const humanRecipient = isHumanActor(ctx.actor) && ctx.userId !== null ? ctx.userId : null;
+  const recipient = opts.recipientOnly ? ctx.userId : humanRecipient;
+  const rows = await listOpenQuestions(ctx, taskIds, { recipient });
   return new Set(rows.map((row) => row.taskId));
 }
 
-export function isOwnerActor(actor: string): boolean {
+export function isHumanActor(actor: string): boolean {
   return !actor.startsWith("token:");
 }
 
@@ -228,7 +272,7 @@ export async function reopenQuestionsAnsweredBy(
   ctx: Ctx,
   comment: Pick<QuestionRow, "taskId" | "createdAt" | "authorLabel" | "authorUserId">,
 ): Promise<number> {
-  if (!isOwnerActor(comment.authorLabel ?? "")) return 0;
+  if (!isHumanActor(comment.authorLabel ?? "")) return 0;
   const questions = await ctx.db
     .select()
     .from(C)
@@ -254,7 +298,7 @@ export async function closeQuestionsAnsweredBy(
   ctx: Ctx,
   comment: Pick<QuestionRow, "id" | "taskId" | "createdAt" | "authorLabel" | "authorUserId" | "needsAnswer">,
 ): Promise<number> {
-  if (!isOwnerActor(comment.authorLabel ?? "") || comment.needsAnswer) return 0;
+  if (!isHumanActor(comment.authorLabel ?? "") || comment.needsAnswer) return 0;
   const questions = await ctx.db
     .select()
     .from(C)
@@ -276,15 +320,21 @@ export async function closeQuestionsAnsweredBy(
   return changed;
 }
 
-/** Newest open question per task, newest question first, with its task row. */
+/** Newest open question per task waiting on this person, newest question first, with its task row. */
 export async function newestOpenQuestionsByTask(
   ctx: Ctx,
 ): Promise<{ comment: QuestionRow; task: typeof schema.tasks.$inferSelect }[]> {
+  if (!ctx.userId) return [];
   const rows = await ctx.db
     .select({ comment: C, task: schema.tasks })
     .from(C)
     .innerJoin(schema.tasks, eq(schema.tasks.id, C.taskId))
-    .where(openQuestionWhere())
+    .where(
+      and(
+        openQuestionWhere(),
+        sql`${questionRecipientSql(C.authorUserId, schema.tasks.assigneeId)} = ${ctx.userId}`,
+      ),
+    )
     .orderBy(desc(C.createdAt), desc(C.seq));
   const seen = new Set<string>();
   const out: { comment: QuestionRow; task: typeof schema.tasks.$inferSelect }[] = [];

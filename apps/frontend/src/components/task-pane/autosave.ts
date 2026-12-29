@@ -53,7 +53,9 @@ function discardSessions(): void {
 }
 
 onAccountChange(discardSessions);
-onSignOut(discardSessions);
+onSignOut((deliberate) => {
+  if (deliberate) discardSessions();
+});
 
 export function openSession(key: string, server: string): AutosaveSession {
   const open = sessions.get(key);

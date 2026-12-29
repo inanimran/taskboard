@@ -79,7 +79,7 @@ describe("reminder loop", () => {
     const { db } = await useTestDb();
     const owner = await bootstrapUser(
       db,
-      { username: "owner", email: "owner@example.com", password: "owner password" },
+      { username: "root", email: "owner@example.com", password: "owner password" },
       { cost: 2 ** 10 },
     );
     if (!owner) throw new Error("owner missing");

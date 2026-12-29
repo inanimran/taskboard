@@ -21,7 +21,14 @@ import {
 } from "@taskboard/core";
 import { z } from "zod";
 import { propertyDefsFor, renderActivity, renderTask, renderTrashItem, stageNamesFor } from "../render";
-import { requireTask, resolveBoard, resolveLabelIds, resolveStage } from "../resolve";
+import {
+  requireTask,
+  resolveAssignee,
+  resolveAssigneeId,
+  resolveBoard,
+  resolveLabelIds,
+  resolveStage,
+} from "../resolve";
 import { boardRef, labelRef, runTool, stageRef, taskRef } from "./shared";
 
 export function registerMiscTools(server: McpServer, ctx: Ctx): void {
@@ -78,7 +85,7 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Bulk update tasks",
       description:
-        "Apply the same change to many tasks in one atomic batch and return a batch id that undo_batch can revert. Supports completion, reopening, board/stage moves, due/reminder/recurrence/priority, labels, dependencies, and trash; use dry_run to preview counts. complete, reopen and delete each replace every other field: send one of them alone, not combined with each other or other fields.",
+        "Apply the same change to many tasks in one atomic batch and return a batch id that undo_batch can revert. Supports completion, reopening, board/stage moves, assignee, due/reminder/recurrence/priority, labels, dependencies, and trash; use dry_run to preview counts. complete, reopen and delete each replace every other field: send one of them alone, not combined with each other or other fields.",
       inputSchema: z
         .object({
           tasks: z.array(taskRef).min(1).max(5000).describe("Task ids or identifiers to update."),
@@ -86,6 +93,12 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
           reopen: bulkUpdateSchema.shape.reopen.describe("Reopen the tasks."),
           board: boardRef.describe("Move top-level tasks to another board.").optional(),
           stage: stageRef.describe("Move top-level tasks to a stage id or name.").optional(),
+          assignee: z
+            .string()
+            .min(1)
+            .nullable()
+            .optional()
+            .describe('Set the assignee: username, user id, or "me" (the key owner); null unassigns.'),
           due_at: bulkUpdateSchema.shape.dueAt.describe(
             "Set the due date (YYYY-MM-DD or ISO instant); null clears it.",
           ),
@@ -128,12 +141,14 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
           args.remove_labels !== undefined
             ? await resolveLabelIds(ctx, board?.id, args.remove_labels)
             : undefined;
+        const assigneeId = await resolveAssigneeId(ctx, args.assignee);
         const parsed = bulkUpdateSchema.parse({
           ids: args.tasks,
           complete: args.complete,
           reopen: args.reopen,
           stageId,
           boardId: board?.id,
+          assigneeId,
           dueAt: args.due_at,
           remindOffset: args.remind_offset,
           recurrence: args.recurrence,
@@ -171,7 +186,7 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Home overview",
       description:
-        "Read the cross-board home view: overdue, due_today, upcoming (next 7 days), undated top-level tasks (newest 20) and tasks completed today (newest 20), with true totals per group in counts, plus today (YYYY-MM-DD) and your owner's time zone. Use when planning the day or finding what needs attention.",
+        "Read the cross-board home view for the person who owns your API key plus unassigned tasks: overdue, due_today, upcoming (next 7 days), undated top-level tasks (newest 20) and tasks completed today (newest 20), with true totals per group in counts, plus today (YYYY-MM-DD), the time zone and who the key belongs to. Use when planning the day or finding what needs attention.",
       inputSchema: z
         .object({
           as_of: homeQuerySchema.shape.asOf.describe(
@@ -185,12 +200,14 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
       runTool(async () => {
         const asOf = args.as_of ? new Date(args.as_of) : ctx.now();
         const groups = await homeTaskGroups(ctx, asOf);
+        const owner = await resolveAssignee(ctx, "me");
         const all = [
           ...groups.overdue,
           ...groups.today,
           ...groups.upcoming,
           ...groups.noDate,
           ...groups.doneToday,
+          ...groups.assignedToYou,
         ];
         const stages = await stageNamesFor(ctx, all);
         const propertyDefs = await propertyDefsFor(ctx, all);
@@ -205,13 +222,16 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
           upcoming: await Promise.all(groups.upcoming.map(render)),
           no_date: await Promise.all(groups.noDate.map(render)),
           done_today: await Promise.all(groups.doneToday.map(render)),
+          assigned_to_you: await Promise.all(groups.assignedToYou.map(render)),
           counts: {
             overdue: groups.counts.overdue,
             today: groups.counts.today,
             upcoming: groups.counts.upcoming,
             no_date: groups.counts.noDate,
             done_today: groups.counts.doneToday,
+            assigned_to_you: groups.counts.assignedToYou,
           },
+          ...(owner.kind === "user" ? { owner: owner.username } : {}),
           today: dayKey(asOf, ctx.tz),
           timezone: ctx.tz,
         };
@@ -223,18 +243,31 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Calendar",
       description:
-        "List tasks due in an inclusive date range (at most 400 days), ordered by day and time. Use for schedule views; use home for the overdue/today/upcoming summary.",
+        'List tasks due in an inclusive date range (at most 400 days), ordered by day and time, optionally filtered by assignee (username, user id, "me" / "owner" or "unassigned"). Use for schedule views; use home for the overdue/today/upcoming summary.',
       inputSchema: z
         .object({
           from: calendarQuerySchema.shape.from.describe("First day (YYYY-MM-DD), inclusive."),
           to: calendarQuerySchema.shape.to.describe("Last day (YYYY-MM-DD), inclusive."),
+          assignee: z
+            .string()
+            .min(1)
+            .optional()
+            .describe(
+              'Only tasks assigned to this username, user id, "me" / "owner" (the key owner), or "unassigned".',
+            ),
         })
         .strict(),
       annotations: { readOnlyHint: true },
     },
     (args) =>
       runTool(async () => {
-        const tasks = await calendarTasks(ctx, args.from, args.to);
+        const assignee =
+          args.assignee !== undefined
+            ? await resolveAssignee(ctx, args.assignee, { allowDisabled: true, allowUnassigned: true })
+            : undefined;
+        const assigneeId =
+          assignee === undefined ? undefined : assignee.kind === "unassigned" ? "unassigned" : assignee.id;
+        const tasks = await calendarTasks(ctx, args.from, args.to, { assigneeId });
         const stages = await stageNamesFor(ctx, tasks);
         const propertyDefs = await propertyDefsFor(ctx, tasks);
         const rendered = [];

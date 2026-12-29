@@ -4,8 +4,13 @@ import { accountKeyOf } from "./accountKey";
 import { queryKeys } from "./keys";
 import { clientId } from "./ownEvents";
 
-/** Bumped whenever this browser forgets an account, so answers started before it are dropped. */
+/** Bumped whenever this browser switches account, so answers started before it are dropped. */
 let requestGeneration = 0;
+
+/** The generation a request starts in; a bare fetch can use it to keep its answer out of caches. */
+export function currentRequestGeneration(): number {
+  return requestGeneration;
+}
 
 function urlOf(input: RequestInfo | URL): string {
   if (typeof input === "string") return input;
@@ -56,12 +61,22 @@ const NETWORK_MESSAGE = "Can't reach the server. Check your connection.";
 const NETWORK_TEXT = /failed to fetch|load failed|networkerror|network request failed/i;
 
 /** The text to show for an error, without raw browser network errors. */
+const DISABLED_ASSIGNEE = /^assigneeId: "([^"]+)" is disabled$/i;
+const MISSING_ASSIGNEE = /^assigneeId: user not found$/i;
+
+function plainMessage(message: string): string {
+  const disabled = DISABLED_ASSIGNEE.exec(message.trim());
+  if (disabled?.[1]) return `${disabled[1]} is turned off`;
+  if (MISSING_ASSIGNEE.test(message.trim())) return "That person no longer exists";
+  return message;
+}
+
 export function errorMessage(error: unknown, fallback: string): string;
 export function errorMessage(error: unknown, fallback?: string): string | undefined;
 export function errorMessage(error: unknown, fallback?: string): string | undefined {
   if (isApiError(error)) {
     if (NETWORK_TEXT.test(error.message)) return NETWORK_MESSAGE;
-    return error.message;
+    return plainMessage(error.message);
   }
   if (error instanceof Error && NETWORK_TEXT.test(error.message)) return NETWORK_MESSAGE;
   return fallback;
@@ -132,7 +147,10 @@ export function onAccountChange(listener: (previous: string) => void): () => voi
 
 /** Forgets everything loaded for the user, in memory and on disk. */
 export function signOutLocally(deliberate = false) {
-  requestGeneration += 1;
+  if (deliberate) {
+    requestGeneration += 1;
+    queryClient.getMutationCache().clear();
+  }
   queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0] });
   queryClient.setQueryData(queryKeys.auth, null);
   for (const listener of signOutListeners) listener(deliberate);
@@ -187,6 +205,8 @@ queryClient.getQueryCache().subscribe((event) => {
   if (!next) return;
   if (activeAccount !== null && activeAccount !== next) {
     requestGeneration += 1;
+    // Pending mutations of the previous account are no longer ours to show or wait for.
+    queryClient.getMutationCache().clear();
     queryClient.removeQueries({
       predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0],
     });

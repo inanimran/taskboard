@@ -28,10 +28,21 @@ import {
   Star,
   SunMoon,
   Trash2,
+  User,
 } from "lucide-react";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../api/client";
-import { useArchivedBoards, useBoards, useLabels, useSettings, useTask, useTasks } from "../api/hooks";
+import {
+  useArchivedBoards,
+  useBoards,
+  useLabels,
+  useMe,
+  useMultiUser,
+  useSettings,
+  useTask,
+  useTasks,
+  useUsers,
+} from "../api/hooks";
 import { type QuickCreateVars, useQuickCreateTask } from "../api/hooks/quickAdd";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../api/idempotency";
 import { randomId } from "../api/ownEvents";
@@ -54,6 +65,7 @@ import { useTheme } from "../lib/theme";
 import { useOpenTask } from "../lib/useOpenTask";
 import { useTaskActions } from "../lib/useTaskActions";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, Kbd, useToast } from "../ui";
+import { Avatar, UnassignedIcon } from "./Avatar";
 import { matchRanges, rankBoards, rankTasks, topBoards } from "./paletteRanking";
 import {
   beginFailedAddSend,
@@ -81,7 +93,7 @@ export interface CommandPaletteProps {
   onClosed?: () => void;
 }
 
-type PalettePage = "root" | "task" | "priority" | "due" | "stage";
+type PalettePage = "root" | "task" | "priority" | "due" | "stage" | "assignee";
 
 type PaletteTask = {
   id: string;
@@ -94,6 +106,8 @@ type PaletteTask = {
   dueAt: string | null;
   completedAt: string | null;
   updatedAt: string;
+  assigneeId: string | null;
+  assignee: Task["assignee"];
   labels?: Task["labels"];
 };
 
@@ -188,6 +202,8 @@ function pickPaletteTask(task: PaletteTask): PaletteTask {
     dueAt: task.dueAt,
     completedAt: task.completedAt,
     updatedAt: task.updatedAt,
+    assigneeId: task.assigneeId ?? null,
+    assignee: task.assignee ?? null,
     labels: task.labels,
   };
 }
@@ -216,6 +232,7 @@ function sameTaskSnapshot(a: PaletteTask, b: PaletteTask): boolean {
     a.dueAt === b.dueAt &&
     a.completedAt === b.completedAt &&
     a.stageId === b.stageId &&
+    a.assigneeId === b.assigneeId &&
     a.updatedAt === b.updatedAt
   );
 }
@@ -348,6 +365,20 @@ export function CommandPalette({
   const tz = safeTimezone(settings?.personal.timezone);
   const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const navigate = useNavigate();
+  const multiUser = useMultiUser();
+  const { data: users = [] } = useUsers();
+  const { data: me } = useMe();
+  const activeUsers = useMemo(
+    () =>
+      users
+        .filter((user) => !user.disabled)
+        .sort(
+          (a, b) =>
+            Number(b.id === me?.user?.id) - Number(a.id === me?.user?.id) ||
+            a.username.localeCompare(b.username),
+        ),
+    [users, me?.user?.id],
+  );
   const { openTask, closeTask } = useOpenTask();
   const { cycleMode, mode } = useTheme();
   const { toast } = useToast();
@@ -501,8 +532,22 @@ export function CommandPalette({
       archivedBoards,
       labels: defaultLabels,
       defaultBoardId,
+      users: multiUser ? activeUsers.map(({ id, username }) => ({ id, username })) : [],
+      multiUser,
+      currentUserId: me?.user?.id,
     });
-  }, [page, trimmedQuery, tz, boards, archivedBoards, defaultLabels, defaultBoardId]);
+  }, [
+    page,
+    trimmedQuery,
+    tz,
+    boards,
+    archivedBoards,
+    defaultLabels,
+    defaultBoardId,
+    multiUser,
+    activeUsers,
+    me?.user?.id,
+  ]);
 
   const canAddFromQuery = Boolean(trimmedQuery && createParsed?.title);
 
@@ -626,6 +671,7 @@ export function CommandPalette({
       ...(createParsed.priority ? { priority: createParsed.priority } : {}),
       ...(createParsed.recurrence ? { recurrence: createParsed.recurrence } : {}),
       ...(createParsed.labelIds.length ? { labelIds: createParsed.labelIds } : {}),
+      ...(createParsed.assigneeId ? { assigneeId: createParsed.assigneeId } : {}),
     };
     const labels = defaultLabels.filter((label) => input.labelIds?.includes(label.id));
     const rawQuery = trimmedQuery;
@@ -800,6 +846,25 @@ export function CommandPalette({
         icon: <Flag className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />,
         hint: <TaskKeyHint action="priority" />,
       },
+      ...(multiUser
+        ? [
+            {
+              id: "tact:assignToMe",
+              label:
+                actionTask.assigneeId && actionTask.assigneeId === me?.user?.id
+                  ? "Unassign me"
+                  : "Assign to me",
+              icon: <User className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />,
+              hint: <TaskKeyHint action="assignToMe" />,
+            },
+            {
+              id: "tact:assignee",
+              label: "Set assignee",
+              icon: <User className="h-3.5 w-3.5 text-ink-secondary" aria-hidden="true" />,
+              hint: <TaskKeyHint action="assignee" />,
+            },
+          ]
+        : []),
       {
         id: "tact:copy",
         label: "Copy link",
@@ -878,10 +943,66 @@ export function CommandPalette({
           ) : undefined,
       });
     });
+  } else if (page === "assignee" && actionTask && multiUser) {
+    const meId = me?.user?.id;
+    const currentUser = users.find((user) => user.id === meId);
+    const currentDisabled =
+      actionTask.assignee?.disabled && actionTask.assignee.id !== meId
+        ? (users.find((user) => user.id === actionTask.assignee?.id) ?? actionTask.assignee)
+        : null;
+    if (currentUser) {
+      pageRows.push({
+        id: `assignee:${currentUser.id}`,
+        label: `${currentUser.username} (you)`,
+        icon: <Avatar user={{ id: currentUser.id, username: currentUser.username }} size="sm" />,
+        hint:
+          actionTask.assigneeId === currentUser.id ? (
+            <Check className="ml-auto h-3.5 w-3.5 text-accent" aria-hidden="true" />
+          ) : undefined,
+      });
+    }
+    pageRows.push({
+      id: "assignee:unassigned",
+      label: "Unassigned",
+      icon: <UnassignedIcon size="sm" />,
+      hint:
+        actionTask.assigneeId === null ? (
+          <Check className="ml-auto h-3.5 w-3.5 text-accent" aria-hidden="true" />
+        ) : undefined,
+    });
+    if (currentDisabled) {
+      pageRows.push({
+        id: `assignee:${currentDisabled.id}`,
+        label: `${currentDisabled.username} (turned off)`,
+        icon: (
+          <Avatar
+            user={{ id: currentDisabled.id, username: currentDisabled.username, disabled: true }}
+            size="sm"
+          />
+        ),
+        hint:
+          actionTask.assigneeId === currentDisabled.id ? (
+            <Check className="ml-auto h-3.5 w-3.5 text-accent" aria-hidden="true" />
+          ) : undefined,
+      });
+    }
+    for (const user of activeUsers) {
+      if (user.id === meId) continue;
+      pageRows.push({
+        id: `assignee:${user.id}`,
+        label: user.username,
+        icon: <Avatar user={{ id: user.id, username: user.username }} size="sm" />,
+        hint:
+          actionTask.assigneeId === user.id ? (
+            <Check className="ml-auto h-3.5 w-3.5 text-accent" aria-hidden="true" />
+          ) : undefined,
+      });
+    }
   }
 
   const filteredPageRows = pageRows.filter(
-    (row) => page !== "task" || !trimmedQuery || labelMatchesQuery(row.label, trimmedQuery),
+    (row) =>
+      (page !== "task" && page !== "assignee") || !trimmedQuery || labelMatchesQuery(row.label, trimmedQuery),
   );
 
   const flatIds =
@@ -1015,6 +1136,11 @@ export function CommandPalette({
         );
       } else if (id === "tact:priority") {
         enterSubPage("priority");
+      } else if (id === "tact:assignToMe") {
+        const task = actionTask;
+        run(() => actions.assignToMe(task));
+      } else if (id === "tact:assignee") {
+        enterSubPage("assignee");
       } else if (id === "tact:copy") {
         handleCopyLink(actionTask);
       } else if (id === "tact:agent") {
@@ -1043,6 +1169,18 @@ export function CommandPalette({
       const task = actionTask;
       run(() => actions.setStage(task, stageId, stage?.name ?? "another stage"));
     }
+    if (page === "assignee" && actionTask && id.startsWith("assignee:")) {
+      const value = id.slice("assignee:".length);
+      const task = actionTask;
+      if (value === "unassigned") run(() => actions.setAssignee(task, null));
+      else {
+        const user =
+          activeUsers.find((item) => item.id === value) ??
+          users.find((item) => item.id === value) ??
+          (actionTask.assignee?.id === value ? actionTask.assignee : null);
+        if (user) run(() => actions.setAssignee(task, user.id, { id: user.id, username: user.username }));
+      }
+    }
   };
 
   const placeholderByPage: Record<PalettePage, string> = {
@@ -1051,6 +1189,7 @@ export function CommandPalette({
     priority: "Set priority…",
     due: "Set due date (e.g. tomorrow, fri)…",
     stage: "Move to stage…",
+    assignee: "Assign to…",
   };
 
   const onInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
@@ -1186,7 +1325,11 @@ export function CommandPalette({
           >
             {flatIds.length === 0 && (
               <div className="py-8 text-center text-sm text-ink-muted">
-                {page === "task" ? "No matching actions." : "No matching tasks, boards, or commands."}
+                {page === "task"
+                  ? "No matching actions."
+                  : page === "assignee"
+                    ? "No matching people."
+                    : "No matching tasks, boards, or commands."}
               </div>
             )}
 

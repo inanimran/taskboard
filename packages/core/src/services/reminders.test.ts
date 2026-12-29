@@ -52,15 +52,15 @@ describe("reminders", () => {
     expect(await fireDueReminders(ctx, new Date("2026-10-17T03:59:00.000Z"))).toEqual([]);
     const dueAt = new Date("2026-10-17T04:00:00.000Z");
     const first = await fireDueReminders(ctx, dueAt);
-    expect(first.map((t) => t.id)).toEqual([allDay.id]);
-    expect(first[0]?.remindedAt).toBe(dueAt.toISOString());
+    expect(first.map((item) => item.task.id)).toEqual([allDay.id]);
+    expect(first[0]?.task.remindedAt).toBe(dueAt.toISOString());
     expect(await fireDueReminders(ctx, dueAt)).toEqual([]);
 
     const timedDue = new Date("2026-10-17T09:45:00.000Z");
-    expect((await fireDueReminders(ctx, timedDue)).map((t) => t.id)).toEqual([timed.id]);
-    expect((await fireDueReminders(ctx, new Date("2026-10-18T04:00:00.000Z"))).map((t) => t.id)).toEqual([
-      future.id,
-    ]);
+    expect((await fireDueReminders(ctx, timedDue)).map((item) => item.task.id)).toEqual([timed.id]);
+    expect(
+      (await fireDueReminders(ctx, new Date("2026-10-18T04:00:00.000Z"))).map((item) => item.task.id),
+    ).toEqual([future.id]);
     // Already-fired reminders stay fired.
     expect((await getTask(ctx, allDay.id))?.remindedAt).toBe(dueAt.toISOString());
     expect(await fireDueReminders(ctx, timedDue)).toEqual([]);
@@ -80,7 +80,7 @@ describe("reminders", () => {
     });
 
     const afterGap = new Date("2026-10-15T12:00:00.000Z");
-    expect((await fireDueReminders(ctx, afterGap)).map((t) => t.id)).toEqual([task.id]);
+    expect((await fireDueReminders(ctx, afterGap)).map((item) => item.task.id)).toEqual([task.id]);
     expect(await fireDueReminders(ctx, afterGap)).toEqual([]);
     expect(await fireDueReminders(ctx, new Date("2026-10-16T12:00:00.000Z"))).toEqual([]);
     expect((await getTask(ctx, task.id))?.remindedAt).toBe(afterGap.toISOString());
@@ -230,7 +230,7 @@ describe("reminders", () => {
       execute function fail_reminder()
     `);
     const fired = await fireDueReminders(ctx, new Date("2026-10-17T12:00:00.000Z"));
-    expect(fired.map((task) => task.id)).toEqual([good.id]);
+    expect(fired.map((item) => item.task.id)).toEqual([good.id]);
     expect(errors).toHaveLength(1);
     expect((await getTask(ctx, good.id))?.remindedAt).toBe("2026-10-17T12:00:00.000Z");
     expect((await getTask(ctx, failing.id))?.remindedAt).toBeNull();
@@ -296,6 +296,10 @@ describe("reminders", () => {
       .set({ createdAt: "2026-01-01T00:00:02.000Z" })
       .where(eq(tasksTable.id, must(tasks[2]).id));
     const fired = await fireDueReminders(ctx, new Date("2026-10-17T12:00:00.000Z"));
-    expect(fired.map((task) => task.id)).toEqual([must(tasks[1]).id, must(tasks[2]).id, must(tasks[0]).id]);
+    expect(fired.map((item) => item.task.id)).toEqual([
+      must(tasks[1]).id,
+      must(tasks[2]).id,
+      must(tasks[0]).id,
+    ]);
   });
 });

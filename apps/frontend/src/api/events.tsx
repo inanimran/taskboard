@@ -13,6 +13,8 @@ import {
   boardEventPlan,
   type EventQueryPlan,
   settingEventPlan,
+  taskAttentionQueryKeys,
+  userEventQueryKeys,
 } from "./eventEffects";
 import { confirmReminders } from "./hooks/home";
 import { dropDeletedTask, findTaskInCaches, mentionsTask, resolveBoardKeys } from "./hooks/taskCaches";
@@ -211,13 +213,24 @@ export function useEventStream(enabled = true): EventStreamStatus {
 
       if (isOwnEcho(event)) return;
 
-      const accountKeys = accountEventQueryKeys(event.entity);
+      const { entity, id, action, boardId, fromBoardId } = event;
+      const accountKeys = accountEventQueryKeys(entity);
       if (accountKeys) {
         enqueue(...accountKeys);
+        if (entity === "user") {
+          const extra = userEventQueryKeys(action);
+          if (extra) enqueue(...extra);
+        }
         return;
       }
 
-      const { entity, id, action, boardId, fromBoardId } = event;
+      if (entity === "task") {
+        const attention = taskAttentionQueryKeys(action);
+        if (attention) {
+          enqueue(...attention);
+          return;
+        }
+      }
       if (entity === "comment") {
         pendingComments = true;
         enqueue(queryKeys.trash(), queryKeys.activity(), queryKeys.agentChanges);
@@ -263,8 +276,16 @@ export function useEventStream(enabled = true): EventStreamStatus {
           pendingTaskBoards.add(boardId);
           if (fromBoardId) pendingTaskBoards.add(fromBoardId);
         }
-        enqueue(queryKeys.tasks(), queryKeys.home(), queryKeys.calendar());
+        enqueue(queryKeys.tasks(), queryKeys.home(), queryKeys.calendar(), queryKeys.activityUnseen);
         enqueue(...boardKeys.map((key) => queryKeys.boardCards(key)));
+        // Open-task counts on People stay fresh while that page is open, elsewhere they just turn stale.
+        void qc.invalidateQueries({
+          queryKey: queryKeys.users,
+          refetchType:
+            typeof window !== "undefined" && window.location.pathname === "/settings/people"
+              ? "active"
+              : "none",
+        });
         return;
       }
 

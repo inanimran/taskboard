@@ -16,6 +16,7 @@ import * as props from "./commands/props";
 import * as reopen from "./commands/reopen";
 import * as rm from "./commands/rm";
 import * as show from "./commands/show";
+import * as users from "./commands/users";
 import { describeError, UsageError } from "./errors";
 
 type Command = {
@@ -39,6 +40,7 @@ const COMMANDS: Record<string, Command> = {
   comments,
   prompt,
   home,
+  users,
 };
 
 const GLOBAL_HELP = `Usage: taskboard <command> [options]
@@ -59,6 +61,7 @@ Commands:
   comments   List comments
   prompt     Print a ready-to-paste prompt for an agent
   home       Overdue / today / upcoming summary
+  users      List people who can be assigned tasks
 
 Global options:
   --json            Output raw JSON (for scripts and agents)

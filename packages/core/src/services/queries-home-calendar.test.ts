@@ -63,7 +63,14 @@ describe("home groups", () => {
     ).not.toContain(later);
     expect(groups.noDate.map((t) => t.id)).toEqual([noDate]);
     expect(groups.today[0]?.boardName).toBe("Home");
-    expect(groups.counts).toEqual({ overdue: 2, today: 2, upcoming: 3, noDate: 1, doneToday: 0 });
+    expect(groups.counts).toEqual({
+      overdue: 2,
+      today: 2,
+      upcoming: 3,
+      noDate: 1,
+      doneToday: 0,
+      assignedToYou: 0,
+    });
   });
 
   it("caps noDate and doneToday at 20 newest first, omits notes, and reports true counts", async () => {
@@ -93,7 +100,14 @@ describe("home groups", () => {
     expect(groups.noDate.map((t) => t.id)).toEqual(noDateIds.slice(2).reverse());
     expect(groups.doneToday).toHaveLength(20);
     expect(groups.doneToday.map((t) => t.id)).toEqual(doneIds.slice(2).reverse());
-    expect(groups.counts).toEqual({ overdue: 0, today: 0, upcoming: 0, noDate: 22, doneToday: 22 });
+    expect(groups.counts).toEqual({
+      overdue: 0,
+      today: 0,
+      upcoming: 0,
+      noDate: 22,
+      doneToday: 22,
+      assignedToYou: 0,
+    });
     expect(groups.noDate[0]).not.toHaveProperty("notes");
     expect(groups.noDate[0]?.hasNotes).toBe(true);
     expect(groups.doneToday[0]).not.toHaveProperty("notes");

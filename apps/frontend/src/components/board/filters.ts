@@ -25,6 +25,7 @@ export function cardsQueryFor(
   const [onlyPriority] = filters.priorities;
   if (filters.priorities.length === 1 && onlyPriority) query.priority = onlyPriority;
   if (filters.labelIds.length) query.labelId = [...filters.labelIds].sort();
+  if (filters.assigneeIds.length) query.assigneeId = [...filters.assigneeIds].sort();
   if (filters.due === "overdue") query.dueTo = today;
   else if (filters.due === "today") {
     query.dueFrom = today;
@@ -268,9 +269,17 @@ export function sortTasksByProperty(
 export type CardMatch = "direct" | "notes" | null;
 export type CardFilter = (task: Task) => CardMatch;
 
-/** True when every word of `text` appears in the title, the identifier or a label name. */
-export function matchesText(task: Pick<Task, "title" | "identifier" | "labels">, text: string): boolean {
-  const haystack = [task.title ?? "", task.identifier, ...task.labels.map((l) => l.name)]
+/** True when every word of `text` appears in the title, identifier, a label name or the assignee. */
+export function matchesText(
+  task: Pick<Task, "title" | "identifier" | "labels"> & { assignee?: { username: string } | null },
+  text: string,
+): boolean {
+  const haystack = [
+    task.title ?? "",
+    task.identifier,
+    ...task.labels.map((l) => l.name),
+    task.assignee?.username ?? "",
+  ]
     .join("\n")
     .toLowerCase();
   return text

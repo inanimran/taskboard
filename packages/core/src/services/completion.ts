@@ -9,7 +9,15 @@ import { firstStage } from "./boards";
 import { emitDependencyNeighborUpdates } from "./dependencies";
 import { lockFound, lockSubtree, lockTask } from "./locks";
 import { reminderStateFor } from "./reminders";
-import { dueColumns, dueFieldsOf, type Task, type TaskPriority, taskDto, tasksDto } from "./shared";
+import {
+  activeUserIds,
+  dueColumns,
+  dueFieldsOf,
+  type Task,
+  type TaskPriority,
+  taskDto,
+  tasksDto,
+} from "./shared";
 import { allocateTaskNumbers } from "./taskIdentifiers";
 import {
   endPosition,
@@ -340,6 +348,8 @@ type SubtreeNode = {
   recurrenceClock: string | null;
   parentTaskId: string | null;
   position: number;
+  assigneeId: string | null;
+  assignedBy: string | null;
   createdBy: string | null;
   createdByUserId: string | null;
   nextTaskId: string | null;
@@ -387,7 +397,8 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     select t.id, t.title, t.notes, t.board_id as "boardId", t.priority,
       t.due_date as "dueDate", t.due_at as "dueAt", t.remind_offset as "remindOffset",
       t.recurrence, t.recurrence_day as "recurrenceDay", t.recurrence_clock as "recurrenceClock",
-      t.parent_task_id as "parentTaskId", t.position, t.created_by as "createdBy",
+      t.parent_task_id as "parentTaskId", t.position, t.assignee_id as "assigneeId",
+      t.assigned_by as "assignedBy", t.created_by as "createdBy",
       t.created_by_user_id as "createdByUserId", t.next_task_id as "nextTaskId", d.depth
     from tasks t join d on d.id = t.id
     order by d.depth, t.position, t.id collate "C"
@@ -406,6 +417,11 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
   }
 
   const sourceIds = [taskId, ...copiedNodes.map((node) => node.id)];
+  const enabledAssignees = await activeUserIds(ctx, [
+    ...[row.assigneeId, ...copiedNodes.map((node) => node.assigneeId)].filter((id): id is string =>
+      Boolean(id),
+    ),
+  ]);
   const labelsByTask = new Map<string, string[]>();
   const propertiesByTask = new Map<string, Array<{ propertyId: string; value: unknown }>>();
   const mentionsByTask = new Map<string, Array<{ targetTaskId: string; text: string }>>();
@@ -513,6 +529,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     }
   };
 
+  const rootAssignee = row.assigneeId && enabledAssignees.has(row.assigneeId) ? row.assigneeId : null;
   taskRows.push({
     id: rootNewId,
     number: takeNumber(row.boardId),
@@ -532,6 +549,10 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     parentTaskId: row.parentTaskId,
     position,
     completedAt: null,
+    assigneeId: rootAssignee,
+    assignedAt: rootAssignee ? nowIso : null,
+    assignedBy: rootAssignee ? (row.assignedBy ?? ctx.actor) : null,
+    assignmentSeenAt: rootAssignee ? nowIso : null,
     createdBy: row.createdBy,
     createdByUserId: row.createdByUserId,
     createdAt: nowIso,
@@ -557,6 +578,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     const due = nodeDue.dueAt ? shiftDue(nodeDue.dueAt, delta, tz) || null : null;
     const remindOffset = due ? node.remindOffset : null;
     const reminder = reminderStateFor(ctx, due, remindOffset, now);
+    const nodeAssignee = node.assigneeId && enabledAssignees.has(node.assigneeId) ? node.assigneeId : null;
     taskRows.push({
       id,
       number: takeNumber(node.boardId),
@@ -575,6 +597,11 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
       recurrenceClock: node.recurrenceClock,
       parentTaskId,
       position: node.position,
+      completedAt: null,
+      assigneeId: nodeAssignee,
+      assignedAt: nodeAssignee ? nowIso : null,
+      assignedBy: nodeAssignee ? (node.assignedBy ?? ctx.actor) : null,
+      assignmentSeenAt: nodeAssignee ? nowIso : null,
       createdBy: node.createdBy,
       createdByUserId: node.createdByUserId,
       createdAt: nowIso,

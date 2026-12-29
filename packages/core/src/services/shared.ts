@@ -52,6 +52,7 @@ export type TaskStatus = (typeof schema.TASK_STATUSES)[number];
 export type TaskProgress = { done: number; total: number };
 export type BatchOp = { taskId: string; field: string; from: unknown; to: unknown };
 export type TaskLabelRef = { id: string; name: string; color: string | null };
+export type TaskAssigneeRef = { id: string; username: string; disabled: boolean };
 export type TaskDependencyRef = {
   id: string;
   identifier: string;
@@ -86,6 +87,11 @@ export type Task = {
   parentTaskId: string | null;
   position: number;
   completedAt: string | null;
+  assigneeId: string | null;
+  assignee: TaskAssigneeRef | null;
+  assignedAt: string | null;
+  assignedBy: string | null;
+  assignmentSeenAt: string | null;
   createdBy: string | null;
   createdByUserId: string | null;
   nextTaskId: string | null;
@@ -120,6 +126,43 @@ export function validateTitle(title: string | null | undefined): string | null {
 }
 
 export const normalizeNotes = (notes: string | null | undefined): string | null => notes?.trim() || null;
+
+/** Assignment metadata for a new assignee; self-assignment by a person is already seen. */
+export function assignmentColumnsFor(
+  ctx: Ctx,
+  nextAssigneeId: string | null,
+  nowIso: string,
+): { assignedAt: string | null; assignedBy: string | null; assignmentSeenAt: string | null } {
+  if (!nextAssigneeId) return { assignedAt: null, assignedBy: null, assignmentSeenAt: null };
+  const selfAssign = !ctx.actor.startsWith("token:") && ctx.userId === nextAssigneeId;
+  return {
+    assignedAt: nowIso,
+    assignedBy: ctx.actor,
+    assignmentSeenAt: selfAssign ? nowIso : null,
+  };
+}
+
+/** The enabled accounts among these ids, with their usernames. */
+export async function activeUsers(
+  ctx: Ctx,
+  ids: string[],
+): Promise<Map<string, { id: string; username: string }>> {
+  const out = new Map<string, { id: string; username: string }>();
+  for (const chunk of chunks([...new Set(ids)])) {
+    if (!chunk.length) continue;
+    const rows = await ctx.db
+      .select({ id: schema.users.id, username: schema.users.username })
+      .from(schema.users)
+      .where(and(inArray(schema.users.id, chunk), isNull(schema.users.disabledAt)));
+    for (const row of rows) out.set(row.id, row);
+  }
+  return out;
+}
+
+/** The enabled accounts among these ids. */
+export async function activeUserIds(ctx: Ctx, ids: string[]): Promise<Set<string>> {
+  return new Set((await activeUsers(ctx, ids)).keys());
+}
 
 export function validatePriority(priority: string | undefined | null): TaskPriority {
   if (priority === undefined) return "none";
@@ -158,6 +201,7 @@ export function diff(before: object, after: object): Record<string, { from: unkn
 
 export type TaskReadContext = {
   boardKeys: Map<string, string>;
+  assignees: Map<string, TaskAssigneeRef>;
   labels: Map<string, TaskLabelRef[]>;
   dependsOn: Map<string, TaskDependencyRef[]>;
   requiredBy: Map<string, TaskDependencyRef[]>;
@@ -167,6 +211,21 @@ export type TaskReadContext = {
   agentChanged: Set<string>;
   needsYou: Set<string>;
 };
+
+async function loadAssignees(ctx: Ctx, userIds: string[]): Promise<Map<string, TaskAssigneeRef>> {
+  const out = new Map<string, TaskAssigneeRef>();
+  for (const chunk of chunks([...new Set(userIds)])) {
+    if (!chunk.length) continue;
+    const rows = await ctx.db
+      .select({ id: schema.users.id, username: schema.users.username, disabledAt: schema.users.disabledAt })
+      .from(schema.users)
+      .where(inArray(schema.users.id, chunk));
+    for (const row of rows) {
+      out.set(row.id, { id: row.id, username: row.username, disabled: row.disabledAt !== null });
+    }
+  }
+  return out;
+}
 
 async function loadLabels(ctx: Ctx, taskIds: string[]): Promise<Map<string, TaskLabelRef[]>> {
   const out = new Map<string, TaskLabelRef[]>();
@@ -329,7 +388,7 @@ async function loadTaskProperties(
 
 export async function loadReadContext(
   ctx: Ctx,
-  rows: Pick<TaskRow, "id" | "boardId">[],
+  rows: Pick<TaskRow, "id" | "boardId" | "assigneeId">[],
 ): Promise<TaskReadContext> {
   const boardIds = [...new Set(rows.map((r) => r.boardId))];
   const boardKeys = new Map<string, string>();
@@ -341,6 +400,12 @@ export async function loadReadContext(
       .where(inArray(schema.boards.id, chunk));
     for (const board of found) boardKeys.set(board.id, board.key);
   }
+  const assigneeIds = rows
+    .map((row) => row.assigneeId)
+    .filter((id): id is string => id !== null && id !== undefined);
+  const assignees = assigneeIds.length
+    ? await loadAssignees(ctx, assigneeIds)
+    : new Map<string, TaskAssigneeRef>();
   const ids = rows.map((r) => r.id);
   const dependencies = await loadTaskDependencies(ctx, ids);
   const labels = await loadLabels(ctx, ids);
@@ -351,6 +416,7 @@ export async function loadReadContext(
   const needsYou = rows.length ? await openQuestionTaskIds(ctx, ids) : new Set<string>();
   return {
     boardKeys,
+    assignees,
     labels,
     dependsOn: dependencies.dependsOn,
     requiredBy: dependencies.requiredBy,
@@ -390,6 +456,11 @@ export function toTask(ctx: Ctx, row: TaskRow, rc: TaskReadContext): Task {
     parentTaskId: row.parentTaskId,
     position: row.position,
     completedAt: row.completedAt,
+    assigneeId: row.assigneeId,
+    assignee: row.assigneeId ? (rc.assignees.get(row.assigneeId) ?? null) : null,
+    assignedAt: row.assignedAt,
+    assignedBy: row.assignedBy,
+    assignmentSeenAt: row.assignmentSeenAt,
     createdBy: row.createdBy,
     createdByUserId: row.createdByUserId,
     nextTaskId: row.nextTaskId,

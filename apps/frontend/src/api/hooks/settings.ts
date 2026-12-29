@@ -56,18 +56,20 @@ export function useHome(query?: HomeQuery) {
 }
 
 /** Tasks due in a range. Stepping to a month that isn't loaded keeps the old one until it arrives. */
-export function useCalendar({ from, to }: CalendarQuery) {
+export function useCalendar(query: CalendarQuery) {
+  const { from, to } = query;
   const qc = useQueryClient();
   const enabled = Boolean(from && to);
   const result = useQuery({
-    ...calendarQuery({ from, to }),
+    ...calendarQuery(query),
     enabled,
     placeholderData: keepPreviousData,
   });
   const loaded = result.isSuccess && !result.isPlaceholderData;
+  const assigneeId = query.assigneeId;
   useEffect(() => {
-    if (enabled && loaded) preloadAdjacentMonths(qc, { from, to });
-  }, [qc, enabled, loaded, from, to]);
+    if (enabled && loaded) preloadAdjacentMonths(qc, { from, to, assigneeId });
+  }, [qc, enabled, loaded, from, to, assigneeId]);
   return result;
 }
 
@@ -85,6 +87,7 @@ export function useRestoreTrash() {
     onSettled: () => {
       invalidateBoardViews(qc);
       void qc.invalidateQueries({ queryKey: queryKeys.trash() });
+      void qc.invalidateQueries({ queryKey: queryKeys.users, refetchType: "none" });
     },
   });
 }

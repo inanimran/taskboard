@@ -315,3 +315,97 @@ describe("parseQuickAdd", () => {
     expect(r.title).toBe("Move tomorrow !high");
   });
 });
+
+describe("quick add assignees", () => {
+  const users = [
+    { id: "u-alice", username: "alice" },
+    { id: "u-bob", username: "bob" },
+  ];
+  const withUsers = (text: string, extra: Partial<QuickAddOptions> = {}) =>
+    parse(text, { users, currentUserId: "u-alice", ...extra });
+
+  it("reads @name and @me when there is more than one account", () => {
+    expect(withUsers("Fix login @alice !high")).toMatchObject({
+      title: "Fix login",
+      assigneeId: "u-alice",
+      assigneeName: "you",
+      priority: "high",
+    });
+    expect(withUsers("Fix login @bob tomorrow")).toMatchObject({
+      title: "Fix login",
+      due: "2026-12-23",
+      assigneeId: "u-bob",
+      assigneeName: "bob",
+    });
+    expect(withUsers("Call mum @ME")).toMatchObject({
+      title: "Call mum",
+      assigneeId: "u-alice",
+      assigneeName: "you",
+    });
+  });
+
+  it("leaves unknown @words and emails in the title", () => {
+    expect(withUsers("Ping @carol about it")).toMatchObject({ title: "Ping @carol about it" });
+    expect(withUsers("Ping @carol about it").assigneeId).toBeUndefined();
+    expect(withUsers("Mail a@b.com")).toMatchObject({ title: "Mail a@b.com" });
+    expect(withUsers("Mail a@b.com").assigneeId).toBeUndefined();
+  });
+
+  it("keeps escaped @names in the title and takes only the first person", () => {
+    expect(withUsers("Ping \\@bob")).toMatchObject({ title: "Ping @bob" });
+    expect(withUsers("Ping \\@bob").assigneeId).toBeUndefined();
+    const two = withUsers("Ping @bob @alice");
+    expect(two.assigneeId).toBe("u-bob");
+    expect(two.title).toBe("Ping @alice");
+  });
+
+  it("ignores @names while only one account exists", () => {
+    const single = parse("Ping @alice", { users: users.slice(0, 1), currentUserId: "u-alice" });
+    expect(single.title).toBe("Ping @alice");
+    expect(single.assigneeId).toBeUndefined();
+  });
+
+  it("still reads @me when two accounts exist but the other is turned off", () => {
+    const onlyMe = parse("Ping @me", {
+      users: users.slice(0, 1),
+      multiUser: true,
+      currentUserId: "u-alice",
+    });
+    expect(onlyMe).toMatchObject({ title: "Ping", assigneeId: "u-alice", assigneeName: "you" });
+    const turnedOff = parse("Ping @bob", {
+      users: users.slice(0, 1),
+      multiUser: true,
+      currentUserId: "u-alice",
+    });
+    expect(turnedOff.title).toBe("Ping @bob");
+    expect(turnedOff.assigneeId).toBeUndefined();
+  });
+
+  it("ends an @name at punctuation only before whitespace or the end", () => {
+    expect(withUsers("Ping @bob. now")).toMatchObject({
+      title: "Ping . now",
+      assigneeId: "u-bob",
+    });
+    expect(withUsers("Ping @bob, now")).toMatchObject({ title: "Ping , now", assigneeId: "u-bob" });
+    expect(withUsers("Ping @bob.")).toMatchObject({ title: "Ping .", assigneeId: "u-bob" });
+    const nearMiss = withUsers("ping @bob.jones now");
+    expect(nearMiss.assigneeId).toBeUndefined();
+    expect(nearMiss.title).toBe("ping @bob.jones now");
+  });
+
+  it("picks the longest matching @name", () => {
+    const named = [
+      ...users,
+      { id: "u-bob-jones", username: "bob.jones" },
+      { id: "u-bobby", username: "bobby" },
+    ];
+    const parsed = parse("ping @bob.jones now", {
+      users: named,
+      currentUserId: "u-alice",
+      multiUser: true,
+    });
+    expect(parsed).toMatchObject({ title: "ping now", assigneeId: "u-bob-jones", assigneeName: "bob.jones" });
+    const longer = parse("ping @bobby now", { users: named, currentUserId: "u-alice" });
+    expect(longer).toMatchObject({ title: "ping now", assigneeId: "u-bobby", assigneeName: "bobby" });
+  });
+});

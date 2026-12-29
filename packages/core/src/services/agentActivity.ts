@@ -13,6 +13,7 @@ export type AgentActivityRow = {
   boardId: string | null;
   action: string;
   actor: string | null;
+  userId: string | null;
   details: Record<string, unknown> | null;
   at: string;
   rowId: number;
@@ -35,6 +36,9 @@ const NON_VISIBLE_FIELDS = new Set([
   "recurrenceClock",
   "remindedAt",
   "reminderSeenAt",
+  "assignedAt",
+  "assignedBy",
+  "assignmentSeenAt",
   "updatedAt",
   "completedAt",
   "nextTaskId",
@@ -81,10 +85,61 @@ function unseenWhere(marker: SeenMarker) {
   return and(agent, isNotNull(A.taskId), sql`${A.seq} > ${marker.seq}::bigint`);
 }
 
-/** Unseen agent activity rows (all visible changes), oldest first. */
-export async function listUnseenAgentActivity(ctx: Ctx): Promise<AgentActivityRow[]> {
+async function taskAssignees(ctx: Ctx, ids: string[]): Promise<Map<string, string | null>> {
+  const out = new Map<string, string | null>();
+  for (const chunk of chunks(ids)) {
+    if (!chunk.length) continue;
+    const rows = await ctx.db
+      .select({ id: schema.tasks.id, assigneeId: schema.tasks.assigneeId })
+      .from(schema.tasks)
+      .where(inArray(schema.tasks.id, chunk));
+    for (const row of rows) out.set(row.id, row.assigneeId);
+  }
+  return out;
+}
+
+type VisibleActivity<T> = { rows: T[]; lineage: Map<string, string[]> };
+
+/**
+ * Keeps unseen agent events visible to this person, matching Home: their own agents' changes, or
+ * tasks whose assignee is them or unassigned, or whose main task is assigned to them.
+ */
+async function filterVisibleAgentActivity<T extends { taskId: string; userId: string | null }>(
+  ctx: Ctx,
+  rows: T[],
+): Promise<VisibleActivity<T>> {
+  const userId = ctx.userId;
+  if (userId === null) return { rows, lineage: new Map() };
+  if (!rows.length) return { rows: [], lineage: new Map() };
+  const lineage = await taskLineage(
+    ctx,
+    rows.map((row) => row.taskId),
+  );
+  const allIds = new Set<string>();
+  for (const row of rows) {
+    for (const id of lineage.get(row.taskId) ?? [row.taskId]) allIds.add(id);
+  }
+  const assigneeOf = await taskAssignees(ctx, [...allIds]);
+  const visible = rows.filter((row) => {
+    if (row.userId === userId) return true;
+    const chain = lineage.get(row.taskId) ?? [row.taskId];
+    const root = chain[chain.length - 1] ?? row.taskId;
+    const own = assigneeOf.get(row.taskId) ?? null;
+    const rootAssignee = assigneeOf.get(root) ?? null;
+    return own === userId || own === null || rootAssignee === userId;
+  });
+  return { rows: visible, lineage };
+}
+
+export type UnseenAgentActivity = {
+  rows: AgentActivityRow[];
+  lineage: Map<string, string[]>;
+};
+
+/** Unseen agent activity rows (all visible changes) with the task lineage they were filtered by. */
+export async function listUnseenAgentActivityWithLineage(ctx: Ctx): Promise<UnseenAgentActivity> {
   const marker = await resolveAgentSeenMarker(ctx);
-  if (!marker) return [];
+  if (!marker) return { rows: [], lineage: new Map() };
   const rows = await ctx.db
     .select({
       id: A.id,
@@ -92,6 +147,7 @@ export async function listUnseenAgentActivity(ctx: Ctx): Promise<AgentActivityRo
       boardId: A.boardId,
       action: A.action,
       actor: A.actor,
+      userId: A.userId,
       details: A.details,
       at: A.at,
       rowId: A.seq,
@@ -99,7 +155,7 @@ export async function listUnseenAgentActivity(ctx: Ctx): Promise<AgentActivityRo
     .from(A)
     .where(unseenWhere(marker))
     .orderBy(asc(A.seq));
-  return rows
+  const effective = rows
     .filter((row) => row.taskId !== null && isEffectiveAgentActivity(row.action, row.details))
     .map((row) => ({
       ...row,
@@ -107,6 +163,12 @@ export async function listUnseenAgentActivity(ctx: Ctx): Promise<AgentActivityRo
       rowId: Number(row.rowId),
       details: row.details ?? null,
     }));
+  return await filterVisibleAgentActivity(ctx, effective);
+}
+
+/** Unseen agent activity rows (all visible changes), oldest first. */
+export async function listUnseenAgentActivity(ctx: Ctx): Promise<AgentActivityRow[]> {
+  return (await listUnseenAgentActivityWithLineage(ctx)).rows;
 }
 
 /**
@@ -211,12 +273,18 @@ function effectiveAgentActivitySql() {
  * Roots whose unseen agent events are only comments that are still open questions. Those belong to
  * "Needs you", not to the list of changes.
  */
-export async function openQuestionOnlyRoots(ctx: Ctx, rows: AgentActivityRow[]): Promise<Set<string>> {
+export async function openQuestionOnlyRoots(
+  ctx: Ctx,
+  rows: AgentActivityRow[],
+  providedLineage?: Map<string, string[]>,
+): Promise<Set<string>> {
   if (!rows.length) return new Set();
-  const lineage = await taskLineage(
-    ctx,
-    rows.map((row) => row.taskId),
-  );
+  const lineage =
+    providedLineage ??
+    (await taskLineage(
+      ctx,
+      rows.map((row) => row.taskId),
+    ));
   const rootOf = (taskId: string): string => {
     const chain = lineage.get(taskId) ?? [taskId];
     return chain.at(-1) ?? taskId;
@@ -257,12 +325,16 @@ export async function loadAgentChangedTaskIds(ctx: Ctx): Promise<Set<string>> {
   const marker = await resolveAgentSeenMarker(ctx);
   if (!marker) return new Set();
   const rows = await ctx.db
-    .selectDistinct({ taskId: A.taskId })
+    .selectDistinct({ taskId: A.taskId, userId: A.userId })
     .from(A)
     .where(and(unseenWhere(marker), isNotNull(A.taskId), effectiveAgentActivitySql()));
   if (!rows.length) return new Set();
-  const changed = new Set(rows.map((row) => row.taskId as string));
-  const lineage = await taskLineage(ctx, [...changed]);
+  const { rows: visible, lineage } = await filterVisibleAgentActivity(
+    ctx,
+    rows.map((row) => ({ taskId: row.taskId as string, userId: row.userId })),
+  );
+  const changed = new Set(visible.map((row) => row.taskId));
+  if (!changed.size) return new Set();
   const out = new Set<string>();
   for (const id of changed) {
     for (const ancestor of lineage.get(id) ?? [id]) out.add(ancestor);

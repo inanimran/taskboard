@@ -54,4 +54,18 @@ describe("request guard", () => {
     expect(guard.begin()).not.toBeNull();
     expect(latest.current()).toBe(false);
   });
+
+  it("does not let an old claim's end free a newer running claim", () => {
+    const guard = createRequestGuard();
+    const first = guard.begin();
+    expect(first).not.toBeNull();
+    first?.end();
+    const second = guard.begin();
+    expect(second).not.toBeNull();
+    // An old claim ending late must not release the newer claim's slot.
+    first?.end();
+    expect(guard.begin()).toBeNull();
+    second?.end();
+    expect(guard.begin()).not.toBeNull();
+  });
 });

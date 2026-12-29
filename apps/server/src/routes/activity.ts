@@ -29,8 +29,11 @@ activityRoutes.get("/activity/unseen", async (c) => {
 });
 
 activityRoutes.get("/calendar", async (c) => {
-  const { from, to } = parseQuery(c, calendarQuerySchema);
-  return c.json(await calendarTasks(c.get("ctx"), from, to));
+  const { from, to, assigneeId } = parseQuery(c, calendarQuerySchema, {
+    lists: ["assigneeId"],
+    nonEmpty: ["assigneeId"],
+  });
+  return c.json(await calendarTasks(c.get("ctx"), from, to, { assigneeId }));
 });
 
 activityRoutes.get("/home", async (c) => {

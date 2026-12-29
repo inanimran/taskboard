@@ -1,5 +1,13 @@
 import { useQueryClient } from "@tanstack/react-query";
-import type { BoardProperty, PropertyValue, Task, TaskDependencyRef, TaskPatch } from "@taskboard/client";
+import type {
+  BoardProperty,
+  MeResponse,
+  PropertyValue,
+  Task,
+  TaskDependencyRef,
+  TaskPatch,
+  UserListItem,
+} from "@taskboard/client";
 import { api, errorMessage, isApiError } from "../api/client";
 import {
   useDeleteTask,
@@ -12,6 +20,7 @@ import {
 } from "../api/hooks";
 import { formatPropertyValue } from "../api/hooks/properties";
 import { type CachedTask, findTaskInCaches } from "../api/hooks/taskCaches";
+import { queryKeys } from "../api/keys";
 import { useMoveToDay } from "../components/home/useMoveToDay";
 import { useToast } from "../ui";
 import { formatDue, safeTimezone, timeFormatOf } from "./date";
@@ -147,6 +156,29 @@ export function useTaskActions() {
     );
   };
 
+  const assignAssignee = (
+    task: Named & Pick<Task, "assigneeId" | "assignee">,
+    assigneeId: string | null,
+    assignee?: { id: string; username: string } | null,
+  ) => {
+    const current = findTaskInCaches(qc, task.id) ?? task;
+    if (current.assigneeId === assigneeId) return;
+    const name = assigneeId
+      ? (assignee?.username ??
+        (current.assignee?.id === assigneeId ? current.assignee.username : undefined) ??
+        qc.getQueryData<UserListItem[]>(queryKeys.users)?.find((user) => user.id === assigneeId)?.username)
+      : null;
+    void save(
+      task,
+      { assigneeId },
+      {
+        title: name ? `Assigned ${nameOf(task)} to ${name}` : `Unassigned ${nameOf(task)}`,
+        problem: "Could not change the assignee",
+        undoMessage: `Restored the assignee of ${nameOf(task)}`,
+      },
+    );
+  };
+
   return {
     toggleDone,
     moveToDay: toDay.moveOne,
@@ -195,6 +227,15 @@ export function useTaskActions() {
           undoMessage: `Restored the repeat of ${nameOf(task)}`,
         },
       );
+    },
+    setAssignee: assignAssignee,
+    /** `I`: assign to me, or unassign when it is already mine. */
+    assignToMe: (task: Named & Pick<Task, "assigneeId" | "assignee">) => {
+      const me = qc.getQueryData<MeResponse>(queryKeys.auth)?.user;
+      if (!me) return;
+      const current = findTaskInCaches(qc, task.id) ?? task;
+      if (current.assigneeId === me.id) assignAssignee(task, null);
+      else assignAssignee(task, me.id, { id: me.id, username: me.username });
     },
     setPriority: (task: Named & Pick<Task, "priority">, priority: Task["priority"], label: string) => {
       if (priority === task.priority) return;

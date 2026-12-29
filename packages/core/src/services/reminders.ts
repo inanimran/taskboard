@@ -1,5 +1,6 @@
 import * as schema from "@taskboard/database/schema";
-import { and, asc, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { reminderInstant } from "../recurrence";
 import { logActivity } from "./activity";
@@ -11,11 +12,28 @@ const A = schema.tasks;
 const liveTask = isNull(A.deletedAt);
 
 /**
- * Fires every open reminder whose time has come and returns the fired tasks. Each task is locked
- * and checked again before its stamp (`remindedAt`) is written, so a reminder never fires twice, nor
- * for a task that was completed or moved to another day meanwhile.
+ * The one recipient of a task's reminder: an enabled assignee, else an enabled creator, else the
+ * installation owner. Shared by Home, the sidebar count, confirming and live delivery.
  */
-export async function fireDueReminders(ctx: Ctx, at: Date): Promise<Task[]> {
+export function reminderRecipientSql(
+  assigneeId: AnyPgColumn | SQL,
+  createdByUserId: AnyPgColumn | SQL,
+): SQL<string | null> {
+  return sql<string | null>`coalesce(
+    (select u.id from users u where u.id = ${assigneeId} and u.disabled_at is null),
+    (select u.id from users u where u.id = ${createdByUserId} and u.disabled_at is null),
+    (select u.id from users u where u.role = 'owner')
+  )`;
+}
+
+export type FiredReminder = { task: Task; recipientId: string | null };
+
+/**
+ * Fires every open reminder whose time has come and returns the fired tasks with their current
+ * recipient. Each task is locked and checked again before its stamp (`remindedAt`) is written, so a
+ * reminder never fires twice, nor for a task that was completed or moved to another day meanwhile.
+ */
+export async function fireDueReminders(ctx: Ctx, at: Date): Promise<FiredReminder[]> {
   const iso = at.toISOString();
   const onActiveBoard = sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`;
   const due = await ctx.db
@@ -32,11 +50,11 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<Task[]> {
       ),
     )
     .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
-  const firedRows: (typeof A.$inferSelect)[] = [];
+  const firedRows: Array<{ row: typeof A.$inferSelect; recipient: string | null }> = [];
   for (const row of due) {
     const instant = reminderInstant(dueFieldsOf(row).dueAt, row.remindOffset, ctx.sharedTz);
     if (!instant || instant.getTime() > at.getTime()) continue;
-    let after: typeof A.$inferSelect | null;
+    let after: { row: typeof A.$inferSelect; recipient: string | null } | null;
     try {
       after = await tx(ctx, async (ctx) => {
         const fresh = (await lockTasks(ctx, [row.id])).get(row.id);
@@ -56,7 +74,18 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<Task[]> {
           .set({ remindedAt: iso })
           .where(and(eq(A.id, row.id), onActiveBoard));
         if (!result.rowCount) return null;
-        emitChange(ctx, { entity: "task", id: row.id, boardId: fresh.boardId, action: "reminder" });
+        const [recipientRow] = await ctx.db
+          .select({ recipient: reminderRecipientSql(A.assigneeId, A.createdByUserId) })
+          .from(A)
+          .where(eq(A.id, row.id))
+          .limit(1);
+        emitChange(ctx, {
+          entity: "task",
+          id: row.id,
+          boardId: fresh.boardId,
+          action: "reminder",
+          ...(recipientRow?.recipient ? { audience: { userIds: [recipientRow.recipient] } } : {}),
+        });
         await logActivity(ctx, {
           taskId: row.id,
           boardId: fresh.boardId,
@@ -64,7 +93,7 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<Task[]> {
           details: { remindedAt: iso },
         });
         const [updated] = await ctx.db.select().from(A).where(eq(A.id, row.id)).limit(1);
-        return updated ?? null;
+        return updated ? { row: updated, recipient: recipientRow?.recipient ?? null } : null;
       });
     } catch (err) {
       try {
@@ -77,7 +106,11 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<Task[]> {
     }
     if (after) firedRows.push(after);
   }
-  return await tasksDto(ctx, firedRows);
+  const tasks = await tasksDto(
+    ctx,
+    firedRows.map((item) => item.row),
+  );
+  return tasks.map((task, index) => ({ task, recipientId: firedRows[index]?.recipient ?? null }));
 }
 
 export type ReminderState = { remindedAt: string | null; reminderSeenAt: string | null };
@@ -137,17 +170,26 @@ export async function confirmReminders(ctx: Ctx, ids: string[]): Promise<string[
     for (const id of ids) resolved.push(await resolveTaskId(ctx, id));
     const unique = [...new Set(resolved)];
     const rows = await lockTasks(ctx, unique);
+    if (!ctx.userId) return [];
+    const userId = ctx.userId;
+    const recipientRows = await ctx.db
+      .select({ id: A.id, recipient: reminderRecipientSql(A.assigneeId, A.createdByUserId) })
+      .from(A)
+      .where(inArray(A.id, unique));
+    const recipients = new Map(recipientRows.map((row) => [row.id, row.recipient]));
     const confirmed: string[] = [];
     const nowIso = ctx.now().toISOString();
     for (const id of unique) {
       const row = rows.get(id);
       if (!row || row.deletedAt || !row.remindedAt || row.reminderSeenAt) continue;
+      if (recipients.get(id) !== userId) continue;
       await ctx.db.update(A).set({ reminderSeenAt: nowIso, updatedAt: nowIso }).where(eq(A.id, id));
       emitChange(ctx, {
         entity: "task",
         id: row.id,
         boardId: row.boardId,
         action: "reminder_confirmed",
+        audience: { userIds: [userId] },
       });
       confirmed.push(row.id);
     }
