@@ -26,6 +26,7 @@ import {
 } from "./dependencies";
 import { validateLabelIds } from "./labels";
 import { lockFound, lockSubtree, lockTask, lockTasks } from "./locks";
+import { memberRole } from "./memberRole";
 import { syncMentions } from "./mentions";
 import { applyTaskProperties, migrateTaskPropertyValues, type PropertyChangeMap } from "./properties";
 import { reminderStateAfterEdit, reminderStateFor } from "./reminders";
@@ -162,8 +163,8 @@ async function lockForNewTask(
 
 /**
  * Checks that an assignee exists and is enabled, locking their account row after the task's locks
- * so a concurrent disable waits (or this waits for it) and the task never lands on a just-disabled
- * account. Re-sending the current assignee is a no-op, even when that account is disabled. Only an
+ * so a concurrent disable or removal waits (or this waits for it) and the task never lands on an
+ * account that just lost its access. Re-sending the current assignee is a no-op, even when that account is disabled. Only an
  * undo passes `onDisabledRestored`, which lets it put a disabled account back.
  */
 export async function validateAssignee(
@@ -181,7 +182,9 @@ export async function validateAssignee(
     .where(eq(schema.workspaceMembers.userId, assigneeId))
     .limit(1);
   const [user] = opts.lock === false ? await query : await query.for("share", { of: schema.users });
-  if (!user) throw new ServiceError("invalid", "assigneeId: user not found");
+  // Whoever was removed while this waited for the lock is still in that answer, but not in a new one.
+  const left = opts.lock !== false && (await memberRole(ctx, assigneeId, { includeDisabled: true })) === null;
+  if (!user || left) throw new ServiceError("invalid", "assigneeId: user not found");
   if (user.disabledAt !== null) {
     if (!opts.onDisabledRestored) {
       throw new ServiceError("invalid", `assigneeId: "${user.username}" is disabled`);

@@ -52,7 +52,7 @@ describe("API tokens", () => {
     expect(stored.tokenHash).not.toBe(token);
     expect(JSON.stringify(stored)).not.toContain(token);
 
-    const listed = await listApiTokens(db, "u1");
+    const listed = await listApiTokens(db, { userId: "u1", workspaceId });
     expect(listed).toHaveLength(1);
     expect(listed[0]).not.toHaveProperty("tokenHash");
 
@@ -75,15 +75,21 @@ describe("API tokens", () => {
     await addUser(db, "u1", "alex");
     const { token, record } = await createApiToken(db, { userId: "u1", workspaceId }, "agent", T0);
 
-    expect(await revokeAnyApiToken(db, "u1", record.id, T0)).toMatchObject({ revoked: true });
+    expect(await revokeAnyApiToken(db, { actorId: "u1", workspaceId, id: record.id }, T0)).toMatchObject({
+      revoked: true,
+    });
     expect(await verifyApiToken(db, token, T0)).toBeNull();
-    expect(await isApiTokenActive(db, record.id)).toBe(false);
-    expect(await listApiTokens(db, "u1")).toEqual([]);
+    expect(await isApiTokenActive(db, { workspaceId, id: record.id })).toBe(false);
+    expect(await listApiTokens(db, { userId: "u1", workspaceId })).toEqual([]);
 
     const later = new Date(T0.getTime() + 60_000);
-    expect(await revokeAnyApiToken(db, "u1", record.id, later)).toMatchObject({ revoked: false });
+    expect(await revokeAnyApiToken(db, { actorId: "u1", workspaceId, id: record.id }, later)).toMatchObject({
+      revoked: false,
+    });
     expect((await storedToken(db)).revokedAt).toBe(T0.toISOString());
-    expect((await listApiTokens(db, "u1", { includeRevoked: true }))[0]?.revokedAt).toBe(T0.toISOString());
+    expect(
+      (await listApiTokens(db, { userId: "u1", workspaceId }, { includeRevoked: true }))[0]?.revokedAt,
+    ).toBe(T0.toISOString());
   });
 
   it("rejects parallel creates of the same active name and allows reusing a revoked name", async () => {
@@ -106,7 +112,9 @@ describe("API tokens", () => {
     await createApiToken(db, { userId: "u1", workspaceId }, "AGENT", T0);
     const active = (await db.select().from(schema.apiTokens)).find((row) => row.name === "agent");
     if (!active) throw new Error("active token missing");
-    expect(await revokeAnyApiToken(db, "u1", active.id, T0)).toMatchObject({ revoked: true });
+    expect(await revokeAnyApiToken(db, { actorId: "u1", workspaceId, id: active.id }, T0)).toMatchObject({
+      revoked: true,
+    });
     const recreated = await createApiToken(db, { userId: "u1", workspaceId }, "agent", T0);
     expect(recreated.record.name).toBe("agent");
   });
@@ -118,21 +126,33 @@ describe("API tokens", () => {
     const first = await createApiToken(db, { userId: "u1", workspaceId }, "agent", T0);
     const second = await createApiToken(db, { userId: "u2", workspaceId }, "agent", T0);
 
-    expect((await listApiTokens(db, "u1")).map((item) => item.id)).toEqual([first.record.id]);
-    expect((await listApiTokens(db, "u2")).map((item) => item.id)).toEqual([second.record.id]);
+    expect((await listApiTokens(db, { userId: "u1", workspaceId })).map((item) => item.id)).toEqual([
+      first.record.id,
+    ]);
+    expect((await listApiTokens(db, { userId: "u2", workspaceId })).map((item) => item.id)).toEqual([
+      second.record.id,
+    ]);
 
-    await expect(revokeAnyApiToken(db, "u1", second.record.id, T0)).rejects.toMatchObject({
+    await expect(
+      revokeAnyApiToken(db, { actorId: "u1", workspaceId, id: second.record.id }, T0),
+    ).rejects.toMatchObject({
       code: "forbidden",
     });
     expect(await verifyApiToken(db, second.token, T0)).toMatchObject({
       id: second.record.id,
       userId: "u2",
     });
-    expect(await revokeAnyApiToken(db, "u1", first.record.id, T0)).toMatchObject({ revoked: true });
-    expect((await listApiTokens(db, "u2")).map((item) => item.id)).toEqual([second.record.id]);
-    expect((await listApiTokens(db, "u1", { includeRevoked: true })).map((item) => item.id)).toEqual([
-      first.record.id,
+    expect(
+      await revokeAnyApiToken(db, { actorId: "u1", workspaceId, id: first.record.id }, T0),
+    ).toMatchObject({ revoked: true });
+    expect((await listApiTokens(db, { userId: "u2", workspaceId })).map((item) => item.id)).toEqual([
+      second.record.id,
     ]);
+    expect(
+      (await listApiTokens(db, { userId: "u1", workspaceId }, { includeRevoked: true })).map(
+        (item) => item.id,
+      ),
+    ).toEqual([first.record.id]);
   });
   it("refuses to create a token while the account is disabled", async () => {
     const db = await newDb();

@@ -517,6 +517,9 @@ export function createClient(options: ClientOptions) {
         request<InspectedLink>("/auth/link", { method: "POST", body: { token } }),
       acceptLink: (input: AcceptLinkInput) =>
         request<LoginResponse>("/auth/link/accept", { method: "POST", body: input }),
+      /** Uses an invite as the account that is signed in. */
+      joinWithLink: (token: string) =>
+        request<LoginResponse>("/auth/link/accept", { method: "POST", body: { token, join: true } }),
       logout: () => request<void>("/auth/logout", { method: "POST" }),
       me: () => request<MeResponse>("/auth/me"),
     },

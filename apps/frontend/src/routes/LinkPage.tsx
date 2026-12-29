@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import type { InspectedLink, MeResponse, User } from "@taskboard/client";
+import type { InspectedLink, MeResponse, SignedInUser } from "@taskboard/client";
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, isApiError } from "../api/client";
 import { useLogout, useMe } from "../api/hooks";
@@ -180,7 +180,7 @@ export function LinkPage() {
     setAttempt((value) => value + 1);
   };
 
-  const finish = (kind: "invite" | "reset", user: User) => {
+  const finish = (kind: "invite" | "reset", user: SignedInUser) => {
     qc.setQueryData<MeResponse>(queryKeys.auth, { user, token: null });
     void qc.invalidateQueries({ predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0] });
     if (kind === "reset") toast({ title: "Password updated", variant: "success" });

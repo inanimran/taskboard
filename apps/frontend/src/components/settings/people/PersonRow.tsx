@@ -6,7 +6,9 @@ import { type PersonActions, roleLabel } from "../../../lib/peopleLogic";
 import { Badge, Tooltip } from "../../../ui";
 import { PersonMenu, type PersonMenuHandlers } from "./PersonMenu";
 
-function lastActiveText(lastActivityAt: string | null): string {
+/** Empty when the server leaves it out: only who manages accounts sees when one was last used. */
+function lastActiveText(lastActivityAt: string | null | undefined): string {
+  if (lastActivityAt === undefined) return "";
   return lastActivityAt ? formatRelativeTime(lastActivityAt) : "Never";
 }
 
@@ -183,8 +185,14 @@ export function PersonRow({
           ) : (
             <span>{roleLabel(user.role)}</span>
           )}
-          <span aria-hidden="true">·</span>
-          <span className="tabular-nums">{user.lastActivityAt ? `Active ${relatable}` : "Never active"}</span>
+          {user.lastActivityAt !== undefined && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">
+                {user.lastActivityAt ? `Active ${relatable}` : "Never active"}
+              </span>
+            </>
+          )}
           {user.disabled && (user.openTasks ?? 0) > 0 && (
             <>
               <span aria-hidden="true">·</span>

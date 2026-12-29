@@ -12,8 +12,9 @@ export function isDemotion(from: UserRole, to: UserRole): boolean {
 }
 
 /**
- * Account management: changing roles, passwords, usernames, emails, enabled state and links.
- * Owners manage admins and members; admins manage members only.
+ * On the server: accounts with their server roles, passwords, usernames, emails, reset links and
+ * whether they are turned on. Both roles are those on the server. The owner manages admins and
+ * members; an admin manages members only.
  */
 export function canManageAccount(actorRole: UserRole | null, targetRole: UserRole | null): boolean {
   if (!actorRole || !targetRole) return false;
@@ -23,8 +24,9 @@ export function canManageAccount(actorRole: UserRole | null, targetRole: UserRol
 }
 
 /**
- * Member-level management: default stages, deleting comments and revoking keys. Kept as its own
- * named rule so workspaces can let the two permissions differ later.
+ * In a workspace: its people and their roles, links into it, shared settings, deleting comments and
+ * removing keys. Both roles are those in that workspace. The same steps as on the server, but the
+ * two never mix: a role on the server gives no right in a workspace, and the other way round.
  */
 export function canManageMember(actorRole: UserRole | null, targetRole: UserRole | null): boolean {
   return canManageAccount(actorRole, targetRole);

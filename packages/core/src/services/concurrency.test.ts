@@ -1,10 +1,16 @@
 import { closeDb, type Db, openDb } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
-import { updateUserAdmin } from "@taskboard/platform";
+import {
+  addWorkspaceMember,
+  createApiToken,
+  removeWorkspaceMember,
+  updateUserAdmin,
+  verifyApiToken,
+} from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
 import { eq, isNull, sql } from "drizzle-orm";
-import { expect, it, onTestFinished } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { type Ctx, createCtx, emitChange, snapshot, tx } from "../ctx";
 import { createTestCtx, testDb } from "../testing";
 import {
@@ -548,6 +554,82 @@ it("lets two assignments to one person run together while turning that account o
   const rows = await ctx.ws.select({ id: A.id, assigneeId: A.assigneeId }).from(A);
   expect(rows).toHaveLength(2);
   expect(rows.every((row) => row.assigneeId === bobId)).toBe(true);
+});
+
+describe("removing somebody from the workspace", () => {
+  async function withBob() {
+    const ctx = await setup({ actor: "owner", role: "owner" });
+    const bob = await createTestCtx({ db: testDb(ctx), actor: "bob" });
+    const bobId = String(bob.userId);
+    const member = { workspaceId: ctx.workspace.id, userId: bobId };
+    const remove = (c: Ctx) => removeWorkspaceMember(testDb(c), member, { actorId: String(ctx.userId) });
+    const board = await createBoard(ctx, { name: "Work" });
+    const task = await createTask(ctx, {
+      boardId: board.id,
+      title: "Weekly",
+      dueAt: "2026-03-02",
+      recurrence: "weekly",
+    });
+    return { ctx, bob, bobId, member, remove, task };
+  }
+
+  it("and giving them a task leaves a task of nobody, or one that was theirs before", async () => {
+    const { ctx, bobId, member, remove, task } = await withBob();
+    const give = (c: Ctx) => updateTask(c, task.id, { assigneeId: bobId });
+    expect(codeOf(await race(ctx, remove, give))).toBe("invalid");
+    expect((await rowOf(ctx, task.id))?.assigneeId).toBeNull();
+
+    await addWorkspaceMember(testDb(ctx), { ...member, role: "member" }, new Date());
+    expect((await race(ctx, give, remove)).error).toBeUndefined();
+    expect((await getTask(ctx, task.id))?.assignee).toMatchObject({ id: bobId, disabled: true });
+  });
+
+  it("never gives them a copy, a next repeat or a task back by undo", async () => {
+    const { ctx, bobId, member, remove, task } = await withBob();
+    await updateTask(ctx, task.id, { assigneeId: bobId });
+    const back = () => addWorkspaceMember(testDb(ctx), { ...member, role: "member" }, new Date());
+    const others = async () =>
+      (await ctx.ws.select().from(A)).filter((row) => row.id !== task.id).map((row) => row.assigneeId);
+
+    expect((await race(ctx, remove, (c) => duplicateTask(c, task.id))).error).toBeUndefined();
+    expect(await others()).toEqual([null]);
+    await back();
+    expect((await race(ctx, remove, (c) => completeTask(c, task.id))).error).toBeUndefined();
+    expect(await others()).toEqual([null, null]);
+    await back();
+    const { batchId } = await bulkUpdateTasks(ctx, [task.id], { assigneeId: null });
+    expect((await race(ctx, remove, (c) => undoBatch(c, String(batchId)))).error).toBeUndefined();
+    expect((await rowOf(ctx, task.id))?.assigneeId).toBeNull();
+  });
+
+  it("lets a comment they are just sending in, and none after that", async () => {
+    const { ctx, bob, bobId, remove, task } = await withBob();
+    const held = await hold(bob, (c) => createComment(c, task.id, "Last"));
+    // Neither waits for the other, so nobody can put off being removed.
+    await remove(waiterOf(ctx));
+    await held.commit();
+    const [comment] = await ctx.ws.select().from(schema.taskComments);
+    expect(comment).toMatchObject({ body: "Last", authorUserId: bobId });
+  });
+
+  it("leaves no key that works, whichever comes first", async () => {
+    const { ctx, bobId, member, remove } = await withBob();
+    const makeKey = (c: Ctx) => createApiToken(testDb(c), member, "agent", new Date());
+    expect(codeOf(await race(ctx, remove, makeKey))).toBe("not_found");
+    await addWorkspaceMember(testDb(ctx), { ...member, role: "member" }, new Date());
+    let raw = "";
+    const made = await race(
+      ctx,
+      async (c) => {
+        raw = (await makeKey(c)).token;
+      },
+      remove,
+    );
+    expect(made.error).toBeUndefined();
+    expect(await verifyApiToken(testDb(ctx), raw, new Date())).toBeNull();
+    const keys = await testDb(ctx).select().from(schema.apiTokens).where(eq(schema.apiTokens.userId, bobId));
+    expect(keys.map((key) => key.revokedAt === null)).toEqual([false]);
+  });
 });
 
 it("restarts a bulk edit when a task it did not lock becomes live while it waited", async () => {

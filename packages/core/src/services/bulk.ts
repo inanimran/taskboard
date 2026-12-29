@@ -983,6 +983,11 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
         else reminderOps.set(op.taskId, [op]);
       }
     }
+    // Nobody who gets a task back here is turned off or removed before it is written.
+    await activeUserIds(
+      ctx,
+      batch.ops.flatMap((op) => (op.field === "assigneeId" && typeof op.from === "string" ? [op.from] : [])),
+    );
     const deleteBatchIds = new Set<string>();
     for (const op of batch.ops) {
       if (op.field === "__trash_batch" && typeof op.to === "string") deleteBatchIds.add(op.to);

@@ -95,7 +95,9 @@ export type StageDeleteInput = DeleteStageOptions;
 export type TokenCreateInput = { name: string };
 export type CreateTokenResponse = { token: string; record: ApiTokenRecord };
 export type ListedApiToken = ApiTokenRecord & { username: string };
-export type LoginResponse = { user: User };
+/** The signed-in person: `role` is theirs in the workspace they work in, `serverRole` on the server. */
+export type SignedInUser = User & { serverRole: User["role"] };
+export type LoginResponse = { user: SignedInUser };
 export type SetupStatus = { needed: boolean };
 export type SetupAccountInput = {
   code: string;
@@ -103,24 +105,32 @@ export type SetupAccountInput = {
   email: string;
   password: string;
   timezone?: string;
+  /** Name of the first workspace; "Workspace" without it. */
+  workspaceName?: string;
 };
 export type UsernameChangeInput = { current: string; username: string };
 export type EmailChangeInput = { current: string; email: string };
 export type UserRole = User["role"];
 export type PublicUser = { id: string; username: string; disabled: boolean };
+/** Somebody who left the workspace with open tasks; listed so these can be found and reassigned. */
+export type FormerUser = PublicUser & { former: true; openTasks: number };
 export type AdminUser = PublicUser & {
   email: string;
+  /** The role in the workspace. */
   role: UserRole;
   disabledAt: string | null;
   createdAt: string;
-  lastActivityAt: string | null;
+  /** This and `serverRole` are only there for who manages accounts on the server. */
+  lastActivityAt?: string | null;
+  serverRole?: UserRole;
   /** Only in the admin answer of GET /users: open live tasks assigned to this person. */
   openTasks?: number;
 };
-export type UserListItem = PublicUser | AdminUser;
+export type UserListItem = PublicUser | FormerUser | AdminUser;
 export type CreateUserInput = { username: string; email: string; password: string; role: UserRole };
 export type UpdateUserInput = {
   role?: UserRole;
+  serverRole?: UserRole;
   disabled?: boolean;
   username?: string;
   email?: string;
@@ -138,7 +148,8 @@ export type UserLink = {
 };
 export type CreateUserLinkInput = { kind: "invite"; role: UserRole } | { kind: "reset"; userId: string };
 export type CreatedUserLink = { link: UserLink; path: string };
-export type InspectedLink = { kind: "invite" } | { kind: "reset"; username: string };
+export type InspectedLink =
+  { kind: "invite"; workspaceName: string; role: UserRole } | { kind: "reset"; username: string };
 export type AcceptLinkInput = {
   token: string;
   password: string;
@@ -147,7 +158,7 @@ export type AcceptLinkInput = {
   timezone?: string;
 };
 export type MeResponse = {
-  user: User | null;
+  user: SignedInUser | null;
   token: (Pick<ApiTokenRecord, "id" | "name" | "prefix"> & { userId?: string }) | null;
 };
 export type TrashListResult = { items: TrashItem[]; total: number };

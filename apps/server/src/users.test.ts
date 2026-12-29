@@ -275,7 +275,7 @@ describe("user links API", () => {
     const inspect = await publicLink(app, token);
     expect(inspect.status).toBe(200);
     expect(inspect.headers.get("cache-control")).toBe("no-store");
-    expect(await json(inspect)).toEqual({ kind: "invite" });
+    expect(await json(inspect)).toEqual({ kind: "invite", workspaceName: "Workspace", role: "member" });
 
     const revoked = await app.request(`/api/v1/users/links/${createdId}`, sessionInit(cookie, "DELETE"));
     expect(revoked.status).toBe(204);
@@ -345,7 +345,11 @@ describe("user links API", () => {
     });
     expect(taken.status).toBe(409);
     expect(await json(taken)).toMatchObject({ error: { message: "That username is already taken" } });
-    expect(await json(await publicLink(app, link.token))).toEqual({ kind: "invite" });
+    expect(await json(await publicLink(app, link.token))).toEqual({
+      kind: "invite",
+      workspaceName: "Workspace",
+      role: "admin",
+    });
 
     const raced = await Promise.all([
       acceptLink(app, {
@@ -643,13 +647,21 @@ describe("user links API", () => {
     const link = await createLink(app, ownerCookie, { kind: "reset", userId: member.id });
     expect((await publicLink(app, link.token)).status).toBe(200);
     expect(
-      (await app.request(`/api/v1/users/${member.id}`, sessionInit(ownerCookie, "PATCH", { role: "admin" })))
-        .status,
+      (
+        await app.request(
+          `/api/v1/users/${member.id}`,
+          sessionInit(ownerCookie, "PATCH", { serverRole: "admin" }),
+        )
+      ).status,
     ).toBe(200);
     expect((await publicLink(app, link.token)).status).toBe(400);
     expect(
-      (await app.request(`/api/v1/users/${member.id}`, sessionInit(ownerCookie, "PATCH", { role: "member" })))
-        .status,
+      (
+        await app.request(
+          `/api/v1/users/${member.id}`,
+          sessionInit(ownerCookie, "PATCH", { serverRole: "member" }),
+        )
+      ).status,
     ).toBe(200);
     expect((await publicLink(app, link.token)).status).toBe(400);
     expect(

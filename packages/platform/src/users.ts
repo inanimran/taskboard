@@ -1,14 +1,17 @@
 import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
-import { sessions, type UserRole, userLinks, users } from "@taskboard/database/schema";
-import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
+import { sessions, type UserRole, users } from "@taskboard/database/schema";
+import { asc, eq, or, sql } from "drizzle-orm";
 import { initializePlatformAccount } from "./accountInit";
 import { ServiceError } from "./errors";
+import { revokeInvitesOf } from "./invites";
+import { revokeResetLinksOf } from "./resetLinks";
 import { canManageAccount, canManageMember, isDemotion } from "./roles";
 import { createSession } from "./sessions";
 import { normalizeTimezone } from "./timezone";
 import { platformTransaction } from "./transaction";
-import { addWorkspaceMember, createFirstWorkspace, firstWorkspaceOf, setWorkspaceRole } from "./workspaces";
+import { lockAccess } from "./workspaceAccess";
+import { addWorkspaceMember, createFirstWorkspace } from "./workspaces";
 
 const DEFAULT_SCRYPT_N = 2 ** 15;
 const SCRYPT_R = 8;
@@ -31,10 +34,25 @@ type UserRow = typeof users.$inferSelect;
 /** A user as the rest of the app sees it; the password hash never leaves this module. */
 export type User = Omit<UserRow, "passwordHash" | "lastActiveAt">;
 
-export type BootstrapUserInput = { username: string; email: string; password: string; timezone?: string };
-export type CreateUserInput = { username: string; email: string; password: string; role: string };
+export type BootstrapUserInput = {
+  username: string;
+  email: string;
+  password: string;
+  timezone?: string;
+  /** Name of the workspace that comes with the first account. */
+  workspaceName?: string;
+};
+/** `role` is the one in the workspace; on the server every new account starts as a member. */
+export type CreateUserInput = {
+  username: string;
+  email: string;
+  password: string;
+  workspaceId: string;
+  role: string;
+};
 export type CredentialUpdate = { username?: string; email?: string; password?: string };
 export type AdminUserPatch = {
+  /** The role on the server. */
   role?: string;
   disabled?: boolean;
   username?: string;
@@ -86,9 +104,10 @@ export function assertCanManage(actor: User, targetRole: UserRole | null): void 
   }
 }
 
-export function assertCanManageMember(actor: User, targetRole: UserRole | null): void {
-  if (!canManageMember(actor.role, targetRole)) {
-    throw new ServiceError("forbidden", manageRefusal(actor.role, targetRole));
+/** The same for a workspace, with the roles both people have in it. */
+export function assertCanManageMember(actorRole: UserRole, targetRole: UserRole | null): void {
+  if (!canManageMember(actorRole, targetRole)) {
+    throw new ServiceError("forbidden", manageRefusal(actorRole, targetRole));
   }
 }
 
@@ -331,7 +350,11 @@ export async function bootstrapUser(
       .returning();
     if (!row) throw new ServiceError("not_found", "user not found");
     const txDb = tx as unknown as Db;
-    const workspaceId = await createFirstWorkspace(txDb, row.id, now);
+    const workspaceId = await createFirstWorkspace(
+      txDb,
+      { ownerId: row.id, ...(input.workspaceName === undefined ? {} : { name: input.workspaceName }) },
+      now,
+    );
     await initializePlatformAccount(txDb, { userId: row.id, workspaceId }, now, {
       timezone,
       firstShared: timezone !== null,
@@ -361,7 +384,11 @@ export async function bootstrapUserWithSession(
       .returning();
     if (!row) throw new ServiceError("not_found", "user not found");
     const txDb = tx as unknown as Db;
-    const workspaceId = await createFirstWorkspace(txDb, row.id, now);
+    const workspaceId = await createFirstWorkspace(
+      txDb,
+      { ownerId: row.id, ...(input.workspaceName === undefined ? {} : { name: input.workspaceName }) },
+      now,
+    );
     await initializePlatformAccount(txDb, { userId: row.id, workspaceId }, now, {
       timezone,
       firstShared: timezone !== null,
@@ -371,7 +398,10 @@ export async function bootstrapUserWithSession(
   });
 }
 
-/** Creates an account below the acting enabled manager. */
+/**
+ * Creates an account in a workspace. That takes both rights: managing accounts on the server, and
+ * managing people with this role in the workspace.
+ */
 export async function createUser(db: Db, input: CreateUserInput, opts: AdminWriteOptions): Promise<User> {
   const username = validateUsername(input.username);
   const email = validateEmail(input.email);
@@ -380,17 +410,18 @@ export async function createUser(db: Db, input: CreateUserInput, opts: AdminWrit
   try {
     return await platformTransaction(db, async (tx) => {
       const txDb = tx as unknown as Db;
-      const locked = await lockUsers(txDb, [opts.actorId]);
-      const actor = actorOf(locked, opts.actorId);
-      assertCanManage(actor, role);
+      const { workspaceId } = input;
+      const actor = actorOf(await lockUsers(txDb, [opts.actorId]), opts.actorId);
+      assertCanManage(actor, "member");
+      const { actorRole } = await lockAccess(txDb, { workspaceId, actorId: actor.id });
+      assertCanManageMember(actorRole, role);
       const [row] = await tx
         .insert(users)
-        .values({ id: randomUUID(), username, email, passwordHash, role })
+        .values({ id: randomUUID(), username, email, passwordHash, role: "member" })
         .returning();
       if (!row) throw new ServiceError("not_found", "user not found");
       const now = opts.now ?? new Date();
-      const workspaceId = await firstWorkspaceOf(txDb, actor.id);
-      await addWorkspaceMember(txDb, { workspaceId, userId: row.id, role: row.role }, now);
+      await addWorkspaceMember(txDb, { workspaceId, userId: row.id, role }, now);
       await initializePlatformAccount(txDb, { userId: row.id, workspaceId }, now, { timezone: null });
       return userFromRow(row);
     });
@@ -407,14 +438,11 @@ export async function listUsers(db: Db): Promise<User[]> {
 
 export type UserWithActivity = User & { lastActivityAt: string | null };
 
-/** One account with its stored last activity. */
-export async function getUserWithActivity(db: Db, id: string): Promise<UserWithActivity | null> {
-  const [row] = await db.select().from(users).where(eq(users.id, id)).limit(1);
-  return row ? { ...userFromRow(row), lastActivityAt: row.lastActiveAt } : null;
-}
-
-/** Every account with its stored last activity, oldest first. */
-export async function listUsersWithActivity(db: Db): Promise<UserWithActivity[]> {
+/** Every account with its stored last activity, oldest first, for the server's owner and admins. */
+export async function listAccounts(db: Db, actorId: string): Promise<UserWithActivity[]> {
+  const actor = await getUser(db, actorId);
+  if (!actor || actor.disabledAt !== null) throw new ServiceError("forbidden", "Only an admin can do that");
+  assertCanManage(actor, "member");
   const rows = await db.select().from(users).orderBy(asc(users.createdAt), asc(users.id));
   return rows.map((row) => ({ ...userFromRow(row), lastActivityAt: row.lastActiveAt }));
 }
@@ -450,17 +478,7 @@ export async function setUserCredentials(
       await tx.update(users).set(update).where(eq(users.id, row.id));
       if (update.passwordHash !== undefined) {
         await tx.delete(sessions).where(eq(sessions.userId, row.id));
-        await tx
-          .update(userLinks)
-          .set({ revokedAt: nowIso })
-          .where(
-            and(
-              eq(userLinks.kind, "reset"),
-              eq(userLinks.userId, row.id),
-              isNull(userLinks.usedAt),
-              isNull(userLinks.revokedAt),
-            ),
-          );
+        await revokeResetLinksOf(tx, row.id, nowIso);
       }
       return userFromRow({
         ...row,
@@ -487,22 +505,14 @@ export async function adminSetUserPassword(
     const txDb = tx as unknown as Db;
     const locked = await lockUsers(txDb, [opts.actorId, userId]);
     const actor = actorOf(locked, opts.actorId);
+    // First, so that nobody without the right learns whether an account exists.
+    assertCanManage(actor, "member");
     const target = locked.get(userId);
     if (!target) throw new ServiceError("not_found", "user not found");
     assertCanManage(actor, target.role);
     await tx.update(users).set({ passwordHash }).where(eq(users.id, target.id));
     await tx.delete(sessions).where(eq(sessions.userId, target.id));
-    await tx
-      .update(userLinks)
-      .set({ revokedAt: nowIso })
-      .where(
-        and(
-          eq(userLinks.kind, "reset"),
-          eq(userLinks.userId, target.id),
-          isNull(userLinks.usedAt),
-          isNull(userLinks.revokedAt),
-        ),
-      );
+    await revokeResetLinksOf(tx, target.id, nowIso);
     return { ...target };
   });
 }
@@ -515,8 +525,8 @@ type AdminUpdateSet = {
 };
 
 /**
- * Changes an account below the acting manager: role, enabled state, username or email. Locks both
- * user rows in id order so a just-demoted or disabled actor cannot finish a change.
+ * Changes an account below the acting manager on the server: its server role, enabled state, username
+ * or email. Roles in workspaces stay as they are. Locks both user rows in id order so a just-demoted or disabled actor cannot finish a change.
  */
 export async function updateUserAdmin(
   db: Db,
@@ -535,10 +545,12 @@ export async function updateUserAdmin(
     await platformTransaction(db, async (tx) => {
       const txDb = tx as unknown as Db;
       const locked = await lockUsers(txDb, [opts.actorId, userId]);
+      const actor = opts.local ? null : actorOf(locked, opts.actorId);
+      // First, so that nobody without the right learns whether an account exists.
+      if (actor && userId !== actor.id) assertCanManage(actor, "member");
       const target = locked.get(userId);
       if (!target) throw new ServiceError("not_found", "user not found");
-      if (!opts.local) {
-        const actor = actorOf(locked, opts.actorId);
+      if (actor) {
         if (patch.disabled === true && userId === opts.actorId) {
           throw new ServiceError("forbidden", "You can't disable your own account");
         }
@@ -557,34 +569,14 @@ export async function updateUserAdmin(
       if (Object.keys(values).length) {
         await tx.update(users).set(values).where(eq(users.id, target.id));
       }
-      if (roleChanged) await setWorkspaceRole(txDb, target.id, nextRole);
+      const now = opts.now ?? new Date();
       if (patch.disabled === true) {
         await tx.delete(sessions).where(eq(sessions.userId, target.id));
+        await revokeInvitesOf(txDb, target.id, now);
       }
       if (patch.disabled === true || roleChanged) {
-        await tx
-          .update(userLinks)
-          .set({ revokedAt: nowIso })
-          .where(
-            and(
-              eq(userLinks.kind, "reset"),
-              eq(userLinks.userId, target.id),
-              isNull(userLinks.usedAt),
-              isNull(userLinks.revokedAt),
-            ),
-          );
-      }
-      if (patch.disabled === true || isDemotion(target.role, nextRole)) {
-        await tx
-          .update(userLinks)
-          .set({ revokedAt: nowIso })
-          .where(
-            and(
-              eq(userLinks.createdByUserId, target.id),
-              isNull(userLinks.usedAt),
-              isNull(userLinks.revokedAt),
-            ),
-          );
+        const made = patch.disabled === true || isDemotion(target.role, nextRole);
+        await revokeResetLinksOf(txDb, target.id, nowIso, { made });
       }
       updated = {
         id: target.id,

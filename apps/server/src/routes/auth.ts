@@ -1,22 +1,27 @@
-import { type Db, timezoneSchema } from "@taskboard/core";
+import { type Db, loadRequestScope, timezoneSchema } from "@taskboard/core";
 import {
-  acceptUserLink,
+  acceptLink,
   bootstrapUserWithSession,
   changePasswordAndCreateSession,
   deleteSession,
   hashToken,
   hasUser,
   InvalidLinkError,
-  inspectUserLink,
+  inspectLink,
+  joinWithInvite,
   type LoginThrottle,
   type LoginThrottleStatus,
   loginThrottleKey,
   loginWithSession,
-  resolveUserLink,
+  resolveLink,
   sessionIdOf,
   setUserCredentials,
   setupCodesMatch,
+  type User,
+  type UserRole,
+  validateSession,
   verifyPasswordById,
+  workspaceIdsOf,
 } from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
 import type { Context } from "hono";
@@ -25,7 +30,7 @@ import { getCookie } from "hono/cookie";
 import { z } from "zod";
 import { clearSessionCookie, parseClientId, SESSION_COOKIE, setSessionCookie } from "../auth";
 import type { EventHub } from "../events";
-import { type AppEnv, errorBody, parseBody, requireSession } from "../http";
+import { ApiError, type AppEnv, errorBody, parseBody, requireSession } from "../http";
 import { clientIp, throttleIp } from "../ip";
 import { log, setActor } from "../log";
 
@@ -57,6 +62,8 @@ const setupSchema = z
     email: z.string(),
     password: z.string(),
     timezone: timezoneSchema.optional(),
+    /** Name of the first workspace. */
+    workspaceName: z.string().optional(),
   })
   .strict();
 
@@ -72,6 +79,8 @@ const linkInspectSchema = z.object({ token: z.string().default("") }).strict();
 const linkAcceptSchema = z
   .object({
     token: z.string().default(""),
+    /** True to join as the account that is signed in, instead of making a new one. */
+    join: z.literal(true).optional(),
     username: z.string().optional(),
     email: z.string().optional(),
     password: z.string().default(""),
@@ -130,6 +139,27 @@ export function authRoutes({
       sessionId: sessionIdOf(oldToken),
       userId: oldUserId ?? fallbackUserId,
     });
+  }
+
+  /**
+   * The signed-in person for the web app. `role` is the one in the workspace they work in, which is
+   * what its screens are about; `serverRole` is the account's own.
+   */
+  function signedInUser(user: User, role: UserRole | null) {
+    return { ...user, role: role ?? ("member" as const), serverRole: user.role };
+  }
+
+  /** The same right after signing in, when the request came without a workspace. */
+  async function newlySignedInUser(user: User) {
+    return signedInUser(user, (await loadRequestScope(db, user.id)).role);
+  }
+
+  /** Tells everybody who works with this person, in every workspace they are in. */
+  async function publishUser(c: Context<AppEnv>, id: string, action: "created" | "updated"): Promise<void> {
+    events.publish(
+      { entity: "user", id, boardId: null, action, ...requestOrigin(c) },
+      { workspaceIds: await workspaceIdsOf(db, id) },
+    );
   }
 
   function setupDone(c: Context<AppEnv>): Response {
@@ -222,7 +252,7 @@ export function authRoutes({
     const codeStatus = setupCodeThrottle.check("setup-code", at);
     if (!codeStatus.allowed) return throttleReply(c, codeStatus);
 
-    const { code, username, email, password, timezone } = await parseBody(c, setupSchema);
+    const { code, username, email, password, timezone, workspaceName } = await parseBody(c, setupSchema);
     const ipNow = setupThrottle.reserve(ipKey, at);
     if (!ipNow.allowed) return throttleReply(c, ipNow);
     const codeNow = setupCodeThrottle.reserve("setup-code", at);
@@ -246,7 +276,13 @@ export function authRoutes({
 
     const created = await bootstrapUserWithSession(
       db,
-      { username, email, password, ...(timezone ? { timezone } : {}) },
+      {
+        username,
+        email,
+        password,
+        ...(timezone ? { timezone } : {}),
+        ...(workspaceName === undefined ? {} : { workspaceName }),
+      },
       at,
     );
     if (!created) return setupDone(c);
@@ -255,15 +291,9 @@ export function authRoutes({
     await endExistingSession(c, created.user.id);
     setSessionCookie(c, created.sessionToken, { secureCookies, trustProxy });
     setActor(created.user.username);
-    events.publish({
-      entity: "user",
-      id: created.user.id,
-      boardId: null,
-      action: "created",
-      ...requestOrigin(c),
-    });
+    await publishUser(c, created.user.id, "created");
     log.info({ component: "auth", ip }, "signed in");
-    return c.json({ user: created.user });
+    return c.json({ user: await newlySignedInUser(created.user) });
   });
 
   app.post("/auth/login", async (c) => {
@@ -331,7 +361,7 @@ export function authRoutes({
     setSessionCookie(c, signedIn.sessionToken, { secureCookies, trustProxy });
     setActor(signedIn.user.username);
     log.info({ component: "auth", ip }, "signed in");
-    return c.json({ user: signedIn.user });
+    return c.json({ user: await newlySignedInUser(signedIn.user) });
   });
 
   app.post("/auth/password", async (c) => {
@@ -366,15 +396,9 @@ export function authRoutes({
     // Every old session of this account is gone; close their open streams too. Other accounts and
     // API tokens stay valid.
     events.invalidateSessions(auth.user.id);
-    events.publish({
-      entity: "user",
-      id: changed.user.id,
-      boardId: null,
-      action: "updated",
-      ...(c.get("ctx").origin ? { origin: c.get("ctx").origin } : {}),
-    });
+    await publishUser(c, changed.user.id, "updated");
     log.info({ component: "auth", userId: changed.user.id }, "password reset");
-    return c.json({ user: changed.user });
+    return c.json({ user: signedInUser(changed.user, c.get("scope").role) });
   });
 
   app.post("/auth/username", async (c) => {
@@ -397,14 +421,8 @@ export function authRoutes({
         expectedPasswordHash: check.passwordHash,
       },
     );
-    events.publish({
-      entity: "user",
-      id: user.id,
-      boardId: null,
-      action: "updated",
-      ...(c.get("ctx").origin ? { origin: c.get("ctx").origin } : {}),
-    });
-    return c.json({ user });
+    await publishUser(c, user.id, "updated");
+    return c.json({ user: signedInUser(user, c.get("scope").role) });
   });
 
   app.post("/auth/email", async (c) => {
@@ -427,14 +445,8 @@ export function authRoutes({
         expectedPasswordHash: check.passwordHash,
       },
     );
-    events.publish({
-      entity: "user",
-      id: user.id,
-      boardId: null,
-      action: "updated",
-      ...(c.get("ctx").origin ? { origin: c.get("ctx").origin } : {}),
-    });
-    return c.json({ user });
+    await publishUser(c, user.id, "updated");
+    return c.json({ user: signedInUser(user, c.get("scope").role) });
   });
 
   app.post("/auth/link", async (c) => {
@@ -453,9 +465,9 @@ export function authRoutes({
     const { token } = await parseBody(c, linkInspectSchema);
     const reserved = linkThrottle.reserve(ipKey, at);
     if (!reserved.allowed) return throttleReply(c, reserved);
-    let inspected: Awaited<ReturnType<typeof inspectUserLink>>;
+    let inspected: Awaited<ReturnType<typeof inspectLink>>;
     try {
-      inspected = await inspectUserLink(db, token, at);
+      inspected = await inspectLink(db, token, at);
     } catch (err) {
       if (err instanceof InvalidLinkError) {
         log.warn({ component: "auth", ip, reason: "link" }, "link failed");
@@ -481,14 +493,14 @@ export function authRoutes({
     const ipStatus = linkThrottle.check(ipKey, at);
     if (!ipStatus.allowed) return throttleReply(c, ipStatus);
 
-    const { token, username, email, password, timezone } = await parseBody(c, linkAcceptSchema);
+    const { token, join, username, email, password, timezone } = await parseBody(c, linkAcceptSchema);
     const reserved = linkThrottle.reserve(ipKey, at);
     if (!reserved.allowed) return throttleReply(c, reserved);
 
     // Resolve the token once before form throttling and hashing; only bad tokens keep the IP failure.
-    let resolved: Awaited<ReturnType<typeof resolveUserLink>>;
+    let resolved: Awaited<ReturnType<typeof resolveLink>>;
     try {
-      resolved = await resolveUserLink(db, token, at);
+      resolved = await resolveLink(db, token, at);
     } catch (err) {
       if (err instanceof InvalidLinkError) {
         log.warn({ component: "auth", ip, reason: "link" }, "link failed");
@@ -499,13 +511,23 @@ export function authRoutes({
     }
     linkThrottle.release(ipKey, at);
 
+    if (join) {
+      const user = await validateSession(db, getCookie(c, SESSION_COOKIE) ?? "", at);
+      if (!user) throw new ApiError(401, "unauthorized", "Authentication required");
+      setActor(user.username);
+      await joinWithInvite(db, resolved, user.id, at);
+      await publishUser(c, user.id, "updated");
+      log.info({ component: "auth", ip, userId: user.id }, "link used");
+      return c.json({ user: await newlySignedInUser(user) });
+    }
+
     const formKey = `link-form:${hashToken(token)}`;
     const formReserved = linkFormThrottle.reserve(formKey, at);
     if (!formReserved.allowed) return throttleReply(c, formReserved);
 
-    let accepted: Awaited<ReturnType<typeof acceptUserLink>>;
+    let accepted: Awaited<ReturnType<typeof acceptLink>>;
     try {
-      accepted = await acceptUserLink(
+      accepted = await acceptLink(
         db,
         resolved,
         {
@@ -535,18 +557,12 @@ export function authRoutes({
     setSessionCookie(c, accepted.sessionToken, { secureCookies, trustProxy });
     setActor(accepted.user.username);
     if (accepted.kind === "reset") events.invalidateSessions(accepted.user.id);
-    events.publish({
-      entity: "user",
-      id: accepted.user.id,
-      boardId: null,
-      action: accepted.kind === "invite" ? "created" : "updated",
-      ...requestOrigin(c),
-    });
+    await publishUser(c, accepted.user.id, accepted.kind === "invite" ? "created" : "updated");
     log.info({ component: "auth", ip, userId: accepted.user.id }, "link used");
     if (accepted.kind === "reset") {
       log.info({ component: "auth", ip, userId: accepted.user.id }, "password reset");
     }
-    return c.json({ user: accepted.user });
+    return c.json({ user: await newlySignedInUser(accepted.user) });
   });
 
   app.post("/auth/logout", async (c) => {
@@ -566,7 +582,7 @@ export function authRoutes({
   app.get("/auth/me", (c) => {
     const auth = c.get("auth");
     if (auth.kind === "session") {
-      return c.json({ user: auth.user, token: null });
+      return c.json({ user: signedInUser(auth.user, c.get("scope").role), token: null });
     }
     return c.json({
       user: null,

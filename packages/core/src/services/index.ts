@@ -14,6 +14,7 @@ export * from "./idempotency";
 export * from "./labels";
 export * from "./memberRole";
 export * from "./mentions";
+export * from "./people";
 export * from "./properties";
 export * from "./queries";
 export * from "./questions";

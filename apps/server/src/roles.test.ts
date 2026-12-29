@@ -53,11 +53,13 @@ const ACTIONS = [
   "change username",
   "change email",
   "change role to member",
+  "change server role to member",
   "disable",
   "enable",
   "set password",
   "make reset link",
   "make admin",
+  "make server admin",
   "create account",
   "invite",
   "revoke link",
@@ -81,6 +83,7 @@ function expectedStatus(actor: Actor, target: Target, action: Action): number {
     case "change username":
     case "change email":
     case "change role to member":
+    case "change server role to member":
     case "disable":
     case "enable":
     case "set password":
@@ -90,6 +93,7 @@ function expectedStatus(actor: Actor, target: Target, action: Action): number {
     case "make reset link":
       return canManageExpected(role, targetRole) ? 201 : 403;
     case "make admin":
+    case "make server admin":
       return canManageExpected(role, targetRole) && canManageExpected(role, "admin") ? 200 : 403;
     case "create account":
     case "invite":
@@ -124,7 +128,7 @@ async function rolesFixture() {
   const demotedCookie = await signIn(app, "demoted", "demoted password");
   const demoteRes = await app.request(
     `/api/v1/users/${demoted.id}`,
-    sessionInit(ownerCookie, "PATCH", { role: "member" }),
+    sessionInit(ownerCookie, "PATCH", { role: "member", serverRole: "member" }),
   );
   expect(demoteRes.status).toBe(200);
   const disabledSession = await createSession(db, disabled.id, { now: new Date() });
@@ -229,6 +233,10 @@ async function actionRequest(
       return requestInit(actor, "PATCH", { email: `renamed-${n}@example.com` });
     case "change role to member":
       return requestInit(actor, "PATCH", { role: "member" });
+    case "change server role to member":
+      return requestInit(actor, "PATCH", { serverRole: "member" });
+    case "make server admin":
+      return requestInit(actor, "PATCH", { serverRole: "admin" });
     case "disable":
       return requestInit(actor, "PATCH", { disabled: true });
     case "enable":
@@ -254,11 +262,9 @@ async function actionRequest(
       return requestInit(actor, "GET");
     case "revoke link": {
       const linkId = randomUUID();
-      await fixture.db.insert(schema.userLinks).values({
+      await fixture.db.insert(schema.passwordResetLinks).values({
         id: linkId,
-        kind: "reset",
         tokenHash: randomUUID(),
-        role: null,
         userId: target.id,
         createdByUserId: fixture.owner.id,
         createdAt: new Date().toISOString(),
@@ -566,11 +572,9 @@ describe("role details and races", () => {
         run: async () => {
           const target = await rawTarget(fixture.db, "member");
           const linkId = randomUUID();
-          await fixture.db.insert(schema.userLinks).values({
+          await fixture.db.insert(schema.passwordResetLinks).values({
             id: linkId,
-            kind: "reset",
             tokenHash: randomUUID(),
-            role: null,
             userId: target.id,
             createdByUserId: fixture.owner.id,
             createdAt: new Date().toISOString(),
@@ -624,14 +628,14 @@ describe("role details and races", () => {
       for (let round = 0; round < 10; round++) {
         const promoted = await fixture.app.request(
           `/api/v1/users/${fixture.admin.id}`,
-          sessionInit(fixture.ownerCookie, "PATCH", { role: "admin" }),
+          sessionInit(fixture.ownerCookie, "PATCH", { role: "admin", serverRole: "admin" }),
         );
         expect(promoted.status).toBe(200);
         const [write, demoted] = await Promise.all([
           action.run(),
           fixture.app.request(
             `/api/v1/users/${fixture.admin.id}`,
-            sessionInit(fixture.ownerCookie, "PATCH", { role: "member" }),
+            sessionInit(fixture.ownerCookie, "PATCH", { role: "member", serverRole: "member" }),
           ),
         ]);
         expect(demoted.status, `${action.name} demote ${round}`).toBe(200);
@@ -646,7 +650,7 @@ describe("role details and races", () => {
     for (let round = 0; round < 20; round++) {
       await fixture.app.request(
         `/api/v1/users/${target.id}`,
-        sessionInit(fixture.ownerCookie, "PATCH", { role: "member", disabled: false }),
+        sessionInit(fixture.ownerCookie, "PATCH", { role: "member", serverRole: "member", disabled: false }),
       );
       const [changed, promoted] = await Promise.all([
         fixture.app.request(
@@ -655,7 +659,7 @@ describe("role details and races", () => {
         ),
         fixture.app.request(
           `/api/v1/users/${target.id}`,
-          sessionInit(fixture.ownerCookie, "PATCH", { role: "admin" }),
+          sessionInit(fixture.ownerCookie, "PATCH", { role: "admin", serverRole: "admin" }),
         ),
       ]);
       expect(promoted.status, `promote round ${round}`).toBe(200);
@@ -738,7 +742,7 @@ describe("role details and races", () => {
         fixture.app.request(`/api/v1/comments/${commentId}`, sessionInit(fixture.adminCookie, "DELETE")),
         fixture.app.request(
           `/api/v1/users/${target.id}`,
-          sessionInit(fixture.ownerCookie, "PATCH", { role: "admin" }),
+          sessionInit(fixture.ownerCookie, "PATCH", { role: "admin", serverRole: "admin" }),
         ),
       ]);
       expect(promoted.status, `promote ${round}`).toBe(200);
@@ -746,7 +750,7 @@ describe("role details and races", () => {
       expect(deleted.status, `delete 5xx ${round}`).toBeLessThan(500);
       const demoted = await fixture.app.request(
         `/api/v1/users/${target.id}`,
-        sessionInit(fixture.ownerCookie, "PATCH", { role: "member" }),
+        sessionInit(fixture.ownerCookie, "PATCH", { role: "member", serverRole: "member" }),
       );
       expect(demoted.status, `demote ${round}`).toBe(200);
     }

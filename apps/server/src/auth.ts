@@ -2,7 +2,6 @@ import { type Ctx, createCtx, type Db, requestScopeOf, requestScopeSql } from "@
 import {
   DEFAULT_SESSION_TTL_DAYS,
   type RequestScope,
-  type UserRole,
   validateSessionState,
   verifyApiToken,
 } from "@taskboard/platform";
@@ -100,13 +99,12 @@ export type RequestCtxDeps = {
 
 export type AuthMiddlewareDeps = RequestCtxDeps & CookieSecurity;
 
-/** Builds the per-request core context shared by REST and MCP. */
+/** Builds the per-request core context shared by REST and MCP. An agent key acts without a role. */
 export function createRequestCtx(
   deps: RequestCtxDeps,
   actor: string,
   userId: string | null,
-  role: UserRole | null,
-  { tz, workspace }: RequestScope,
+  { tz, workspace, role }: RequestScope,
   origin?: string,
   baseUrl?: string,
   idempotencyScope?: string,
@@ -125,7 +123,7 @@ export function createRequestCtx(
     ...(idempotencyScope ? { idempotencyScope } : {}),
     onChange: (event) => {
       const { audience, ...rest } = event;
-      deps.events.publish(rest, audience);
+      deps.events.publish(rest, { ...audience, workspaceIds: [workspace.id] });
     },
     onError: (message, err) => log.error({ component: "events", err }, message),
   });
@@ -155,7 +153,6 @@ export function createAuthMiddleware({
     let auth: AuthInfo;
     let actor: string;
     let userId: string | null;
-    let role: UserRole | null;
     let idempotencyScope: string;
     let scope: RequestScope;
 
@@ -167,9 +164,8 @@ export function createAuthMiddleware({
       auth = { kind: "token", token };
       actor = `token:${token.name}`;
       userId = token.userId;
-      role = null;
       idempotencyScope = `token:${token.id}`;
-      scope = { tz: token.tz, workspace: token.workspace };
+      scope = { tz: token.tz, workspace: token.workspace, role: null };
     } else {
       const sessionToken = getCookie(c, SESSION_COOKIE);
       const state = sessionToken ? await validateSessionState(db, sessionToken, now(), scopeOptions) : null;
@@ -186,20 +182,24 @@ export function createAuthMiddleware({
       auth = { kind: "session", user: state.user, sessionToken };
       actor = state.user.username;
       userId = state.user.id;
-      role = state.user.role;
       idempotencyScope = `user:${state.user.id}`;
-      scope = { tz: state.tz, workspace: state.workspace };
+      scope = { tz: state.tz, workspace: state.workspace, role: state.role };
     }
     setActor(actor);
 
     c.set("auth", auth);
+    c.set("scope", scope);
+    // Somebody who is in no workspace can still sign out and look after their own account.
+    if (!scope.workspace && c.req.path.startsWith("/api/v1/auth/")) {
+      await next();
+      return;
+    }
     c.set(
       "ctx",
       createRequestCtx(
         { db, now, events },
         actor,
         userId,
-        role,
         scope,
         parseClientId(c.req.header("x-taskboard-client")),
         requestOrigin(c.req.url, c.req.raw.headers, trustProxy),

@@ -1,3 +1,4 @@
+import type { UserRole } from "@taskboard/database/schema";
 import type { SQL, SQLWrapper } from "drizzle-orm";
 
 const TIMEZONE_MAX = 64;
@@ -15,9 +16,10 @@ export function normalizeTimezone(value: string): string | null {
 
 /** The workspace a request works in, with its time zone. */
 export type RequestWorkspace = { id: string; slug: string; timezone: string };
-export type StoredWorkspace = { id: string; slug: string; timezone: string | null };
+export type StoredWorkspace = { id: string; slug: string; timezone: string | null; role: UserRole };
 
-export type RequestScope = { tz: string; workspace: RequestWorkspace | null };
+/** `role` is the caller's in that workspace; both are null for an account that is in none. */
+export type RequestScope = { tz: string; workspace: RequestWorkspace | null; role: UserRole | null };
 
 export type RequestScopeOptions = {
   /** SQL columns owned by core, added to the one authentication lookup query. */
@@ -38,5 +40,5 @@ export type RequestScopeOptions = {
 /** Fallback when core did not supply a parser (platform-only callers). */
 export function defaultRequestScope(personal: string | null | undefined): RequestScope {
   const tz = typeof personal === "string" ? (normalizeTimezone(personal) ?? "UTC") : "UTC";
-  return { tz, workspace: null };
+  return { tz, workspace: null, role: null };
 }

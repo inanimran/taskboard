@@ -30,6 +30,7 @@ import * as labels from "./services/labels";
 import * as locks from "./services/locks";
 import * as memberRole from "./services/memberRole";
 import * as mentions from "./services/mentions";
+import * as people from "./services/people";
 import * as properties from "./services/properties";
 import * as queries from "./services/queries";
 import * as questions from "./services/questions";
@@ -90,6 +91,7 @@ const MODULES = {
   labels,
   locks,
   memberRole,
+  people,
   properties,
   recipients,
   settings,
@@ -448,18 +450,22 @@ const WITH_REFS: Record<string, Case> = {
   },
   "bulk.undoBatch": (ctx, r) => bulk.undoBatch(ctx, r.batch),
   "calendar.moveTaskToDay": (ctx, r) => calendar.moveTaskToDay(ctx, r.dueTask, "2026-01-20"),
-  "commentAccess.canManageComment": (ctx, r) =>
-    commentAccess.canManageComment(
-      { ...ctx, userId: "manager-a" },
-      {
-        authorUserId: r.user,
-        authorLabel: "someone",
-      },
-    ),
-  "commentAccess.restorableComments": async (ctx, r) => {
-    const manager = { ...ctx, userId: "manager-a" };
-    const comment = { authorUserId: r.user, authorLabel: "someone", deletedByUserId: null };
-    return (await commentAccess.restorableComments(manager, [comment])).size;
+  // Both are given a comment of this workspace; whoever wrote it and is no longer here was a member.
+  "commentAccess.canManageComment": {
+    call: (ctx: Ctx, r: Refs) =>
+      commentAccess.canManageComment(
+        { ...ctx, userId: "manager-a" },
+        { authorUserId: r.user, authorLabel: "someone" },
+      ),
+    own: false,
+  },
+  "commentAccess.restorableComments": {
+    call: async (ctx: Ctx, r: Refs) => {
+      const manager = { ...ctx, userId: "manager-a" };
+      const comment = { authorUserId: r.user, authorLabel: "someone", deletedByUserId: null };
+      return (await commentAccess.restorableComments(manager, [comment])).size;
+    },
+    own: false,
   },
   "comments.countComments": (ctx, r) => comments.countComments(ctx, r.task),
   "comments.createComment": async (ctx, r) => [
@@ -555,6 +561,7 @@ const WITH_REFS: Record<string, Case> = {
       { assigneeId: r.user },
       { property: r.property, propertyOp: "is_not_empty" },
       { boardId: "board-a", property: r.property, propertyValue: "small" },
+      { boardId: "board-a", property: r.tagsProperty, propertyValue: "large" },
       { q: `${r.retiredKey}-1` },
       { q: r.task },
       { boardId: r.board, needsYou: true },
@@ -949,6 +956,17 @@ const IN_EMPTY: Record<string, { call: (ctx: Ctx) => Promise<unknown>; expected:
       return [counts, ...Object.values(groups).filter((group) => group.length)];
     },
     expected: [NO_COUNTS],
+  },
+  "people.listPeople": {
+    call: people.listPeople,
+    expected: (["manager", "user"] as const).map((of) => ({
+      id: `${of}-empty`,
+      username: `person.${of}-empty`,
+      disabled: false,
+      former: false,
+      role: of === "user" ? "member" : "owner",
+      openTasks: 0,
+    })),
   },
   "queries.openTaskCountsByAssignee": {
     call: async (ctx) => [...(await queries.openTaskCountsByAssignee(ctx))],

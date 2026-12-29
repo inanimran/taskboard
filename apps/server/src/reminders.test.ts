@@ -2,11 +2,12 @@ import { type Ctx, createBoard, createTask, deleteTask } from "@taskboard/core";
 import { createTestCtx } from "@taskboard/core/testing";
 import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
-import { bootstrapUser, createUserLink } from "@taskboard/platform";
+import { bootstrapUser, createInvite } from "@taskboard/platform";
 import { afterEach, describe, expect, it } from "vitest";
 import { EventHub, type HubEvent } from "./events";
 import { configureLogging } from "./log";
 import { startReminderLoop } from "./reminders";
+import { workspaceIdOf } from "./test-util";
 
 async function waitUntil(check: () => boolean, timeoutMs = 3_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -75,7 +76,7 @@ describe("reminder loop", () => {
     }
   });
 
-  it("works in every workspace, also after one that fails, and only cleans up in an archived one", async () => {
+  it("works in every workspace, also after one that fails, and leaves an archived one as it is", async () => {
     const records: Record<string, unknown>[] = [];
     const write = (line: string) => records.push(JSON.parse(line) as Record<string, unknown>);
     configureLogging({ level: "debug", format: "json", write });
@@ -124,16 +125,17 @@ describe("reminder loop", () => {
         .sort();
     const stop = startReminderLoop({ db, now: () => new Date("2026-12-27T16:05:00.000Z"), events });
     try {
-      await waitUntil(() => logged("failed").length === 2 && logged("purged 1 rows").length === 2);
+      await waitUntil(() => logged("failed").length === 2 && logged("purged 1 rows").length === 1);
     } finally {
       await stop();
     }
     expect(logged("failed")).toEqual(["reminders broken", "trash broken"]);
-    expect(logged("purged 1 rows")).toEqual(["trash archived", "trash fine"]);
+    expect(logged("purged 1 rows")).toEqual(["trash fine"]);
     expect(reminded).toEqual([taskOf.get("fine")]);
     const [archived] = contexts.slice(-1);
     const left = await archived?.ws.select().from(schema.tasks);
-    expect(left).toMatchObject([{ title: "Due", remindedAt: null }]);
+    expect(left).toHaveLength(2);
+    expect(left?.find((task) => task.title === "Due")).toMatchObject({ remindedAt: null });
   });
 
   it("does nothing before there is a workspace", async () => {
@@ -153,7 +155,7 @@ describe("reminder loop", () => {
     );
     if (!owner) throw new Error("owner missing");
     const old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
-    const { record } = await createUserLink(db, { kind: "invite", role: "member" }, old, {
+    const { record } = await createInvite(db, { workspaceId: await workspaceIdOf(db), role: "member" }, old, {
       actorId: owner.id,
     });
     const events = new EventHub();
@@ -167,7 +169,7 @@ describe("reminder loop", () => {
       const deadline = Date.now() + 1_000;
       let found = true;
       while (Date.now() < deadline) {
-        found = (await db.select().from(schema.userLinks)).some((row) => row.id === record.id);
+        found = (await db.select().from(schema.workspaceInvites)).some((row) => row.id === record.id);
         if (!found) break;
         await new Promise((resolve) => setTimeout(resolve, 10));
       }

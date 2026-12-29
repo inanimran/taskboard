@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
 import type { Db } from "@taskboard/database";
-import { sessions, userLinks, users } from "@taskboard/database/schema";
-import { and, eq, isNull, lte, sql } from "drizzle-orm";
+import { sessions, users } from "@taskboard/database/schema";
+import { eq, lte, sql } from "drizzle-orm";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
+import { revokeResetLinksOf } from "./resetLinks";
 import {
   defaultRequestScope,
   type RequestScope,
@@ -99,17 +100,7 @@ export async function changePasswordAndCreateSession(
     await tx.update(users).set({ passwordHash: nextPasswordHash }).where(eq(users.id, row.id));
     await tx.delete(sessions).where(eq(sessions.userId, row.id));
     const nowIso = input.now.toISOString();
-    await tx
-      .update(userLinks)
-      .set({ revokedAt: nowIso })
-      .where(
-        and(
-          eq(userLinks.kind, "reset"),
-          eq(userLinks.userId, row.id),
-          isNull(userLinks.usedAt),
-          isNull(userLinks.revokedAt),
-        ),
-      );
+    await revokeResetLinksOf(tx, row.id, nowIso);
     const sessionToken = await createSession(tx as unknown as Db, row.id, { now: input.now });
     return { user: userFromRow(row), sessionToken };
   });

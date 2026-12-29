@@ -6,6 +6,7 @@ import { z } from "zod";
 import { type Ctx, lockAccounts, tx } from "./ctx";
 import { defaultBoardIdSql } from "./services/boardDefaults";
 import { writeDefaultBoard } from "./services/boards";
+import { memberRole } from "./services/memberRole";
 import {
   defaultStagesField,
   getSharedSettings,
@@ -110,7 +111,7 @@ export async function getSettings(ctx: Ctx): Promise<Settings> {
 
 /**
  * Applies a settings patch. Personal settings belong to the signed-in person and never to an API
- * key; shared settings belong to owners and admins, re-checked under lock inside the transaction.
+ * key; shared settings belong to the workspace's owner and admins, re-checked under lock inside the transaction.
  */
 export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Settings> {
   const parsed = settingsPatchSchema.safeParse(patch);
@@ -144,13 +145,15 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Se
   await tx(ctx, async (ctx) => {
     const userId = ctx.userId;
     if (!userId) throw new ServiceError("forbidden", "Only an account can change settings");
-    // Lock the account row so a concurrent disable or demotion has committed before the check.
+    // Lock the account row so a concurrent disable, demotion or removal has committed before the check.
     const locked = await lockAccounts(ctx, [userId]);
     const actor = locked.get(userId);
     if (!actor || actor.disabledAt !== null) {
       throw new ServiceError("forbidden", "Only an enabled account can change settings");
     }
-    if (changesShared && !canManageMember(actor.role, "member")) {
+    const role = await memberRole(ctx, userId);
+    if (!role) throw new ServiceError("not_found", "Workspace not found");
+    if (changesShared && !canManageMember(role, "member")) {
       throw new ServiceError("forbidden", "Only owners and admins can change shared settings");
     }
     const hasTimezone = personal.timezone !== undefined;

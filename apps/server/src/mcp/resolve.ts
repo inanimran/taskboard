@@ -1,5 +1,4 @@
 import {
-  accountsDb,
   type Board,
   type BoardProperty,
   type BoardStage,
@@ -11,14 +10,15 @@ import {
   type Label,
   listBoards,
   listLabels,
+  listPeople,
   listProperties,
   listStages,
+  type Person,
   requireBoard,
   resolveBoardId,
   ServiceError,
   type Task,
 } from "@taskboard/core";
-import { getUser, listUsers } from "@taskboard/platform";
 
 export async function requireTask(ctx: Ctx, ref: string): Promise<Task> {
   const task = await getTask(ctx, ref);
@@ -28,10 +28,10 @@ export async function requireTask(ctx: Ctx, ref: string): Promise<Task> {
 
 export type AssigneeResolution = { kind: "user"; id: string; username: string } | { kind: "unassigned" };
 
-function activeUsernames(users: Awaited<ReturnType<typeof listUsers>>): string {
+function activeUsernames(users: Person[]): string {
   return (
     users
-      .filter((user) => user.disabledAt === null)
+      .filter((user) => !user.disabled)
       .map((user) => user.username)
       .sort()
       .join(", ") || "(none)"
@@ -53,10 +53,10 @@ export async function resolveAssignee(
   if (!needle) throw new ServiceError("invalid", 'assignee: enter a username, a user id, or "me"');
   if (lower === "me" || lower === "owner") {
     if (!ctx.userId) throw new ServiceError("not_found", "No owner for this API key");
-    const owner = await getUser(accountsDb(ctx), ctx.userId);
+    const all = await listPeople(ctx);
+    const owner = all.find((user) => user.id === ctx.userId);
     if (!owner) throw new ServiceError("not_found", "Owner account not found");
-    if (owner.disabledAt !== null && !opts.allowDisabled) {
-      const all = await listUsers(accountsDb(ctx));
+    if (owner.disabled && !opts.allowDisabled) {
       throw new ServiceError(
         "invalid",
         `assignee: "${owner.username}" is disabled. Active users: ${activeUsernames(all)}`,
@@ -67,13 +67,13 @@ export async function resolveAssignee(
   if (opts.allowUnassigned && (lower === "unassigned" || lower === "none")) {
     return { kind: "unassigned" };
   }
-  const all = await listUsers(accountsDb(ctx));
+  const all = await listPeople(ctx);
   const found =
     all.find((user) => user.id === needle) ?? all.find((user) => user.username.toLowerCase() === lower);
   if (!found) {
     throw new ServiceError("not_found", `User not found: "${needle}". Active users: ${activeUsernames(all)}`);
   }
-  if (found.disabledAt !== null && !opts.allowDisabled) {
+  if (found.disabled && !opts.allowDisabled) {
     throw new ServiceError(
       "invalid",
       `assignee: "${found.username}" is disabled. Active users: ${activeUsernames(all)}`,

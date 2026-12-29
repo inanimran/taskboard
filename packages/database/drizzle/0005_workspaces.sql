@@ -222,4 +222,44 @@ CREATE INDEX "tasks_remind_idx" ON "tasks" USING btree ("workspace_id","remind_o
 CREATE INDEX "tasks_unconfirmed_reminder_idx" ON "tasks" USING btree ("workspace_id","reminded_at") WHERE "tasks"."reminded_at" is not null and "tasks"."reminder_seen_at" is null and "tasks"."status" = 'open' and "tasks"."deleted_at" is null;--> statement-breakpoint
 CREATE INDEX "tasks_deleted_at_idx" ON "tasks" USING btree ("workspace_id","deleted_at") WHERE "tasks"."deleted_at" is not null;--> statement-breakpoint
 CREATE INDEX "tasks_delete_batch_idx" ON "tasks" USING btree ("workspace_id","delete_batch_id") WHERE "tasks"."delete_batch_id" is not null;--> statement-breakpoint
-CREATE INDEX "user_board_stars_board_idx" ON "user_board_stars" USING btree ("workspace_id","board_id");
+CREATE INDEX "user_board_stars_board_idx" ON "user_board_stars" USING btree ("workspace_id","board_id");--> statement-breakpoint
+CREATE TABLE "password_reset_links" (
+	"id" text PRIMARY KEY NOT NULL,
+	"token_hash" text NOT NULL,
+	"user_id" text NOT NULL,
+	"created_by_user_id" text NOT NULL,
+	"created_at" timestamptz(3) DEFAULT now() NOT NULL,
+	"expires_at" timestamptz(3) NOT NULL,
+	"used_at" timestamptz(3),
+	"revoked_at" timestamptz(3),
+	CONSTRAINT "password_reset_links_token_hash_unique" UNIQUE("token_hash"),
+	CONSTRAINT "password_reset_links_used_or_revoked_check" CHECK ("password_reset_links"."used_at" is null or "password_reset_links"."revoked_at" is null)
+);
+--> statement-breakpoint
+CREATE TABLE "workspace_invites" (
+	"workspace_id" text NOT NULL,
+	"id" text NOT NULL,
+	"token_hash" text NOT NULL,
+	"role" text NOT NULL,
+	"created_by_user_id" text NOT NULL,
+	"created_at" timestamptz(3) DEFAULT now() NOT NULL,
+	"expires_at" timestamptz(3) NOT NULL,
+	"used_at" timestamptz(3),
+	"used_by_user_id" text,
+	"revoked_at" timestamptz(3),
+	CONSTRAINT "workspace_invites_workspace_id_id_pk" PRIMARY KEY("workspace_id","id"),
+	CONSTRAINT "workspace_invites_token_hash_unique" UNIQUE("token_hash"),
+	CONSTRAINT "workspace_invites_role_check" CHECK ("workspace_invites"."role" in ('admin', 'member')),
+	CONSTRAINT "workspace_invites_used_or_revoked_check" CHECK ("workspace_invites"."used_at" is null or "workspace_invites"."revoked_at" is null),
+	CONSTRAINT "workspace_invites_used_by_check" CHECK (("workspace_invites"."used_at" is null) = ("workspace_invites"."used_by_user_id" is null))
+);
+--> statement-breakpoint
+DROP TABLE "user_links" CASCADE;--> statement-breakpoint
+ALTER TABLE "password_reset_links" ADD CONSTRAINT "password_reset_links_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "password_reset_links" ADD CONSTRAINT "password_reset_links_created_by_user_id_users_id_fk" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "workspace_invites" ADD CONSTRAINT "workspace_invites_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "workspace_invites" ADD CONSTRAINT "workspace_invites_created_by_user_id_users_id_fk" FOREIGN KEY ("created_by_user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "workspace_invites" ADD CONSTRAINT "workspace_invites_used_by_user_id_users_id_fk" FOREIGN KEY ("used_by_user_id") REFERENCES "public"."users"("id") ON DELETE no action ON UPDATE no action;--> statement-breakpoint
+CREATE INDEX "password_reset_links_user_open_idx" ON "password_reset_links" USING btree ("user_id") WHERE "password_reset_links"."used_at" is null and "password_reset_links"."revoked_at" is null;--> statement-breakpoint
+CREATE INDEX "password_reset_links_created_by_open_idx" ON "password_reset_links" USING btree ("created_by_user_id") WHERE "password_reset_links"."used_at" is null and "password_reset_links"."revoked_at" is null;--> statement-breakpoint
+CREATE INDEX "workspace_invites_created_by_open_idx" ON "workspace_invites" USING btree ("workspace_id","created_by_user_id") WHERE "workspace_invites"."used_at" is null and "workspace_invites"."revoked_at" is null;

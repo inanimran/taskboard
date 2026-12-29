@@ -1,40 +1,50 @@
-import { accountsDb, openTaskCountsByAssignee, ServiceError, withIdempotency } from "@taskboard/core";
+import { accountsDb, type Ctx, type Db, listPeople, ServiceError, withIdempotency } from "@taskboard/core";
 import {
   adminSetUserPassword,
   canManageAccount,
+  canManageMember,
+  changeMemberRole,
+  createInvite,
+  createResetLink,
   createUser,
-  createUserLink,
   getUser,
-  getUserWithActivity,
-  listOpenUserLinks,
-  listUsers,
-  listUsersWithActivity,
-  revokeUserLink,
+  getWorkspaceMember,
+  type InviteRecord,
+  listOpenInvites,
+  listOpenResetLinks,
+  listWorkspaceMembers,
+  type ResetLinkRecord,
+  revokeInvite,
+  revokeResetLink,
   rolesManaging,
   type User,
-  type UserLinkRecord,
-  type UserRole,
-  type UserWithActivity,
   updateUserAdmin,
+  type WorkspaceMember,
+  workspaceIdsOf,
 } from "@taskboard/platform";
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 import { z } from "zod";
-import type { EventHub } from "../events";
+import type { EventHub, PublishAudience } from "../events";
 import { ApiError, type AppEnv, parseBody, parseIdempotencyKey, requireSession } from "../http";
 import { log } from "../log";
+
+const roleSchema = z.enum(["owner", "admin", "member"]);
 
 const createUserSchema = z
   .object({
     username: z.string(),
     email: z.string(),
     password: z.string().min(1),
-    role: z.enum(["owner", "admin", "member"]).default("member"),
+    /** The role in the workspace. */
+    role: roleSchema.default("member"),
   })
   .strict();
 
 const updateUserSchema = z
   .object({
-    role: z.enum(["owner", "admin", "member"]).optional(),
+    /** The role in the workspace. */
+    role: roleSchema.optional(),
+    serverRole: roleSchema.optional(),
     disabled: z.boolean().optional(),
     username: z.string().optional(),
     email: z.string().optional(),
@@ -44,300 +54,286 @@ const updateUserSchema = z
 const passwordSchema = z.object({ password: z.string().min(1) }).strict();
 
 const linkCreateSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("invite"), role: z.enum(["owner", "admin", "member"]) }).strict(),
+  z.object({ kind: z.literal("invite"), role: roleSchema }).strict(),
   z.object({ kind: z.literal("reset"), userId: z.string().min(1) }).strict(),
 ]);
 
-function publicUser(user: User) {
-  return { id: user.id, username: user.username, disabled: user.disabledAt !== null };
+/**
+ * A person of the workspace for who manages them there. When the account was made and last used says
+ * something about other workspaces, so that is only for who manages accounts on the server.
+ */
+function memberDto(member: WorkspaceMember, managesAccounts: boolean) {
+  const { id, username, email, role, disabledAt, joinedAt } = member;
+  const dto = { id, username, disabled: disabledAt !== null, email, role, disabledAt, createdAt: joinedAt };
+  if (!managesAccounts) return dto;
+  const { createdAt, lastActivityAt, serverRole } = member;
+  return { ...dto, createdAt, lastActivityAt, serverRole };
 }
 
-function adminUser(user: UserWithActivity) {
+type LinkDto = Omit<ResetLinkRecord, "userId"> & {
+  kind: "invite" | "reset";
+  role: InviteRecord["role"] | null;
+  userId: string | null;
+};
+
+function inviteDto({ workspaceId: _workspace, usedByUserId: _usedBy, ...invite }: InviteRecord): LinkDto {
+  return { ...invite, kind: "invite", userId: null };
+}
+
+function resetDto(link: ResetLinkRecord): LinkDto {
+  return { ...link, kind: "reset", role: null };
+}
+
+function onlyAdmins(): ApiError {
+  return new ApiError(403, "forbidden", "Only an admin can do that");
+}
+
+/** What the signed-in person may do here: with accounts on the server, and with people in the workspace. */
+function rightsOf(c: Context<AppEnv>) {
+  const { user } = requireSession(c);
+  const ctx = c.get("ctx");
   return {
-    ...publicUser(user),
-    email: user.email,
-    role: user.role,
-    disabledAt: user.disabledAt,
-    createdAt: user.createdAt,
-    lastActivityAt: user.lastActivityAt,
+    ctx,
+    actorId: user.id,
+    accounts: canManageAccount(user.role, "member"),
+    members: canManageMember(ctx.role, "member"),
   };
 }
 
-async function adminDtoFor(db: Parameters<typeof getUserWithActivity>[0], id: string) {
-  const found = await getUserWithActivity(db, id);
-  if (!found) throw new ApiError(404, "not_found", "User not found");
-  return adminUser(found);
+function requireAccountRights(c: Context<AppEnv>) {
+  const rights = rightsOf(c);
+  if (!rights.accounts) throw onlyAdmins();
+  return rights;
 }
 
-function linkAudience(role: UserRole | null) {
-  return { roles: rolesManaging(role), sessionsOnly: true };
-}
-
-function assertCanManageRole(actorRole: UserRole, targetRole: UserRole): void {
-  if (canManageAccount(actorRole, targetRole)) return;
-  const message =
-    targetRole === "owner"
-      ? "The owner role can't be given"
-      : targetRole === "admin"
-        ? "Only the owner can do that"
-        : "Only an admin can do that";
-  throw new ApiError(403, "forbidden", message);
-}
-
-async function linkAudienceFor(
-  db: Parameters<typeof getUser>[0],
-  link: Pick<UserLinkRecord, "kind" | "role" | "userId">,
-) {
-  const role =
-    link.kind === "invite"
-      ? link.role
-      : link.userId
-        ? ((await getUser(db, link.userId))?.role ?? null)
-        : null;
-  return linkAudience(role);
+async function requireMember(ctx: Ctx, id: string): Promise<WorkspaceMember> {
+  const member = await getWorkspaceMember(accountsDb(ctx), ctx.workspace.id, id);
+  if (!member) throw new ApiError(404, "not_found", "User not found");
+  return member;
 }
 
 export function userRoutes({ events }: { events: EventHub }) {
   const app = new Hono<AppEnv>();
 
+  function publish(
+    ctx: Ctx,
+    event: { entity: "user" | "user_link"; id: string; action: string },
+    audience: PublishAudience,
+  ): void {
+    events.publish({ ...event, boardId: null, ...(ctx.origin ? { origin: ctx.origin } : {}) }, audience);
+  }
+
+  /** Tells everybody who works with this person, in every workspace they are in. */
+  async function publishUser(ctx: Ctx, id: string, action: "created" | "updated"): Promise<void> {
+    const workspaceIds = await workspaceIdsOf(accountsDb(ctx), id);
+    publish(ctx, { entity: "user", id, action }, { workspaceIds });
+  }
+
+  /** Links are only for who could have made them: in the workspace, or on the server for a reset. */
+  async function publishLink(ctx: Ctx, link: LinkDto, action: "created" | "revoked"): Promise<void> {
+    const event = { entity: "user_link" as const, id: link.id, action };
+    if (link.userId === null) {
+      const roles = rolesManaging(link.role);
+      publish(ctx, event, { workspaceIds: [ctx.workspace.id], roles, sessionsOnly: true });
+      return;
+    }
+    const target = await getUser(accountsDb(ctx), link.userId);
+    publish(ctx, event, { serverRoles: rolesManaging(target?.role ?? null), sessionsOnly: true });
+  }
+
   app.get("/users", async (c) => {
     const auth = c.get("auth");
     const ctx = c.get("ctx");
-    const db = accountsDb(ctx);
-    if (
-      auth.kind === "session" &&
-      auth.user.disabledAt === null &&
-      canManageAccount(auth.user.role, "member")
-    ) {
-      const [users, counts] = await Promise.all([listUsersWithActivity(db), openTaskCountsByAssignee(ctx)]);
-      return c.json(users.map((user) => ({ ...adminUser(user), openTasks: counts.get(user.id) ?? 0 })));
+    const people = await listPeople(ctx);
+    if (auth.kind !== "session" || !canManageMember(ctx.role, "member")) {
+      return c.json(people.map(({ id, username, disabled }) => ({ id, username, disabled })));
     }
-    const users = await listUsers(db);
-    return c.json(users.map(publicUser));
+    const members = await listWorkspaceMembers(accountsDb(ctx), ctx.workspace.id);
+    const managesAccounts = canManageAccount(auth.user.role, "member");
+    const openTasks = new Map(people.map((person) => [person.id, person.openTasks]));
+    return c.json([
+      ...members.map((member) => ({
+        ...memberDto(member, managesAccounts),
+        openTasks: openTasks.get(member.id) ?? 0,
+      })),
+      ...people
+        .filter((person) => person.former)
+        .map(({ id, username, disabled, former, openTasks }) => ({
+          id,
+          username,
+          disabled,
+          former,
+          openTasks,
+        })),
+    ]);
   });
 
   app.post("/users", async (c) => {
-    const auth = requireSession(c);
+    const { ctx, actorId } = requireAccountRights(c);
     const idempotencyKey = parseIdempotencyKey(c);
     const input = await parseBody(c, createUserSchema);
-    const ctx = c.get("ctx");
-    assertCanManageRole(auth.user.role, input.role);
+    const workspaceId = ctx.workspace.id;
+    const create = (db: Db): Promise<User> =>
+      createUser(db, { ...input, workspaceId }, { actorId, now: ctx.now() });
+    let id: string;
+    let created = true;
     if (idempotencyKey === undefined) {
-      const user = await createUser(accountsDb(ctx), input, { actorId: auth.user.id });
-      events.publish({
-        entity: "user",
-        id: user.id,
-        boardId: null,
-        action: "created",
-        ...(ctx.origin ? { origin: ctx.origin } : {}),
-      });
-      log.info({ component: "auth", userId: user.id }, "user created");
-      return c.json(adminUser({ ...user, lastActivityAt: null }), 201);
-    }
-    const outcome = await withIdempotency<UserWithActivity & { created: boolean }>(
-      ctx,
-      {
-        key: idempotencyKey,
-        kind: "user",
-        // The password is left out on purpose: a replay returns the account as it was first created.
-        request: { username: input.username, email: input.email, role: input.role },
-      },
-      async (txCtx) => {
-        const user = await createUser(accountsDb(txCtx), input, { actorId: auth.user.id });
-        return { ...user, lastActivityAt: null, created: true };
-      },
-      async (readCtx, id) => {
-        const found = await getUserWithActivity(accountsDb(readCtx), id);
-        return found ? { ...found, created: false } : null;
-      },
-    );
-    const { created, ...user } = outcome;
-    if (created) {
-      events.publish({
-        entity: "user",
-        id: user.id,
-        boardId: null,
-        action: "created",
-        ...(ctx.origin ? { origin: ctx.origin } : {}),
-      });
-      log.info({ component: "auth", userId: user.id }, "user created");
-    }
-    return c.json(adminUser(user), 201);
-  });
-
-  app.patch("/users/:id", async (c) => {
-    const auth = requireSession(c);
-    if (!canManageAccount(auth.user.role, "member")) {
-      throw new ApiError(403, "forbidden", "Only an admin can do that");
-    }
-    const id = c.req.param("id");
-    const ctx = c.get("ctx");
-    const patch = await parseBody(c, updateUserSchema);
-    const before = await getUser(accountsDb(ctx), id);
-    if (!before) throw new ApiError(404, "not_found", "User not found");
-    const user = await updateUserAdmin(accountsDb(ctx), id, patch, { now: ctx.now(), actorId: auth.user.id });
-    const wasDisabled = before.disabledAt !== null;
-    const isDisabled = user.disabledAt !== null;
-    const changed =
-      before.username !== user.username ||
-      before.email !== user.email ||
-      before.role !== user.role ||
-      wasDisabled !== isDisabled;
-    if (changed) {
-      events.publish({
-        entity: "user",
-        id: user.id,
-        boardId: null,
-        action: "updated",
-        ...(ctx.origin ? { origin: ctx.origin } : {}),
-      });
-    }
-    if (!wasDisabled && isDisabled) {
-      events.invalidateUser(user.id);
-      log.info({ component: "auth", userId: user.id }, "user disabled");
-    } else if (wasDisabled && !isDisabled) {
-      log.info({ component: "auth", userId: user.id }, "user enabled");
-    }
-    if (before.role !== user.role) {
-      log.info({ component: "auth", userId: user.id }, "role changed");
-    }
-    return c.json(await adminDtoFor(accountsDb(ctx), user.id));
-  });
-
-  app.post("/users/:id/password", async (c) => {
-    const auth = requireSession(c);
-    if (!canManageAccount(auth.user.role, "member")) {
-      throw new ApiError(403, "forbidden", "Only an admin can do that");
-    }
-    const id = c.req.param("id");
-    const ctx = c.get("ctx");
-    const { password } = await parseBody(c, passwordSchema);
-    const existing = await getUser(accountsDb(ctx), id);
-    if (!existing) throw new ApiError(404, "not_found", "User not found");
-    const user = await adminSetUserPassword(accountsDb(ctx), id, password, {
-      actorId: auth.user.id,
-      now: ctx.now(),
-    });
-    events.invalidateSessions(user.id);
-    events.publish({
-      entity: "user",
-      id: user.id,
-      boardId: null,
-      action: "updated",
-      ...(ctx.origin ? { origin: ctx.origin } : {}),
-    });
-    log.info({ component: "auth", userId: id }, "password reset");
-    return c.json(await adminDtoFor(accountsDb(ctx), user.id));
-  });
-
-  app.post("/users/links", async (c) => {
-    const auth = requireSession(c);
-    const idempotencyKey = parseIdempotencyKey(c);
-    const ctx = c.get("ctx");
-    const input = await parseBody(c, linkCreateSchema);
-    if (input.kind === "invite") {
-      assertCanManageRole(auth.user.role, input.role);
+      ({ id } = await create(accountsDb(ctx)));
     } else {
-      const target = await getUser(accountsDb(ctx), input.userId);
-      if (!target) throw new ApiError(404, "not_found", "user not found");
-      assertCanManageRole(auth.user.role, target.role);
-    }
-    type LinkOutcome = UserLinkRecord & { token: string; replacedId: string | null };
-    let outcome: LinkOutcome;
-    if (idempotencyKey === undefined) {
-      const { token, record } = await createUserLink(accountsDb(ctx), input, ctx.now(), {
-        actorId: auth.user.id,
-      });
-      outcome = { ...record, token, replacedId: null };
-    } else {
-      // The raw link is never stored, so a retry with the same key revokes the first link and
-      // mints a fresh one; only one open link is ever left from a retried request.
-      outcome = await withIdempotency(
+      const outcome = await withIdempotency<{ id: string; created: boolean }>(
         ctx,
         {
           key: idempotencyKey,
-          kind: "user_link",
-          request: input,
-          replace: async (txCtx, previousId) => {
-            const now = ctx.now();
-            const old = await revokeUserLink(accountsDb(txCtx), previousId, now, {
-              actorId: auth.user.id,
-            });
-            if (!old || old.expiresAt <= now.toISOString()) {
-              throw new ServiceError("idempotency_gone", "The original request is no longer available");
-            }
-            const created = await createUserLink(accountsDb(txCtx), input, now, {
-              actorId: auth.user.id,
-            });
-            return { ...created.record, token: created.token, replacedId: old.id };
-          },
+          kind: "user",
+          // The password is left out on purpose: a replay returns the account as it was first created.
+          request: { username: input.username, email: input.email, role: input.role },
         },
-        async (txCtx) => {
-          const created = await createUserLink(accountsDb(txCtx), input, ctx.now(), {
-            actorId: auth.user.id,
-          });
-          return { ...created.record, token: created.token, replacedId: null as string | null };
-        },
-        async () => null,
+        async (txCtx) => ({ id: (await create(accountsDb(txCtx))).id, created: true }),
+        async (readCtx, id) =>
+          (await getWorkspaceMember(accountsDb(readCtx), workspaceId, id)) ? { id, created: false } : null,
       );
+      ({ id, created } = outcome);
     }
-    const { token, replacedId, ...record } = outcome;
-    if (replacedId) {
-      events.publish(
-        {
-          entity: "user_link",
-          id: replacedId,
-          boardId: null,
-          action: "revoked",
-          ...(ctx.origin ? { origin: ctx.origin } : {}),
-        },
-        await linkAudienceFor(accountsDb(ctx), record),
-      );
+    if (created) {
+      await publishUser(ctx, id, "created");
+      log.info({ component: "auth", userId: id }, "user created");
     }
-    events.publish(
-      {
-        entity: "user_link",
-        id: record.id,
-        boardId: null,
-        action: "created",
-        ...(ctx.origin ? { origin: ctx.origin } : {}),
-      },
-      await linkAudienceFor(accountsDb(ctx), record),
-    );
-    log.info({ component: "auth", userId: record.userId }, "link created");
-    return c.json({ link: record, path: `/link#${token}` }, 201);
+    return c.json(memberDto(await requireMember(ctx, id), true), 201);
+  });
+
+  app.patch("/users/:id", async (c) => {
+    const { ctx, actorId, accounts, members } = rightsOf(c);
+    if (!accounts && !members) throw onlyAdmins();
+    const id = c.req.param("id");
+    const { role, serverRole, ...rest } = await parseBody(c, updateUserSchema);
+    const account = { ...rest, ...(serverRole === undefined ? {} : { role: serverRole }) };
+    const changesAccount = Object.values(account).some((value) => value !== undefined);
+    if (changesAccount && !accounts) throw onlyAdmins();
+    const before = await requireMember(ctx, id);
+    const opts = { now: ctx.now(), actorId };
+    await accountsDb(ctx).transaction(async (tx) => {
+      const db = tx as unknown as Db;
+      if (changesAccount) await updateUserAdmin(db, id, account, opts);
+      if (role !== undefined) {
+        await changeMemberRole(db, { workspaceId: ctx.workspace.id, userId: id, role }, opts);
+      }
+    });
+    const after = await requireMember(ctx, id);
+    const wasDisabled = before.disabledAt !== null;
+    const isDisabled = after.disabledAt !== null;
+    const roleChanged = before.role !== after.role || before.serverRole !== after.serverRole;
+    if (!wasDisabled && isDisabled) {
+      events.invalidateUser(id);
+      log.info({ component: "auth", userId: id }, "user disabled");
+    } else if (wasDisabled && !isDisabled) {
+      log.info({ component: "auth", userId: id }, "user enabled");
+    }
+    if (roleChanged) log.info({ component: "auth", userId: id }, "role changed");
+    if (
+      roleChanged ||
+      wasDisabled !== isDisabled ||
+      before.username !== after.username ||
+      before.email !== after.email
+    ) {
+      await publishUser(ctx, id, "updated");
+    }
+    return c.json(memberDto(after, accounts));
+  });
+
+  app.post("/users/:id/password", async (c) => {
+    const { ctx, actorId } = requireAccountRights(c);
+    const id = c.req.param("id");
+    const { password } = await parseBody(c, passwordSchema);
+    await requireMember(ctx, id);
+    await adminSetUserPassword(accountsDb(ctx), id, password, { actorId, now: ctx.now() });
+    events.invalidateSessions(id);
+    await publishUser(ctx, id, "updated");
+    log.info({ component: "auth", userId: id }, "password reset");
+    return c.json(memberDto(await requireMember(ctx, id), true));
+  });
+
+  app.post("/users/links", async (c) => {
+    const { ctx, actorId, accounts, members } = rightsOf(c);
+    const idempotencyKey = parseIdempotencyKey(c);
+    const input = await parseBody(c, linkCreateSchema);
+    const workspaceId = ctx.workspace.id;
+    const opts = { actorId };
+    if (!(input.kind === "invite" ? members : accounts)) throw onlyAdmins();
+    if (input.kind === "reset") await requireMember(ctx, input.userId);
+
+    type Created = LinkDto & { token: string; replacedId: string | null };
+    const create = async (db: Db, replacedId: string | null): Promise<Created> => {
+      if (input.kind === "invite") {
+        const { token, record } = await createInvite(db, { workspaceId, role: input.role }, ctx.now(), opts);
+        return { ...inviteDto(record), token, replacedId };
+      }
+      const { token, record } = await createResetLink(db, input.userId, ctx.now(), opts);
+      return { ...resetDto(record), token, replacedId };
+    };
+    const outcome =
+      idempotencyKey === undefined
+        ? await create(accountsDb(ctx), null)
+        : // The raw link is never stored, so a retry with the same key revokes the first link and
+          // mints a fresh one; only one open link is ever left from a retried request.
+          await withIdempotency<Created>(
+            ctx,
+            {
+              key: idempotencyKey,
+              kind: "user_link",
+              request: input,
+              replace: async (txCtx, id) => {
+                const db = accountsDb(txCtx);
+                const now = ctx.now();
+                const old =
+                  input.kind === "invite"
+                    ? await revokeInvite(db, { workspaceId, id }, now, opts)
+                    : await revokeResetLink(db, id, now, opts);
+                if (!old || old.expiresAt <= now.toISOString()) {
+                  throw new ServiceError("idempotency_gone", "The original request is no longer available");
+                }
+                return await create(db, old.id);
+              },
+            },
+            (txCtx) => create(accountsDb(txCtx), null),
+            async () => null,
+          );
+    const { token, replacedId, ...link } = outcome;
+    if (replacedId) await publishLink(ctx, { ...link, id: replacedId }, "revoked");
+    await publishLink(ctx, link, "created");
+    log.info({ component: "auth", userId: link.userId }, "link created");
+    return c.json({ link, path: `/link#${token}` }, 201);
   });
 
   app.get("/users/links", async (c) => {
-    const auth = requireSession(c);
-    const ctx = c.get("ctx");
-    return c.json(await listOpenUserLinks(accountsDb(ctx), auth.user.id, ctx.now()));
+    const { ctx, actorId, accounts, members } = rightsOf(c);
+    if (!accounts && !members) throw onlyAdmins();
+    const db = accountsDb(ctx);
+    const workspaceId = ctx.workspace.id;
+    const now = ctx.now();
+    const invites = members ? await listOpenInvites(db, { workspaceId }, now, { actorId }) : [];
+    const resets = accounts ? await listOpenResetLinks(db, actorId, now) : [];
+    // Reset links of people elsewhere on the server do not belong on this workspace's page.
+    const here = new Set((await listWorkspaceMembers(db, workspaceId)).map((member) => member.id));
+    const links = [
+      ...invites.map(inviteDto),
+      ...resets.filter((link) => here.has(link.userId)).map(resetDto),
+    ];
+    return c.json(links.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id)));
   });
 
   app.delete("/users/links/:id", async (c) => {
-    const auth = requireSession(c);
-    const ctx = c.get("ctx");
+    const { ctx, actorId, accounts, members } = rightsOf(c);
+    if (!accounts && !members) throw onlyAdmins();
     const id = c.req.param("id");
-    const link = await revokeUserLink(accountsDb(ctx), id, ctx.now(), {
-      actorId: auth.user.id,
-    });
+    const db = accountsDb(ctx);
+    const now = ctx.now();
+    const invite = members
+      ? await revokeInvite(db, { workspaceId: ctx.workspace.id, id }, now, { actorId })
+      : null;
+    const reset = !invite && accounts ? await revokeResetLink(db, id, now, { actorId }) : null;
+    const link = invite ? inviteDto(invite) : reset ? resetDto(reset) : null;
     if (!link) throw new ApiError(404, "not_found", "Link not found");
-    const targetRole =
-      link.kind === "invite"
-        ? link.role
-        : link.userId
-          ? ((await getUser(accountsDb(ctx), link.userId))?.role ?? null)
-          : null;
-    events.publish(
-      {
-        entity: "user_link",
-        id,
-        boardId: null,
-        action: "revoked",
-        ...(ctx.origin ? { origin: ctx.origin } : {}),
-      },
-      linkAudience(targetRole),
-    );
+    await publishLink(ctx, link, "revoked");
     log.info({ component: "auth", userId: link.userId }, "link revoked");
     return c.body(null, 204);
   });

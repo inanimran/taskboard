@@ -7,6 +7,7 @@ import { taskIdentifierOf } from "../identifiers";
 import { parseRecurrence, reminderInstant } from "../recurrence";
 import { isDateOnly } from "../time";
 import { loadAgentChangedTaskIds } from "./agentActivity";
+import { memberRole } from "./memberRole";
 import { loadTaskMentions, type TaskMentionRef } from "./mentions";
 import { openQuestionTaskIds } from "./questions";
 import { withBoardKeys } from "./taskIdentifiers";
@@ -145,7 +146,8 @@ export function assignmentColumnsFor(
 
 /**
  * The enabled accounts of the workspace among these ids, with their usernames. Call it after the board and task locks: it
- * locks the accounts in id order, so none is turned off before the tasks given to them are written.
+ * locks the accounts in id order, so none is turned off or removed before the tasks given to them are
+ * written.
  */
 export async function activeUsers(
   ctx: Ctx,
@@ -161,7 +163,9 @@ export async function activeUsers(
       .where(and(inArray(schema.users.id, chunk), isNull(schema.users.disabledAt)))
       .orderBy(sql`${schema.users.id} collate "C" asc`)
       .for("share", { of: schema.users });
-    for (const row of rows) out.set(row.id, row);
+    // Read again under the lock: the first answer may still hold somebody removed while it waited.
+    const members = await memberRole(ctx, chunk);
+    for (const row of rows) if (members.has(row.id)) out.set(row.id, row);
   }
   return out;
 }
@@ -219,6 +223,7 @@ export type TaskReadContext = {
   needsYou: Set<string>;
 };
 
+/** Assignees by id. Somebody who is no longer in the workspace shows like a turned-off account. */
 async function loadAssignees(ctx: Ctx, userIds: string[]): Promise<Map<string, TaskAssigneeRef>> {
   const out = new Map<string, TaskAssigneeRef>();
   for (const chunk of chunks([...new Set(userIds)])) {
@@ -227,8 +232,10 @@ async function loadAssignees(ctx: Ctx, userIds: string[]): Promise<Map<string, T
       .select({ id: schema.users.id, username: schema.users.username, disabledAt: schema.users.disabledAt })
       .from(schema.users)
       .where(inArray(schema.users.id, chunk));
+    const members = await memberRole(ctx, chunk, { includeDisabled: true });
     for (const row of rows) {
-      out.set(row.id, { id: row.id, username: row.username, disabled: row.disabledAt !== null });
+      const disabled = row.disabledAt !== null || !members.has(row.id);
+      out.set(row.id, { id: row.id, username: row.username, disabled });
     }
   }
   return out;

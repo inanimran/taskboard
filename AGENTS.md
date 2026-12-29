@@ -40,6 +40,9 @@ something new.
 - Inside `tx`, use only the `ctx` it hands you and await every database call.
 - Services reach the database through `ctx.ws`, which keeps every query inside the workspace. Raw SQL names the
   workspace on every table. `ctx.server` is for accounts and their own settings only.
+- A role on the server and a role in a workspace never stand in for each other. `packages/platform/src/roles.ts` says
+  what each is for. Somebody outside a workspace gets the same answer for it as for one that does not exist.
+- A new top-level address of the server or the web app goes into `packages/platform/src/slugs.ts` first.
 - Writes run side by side. Inside `tx`, lock first (`services/locks.ts`), then read what you decide on, and
   keep nothing outside it: it runs again when two writes block each other.
 

@@ -1,4 +1,4 @@
-import type { User } from "@taskboard/client";
+import type { SignedInUser } from "@taskboard/client";
 import { type FormEvent, useRef, useState } from "react";
 import { api, errorMessage, isApiError } from "../../api/client";
 import { focusField } from "../../lib/focusField";
@@ -19,7 +19,7 @@ export function LinkInviteForm({
 }: {
   token: string;
   onInvalid: () => void;
-  onSuccess: (user: User) => void;
+  onSuccess: (user: SignedInUser) => void;
 }) {
   const countdown = useCountdown();
   const [username, setUsername] = useState("");

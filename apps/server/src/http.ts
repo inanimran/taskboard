@@ -1,5 +1,5 @@
 import { type Ctx, dbErrorCode, ServiceError } from "@taskboard/core";
-import type { ApiTokenRecord, User } from "@taskboard/platform";
+import type { ApiTokenRecord, RequestScope, User } from "@taskboard/platform";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import { z } from "zod";
@@ -9,7 +9,9 @@ export type AuthInfo =
 
 export type AppEnv = {
   Variables: {
+    /** Missing only under /auth, for somebody who is in no workspace. */
     ctx: Ctx;
+    scope: RequestScope;
     auth: AuthInfo;
   };
 };

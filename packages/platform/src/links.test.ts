@@ -4,25 +4,13 @@ import * as schema from "@taskboard/database/schema";
 import { createTestDb, type TestDb } from "@taskboard/database/testing";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  acceptUserLink,
-  createUserLink,
-  inspectUserLink,
-  listOpenUserLinks,
-  purgeOldUserLinks,
-  revokeUserLink,
-} from "./links";
+import { createInvite, listOpenInvites, revokeInvite } from "./invites";
+import { acceptLink, inspectLink, purgeOldLinks } from "./links";
+import { createResetLink, listOpenResetLinks, revokeResetLink } from "./resetLinks";
 import { createSession, validateSession } from "./sessions";
-import {
-  bootstrapUser,
-  createUser,
-  setUserCredentials,
-  type User,
-  updateUserAdmin,
-  verifyLoginWithHash,
-} from "./users";
+import { addWithBothRoles, onlyWorkspaceId, setBothRoles, TEST_COST } from "./testing";
+import { bootstrapUser, setUserCredentials, type User, updateUserAdmin, verifyLoginWithHash } from "./users";
 
-const TEST_COST = 2 ** 10;
 const T0 = new Date("2026-01-01T00:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -80,53 +68,81 @@ function disableOnTransaction(db: Db, userId: string, at: Date): Db {
   });
 }
 
-describe("user links", () => {
+const INVITE = { kind: "invite", workspaceName: "Workspace", role: "member" };
+
+/** Ids of the open links of both kinds that somebody sees. */
+async function openLinkIds(db: Db, actorId: string, now = T0): Promise<string[]> {
+  const invites = await listOpenInvites(db, { workspaceId: await onlyWorkspaceId(db) }, now, { actorId });
+  return [...invites, ...(await listOpenResetLinks(db, actorId, now))].map((link) => link.id).sort();
+}
+
+describe("links", () => {
   it("stores only the hash, expires after seven days, lists open links and revokes them", async () => {
     const { db, admin } = await setup();
+    const workspaceId = await onlyWorkspaceId(db);
     const actor = { actorId: admin.id };
-    const { token, record } = await createUserLink(db, { kind: "invite", role: "member" }, T0, actor);
+    const { token, record } = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      T0,
+      actor,
+    );
     expect(record).toMatchObject({
-      kind: "invite",
+      workspaceId,
       role: "member",
-      userId: null,
       createdByUserId: admin.id,
       usedAt: null,
+      usedByUserId: null,
       revokedAt: null,
       expiresAt: new Date(T0.getTime() + 7 * DAY_MS).toISOString(),
     });
     expect(record).not.toHaveProperty("tokenHash");
     expect(Buffer.from(token, "base64url")).toHaveLength(32);
-    const stored = (await db.select().from(schema.userLinks))[0];
+    const stored = (await db.select().from(schema.workspaceInvites))[0];
     if (!stored) throw new Error("link row missing");
     expect(stored.tokenHash).toBe(createHash("sha256").update(token).digest("hex"));
     expect(JSON.stringify(stored)).not.toContain(token);
 
-    expect(await inspectUserLink(db, token, T0)).toEqual({ kind: "invite" });
-    const open = await listOpenUserLinks(db, admin.id, T0);
+    expect(await inspectLink(db, token, T0)).toEqual(INVITE);
+    const open = await listOpenInvites(db, { workspaceId }, T0, actor);
     expect(open.map((item) => item.id)).toEqual([record.id]);
     expect(open[0]).not.toHaveProperty("tokenHash");
-    expect(await listOpenUserLinks(db, admin.id, new Date(T0.getTime() + 8 * DAY_MS))).toEqual([]);
+    expect(await listOpenInvites(db, { workspaceId }, new Date(T0.getTime() + 8 * DAY_MS), actor)).toEqual(
+      [],
+    );
 
     const revokedAt = new Date(T0.getTime() + 60_000);
-    expect(await revokeUserLink(db, record.id, revokedAt, actor)).toMatchObject({ id: record.id });
-    expect(await revokeUserLink(db, record.id, revokedAt, actor)).toBeNull();
-    expect(await listOpenUserLinks(db, admin.id, T0)).toEqual([]);
-    expect((await db.select().from(schema.userLinks))[0]?.revokedAt).toBe(revokedAt.toISOString());
+    expect(await revokeInvite(db, { workspaceId, id: record.id }, revokedAt, actor)).toMatchObject({
+      id: record.id,
+    });
+    expect(await revokeInvite(db, { workspaceId, id: record.id }, revokedAt, actor)).toBeNull();
+    expect(await listOpenInvites(db, { workspaceId }, T0, actor)).toEqual([]);
+    expect((await db.select().from(schema.workspaceInvites))[0]?.revokedAt).toBe(revokedAt.toISOString());
   });
 
   it("gives the same error for unknown, expired, revoked and used links", async () => {
     const { db, admin } = await setup();
     const actor = { actorId: admin.id };
-    const { token: expired } = await createUserLink(db, { kind: "invite", role: "member" }, T0, actor);
-    const { token: revoked, record: revokedRecord } = await createUserLink(
+    const { token: expired } = await createInvite(
       db,
-      { kind: "invite", role: "member" },
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
       T0,
       actor,
     );
-    await revokeUserLink(db, revokedRecord.id, T0, actor);
-    const { token: used } = await createUserLink(db, { kind: "invite", role: "member" }, T0, actor);
-    await acceptUserLink(
+    const { token: revoked, record: revokedRecord } = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      T0,
+      actor,
+    );
+    await revokeInvite(db, { workspaceId: await onlyWorkspaceId(db), id: revokedRecord.id }, T0, actor);
+    const { token: used } = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      T0,
+      actor,
+    );
+    await acceptLink(
       db,
       used,
       { username: "blair", email: "blair@example.com", password: "correct horse" },
@@ -135,10 +151,10 @@ describe("user links", () => {
     );
     const day8 = new Date(T0.getTime() + 8 * DAY_MS);
     const errors = [
-      await linkErrorOf(() => inspectUserLink(db, "unknown-token", T0)),
-      await linkErrorOf(() => inspectUserLink(db, expired, day8)),
-      await linkErrorOf(() => inspectUserLink(db, revoked, T0)),
-      await linkErrorOf(() => inspectUserLink(db, used, T0)),
+      await linkErrorOf(() => inspectLink(db, "unknown-token", T0)),
+      await linkErrorOf(() => inspectLink(db, expired, day8)),
+      await linkErrorOf(() => inspectLink(db, revoked, T0)),
+      await linkErrorOf(() => inspectLink(db, used, T0)),
     ];
     for (const error of errors) {
       expect(error).toMatchObject({
@@ -151,13 +167,18 @@ describe("user links", () => {
 
   it("accepts one link eight times at once with different usernames as one account", async () => {
     const { db, admin } = await setup();
-    const { token, record } = await createUserLink(db, { kind: "invite", role: "member" }, T0, {
-      actorId: admin.id,
-    });
+    const { token, record } = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      T0,
+      {
+        actorId: admin.id,
+      },
+    );
     const names = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
     const results = await Promise.allSettled(
       names.map((username, index) =>
-        acceptUserLink(
+        acceptLink(
           db,
           token,
           {
@@ -178,7 +199,7 @@ describe("user links", () => {
     }
     const accounts = await db.select().from(schema.users);
     expect(accounts).toHaveLength(2);
-    const row = (await db.select().from(schema.userLinks)).find((item) => item.id === record.id);
+    const row = (await db.select().from(schema.workspaceInvites)).find((item) => item.id === record.id);
     expect(row?.usedAt).toBe(T0.toISOString());
     const created = accounts.find((account) => account.id !== admin.id);
     expect(names).toContain(created?.username);
@@ -191,19 +212,20 @@ describe("user links", () => {
   it("leaves the link usable when a name or email is taken", async () => {
     const { db, admin } = await setup();
     const actor = { actorId: admin.id };
-    const { token } = await createUserLink(db, { kind: "invite", role: "member" }, T0, actor);
+    const { token } = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      T0,
+      actor,
+    );
     await expect(
-      acceptUserLink(
-        db,
-        token,
-        { username: "root", email: "new@example.com", password: "correct horse" },
-        T0,
-        { cost: TEST_COST },
-      ),
+      acceptLink(db, token, { username: "root", email: "new@example.com", password: "correct horse" }, T0, {
+        cost: TEST_COST,
+      }),
     ).rejects.toMatchObject({ code: "conflict", message: "That username is already taken" });
-    expect(await inspectUserLink(db, token, T0)).toEqual({ kind: "invite" });
+    expect(await inspectLink(db, token, T0)).toEqual(INVITE);
     await expect(
-      acceptUserLink(
+      acceptLink(
         db,
         token,
         { username: "newuser", email: "ROOT@example.com", password: "correct horse" },
@@ -211,8 +233,8 @@ describe("user links", () => {
         { cost: TEST_COST },
       ),
     ).rejects.toMatchObject({ code: "conflict", message: "That email is already taken" });
-    expect(await inspectUserLink(db, token, T0)).toEqual({ kind: "invite" });
-    const accepted = await acceptUserLink(
+    expect(await inspectLink(db, token, T0)).toEqual(INVITE);
+    const accepted = await acceptLink(
       db,
       token,
       { username: "newuser", email: "new@example.com", password: "correct horse" },
@@ -232,21 +254,21 @@ describe("user links", () => {
   it("accepts a reset once, sets the password, ends sessions and revokes other reset links", async () => {
     const { db, admin } = await setup();
     const actor = { actorId: admin.id };
-    const blair = await createUser(
+    const blair = await addWithBothRoles(
       db,
       { username: "blair", email: "blair@example.com", password: "old password", role: "member" },
-      { ...actor, cost: TEST_COST },
+      { ...actor },
     );
     const sessionA = await createSession(db, blair.id, { now: T0 });
     const sessionB = await createSession(db, blair.id, { now: T0 });
-    const first = await createUserLink(db, { kind: "reset", userId: blair.id }, T0, actor);
-    const second = await createUserLink(db, { kind: "reset", userId: blair.id }, T0, actor);
-    expect(await inspectUserLink(db, first.token, T0)).toEqual({
+    const first = await createResetLink(db, blair.id, T0, actor);
+    const second = await createResetLink(db, blair.id, T0, actor);
+    expect(await inspectLink(db, first.token, T0)).toEqual({
       kind: "reset",
       username: "blair",
     });
 
-    const accepted = await acceptUserLink(
+    const accepted = await acceptLink(
       db,
       first.token,
       { password: "new password" },
@@ -264,41 +286,43 @@ describe("user links", () => {
     expect(
       await verifyLoginWithHash(db, "blair@example.com", "new password", { cost: TEST_COST }),
     ).not.toBeNull();
-    await expect(inspectUserLink(db, first.token, T0)).rejects.toMatchObject({ code: "invalid" });
-    await expect(inspectUserLink(db, second.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    await expect(inspectLink(db, first.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    await expect(inspectLink(db, second.token, T0)).rejects.toMatchObject({ code: "invalid" });
 
-    const third = await createUserLink(db, { kind: "reset", userId: blair.id }, T0, actor);
+    const third = await createResetLink(db, blair.id, T0, actor);
     await setUserCredentials(db, blair.id, { password: "third password" }, { cost: TEST_COST });
-    await expect(inspectUserLink(db, third.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    await expect(inspectLink(db, third.token, T0)).rejects.toMatchObject({ code: "invalid" });
   });
 
   it("requires the creator to still be allowed to make the invite, even if not revoked", async () => {
     const { db, admin } = await setup();
-    const blair = await createUser(
+    const blair = await addWithBothRoles(
       db,
       { username: "blair", email: "blair@example.com", password: "blair password", role: "admin" },
-      { actorId: admin.id, cost: TEST_COST },
+      { actorId: admin.id },
     );
-    const madeByBlair = await createUserLink(db, { kind: "invite", role: "member" }, T0, {
-      actorId: blair.id,
-    });
-    const resetForMember = await createUser(
+    const madeByBlair = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      T0,
+      {
+        actorId: blair.id,
+      },
+    );
+    const resetForMember = await addWithBothRoles(
       db,
       { username: "casey", email: "casey@example.com", password: "casey password", role: "member" },
-      { actorId: admin.id, cost: TEST_COST },
-    ).then(
-      async (casey) =>
-        await createUserLink(db, { kind: "reset", userId: casey.id }, T0, { actorId: blair.id }),
-    );
-    await updateUserAdmin(db, blair.id, { role: "member" }, { actorId: admin.id, now: T0 });
-    await expect(inspectUserLink(db, madeByBlair.token, T0)).rejects.toMatchObject({ code: "invalid" });
-    await expect(inspectUserLink(db, resetForMember.token, T0)).rejects.toMatchObject({ code: "invalid" });
+      { actorId: admin.id },
+    ).then(async (casey) => await createResetLink(db, casey.id, T0, { actorId: blair.id }));
+    await setBothRoles(db, blair.id, "member", { actorId: admin.id, now: T0 });
+    await expect(inspectLink(db, madeByBlair.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    await expect(inspectLink(db, resetForMember.token, T0)).rejects.toMatchObject({ code: "invalid" });
     await db
-      .update(schema.userLinks)
+      .update(schema.workspaceInvites)
       .set({ revokedAt: null })
-      .where(eq(schema.userLinks.id, madeByBlair.record.id));
+      .where(eq(schema.workspaceInvites.id, madeByBlair.record.id));
     await expect(
-      acceptUserLink(
+      acceptLink(
         db,
         madeByBlair.token,
         { username: "newbie", email: "newbie@example.com", password: "correct horse" },
@@ -311,71 +335,91 @@ describe("user links", () => {
 
   it("stops reset links for disabled accounts and revokes links made by a disabled admin", async () => {
     const { db, admin } = await setup();
-    const blair = await createUser(
+    const blair = await addWithBothRoles(
       db,
       { username: "blair", email: "blair@example.com", password: "blair password", role: "admin" },
-      { actorId: admin.id, cost: TEST_COST },
+      { actorId: admin.id },
     );
     const adminActor = { actorId: admin.id };
     const blairActor = { actorId: blair.id };
-    const disabledByBlair = await createUserLink(db, { kind: "invite", role: "member" }, T0, blairActor);
-    const resetForBlair = await createUserLink(db, { kind: "reset", userId: blair.id }, T0, adminActor);
+    const disabledByBlair = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      T0,
+      blairActor,
+    );
+    const resetForBlair = await createResetLink(db, blair.id, T0, adminActor);
     const blairSession = await createSession(db, blair.id, { now: T0 });
     await updateUserAdmin(db, blair.id, { disabled: true }, { actorId: admin.id, now: T0 });
-    await expect(inspectUserLink(db, disabledByBlair.token, T0)).rejects.toMatchObject({ code: "invalid" });
-    await expect(inspectUserLink(db, resetForBlair.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    await expect(inspectLink(db, disabledByBlair.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    await expect(inspectLink(db, resetForBlair.token, T0)).rejects.toMatchObject({ code: "invalid" });
     expect(await validateSession(db, blairSession, T0)).toBeNull();
-    await expect(
-      createUserLink(db, { kind: "reset", userId: blair.id }, T0, adminActor),
-    ).rejects.toMatchObject({ code: "conflict", message: "That account is disabled" });
+    await expect(createResetLink(db, blair.id, T0, adminActor)).rejects.toMatchObject({
+      code: "conflict",
+      message: "That account is disabled",
+    });
   });
 
   it("lets owners make and see all links, and admins only member invites and resets", async () => {
     const { db, admin: owner } = await setup();
-    const admin = await createUser(
+    const workspaceId = await onlyWorkspaceId(db);
+    const admin = await addWithBothRoles(
       db,
       { username: "admin", email: "admin@example.com", password: "admin password", role: "admin" },
-      { actorId: owner.id, cost: TEST_COST },
+      { actorId: owner.id },
     );
-    const otherAdmin = await createUser(
+    const otherAdmin = await addWithBothRoles(
       db,
       { username: "other", email: "other@example.com", password: "other password", role: "admin" },
-      { actorId: owner.id, cost: TEST_COST },
+      { actorId: owner.id },
     );
-    const member = await createUser(
+    const member = await addWithBothRoles(
       db,
       { username: "member", email: "member@example.com", password: "member password", role: "member" },
-      { actorId: owner.id, cost: TEST_COST },
+      { actorId: owner.id },
     );
 
     await expect(
-      createUserLink(db, { kind: "invite", role: "admin" }, T0, { actorId: admin.id }),
+      createInvite(db, { workspaceId: await onlyWorkspaceId(db), role: "admin" }, T0, { actorId: admin.id }),
     ).rejects.toMatchObject({ code: "forbidden", message: "Only the owner can do that" });
+    await expect(createResetLink(db, otherAdmin.id, T0, { actorId: admin.id })).rejects.toMatchObject({
+      code: "forbidden",
+      message: "Only the owner can do that",
+    });
+    await expect(createResetLink(db, owner.id, T0, { actorId: owner.id })).rejects.toMatchObject({
+      code: "forbidden",
+    });
     await expect(
-      createUserLink(db, { kind: "reset", userId: otherAdmin.id }, T0, { actorId: admin.id }),
-    ).rejects.toMatchObject({ code: "forbidden", message: "Only the owner can do that" });
-    await expect(
-      createUserLink(db, { kind: "reset", userId: owner.id }, T0, { actorId: owner.id }),
-    ).rejects.toMatchObject({ code: "forbidden" });
-    await expect(
-      createUserLink(db, { kind: "invite", role: "member" }, T0, { actorId: member.id }),
+      createInvite(db, { workspaceId: await onlyWorkspaceId(db), role: "member" }, T0, {
+        actorId: member.id,
+      }),
     ).rejects.toMatchObject({ code: "forbidden" });
 
-    const adminInvite = await createUserLink(db, { kind: "invite", role: "admin" }, T0, {
+    const adminInvite = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "admin" },
+      T0,
+      {
+        actorId: owner.id,
+      },
+    );
+    const adminReset = await createResetLink(db, otherAdmin.id, T0, {
       actorId: owner.id,
     });
-    const adminReset = await createUserLink(db, { kind: "reset", userId: otherAdmin.id }, T0, {
-      actorId: owner.id,
-    });
-    const memberInviteByAdmin = await createUserLink(db, { kind: "invite", role: "member" }, T0, {
-      actorId: admin.id,
-    });
-    const memberResetByAdmin = await createUserLink(db, { kind: "reset", userId: member.id }, T0, {
+    const memberInviteByAdmin = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      T0,
+      {
+        actorId: admin.id,
+      },
+    );
+    const memberResetByAdmin = await createResetLink(db, member.id, T0, {
       actorId: admin.id,
     });
 
-    const ownerList = await listOpenUserLinks(db, owner.id, T0);
-    expect(ownerList.map((item) => item.id).sort()).toEqual(
+    const ownerList = await openLinkIds(db, owner.id);
+    expect(ownerList).toEqual(
       [
         adminInvite.record.id,
         adminReset.record.id,
@@ -383,42 +427,44 @@ describe("user links", () => {
         memberResetByAdmin.record.id,
       ].sort(),
     );
-    const adminList = await listOpenUserLinks(db, admin.id, T0);
-    expect(adminList.map((item) => item.id).sort()).toEqual(
-      [memberInviteByAdmin.record.id, memberResetByAdmin.record.id].sort(),
-    );
-    await expect(listOpenUserLinks(db, member.id, T0)).rejects.toMatchObject({ code: "forbidden" });
-    await expect(revokeUserLink(db, adminInvite.record.id, T0, { actorId: admin.id })).rejects.toMatchObject({
+    const adminList = await openLinkIds(db, admin.id);
+    expect(adminList).toEqual([memberInviteByAdmin.record.id, memberResetByAdmin.record.id].sort());
+    await expect(openLinkIds(db, member.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(
+      revokeInvite(db, { workspaceId, id: adminInvite.record.id }, T0, { actorId: admin.id }),
+    ).rejects.toMatchObject({
       code: "forbidden",
       message: "Only the owner can do that",
     });
     await expect(
-      revokeUserLink(db, memberInviteByAdmin.record.id, T0, { actorId: admin.id }),
+      revokeInvite(db, { workspaceId, id: memberInviteByAdmin.record.id }, T0, { actorId: admin.id }),
     ).resolves.toMatchObject({ id: memberInviteByAdmin.record.id });
-    await expect(revokeUserLink(db, adminReset.record.id, T0, { actorId: owner.id })).resolves.toMatchObject({
-      id: adminReset.record.id,
-    });
+    await expect(revokeResetLink(db, adminReset.record.id, T0, { actorId: owner.id })).resolves.toMatchObject(
+      {
+        id: adminReset.record.id,
+      },
+    );
   });
 
   it("invalidates a reset link when its target is later promoted above the creator", async () => {
     const { db, admin: owner } = await setup();
-    const admin = await createUser(
+    const admin = await addWithBothRoles(
       db,
       { username: "admin", email: "admin@example.com", password: "admin password", role: "admin" },
-      { actorId: owner.id, cost: TEST_COST },
+      { actorId: owner.id },
     );
-    const member = await createUser(
+    const member = await addWithBothRoles(
       db,
       { username: "member", email: "member@example.com", password: "member password", role: "member" },
-      { actorId: owner.id, cost: TEST_COST },
+      { actorId: owner.id },
     );
-    const reset = await createUserLink(db, { kind: "reset", userId: member.id }, T0, {
+    const reset = await createResetLink(db, member.id, T0, {
       actorId: admin.id,
     });
     await updateUserAdmin(db, member.id, { role: "admin" }, { actorId: owner.id });
-    await expect(inspectUserLink(db, reset.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    await expect(inspectLink(db, reset.token, T0)).rejects.toMatchObject({ code: "invalid" });
     await expect(
-      acceptUserLink(db, reset.token, { password: "new member password" }, T0, { cost: TEST_COST }),
+      acceptLink(db, reset.token, { password: "new member password" }, T0, { cost: TEST_COST }),
     ).rejects.toMatchObject({ code: "invalid" });
   });
 
@@ -426,41 +472,61 @@ describe("user links", () => {
     const { db, admin } = await setup();
     const actor = { actorId: admin.id };
     const old = new Date(T0.getTime() - 40 * DAY_MS);
-    const expired = await createUserLink(db, { kind: "invite", role: "member" }, old, actor);
-    const used = await createUserLink(db, { kind: "invite", role: "member" }, old, actor);
+    const expired = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      old,
+      actor,
+    );
+    const used = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      old,
+      actor,
+    );
     await db
-      .update(schema.userLinks)
-      .set({ usedAt: new Date(old.getTime() + DAY_MS).toISOString() })
-      .where(eq(schema.userLinks.id, used.record.id));
-    const revoked = await createUserLink(db, { kind: "invite", role: "member" }, old, actor);
+      .update(schema.workspaceInvites)
+      .set({ usedAt: new Date(old.getTime() + DAY_MS).toISOString(), usedByUserId: admin.id })
+      .where(eq(schema.workspaceInvites.id, used.record.id));
+    const revoked = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      old,
+      actor,
+    );
     await db
-      .update(schema.userLinks)
+      .update(schema.workspaceInvites)
       .set({ revokedAt: new Date(old.getTime() + DAY_MS).toISOString() })
-      .where(eq(schema.userLinks.id, revoked.record.id));
-    const recent = await createUserLink(db, { kind: "invite", role: "member" }, T0, actor);
+      .where(eq(schema.workspaceInvites.id, revoked.record.id));
+    const recent = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      T0,
+      actor,
+    );
 
-    expect(await purgeOldUserLinks(db, new Date(T0.getTime() + 20 * DAY_MS))).toBe(3);
-    const remaining = await db.select({ id: schema.userLinks.id }).from(schema.userLinks);
+    expect(await purgeOldLinks(db, new Date(T0.getTime() + 20 * DAY_MS))).toBe(3);
+    const remaining = await db.select({ id: schema.workspaceInvites.id }).from(schema.workspaceInvites);
     expect(remaining.map((row) => row.id)).toEqual([recent.record.id]);
     expect(expired.token).toBeTruthy();
   });
 
   it("never creates a usable reset link while disabling over 30 rounds", async () => {
     const { db, admin } = await setup();
-    const blair = await createUser(
+    const blair = await addWithBothRoles(
       db,
       { username: "blair", email: "blair@example.com", password: "blair password", role: "member" },
-      { actorId: admin.id, cost: TEST_COST },
+      { actorId: admin.id },
     );
     for (let round = 0; round < 30; round++) {
       await updateUserAdmin(db, blair.id, { disabled: false }, { actorId: admin.id, now: T0 });
       const [made, disabled] = await Promise.allSettled([
-        createUserLink(db, { kind: "reset", userId: blair.id }, T0, { actorId: admin.id }),
+        createResetLink(db, blair.id, T0, { actorId: admin.id }),
         updateUserAdmin(db, blair.id, { disabled: true }, { actorId: admin.id, now: T0 }),
       ]);
       expect(disabled.status, `disable ${round}`).toBe("fulfilled");
       if (made.status === "fulfilled") {
-        await expect(inspectUserLink(db, made.value.token, T0)).rejects.toMatchObject({
+        await expect(inspectLink(db, made.value.token, T0)).rejects.toMatchObject({
           code: "invalid",
         });
       } else {
@@ -470,20 +536,20 @@ describe("user links", () => {
   }, 30_000);
   it("checks creator and target are enabled directly at inspect and accept before touching the form", async () => {
     const { db, admin } = await setup();
-    const adminUser = await createUser(
+    const adminUser = await addWithBothRoles(
       db,
       { username: "admin", email: "admin@example.com", password: "admin password", role: "admin" },
-      { actorId: admin.id, cost: TEST_COST },
+      { actorId: admin.id },
     );
-    const member = await createUser(
+    const member = await addWithBothRoles(
       db,
       { username: "member", email: "member@example.com", password: "member password", role: "member" },
-      { actorId: admin.id, cost: TEST_COST },
+      { actorId: admin.id },
     );
-    const invite = await createUserLink(db, { kind: "invite", role: "member" }, T0, {
+    const invite = await createInvite(db, { workspaceId: await onlyWorkspaceId(db), role: "member" }, T0, {
       actorId: adminUser.id,
     });
-    const reset = await createUserLink(db, { kind: "reset", userId: member.id }, T0, {
+    const reset = await createResetLink(db, member.id, T0, {
       actorId: adminUser.id,
     });
 
@@ -493,12 +559,12 @@ describe("user links", () => {
       .set({ disabledAt: T0.toISOString() })
       .where(eq(schema.users.id, adminUser.id));
     for (const token of [invite.token, reset.token]) {
-      await expect(inspectUserLink(db, token, T0)).rejects.toMatchObject({
+      await expect(inspectLink(db, token, T0)).rejects.toMatchObject({
         code: "invalid",
         message: "That link is invalid or has expired",
       });
       await expect(
-        acceptUserLink(db, token, { username: "bad name", email: "bad", password: "x" }, T0, {
+        acceptLink(db, token, { username: "bad name", email: "bad", password: "x" }, T0, {
           cost: TEST_COST,
         }),
       ).rejects.toMatchObject({ code: "invalid", message: "That link is invalid or has expired" });
@@ -506,93 +572,94 @@ describe("user links", () => {
 
     // A disabled target on a reset link is checked too, directly in the row.
     await db.update(schema.users).set({ disabledAt: null }).where(eq(schema.users.id, adminUser.id));
-    const resetTarget = await createUserLink(db, { kind: "reset", userId: member.id }, T0, {
+    const resetTarget = await createResetLink(db, member.id, T0, {
       actorId: adminUser.id,
     });
     await db.update(schema.users).set({ disabledAt: T0.toISOString() }).where(eq(schema.users.id, member.id));
-    await expect(inspectUserLink(db, resetTarget.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    await expect(inspectLink(db, resetTarget.token, T0)).rejects.toMatchObject({ code: "invalid" });
     await expect(
-      acceptUserLink(db, resetTarget.token, { password: "correct horse" }, T0, { cost: TEST_COST }),
+      acceptLink(db, resetTarget.token, { password: "correct horse" }, T0, { cost: TEST_COST }),
     ).rejects.toMatchObject({ code: "invalid" });
   });
 
   it("revokes reset links on every role change and does not revive them after promote and demote", async () => {
     const { db, admin: owner } = await setup();
-    const member = await createUser(
+    const member = await addWithBothRoles(
       db,
       { username: "member", email: "member@example.com", password: "member password", role: "member" },
-      { actorId: owner.id, cost: TEST_COST },
+      { actorId: owner.id },
     );
-    const promotedLink = await createUserLink(db, { kind: "reset", userId: member.id }, T0, {
+    const promotedLink = await createResetLink(db, member.id, T0, {
       actorId: owner.id,
     });
     await updateUserAdmin(db, member.id, { role: "admin" }, { actorId: owner.id, now: T0 });
-    await expect(inspectUserLink(db, promotedLink.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    await expect(inspectLink(db, promotedLink.token, T0)).rejects.toMatchObject({ code: "invalid" });
     const [row] = await db
       .select()
-      .from(schema.userLinks)
-      .where(eq(schema.userLinks.id, promotedLink.record.id));
+      .from(schema.passwordResetLinks)
+      .where(eq(schema.passwordResetLinks.id, promotedLink.record.id));
     expect(row?.revokedAt).not.toBeNull();
     await updateUserAdmin(db, member.id, { role: "member" }, { actorId: owner.id, now: T0 });
-    await expect(inspectUserLink(db, promotedLink.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    await expect(inspectLink(db, promotedLink.token, T0)).rejects.toMatchObject({ code: "invalid" });
     await expect(
-      acceptUserLink(db, promotedLink.token, { password: "new password" }, T0, { cost: TEST_COST }),
+      acceptLink(db, promotedLink.token, { password: "new password" }, T0, { cost: TEST_COST }),
     ).rejects.toMatchObject({ code: "invalid" });
   });
 
   it("lists only links that would still work now", async () => {
     const { db, admin: owner } = await setup();
-    const admin = await createUser(
+    const admin = await addWithBothRoles(
       db,
       { username: "admin", email: "admin@example.com", password: "admin password", role: "admin" },
-      { actorId: owner.id, cost: TEST_COST },
+      { actorId: owner.id },
     );
-    const member = await createUser(
+    const member = await addWithBothRoles(
       db,
       { username: "member", email: "member@example.com", password: "member password", role: "member" },
-      { actorId: owner.id, cost: TEST_COST },
+      { actorId: owner.id },
     );
-    const byDemotedAdmin = await createUserLink(db, { kind: "invite", role: "member" }, T0, {
+    const byDemotedAdmin = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      T0,
+      {
+        actorId: admin.id,
+      },
+    );
+    const resetByAdmin = await createResetLink(db, member.id, T0, {
       actorId: admin.id,
     });
-    const resetByAdmin = await createUserLink(db, { kind: "reset", userId: member.id }, T0, {
-      actorId: admin.id,
-    });
-    expect((await listOpenUserLinks(db, owner.id, T0)).map((item) => item.id).sort()).toEqual(
+    expect(await openLinkIds(db, owner.id)).toEqual(
       [byDemotedAdmin.record.id, resetByAdmin.record.id].sort(),
     );
     await db.update(schema.users).set({ disabledAt: T0.toISOString() }).where(eq(schema.users.id, admin.id));
-    expect(await listOpenUserLinks(db, owner.id, T0)).toEqual([]);
+    expect(await openLinkIds(db, owner.id)).toEqual([]);
 
     await db.update(schema.users).set({ disabledAt: null }).where(eq(schema.users.id, admin.id));
-    const resetForMember = await createUserLink(db, { kind: "reset", userId: member.id }, T0, {
+    const resetForMember = await createResetLink(db, member.id, T0, {
       actorId: owner.id,
     });
-    expect((await listOpenUserLinks(db, owner.id, T0)).map((item) => item.id)).toContain(
-      resetForMember.record.id,
-    );
+    expect(await openLinkIds(db, owner.id)).toContain(resetForMember.record.id);
     await db.update(schema.users).set({ disabledAt: T0.toISOString() }).where(eq(schema.users.id, member.id));
-    expect((await listOpenUserLinks(db, owner.id, T0)).map((item) => item.id)).not.toContain(
-      resetForMember.record.id,
-    );
+    expect(await openLinkIds(db, owner.id)).not.toContain(resetForMember.record.id);
   });
   it("rechecks the creator is enabled inside accept for both invite and reset links", async () => {
     const { db, admin } = await setup();
-    const adminUser = await createUser(
+    const adminUser = await addWithBothRoles(
       db,
       { username: "admin", email: "admin@example.com", password: "admin password", role: "admin" },
-      { actorId: admin.id, cost: TEST_COST },
+      { actorId: admin.id },
     );
-    const member = await createUser(
+    const member = await addWithBothRoles(
       db,
       { username: "member", email: "member@example.com", password: "member password", role: "member" },
-      { actorId: admin.id, cost: TEST_COST },
+      { actorId: admin.id },
     );
-    const invite = await createUserLink(db, { kind: "invite", role: "member" }, T0, {
+    const invite = await createInvite(db, { workspaceId: await onlyWorkspaceId(db), role: "member" }, T0, {
       actorId: adminUser.id,
     });
     await expect(
-      acceptUserLink(
+      acceptLink(
         disableOnTransaction(db, adminUser.id, T0),
         invite.token,
         { username: "newbie", email: "newbie@example.com", password: "correct horse" },
@@ -603,17 +670,13 @@ describe("user links", () => {
 
     await db.update(schema.users).set({ disabledAt: null }).where(eq(schema.users.id, adminUser.id));
     const [memberBefore] = await db.select().from(schema.users).where(eq(schema.users.id, member.id));
-    const reset = await createUserLink(db, { kind: "reset", userId: member.id }, T0, {
+    const reset = await createResetLink(db, member.id, T0, {
       actorId: adminUser.id,
     });
     await expect(
-      acceptUserLink(
-        disableOnTransaction(db, adminUser.id, T0),
-        reset.token,
-        { password: "new password" },
-        T0,
-        { cost: TEST_COST },
-      ),
+      acceptLink(disableOnTransaction(db, adminUser.id, T0), reset.token, { password: "new password" }, T0, {
+        cost: TEST_COST,
+      }),
     ).rejects.toMatchObject({ code: "invalid" });
     const [row] = await db.select().from(schema.users).where(eq(schema.users.id, member.id));
     expect(row?.passwordHash).toBe(memberBefore?.passwordHash);

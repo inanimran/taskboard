@@ -1,8 +1,8 @@
 import type { Db } from "@taskboard/core";
-import { getUser, isApiTokenActive, sessionIdOf, validateSession } from "@taskboard/platform";
+import { activeRoleIn, getUser, isApiTokenActive, sessionIdOf, validateSession } from "@taskboard/platform";
 import { Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { type EventHub, isInvalidation, type ServerEvent } from "../events";
+import { type EventHub, type InvalidationEvent, isInvalidation, type ServerEvent } from "../events";
 import type { AppEnv } from "../http";
 import { log } from "../log";
 
@@ -13,6 +13,7 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
 
   app.get("/events", (c) => {
     const auth = c.get("auth");
+    const workspaceId = c.get("ctx").workspace.id;
     const streamAuth =
       auth.kind === "session"
         ? {
@@ -24,8 +25,21 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         : { kind: "token" as const, tokenId: auth.token.id, userId: auth.token.userId };
     const stillValid = async () =>
       streamAuth.kind === "session"
-        ? (await validateSession(db, streamAuth.sessionToken, now(), { slide: false })) !== null
-        : await isApiTokenActive(db, streamAuth.tokenId);
+        ? (await validateSession(db, streamAuth.sessionToken, now(), { slide: false })) !== null &&
+          (await activeRoleIn(db, workspaceId, streamAuth.userId)) !== null
+        : await isApiTokenActive(db, { workspaceId, id: streamAuth.tokenId });
+
+    const isFor = ({ auth }: InvalidationEvent): boolean => {
+      if (auth === "all") return true;
+      if (auth.kind === "workspace") return auth.workspaceId === workspaceId;
+      if (auth.kind === "session") {
+        return streamAuth.kind === "session" && auth.sessionId === streamAuth.sessionId;
+      }
+      if (auth.kind === "token") return streamAuth.kind === "token" && auth.tokenId === streamAuth.tokenId;
+      if (auth.userId !== streamAuth.userId) return false;
+      if (auth.kind === "member") return auth.workspaceId === workspaceId;
+      return auth.kind === "user" || streamAuth.kind === "session";
+    };
 
     return streamSSE(c, async (stream) => {
       let closed = false;
@@ -40,32 +54,30 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         closeStream();
       });
 
-      const canReceive = async (
-        event: ServerEvent,
-        audience: NonNullable<ReturnType<typeof hub.audienceOf>>,
-      ) => {
+      const canReceive = async (event: ServerEvent): Promise<boolean> => {
+        const { workspaceIds, roles, serverRoles, userIds, sessionsOnly } = hub.audienceOf(event);
         const entity = "entity" in event ? event.entity : null;
-        if (
-          streamAuth.kind === "token" &&
-          (audience.sessionsOnly || entity === "user_link" || entity === "token")
-        ) {
+        if (streamAuth.kind === "token" && (sessionsOnly || entity === "user_link" || entity === "token")) {
           return false;
         }
+        if (workspaceIds && !workspaceIds.includes(workspaceId)) return false;
+        if (!roles && !serverRoles && !userIds) return workspaceIds !== undefined;
         // Most events are for one person; only a stream that may receive it asks the database.
-        const named = audience.userIds?.includes(streamAuth.userId) ?? false;
-        if (!named && !audience.roles?.length) return false;
-        const user = await getUser(db, streamAuth.userId);
-        if (!user || user.disabledAt !== null) return false;
-        return named || Boolean(audience.roles?.includes(user.role));
+        const named = userIds?.includes(streamAuth.userId) ?? false;
+        if (!named && !roles?.length && !serverRoles?.length) return false;
+        const role = await activeRoleIn(db, workspaceId, streamAuth.userId);
+        if (role === null) return false;
+        if (named || roles?.includes(role)) return true;
+        if (!serverRoles?.length) return false;
+        return serverRoles.includes((await getUser(db, streamAuth.userId))?.role ?? "member");
       };
 
       const send = (event: ServerEvent) => {
         if (closed) return;
-        const audience = hub.audienceOf(event);
         chain = chain
           .then(async () => {
             if (closed) return;
-            if (audience && !(await canReceive(event, audience))) return;
+            if (!(await canReceive(event))) return;
             await stream.writeSSE({ data: JSON.stringify(event) });
           })
           .catch(() => {
@@ -76,17 +88,7 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
       // Subscribe before the first await so no change between response and first read is lost.
       const unsubscribe = hub.subscribe((event) => {
         if (isInvalidation(event)) {
-          const matches =
-            event.auth === "all" ||
-            (event.auth.kind === "user"
-              ? streamAuth.userId === event.auth.userId
-              : event.auth.kind === "sessions"
-                ? streamAuth.kind === "session" && streamAuth.userId === event.auth.userId
-                : event.auth.kind === streamAuth.kind &&
-                  (event.auth.kind === "session"
-                    ? event.auth.sessionId === streamAuth.sessionId
-                    : event.auth.tokenId === streamAuth.tokenId));
-          if (matches) closeStream();
+          if (isFor(event)) closeStream();
           return;
         }
         send(event);

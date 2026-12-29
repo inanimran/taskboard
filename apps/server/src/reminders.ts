@@ -7,7 +7,7 @@ import {
   listAllWorkspaces,
   purgeTrash,
 } from "@taskboard/core";
-import { purgeExpiredSessions, purgeOldUserLinks } from "@taskboard/platform";
+import { purgeExpiredSessions, purgeOldLinks } from "@taskboard/platform";
 import type { EventHub } from "./events";
 import { log } from "./log";
 
@@ -35,7 +35,7 @@ function systemCtx(db: Db, workspace: CtxWorkspace, now: () => Date, events: Eve
     tz: workspace.timezone,
     onChange: (event) => {
       const { audience, ...rest } = event;
-      events.publish(rest, audience);
+      events.publish(rest, { ...audience, workspaceIds: [workspace.id] });
     },
     onError: (message, err) => log.error({ component: "events", workspaceId: workspace.id, err }, message),
   });
@@ -66,15 +66,16 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
     void promise.finally(() => running.delete(promise));
   };
 
-  /** Runs `fn` in every workspace, one after the other; one that fails does not stop the rest. */
-  const inEachWorkspace = async (
-    component: TickName,
-    fn: (ctx: Ctx, archived: boolean) => Promise<void>,
-  ): Promise<void> => {
+  /**
+   * Runs `fn` in every workspace, one after the other; one that fails does not stop the rest. An
+   * archived one stays as it is: no reminders, and nothing is removed from its trash.
+   */
+  const inEachWorkspace = async (component: TickName, fn: (ctx: Ctx) => Promise<void>): Promise<void> => {
     for (const { archived, ...workspace } of await listAllWorkspaces(db)) {
       if (stopped) return;
+      if (archived) continue;
       try {
-        await fn(systemCtx(db, workspace, now, events), archived);
+        await fn(systemCtx(db, workspace, now, events));
       } catch (err) {
         log.error({ component, workspaceId: workspace.id, err }, "failed");
       }
@@ -84,11 +85,13 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
   const reminderTick = () =>
     runTick("reminders", async () => {
       const at = now();
-      await inEachWorkspace("reminders", async (ctx, archived) => {
-        if (archived) return;
+      await inEachWorkspace("reminders", async (ctx) => {
         const fired = await fireDueReminders(ctx, at);
         for (const { task, recipientId } of fired) {
-          events.publish({ type: "reminder", task }, recipientId ? { userIds: [recipientId] } : undefined);
+          events.publish(
+            { type: "reminder", task },
+            { workspaceIds: [ctx.workspace.id], ...(recipientId ? { userIds: [recipientId] } : {}) },
+          );
         }
         if (fired.length > 0)
           log.info({ component: "reminders", workspaceId: ctx.workspace.id }, `fired ${fired.length}`);
@@ -99,7 +102,7 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
     runTick("sessions", async () => {
       const at = now();
       const purged = await purgeExpiredSessions(db, at);
-      const links = await purgeOldUserLinks(db, at);
+      const links = await purgeOldLinks(db, at);
       if (purged > 0 || links > 0) {
         log.info({ component: "sessions" }, `purged ${purged} expired, ${links} old links`);
       }

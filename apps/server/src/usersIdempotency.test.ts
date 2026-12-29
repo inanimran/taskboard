@@ -94,7 +94,11 @@ describe("account creates with Idempotency-Key", () => {
     expect(secondToken).not.toBe(firstToken);
     expect(second.link.id).not.toBe(first.link.id);
     expect((await publicLink(app, firstToken)).status).toBe(400);
-    expect(await json(await publicLink(app, secondToken))).toEqual({ kind: "invite" });
+    expect(await json(await publicLink(app, secondToken))).toEqual({
+      kind: "invite",
+      workspaceName: "Workspace",
+      role: "member",
+    });
 
     const listed = await json<Array<{ id: string }>>(
       await app.request("/api/v1/users/links", { headers: { Cookie: cookie } }),
@@ -178,6 +182,9 @@ describe("idempotency checks on account writes", () => {
         }),
       ),
     );
+    const setServerRole = (serverRole: string) =>
+      app.request(`/api/v1/users/${admin.id}`, sessionInit(ownerCookie, "PATCH", { serverRole }));
+    expect((await setServerRole("admin")).status).toBe(200);
     const { cookie: adminCookie } = await login("formeradmin", "former admin password");
     const personInput = {
       username: "addbyadmin",
@@ -207,6 +214,7 @@ describe("idempotency checks on account writes", () => {
       (await app.request(`/api/v1/users/${admin.id}`, sessionInit(ownerCookie, "PATCH", { role: "member" })))
         .status,
     ).toBe(200);
+    expect((await setServerRole("member")).status).toBe(200);
 
     const personReplay = await app.request(
       "/api/v1/users",

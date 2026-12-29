@@ -8,6 +8,7 @@ const user = {
   username: "alex",
   email: "alex@example.com",
   role: "admin" as const,
+  serverRole: "admin" as const,
   disabledAt: null,
   createdAt: "2026-01-01T00:00:00.000Z",
 };

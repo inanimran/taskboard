@@ -19,7 +19,7 @@ const scoped = tables.filter(hasWorkspace);
 const scopedNames = new Set(scoped.map((table) => table.name));
 
 /** Tables about the server and its accounts, which every workspace shares. */
-const SERVER_TABLES = ["sessions", "user_links", "user_settings", "users", "workspaces"];
+const SERVER_TABLES = ["password_reset_links", "sessions", "user_settings", "users", "workspaces"];
 
 /** Ids kept on purpose without a reference, because the row outlives what it names. */
 const LOOSE_IDS = new Set([
@@ -79,6 +79,14 @@ function rowsOf(workspace_id: string, user_id: string, suffix: string): Rows {
       name: "agent",
       token_hash: `hash-${workspace_id}`,
       prefix: "p",
+    },
+    workspace_invites: {
+      ...ws,
+      id: `i${suffix}`,
+      token_hash: `invite-${workspace_id}`,
+      role: "member",
+      created_by_user_id: user_id,
+      expires_at: "2026-01-08T00:00:00.000Z",
     },
     boards: { ...ws, id: `b${suffix}`, name: "Web", key: "WEB" },
     retired_board_keys: { ...ws, key: "OLD", board_id: `b${suffix}` },
@@ -205,6 +213,7 @@ describe("workspace tables", () => {
     expect(others).toEqual([
       "api_tokens_token_hash_unique",
       "idempotency_keys_created_at_idx",
+      "workspace_invites_token_hash_unique",
       "workspace_members_user_idx",
     ]);
   });
@@ -232,7 +241,7 @@ describe("workspace tables", () => {
     const { db } = await useTestDb();
     const one = await addWorkspace(db, "one");
     for (const [table, row] of Object.entries(one)) {
-      const unique = table === "api_tokens" ? { token_hash: randomUUID() } : {};
+      const unique = ["api_tokens", "workspace_invites"].includes(table) ? { token_hash: randomUUID() } : {};
       const err = await caught(insert(db, table, { ...row, ...unique, workspace_id: "missing" }));
       expect(dbErrorCode(err), table).toBe("23503");
     }

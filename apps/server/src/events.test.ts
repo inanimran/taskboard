@@ -12,6 +12,7 @@ import {
   setupSetupApp,
   streamsClosed,
   TEST_USER,
+  workspaceIdOf,
 } from "./test-util";
 
 function sessionInitWithOrigin(cookie: string, method: string, body: unknown, origin: string): RequestInit {
@@ -282,6 +283,7 @@ describe("SSE", () => {
   });
   it("tags user events with origin and sends id-only link and key events to managers and key owners", async () => {
     const { app, events, db, login } = await setupApp();
+    const workspaceId = await workspaceIdOf(db);
     const { cookie: ownerCookie } = await login();
     const admin = await addAccount(db, "admin", "admin password", { role: "admin" });
     const member = await addAccount(db, "member", "member password", { role: "member" });
@@ -313,7 +315,11 @@ describe("SSE", () => {
         action: "created",
         origin: "tab-origin",
       });
-      expect(linkEvent?.audience).toEqual({ roles: ["owner", "admin"], sessionsOnly: true });
+      expect(linkEvent?.audience).toEqual({
+        workspaceIds: [workspaceId],
+        roles: ["owner", "admin"],
+        sessionsOnly: true,
+      });
 
       const patchRes = await app.request(
         `/api/v1/users/${member.id}`,
@@ -343,6 +349,7 @@ describe("SSE", () => {
         origin: "tab-origin",
       });
       expect(tokenEvent?.audience).toEqual({
+        workspaceIds: [workspaceId],
         roles: ["owner", "admin"],
         userIds: [member.id],
         sessionsOnly: true,
@@ -361,6 +368,7 @@ describe("SSE", () => {
         origin: "tab-origin",
       });
       expect(revokedEvent?.audience).toEqual({
+        workspaceIds: [workspaceId],
         roles: ["owner", "admin"],
         userIds: [member.id],
         sessionsOnly: true,
@@ -382,7 +390,11 @@ describe("SSE", () => {
         action: "revoked",
         origin: "tab-origin",
       });
-      expect(revokedLink?.audience).toEqual({ roles: ["owner", "admin"], sessionsOnly: true });
+      expect(revokedLink?.audience).toEqual({
+        workspaceIds: [workspaceId],
+        roles: ["owner", "admin"],
+        sessionsOnly: true,
+      });
     } finally {
       unsubscribe();
     }
@@ -528,7 +540,7 @@ describe("SSE", () => {
       // The one named is still checked against the account as it is now.
       await updateUserAdmin(db, other.id, { disabled: true }, { actorId: user.id });
       events.publish({ ...event }, { userIds: [other.id], sessionsOnly: true });
-      events.publish({ ...event, id: "shared" });
+      events.publish({ ...event, id: "shared" }, { workspaceIds: [await workspaceIdOf(db)] });
       expect(new TextDecoder().decode((await readers[2]?.read())?.value)).toContain('"id":"shared"');
     } finally {
       select.mockRestore();

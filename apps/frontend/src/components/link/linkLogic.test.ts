@@ -52,9 +52,11 @@ describe("link page states", () => {
     );
   });
 
+  const invite = { kind: "invite", workspaceName: "Work", role: "member" } as const;
+
   it("checks the link before the signed-in gate", () => {
     expect(gateLink(null, "inan")).toEqual({ kind: "invalid" });
-    expect(gateLink({ kind: "invite" }, null)).toEqual({ kind: "invite" });
+    expect(gateLink(invite, null)).toEqual({ kind: "invite" });
     expect(gateLink({ kind: "reset", username: "alex" }, null)).toEqual({
       kind: "reset",
       username: "alex",
@@ -62,7 +64,7 @@ describe("link page states", () => {
   });
 
   it("sends an already signed-in person to the right gate or form", () => {
-    expect(gateLink({ kind: "invite" }, "inan")).toEqual({
+    expect(gateLink(invite, "inan")).toEqual({
       kind: "signout",
       signedInAs: "inan",
       target: null,

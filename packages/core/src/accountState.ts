@@ -1,7 +1,7 @@
 import type { Db } from "@taskboard/database";
 import { taskActivity, userSettings, workspaceMembers, workspaces } from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { normalizeTimezone, type StoredWorkspace } from "@taskboard/platform/timezone";
+import { normalizeTimezone, type RequestScope, type StoredWorkspace } from "@taskboard/platform/timezone";
 import { eq, type SQL, type SQLWrapper, sql } from "drizzle-orm";
 import type { CtxWorkspace } from "./ctx";
 import { serverDb, workspaceDb } from "./workspaceDb";
@@ -20,20 +20,22 @@ export function sharedTimezoneOf(stored: string | null | undefined): string {
   return "UTC";
 }
 
-/** The caller's zone and the workspace of a request, from the stored values. */
+/** The caller's zone, workspace and role in it for a request, from the stored values. */
 export function requestScopeOf(
   personal: string | null | undefined,
   stored: StoredWorkspace | null | undefined,
-): { tz: string; workspace: CtxWorkspace | null } {
-  const workspace = stored ? { ...stored, timezone: sharedTimezoneOf(stored.timezone) } : null;
+): RequestScope {
+  const workspace = stored
+    ? { id: stored.id, slug: stored.slug, timezone: sharedTimezoneOf(stored.timezone) }
+    : null;
   const fallback = workspace?.timezone ?? sharedTimezoneOf(null);
   const tz = typeof personal === "string" ? (normalizeTimezone(personal) ?? fallback) : fallback;
-  return { tz, workspace };
+  return { tz, workspace, role: stored?.role ?? null };
 }
 
 /**
  * SQL columns for an account's own time zone and the workspace it works in, for the sign-in lookup:
- * the one a key is for, else the one the account joined first.
+ * the one a key is for, else the one the account joined first. An archived one is left out.
  */
 export function requestScopeSql(
   userId: SQLWrapper,
@@ -43,19 +45,16 @@ export function requestScopeSql(
   return {
     personal: sql<string | null>`(select us.timezone from user_settings us where us.user_id = ${userId})`,
     workspace: sql<StoredWorkspace | null>`(
-      select json_build_object('id', w.id, 'slug', w.slug, 'timezone', w.timezone)
+      select json_build_object('id', w.id, 'slug', w.slug, 'timezone', w.timezone, 'role', m.role)
       from workspace_members m join workspaces w on w.id = m.workspace_id
-      where m.user_id = ${userId} and ${only}
+      where m.user_id = ${userId} and w.archived_at is null and ${only}
       order by m.joined_at, w.id limit 1
     )`,
   };
 }
 
 /** An account's time zone and workspace in one query, for building a request context. */
-export async function loadRequestScope(
-  db: Db,
-  userId: string,
-): Promise<{ tz: string; workspace: CtxWorkspace | null }> {
+export async function loadRequestScope(db: Db, userId: string): Promise<RequestScope> {
   const { personal, workspace } = requestScopeSql(sql`${userId}`);
   const result = await db.execute<{ personal: string | null; workspace: StoredWorkspace | null }>(
     sql`select ${personal} as personal, ${workspace} as workspace`,

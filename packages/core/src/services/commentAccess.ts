@@ -19,8 +19,8 @@ async function rolesFor(ctx: Ctx, comments: readonly CommentAuthor[]): Promise<R
 
 function managesWriter(ctx: Ctx, comment: CommentAuthor, { actor, writers }: Roles): boolean {
   if (!isHumanActor(ctx.actor) || !comment.authorUserId) return false;
-  const writer = writers.get(comment.authorUserId);
-  return actor !== null && writer !== undefined && canManageMember(actor, writer);
+  // The comments of somebody who left are up to whoever manages members.
+  return canManageMember(actor, writers.get(comment.authorUserId) ?? "member");
 }
 
 function managesComment(ctx: Ctx, comment: CommentAuthor, roles: Roles): boolean {

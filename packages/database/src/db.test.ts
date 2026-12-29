@@ -73,7 +73,7 @@ describe("openDb", () => {
         const tables = await db.execute<{ n: number }>(
           sql`select count(*)::int as n from information_schema.tables where table_schema = 'public'`,
         );
-        expect(tables.rows[0]?.n).toBe(23);
+        expect(tables.rows[0]?.n).toBe(24);
         const migrations = await db.execute<{ n: number }>(
           sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
         );
@@ -307,51 +307,47 @@ describe("openDb", () => {
       expect(dbErrorCode(badRole)).toBe("23514");
       expect(dbErrorConstraint(badRole)).toBe("users_role_check");
 
-      const baseLink = {
-        id: "link-ok",
-        kind: "invite" as const,
-        tokenHash: "hash-ok",
-        role: "member" as const,
-        userId: null,
-        createdByUserId: "u1",
-        createdAt: "2026-01-01T00:00:00.000Z",
-        expiresAt: "2026-01-08T00:00:00.000Z",
-      };
-      await db.insert(schema.userLinks).values(baseLink);
+      const dates = { createdAt: "2026-01-01T00:00:00.000Z", expiresAt: "2026-01-08T00:00:00.000Z" };
+      const usedAt = "2026-01-02T00:00:00.000Z";
+      const reset = { id: "r1", tokenHash: "reset", userId: "u1", createdByUserId: "u1", ...dates };
+      await db.insert(schema.passwordResetLinks).values(reset);
+      const usedAndRevoked = await caught(
+        db
+          .insert(schema.passwordResetLinks)
+          .values({ ...reset, id: "r2", tokenHash: "reset2", usedAt, revokedAt: usedAt }),
+      );
+      expect(dbErrorConstraint(usedAndRevoked)).toBe("password_reset_links_used_or_revoked_check");
+
+      await ensureTestWorkspace(db);
+      const role = "member" as const;
+      const invite = { workspaceId, id: "i1", tokenHash: "invite", role, createdByUserId: "u1", ...dates };
+      await db.insert(schema.workspaceInvites).values(invite);
       for (const [id, patch, constraint] of [
-        ["l-kind", { kind: "other" as never }, "user_links_kind_check"],
-        ["l-role", { role: "owner" as never }, "user_links_role_check"],
-        ["l-shape-invite", { role: null }, "user_links_shape_check"],
-        ["l-shape-reset", { kind: "reset" as const, role: null, userId: null }, "user_links_shape_check"],
+        ["role", { role: "owner" as const }, "workspace_invites_role_check"],
+        ["nobody", { usedAt }, "workspace_invites_used_by_check"],
         [
-          "l-used-revoked",
-          { usedAt: "2026-01-02T00:00:00.000Z", revokedAt: "2026-01-03T00:00:00.000Z" },
-          "user_links_used_or_revoked_check",
+          "revoked",
+          { usedAt, usedByUserId: "u1", revokedAt: usedAt },
+          "workspace_invites_used_or_revoked_check",
         ],
       ] as const) {
         const err = await caught(
-          db.insert(schema.userLinks).values({
-            ...baseLink,
-            id,
-            tokenHash: `hash-${id}`,
-            ...patch,
-          }),
+          db.insert(schema.workspaceInvites).values({ ...invite, id, tokenHash: id, ...patch }),
         );
         expect(dbErrorConstraint(err), id).toBe(constraint);
-        expect(dbErrorCode(err), id).toBe("23514");
       }
       const indexes = await db.execute<{ indexname: string; indexdef: string }>(
         sql`select indexname, indexdef from pg_indexes where schemaname = 'public'`,
       );
       const defOf = (name: string) => indexes.rows.find((row) => row.indexname === name)?.indexdef ?? "";
-      const createdByIndex = defOf("user_links_created_by_open_idx");
-      expect(createdByIndex).toContain("(created_by_user_id)");
-      expect(createdByIndex).toMatch(/WHERE.*used_at IS NULL/i);
-      expect(createdByIndex).toMatch(/revoked_at IS NULL/i);
-      const linksUserIndex = defOf("user_links_user_id_open_idx");
-      expect(linksUserIndex).toContain("(user_id)");
-      expect(linksUserIndex).toMatch(/WHERE.*used_at IS NULL/i);
-      expect(linksUserIndex).toMatch(/revoked_at IS NULL/i);
+      for (const [name, columns] of [
+        ["password_reset_links_created_by_open_idx", "(created_by_user_id)"],
+        ["password_reset_links_user_open_idx", "(user_id)"],
+        ["workspace_invites_created_by_open_idx", "(workspace_id, created_by_user_id)"],
+      ] as const) {
+        expect(defOf(name)).toContain(columns);
+        expect(defOf(name)).toMatch(/WHERE.*used_at IS NULL.*revoked_at IS NULL/i);
+      }
       expect(defOf("api_tokens_user_idx")).toContain("(workspace_id, user_id, created_at DESC)");
     });
   });

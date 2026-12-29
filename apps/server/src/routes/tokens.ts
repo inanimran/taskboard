@@ -20,11 +20,14 @@ export function tokenRoutes({ events }: { events: EventHub }) {
   app.get("/tokens", async (c) => {
     const auth = requireSession(c);
     const { includeRevoked, all } = parseQuery(c, tokenListQuerySchema);
-    const db = accountsDb(c.get("ctx"));
-    if (all) {
-      return c.json(await listAllApiTokens(db, auth.user.id, { includeRevoked }));
-    }
-    return c.json(await listApiTokens(db, auth.user.id, { includeRevoked }));
+    const ctx = c.get("ctx");
+    const db = accountsDb(ctx);
+    const workspaceId = ctx.workspace.id;
+    return c.json(
+      all
+        ? await listAllApiTokens(db, { actorId: auth.user.id, workspaceId }, { includeRevoked })
+        : await listApiTokens(db, { userId: auth.user.id, workspaceId }, { includeRevoked }),
+    );
   });
 
   app.post("/tokens", async (c) => {
@@ -45,7 +48,12 @@ export function tokenRoutes({ events }: { events: EventHub }) {
         action: "created",
         ...(ctx.origin ? { origin: ctx.origin } : {}),
       },
-      { roles: rolesManaging(auth.user.role), userIds: [auth.user.id], sessionsOnly: true },
+      {
+        workspaceIds: [ctx.workspace.id],
+        roles: rolesManaging(ctx.role),
+        userIds: [auth.user.id],
+        sessionsOnly: true,
+      },
     );
     log.info({ component: "auth", userId: auth.user.id }, "token created");
     return c.json(created, 201);
@@ -57,8 +65,7 @@ export function tokenRoutes({ events }: { events: EventHub }) {
     const ctx = c.get("ctx");
     const { revoked, ownerId, ownerRole } = await revokeAnyApiToken(
       accountsDb(ctx),
-      auth.user.id,
-      id,
+      { actorId: auth.user.id, workspaceId: ctx.workspace.id, id },
       ctx.now(),
     );
     if (!revoked) throw new ApiError(404, "not_found", "Token not found");
@@ -72,7 +79,12 @@ export function tokenRoutes({ events }: { events: EventHub }) {
         action: "revoked",
         ...(ctx.origin ? { origin: ctx.origin } : {}),
       },
-      { roles: rolesManaging(ownerRole), userIds: [keyOwnerId], sessionsOnly: true },
+      {
+        workspaceIds: [ctx.workspace.id],
+        roles: rolesManaging(ownerRole),
+        userIds: [keyOwnerId],
+        sessionsOnly: true,
+      },
     );
     log.info({ component: "auth", userId: keyOwnerId }, "token revoked");
     return c.body(null, 204);

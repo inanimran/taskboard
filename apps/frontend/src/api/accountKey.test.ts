@@ -7,6 +7,7 @@ const me = (id: string) => ({
     username: id,
     email: `${id}@example.com`,
     role: "member" as const,
+    serverRole: "member" as const,
     disabledAt: null,
     createdAt: "2026-01-01T00:00:00.000Z",
   },

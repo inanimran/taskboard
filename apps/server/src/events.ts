@@ -11,13 +11,28 @@ export type StreamAuth =
 
 export type InvalidationEvent = {
   type: "invalidate";
-  auth: StreamAuth | { kind: "sessions"; userId: string } | { kind: "user"; userId: string } | "all";
+  auth:
+    | StreamAuth
+    | { kind: "sessions"; userId: string }
+    | { kind: "user"; userId: string }
+    | { kind: "member"; workspaceId: string; userId: string }
+    | { kind: "workspace"; workspaceId: string }
+    | "all";
 };
 export type HubEvent = ServerEvent | InvalidationEvent;
 
-/** Who may receive an event on an SSE stream; absent means everyone signed in. */
+/**
+ * Who may receive an event on an SSE stream. It names workspaces, people or both, so nothing reaches
+ * other workspaces by mistake: with only `workspaceIds` it goes to everybody there, `roles` and
+ * `userIds` narrow that down.
+ */
 export type PublishAudience = {
+  /** Only streams that show one of these workspaces. */
+  workspaceIds?: readonly string[];
+  /** People with one of these roles in the workspace their stream shows. */
   roles?: readonly UserRole[];
+  /** People with one of these roles on the server, whatever workspace they look at. */
+  serverRoles?: readonly UserRole[];
   userIds?: readonly string[];
   /** True when only browser sessions, never API keys, may receive the event. */
   sessionsOnly?: boolean;
@@ -32,7 +47,7 @@ type Listener = (event: HubEvent) => void;
 /** In-process fan-out of core change events, reminder events and stream invalidations. */
 export class EventHub {
   private readonly listeners = new Set<Listener>();
-  private readonly audiences = new WeakMap<object, PublishAudience>();
+  private readonly audiences = new WeakMap<ServerEvent, PublishAudience>();
 
   subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
@@ -41,14 +56,14 @@ export class EventHub {
     };
   }
 
-  publish(event: ServerEvent, audience?: PublishAudience): void {
-    if (audience) this.audiences.set(event, audience);
+  publish(event: ServerEvent, audience: PublishAudience): void {
+    this.audiences.set(event, audience);
     this.notify(event);
   }
 
-  /** Who may receive this event; undefined when it goes to every signed-in stream. */
-  audienceOf(event: ServerEvent): PublishAudience | undefined {
-    return this.audiences.get(event);
+  /** Who may receive this event. */
+  audienceOf(event: ServerEvent): PublishAudience {
+    return this.audiences.get(event) ?? {};
   }
 
   /** Closes streams authenticated as the given session or token. */
@@ -64,6 +79,16 @@ export class EventHub {
   /** Closes every open stream of one account, both sessions and API keys. */
   invalidateUser(userId: string): void {
     this.notify({ type: "invalidate", auth: { kind: "user", userId } });
+  }
+
+  /** Closes one account's streams of one workspace, because it is no longer in it. */
+  invalidateMember(workspaceId: string, userId: string): void {
+    this.notify({ type: "invalidate", auth: { kind: "member", workspaceId, userId } });
+  }
+
+  /** Closes every stream of one workspace, because it is archived. */
+  invalidateWorkspace(workspaceId: string): void {
+    this.notify({ type: "invalidate", auth: { kind: "workspace", workspaceId } });
   }
 
   /** Closes every open stream (used on shutdown). */

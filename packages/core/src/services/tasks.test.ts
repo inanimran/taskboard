@@ -1103,6 +1103,25 @@ describe("custom properties", () => {
     expect(ten.id).toBeTruthy();
   });
 
+  it("filters a property with several choices by one of them", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Choices" });
+    const options = ["Red", "Blue"].map((name) => ({ name }));
+    await createProperty(ctx, board.id, { name: "Colors", type: "multi_select", options });
+    const add = (title: string, Colors: string[]) =>
+      createTask(ctx, { boardId: board.id, title, properties: { Colors } });
+    const both = await add("Both", ["Red", "Blue"]);
+    const blue = await add("Blue", ["Blue"]);
+    await createTask(ctx, { boardId: board.id, title: "None" });
+    const ids = async (propertyValue: string) =>
+      (await listTasks(ctx, { boardId: board.id, property: "Colors", propertyValue })).tasks
+        .map((task) => task.id)
+        .sort();
+    expect(await ids("Red")).toEqual([both.id]);
+    expect(await ids("Blue")).toEqual([both.id, blue.id].sort());
+    await expect(ids("Green")).rejects.toMatchObject({ code: "invalid" });
+  });
+
   it("stores JSON-looking text property values as strings through copy, move, recurrence and undo", async () => {
     const ctx = await createTestCtx({ now: () => new Date("2026-11-01T10:00:00.000Z") });
     const alpha = await createBoard(ctx, { name: "Alpha JSON" });

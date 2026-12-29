@@ -3,93 +3,423 @@ import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
 import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { acceptUserLink, createUserLink } from "./links";
-import { bootstrapUser, bootstrapUserWithSession, createUser, updateUserAdmin } from "./users";
+import { createInvite, listOpenInvites } from "./invites";
+import { acceptLink, inspectLink, joinWithInvite, resolveLink } from "./links";
+import { changeMemberRole, leaveWorkspace, listWorkspaceMembers, removeWorkspaceMember } from "./members";
+import { TEST_COST as cost, insertPerson, insertWorkspace, memberRoles } from "./testing";
+import { createApiToken, listAllApiTokens, listApiTokens, verifyApiToken } from "./tokens";
+import { bootstrapUser, bootstrapUserWithSession, createUser, listAccounts, updateUserAdmin } from "./users";
+import { activeRoleIn } from "./workspaceAccess";
+import {
+  createWorkspace,
+  listOwnerCandidates,
+  listServerWorkspaces,
+  listWorkspacesOf,
+  renameWorkspace,
+  setWorkspaceArchived,
+  transferWorkspace,
+} from "./workspaces";
 
-const cost = 2 ** 10;
 const T0 = new Date("2026-01-02T03:04:05.000Z");
+const notFound = { code: "not_found", message: "Workspace not found" };
+const forbidden = { code: "forbidden" };
 
+/** Workspace A with an owner, an admin and a member, and a server owner and admin who are not in it. */
 async function setup() {
   const { db } = await useTestDb();
-  const owner = await bootstrapUser(
-    db,
-    { username: "root", email: "root@example.com", password: "root password" },
-    { cost, now: T0 },
-  );
-  if (!owner) throw new Error("owner missing");
-  const add = (username: string, role: string) =>
-    createUser(
-      db,
-      { username, email: `${username}@example.com`, password: `${username} password`, role },
-      { actorId: owner.id, cost, now: T0 },
-    );
-  return { db, owner, add };
+  const a = await insertWorkspace(db, "a");
+  const people = {
+    serverOwner: await insertPerson(db, "server-owner", { serverRole: "owner" }),
+    serverAdmin: await insertPerson(db, "server-admin", { serverRole: "admin" }),
+    owner: await insertPerson(db, "owner1", { in: { [a]: "owner" } }),
+    admin: await insertPerson(db, "admin", { in: { [a]: "admin" } }),
+    member: await insertPerson(db, "member", { in: { [a]: "member" } }),
+    outsider: await insertPerson(db, "outsider"),
+  };
+  return { db, a, ...people };
 }
 
-/** Everybody's role on the account and in the workspace, by username. */
-async function rolesOf(db: Db) {
-  const rows = await db
-    .select({ name: schema.users.username, account: schema.users.role, member: schema.workspaceMembers.role })
-    .from(schema.users)
-    .leftJoin(schema.workspaceMembers, eq(schema.workspaceMembers.userId, schema.users.id));
-  return Object.fromEntries(rows.map((row) => [row.name, [row.account, row.member]]));
-}
+const as = (user: { id: string }) => ({ actorId: user.id, now: T0 });
+const turnOff = (db: Db, id: string) =>
+  db.update(schema.users).set({ disabledAt: T0.toISOString() }).where(eq(schema.users.id, id));
 
-describe("workspace membership", () => {
-  it("makes one workspace with the first account as owner", async () => {
-    const { db } = await setup();
-    expect(await db.select().from(schema.workspaces)).toMatchObject([
-      { slug: "workspace", timezone: null, defaultStages: null, archivedAt: null },
-    ]);
-    expect(await rolesOf(db)).toEqual({ root: ["owner", "owner"] });
+describe("the first workspace", () => {
+  const account = { username: "root", email: "root@example.com", password: "root password" };
+
+  it("comes with the first account, which owns it, under a free address", async () => {
+    for (const [workspaceName, name, slug] of [
+      [undefined, "Workspace", "main"],
+      [" Müller & Co ", "Müller & Co", "muller-co"],
+      ["Settings", "Settings", "settings-1"],
+    ]) {
+      const { db } = await useTestDb();
+      const user = await bootstrapUser(
+        db,
+        { ...account, ...(workspaceName ? { workspaceName } : {}) },
+        { cost },
+      );
+      expect(user?.role).toBe("owner");
+      const [workspace] = await listWorkspacesOf(db, user?.id ?? "");
+      expect(workspace).toMatchObject({ name, slug, role: "owner", archivedAt: null });
+    }
   });
 
-  it("makes it once when two setups run at the same time", async () => {
+  it("is made once when two setups run at the same time, and not at all with a bad name", async () => {
     const { db } = await useTestDb();
+    await expect(bootstrapUser(db, { ...account, workspaceName: " " }, { cost })).rejects.toMatchObject({
+      code: "invalid",
+    });
+    expect(await db.select().from(schema.users)).toEqual([]);
     const results = await Promise.all(
       ["one", "two"].map((username) =>
-        bootstrapUserWithSession(
-          db,
-          { username, email: `${username}@example.com`, password: "some password" },
-          T0,
-          { cost },
-        ),
+        bootstrapUserWithSession(db, { ...account, username, email: `${username}@example.com` }, T0, {
+          cost,
+        }),
       ),
     );
     expect(results.filter(Boolean)).toHaveLength(1);
     expect(await db.select().from(schema.workspaces)).toHaveLength(1);
     expect(await db.select().from(schema.workspaceMembers)).toHaveLength(1);
   });
+});
 
-  it("adds typed and invited accounts with their role", async () => {
-    const { db, owner, add } = await setup();
-    await add("typed", "admin");
-    const link = await createUserLink(db, { kind: "invite", role: "member" }, T0, { actorId: owner.id });
-    const input = { username: "typed", email: "invited@example.com", password: "invited password" };
-    await expect(acceptUserLink(db, link.token, input, T0, { cost })).rejects.toMatchObject({
-      code: "conflict",
-    });
-    await acceptUserLink(db, link.token, { ...input, username: "invited" }, T0, { cost });
-    expect(await rolesOf(db)).toEqual({
-      root: ["owner", "owner"],
-      typed: ["admin", "admin"],
-      invited: ["member", "member"],
-    });
-    expect(await db.select().from(schema.workspaceMembers)).toHaveLength(3);
+describe("creating a workspace", () => {
+  it("is for the server's owner and admins, who own it", async () => {
+    const { db, serverOwner, serverAdmin, owner, outsider } = await setup();
+    for (const [index, actor] of [serverOwner, serverAdmin].entries()) {
+      const made = await createWorkspace(db, { name: "New", slug: `New-${index}` }, as(actor));
+      expect(made).toMatchObject({ name: "New", slug: `new-${index}` });
+      expect(await memberRoles(db, made.id)).toEqual({ [actor.username]: "owner" });
+    }
+    for (const actor of [owner, outsider]) {
+      await expect(createWorkspace(db, { name: "", slug: "a" }, as(actor))).rejects.toMatchObject(forbidden);
+    }
   });
 
-  it("changes both roles together or neither", async () => {
-    const { db, owner, add } = await setup();
-    const alex = await add("alex", "member");
-    await updateUserAdmin(db, alex.id, { role: "admin" }, { actorId: owner.id });
-    expect((await rolesOf(db)).alex).toEqual(["admin", "admin"]);
-    await updateUserAdmin(db, alex.id, { username: "sam", disabled: true }, { actorId: owner.id });
-    expect((await rolesOf(db)).sam).toEqual(["admin", "admin"]);
+  it("can name an existing account as the owner, and then its maker is not in it", async () => {
+    const { db, serverAdmin, outsider } = await setup();
+    const input = { name: "Theirs", slug: "theirs", ownerId: outsider.id };
+    const made = await createWorkspace(db, input, as(serverAdmin));
+    expect(await memberRoles(db, made.id)).toEqual({ outsider: "owner" });
+    expect(await activeRoleIn(db, made.id, serverAdmin.id)).toBeNull();
+    await expect(renameWorkspace(db, made.id, "Mine", as(serverAdmin))).rejects.toMatchObject(notFound);
 
-    await db.delete(schema.workspaceMembers).where(eq(schema.workspaceMembers.userId, alex.id));
+    await turnOff(db, outsider.id);
+    await expect(createWorkspace(db, { ...input, slug: "again" }, as(serverAdmin))).rejects.toMatchObject({
+      code: "conflict",
+      message: "That account is disabled",
+    });
     await expect(
-      updateUserAdmin(db, alex.id, { role: "member" }, { actorId: owner.id }),
+      createWorkspace(db, { ...input, slug: "again", ownerId: "nobody" }, as(serverAdmin)),
     ).rejects.toMatchObject({ code: "not_found" });
-    expect((await rolesOf(db)).sam).toEqual(["admin", null]);
+  });
+
+  it("refuses an address that is taken or reserved, also when two ask at once", async () => {
+    const { db, serverOwner, serverAdmin } = await setup();
+    const make = (slug: string, actor = serverOwner) => createWorkspace(db, { name: "New", slug }, as(actor));
+    await expect(make("A")).rejects.toMatchObject({
+      code: "conflict",
+      message: "That address is already taken",
+    });
+    await expect(make("workspace")).rejects.toMatchObject({ code: "invalid" });
+    const results = await Promise.allSettled([make("both"), make("both", serverAdmin)]);
+    expect(results.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(await db.select().from(schema.workspaces)).toHaveLength(2);
+    expect(await db.select().from(schema.workspaceMembers)).toHaveLength(4);
+  });
+
+  it("shows the server's owner and admins which workspaces there are, and nobody else", async () => {
+    const { db, a, serverOwner, serverAdmin, owner } = await setup();
+    for (const actor of [serverOwner, serverAdmin]) {
+      expect(await listServerWorkspaces(db, actor.id)).toEqual([
+        {
+          id: a,
+          slug: "a",
+          name: "a",
+          archivedAt: null,
+          createdAt: expect.any(String),
+          owner: { id: owner.id, username: "owner1", disabled: false },
+        },
+      ]);
+      expect(await listWorkspacesOf(db, actor.id)).toEqual([]);
+      expect(await listAccounts(db, actor.id)).toHaveLength(6);
+    }
+    await expect(listServerWorkspaces(db, owner.id)).rejects.toMatchObject(forbidden);
+  });
+});
+
+describe("a workspace's name", () => {
+  it("is changed by its owner and admins", async () => {
+    const { db, a, owner, admin, member, serverOwner } = await setup();
+    expect(await renameWorkspace(db, a, " Two ", as(owner))).toMatchObject({ name: "Two", slug: "a" });
+    expect(await renameWorkspace(db, a, "Three", as(admin))).toMatchObject({ name: "Three" });
+    await expect(renameWorkspace(db, a, "Four", as(member))).rejects.toMatchObject(forbidden);
+    await expect(renameWorkspace(db, a, "Four", as(serverOwner))).rejects.toMatchObject(notFound);
+    await expect(renameWorkspace(db, a, "x".repeat(101), as(owner))).rejects.toMatchObject({
+      code: "invalid",
+    });
+    expect(await listWorkspacesOf(db, owner.id)).toMatchObject([{ name: "Three" }]);
+  });
+});
+
+describe("archiving", () => {
+  it("is for the owner alone, stops everybody's work and keys, and can be taken back", async () => {
+    const { db, a, owner, admin, member, serverOwner, outsider } = await setup();
+    for (const actor of [admin, member]) {
+      await expect(setWorkspaceArchived(db, a, true, as(actor))).rejects.toMatchObject(forbidden);
+    }
+    for (const actor of [serverOwner, outsider]) {
+      await expect(setWorkspaceArchived(db, a, true, as(actor))).rejects.toMatchObject(notFound);
+    }
+    const key = await createApiToken(db, { userId: member.id, workspaceId: a }, "agent", T0);
+    const link = await createInvite(db, { workspaceId: a, role: "member" }, T0, as(owner));
+    const rows = async () => [
+      await db.select().from(schema.workspaceMembers),
+      await db.select().from(schema.workspaceInvites),
+      await db.select().from(schema.apiTokens),
+    ];
+    const before = await rows();
+
+    expect((await setWorkspaceArchived(db, a, true, as(owner))).archivedAt).toBe(T0.toISOString());
+    const later = { ...as(owner), now: new Date(T0.getTime() + 1000) };
+    expect((await setWorkspaceArchived(db, a, true, later)).archivedAt).toBe(T0.toISOString());
+    expect(await rows()).toEqual(before);
+    expect(await activeRoleIn(db, a, owner.id)).toBeNull();
+    expect(await verifyApiToken(db, key.token, T0)).toBeNull();
+    await expect(inspectLink(db, link.token, T0)).rejects.toMatchObject({ name: "InvalidLinkError" });
+    const archived = { code: "conflict", message: "This workspace is archived" };
+    for (const call of [
+      () => renameWorkspace(db, a, "New", as(owner)),
+      () => createInvite(db, { workspaceId: a, role: "member" }, T0, as(owner)),
+      () => listOpenInvites(db, { workspaceId: a }, T0, as(owner)),
+      () => changeMemberRole(db, { workspaceId: a, userId: member.id, role: "admin" }, as(owner)),
+      () => removeWorkspaceMember(db, { workspaceId: a, userId: member.id }, as(owner)),
+      () => transferWorkspace(db, a, admin.id, as(owner)),
+      () => createApiToken(db, { userId: member.id, workspaceId: a }, "second", T0),
+      () => listAllApiTokens(db, { actorId: owner.id, workspaceId: a }),
+    ]) {
+      await expect(call()).rejects.toMatchObject(archived);
+    }
+    expect((await listWorkspacesOf(db, member.id))[0]?.archivedAt).toBe(T0.toISOString());
+
+    expect((await setWorkspaceArchived(db, a, false, as(owner))).archivedAt).toBeNull();
+    expect(await rows()).toEqual(before);
+    expect(await verifyApiToken(db, key.token, T0)).toMatchObject({ userId: member.id });
+    expect(await inspectLink(db, link.token, T0)).toMatchObject({ kind: "invite" });
+  });
+});
+
+describe("a new owner", () => {
+  it("is a member the owner hands the workspace to; the old one becomes an admin", async () => {
+    const { db, a, owner, admin, member, serverOwner, outsider } = await setup();
+    const adminLink = await createInvite(db, { workspaceId: a, role: "admin" }, T0, as(owner));
+    const memberLink = await createInvite(db, { workspaceId: a, role: "member" }, T0, as(owner));
+    for (const actor of [admin, member, serverOwner]) {
+      await expect(transferWorkspace(db, a, actor.id, as(actor))).rejects.toMatchObject(forbidden);
+    }
+    await expect(transferWorkspace(db, a, outsider.id, as(outsider))).rejects.toMatchObject(notFound);
+    await expect(transferWorkspace(db, a, owner.id, as(owner))).rejects.toMatchObject({ code: "conflict" });
+    const errors = await Promise.all(
+      [outsider.id, "nobody"].map((id) => transferWorkspace(db, a, id, as(owner)).catch((err) => `${err}`)),
+    );
+    expect(errors[0]).toBe(errors[1]);
+
+    expect(await transferWorkspace(db, a, member.id, as(owner))).toEqual({
+      ownerId: member.id,
+      previousOwnerId: owner.id,
+    });
+    expect(await memberRoles(db, a)).toEqual({ owner1: "admin", admin: "admin", member: "owner" });
+    await expect(inspectLink(db, adminLink.token, T0)).rejects.toMatchObject({ code: "invalid" });
+    expect(await inspectLink(db, memberLink.token, T0)).toMatchObject({ role: "member" });
+    await expect(transferWorkspace(db, a, owner.id, as(owner))).rejects.toMatchObject(forbidden);
+
+    // A link that stopped does not work again when its maker gets the workspace back.
+    await transferWorkspace(db, a, owner.id, as(member));
+    await expect(inspectLink(db, adminLink.token, T0)).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("is named by the server's owner or an admin while the present one is turned off", async () => {
+    const { db, a, owner, admin, member, serverOwner, serverAdmin, outsider } = await setup();
+    await expect(listOwnerCandidates(db, a, as(serverOwner))).rejects.toMatchObject(forbidden);
+    await turnOff(db, owner.id);
+    for (const actor of [admin, member]) {
+      await expect(transferWorkspace(db, a, admin.id, as(actor))).rejects.toMatchObject(forbidden);
+      await expect(listOwnerCandidates(db, a, as(actor))).rejects.toMatchObject(notFound);
+    }
+    await expect(transferWorkspace(db, a, serverAdmin.id, as(serverAdmin))).rejects.toMatchObject({
+      message: "That person is not in this workspace",
+    });
+    await expect(transferWorkspace(db, a, outsider.id, as(outsider))).rejects.toMatchObject(notFound);
+    expect(await listOwnerCandidates(db, a, as(serverAdmin))).toEqual([
+      { id: admin.id, username: "admin" },
+      { id: member.id, username: "member" },
+    ]);
+    // Also when it is archived, or nobody could ever bring it back.
+    await db.update(schema.workspaces).set({ archivedAt: T0.toISOString() });
+    await transferWorkspace(db, a, member.id, as(serverAdmin));
+    expect(await memberRoles(db, a)).toEqual({ owner1: "admin", admin: "admin", member: "owner" });
+    await setWorkspaceArchived(db, a, false, as(member));
+
+    await turnOff(db, admin.id);
+    await turnOff(db, member.id);
+    await expect(transferWorkspace(db, a, admin.id, as(serverOwner))).rejects.toMatchObject({
+      message: "That account is disabled",
+    });
+  });
+});
+
+describe("the two kinds of role", () => {
+  it("never follow each other", async () => {
+    const { db, a, owner, member, serverOwner } = await setup();
+    await updateUserAdmin(db, member.id, { role: "admin" }, as(serverOwner));
+    expect((await memberRoles(db, a)).member).toBe("member");
+    await updateUserAdmin(db, member.id, { role: "member" }, as(serverOwner));
+    await changeMemberRole(db, { workspaceId: a, userId: member.id, role: "admin" }, as(owner));
+    const [row] = await db.select().from(schema.users).where(eq(schema.users.id, member.id));
+    expect(row?.role).toBe("member");
+  });
+
+  it("both count for typing in somebody's details", async () => {
+    const { db, a, owner, serverOwner, serverAdmin } = await setup();
+    const type = (actor: { id: string }, username: string, role = "member", workspaceId = a) =>
+      createUser(
+        db,
+        { username, email: `${username}@example.com`, password: "some password", workspaceId, role },
+        { ...as(actor), cost },
+      );
+    // No right on the server; no right in the workspace; no such workspace, which reads the same.
+    await expect(type(owner, "one")).rejects.toMatchObject(forbidden);
+    await expect(type(serverOwner, "one")).rejects.toMatchObject(notFound);
+    await expect(type(serverOwner, "one", "member", "nowhere")).rejects.toMatchObject(notFound);
+    await db
+      .insert(schema.workspaceMembers)
+      .values({ workspaceId: a, userId: serverAdmin.id, role: "member" });
+    await expect(type(serverAdmin, "one")).rejects.toMatchObject(forbidden);
+    await changeMemberRole(db, { workspaceId: a, userId: serverAdmin.id, role: "admin" }, as(owner));
+    await expect(type(serverAdmin, "one", "admin")).rejects.toMatchObject(forbidden);
+    expect(await type(serverAdmin, "one")).toMatchObject({ role: "member" });
+    await transferWorkspace(db, a, serverAdmin.id, as(owner));
+    expect(await type(serverAdmin, "two", "admin")).toMatchObject({ role: "member" });
+    expect(await memberRoles(db, a)).toMatchObject({ one: "member", two: "admin" });
+  });
+});
+
+describe("a link into a workspace", () => {
+  const person = { username: "new", email: "new@example.com", password: "new password" };
+
+  it("gives a new person an account and the role there, and none on the server", async () => {
+    const { db, a, owner } = await setup();
+    const { token } = await createInvite(db, { workspaceId: a, role: "admin" }, T0, as(owner));
+    expect(await inspectLink(db, token, T0)).toEqual({ kind: "invite", workspaceName: "a", role: "admin" });
+    const { user, workspaceId } = await acceptLink(db, token, person, T0, { cost });
+    expect([user.role, workspaceId]).toEqual(["member", a]);
+    expect((await memberRoles(db, a)).new).toBe("admin");
+    expect(await db.select().from(schema.workspaceInvites)).toMatchObject([
+      { usedAt: T0.toISOString(), usedByUserId: user.id },
+    ]);
+  });
+
+  it("adds somebody who has an account, once", async () => {
+    const { db, a, owner, member, outsider } = await setup();
+    const { token } = await createInvite(db, { workspaceId: a, role: "admin" }, T0, as(owner));
+    // Somebody who is already in it does not use it up, and does not get its role either.
+    await expect(joinWithInvite(db, token, member.id, T0)).rejects.toMatchObject({
+      code: "conflict",
+      message: "You are already in this workspace",
+    });
+    expect((await memberRoles(db, a)).member).toBe("member");
+    expect(await joinWithInvite(db, token, outsider.id, T0)).toEqual({ workspaceId: a, role: "admin" });
+    expect((await memberRoles(db, a)).outsider).toBe("admin");
+    await expect(joinWithInvite(db, token, outsider.id, T0)).rejects.toMatchObject({ code: "invalid" });
+    expect(await db.select().from(schema.users)).toHaveLength(6);
+  });
+
+  it("is refused to an account that is turned off, and dies with its maker's right", async () => {
+    const { db, a, owner, admin, serverOwner, outsider } = await setup();
+    const make = () => createInvite(db, { workspaceId: a, role: "member" }, T0, as(admin));
+    const dead = async (token: string) => {
+      await expect(inspectLink(db, token, T0)).rejects.toMatchObject({ name: "InvalidLinkError" });
+      await expect(joinWithInvite(db, token, outsider.id, T0)).rejects.toMatchObject({
+        name: "InvalidLinkError",
+      });
+    };
+    const first = await make();
+    const off = await insertPerson(db, "off", { disabled: true });
+    await expect(joinWithInvite(db, first.token, off.id, T0)).rejects.toMatchObject(forbidden);
+
+    const role = (next: string) =>
+      changeMemberRole(db, { workspaceId: a, userId: admin.id, role: next }, as(owner));
+    await role("member");
+    await dead(first.token);
+    await role("admin");
+    await dead(first.token);
+
+    const second = await make();
+    await updateUserAdmin(db, admin.id, { disabled: true }, as(serverOwner));
+    await updateUserAdmin(db, admin.id, { disabled: false }, as(serverOwner));
+    await dead(second.token);
+
+    const third = await make();
+    await removeWorkspaceMember(db, { workspaceId: a, userId: admin.id }, as(owner));
+    await dead(third.token);
+    expect(await listOpenInvites(db, { workspaceId: a }, T0, as(owner))).toEqual([]);
+  });
+
+  it("looks at its maker's role itself, when it is found and again when it is used", async () => {
+    const { db, a, admin, outsider, owner } = await setup();
+    const { token } = await createInvite(db, { workspaceId: a, role: "member" }, T0, as(admin));
+    const found = await resolveLink(db, token, T0);
+    // Past the service, which would stop the link along with the role.
+    await db
+      .update(schema.workspaceMembers)
+      .set({ role: "member" })
+      .where(eq(schema.workspaceMembers.userId, admin.id));
+    await expect(resolveLink(db, token, T0)).rejects.toMatchObject({ name: "InvalidLinkError" });
+    await expect(joinWithInvite(db, found, outsider.id, T0)).rejects.toMatchObject({
+      name: "InvalidLinkError",
+    });
+    await expect(acceptLink(db, found, person, T0, { cost })).rejects.toMatchObject({
+      name: "InvalidLinkError",
+    });
+    expect(await listOpenInvites(db, { workspaceId: a }, T0, as(owner))).toEqual([]);
+  });
+});
+
+describe("removing somebody", () => {
+  it("ends their keys and links there for good, and leaves other workspaces alone", async () => {
+    const { db, a, owner, admin } = await setup();
+    const b = await insertWorkspace(db, "b");
+    await db.insert(schema.workspaceMembers).values({ workspaceId: b, userId: admin.id, role: "owner" });
+    const keyA = await createApiToken(db, { userId: admin.id, workspaceId: a }, "agent", T0);
+    const keyB = await createApiToken(db, { userId: admin.id, workspaceId: b }, "agent", T0);
+    const linkB = await createInvite(db, { workspaceId: b, role: "admin" }, T0, as(admin));
+
+    await removeWorkspaceMember(db, { workspaceId: a, userId: admin.id }, as(owner));
+    expect(await activeRoleIn(db, a, admin.id)).toBeNull();
+    expect(await verifyApiToken(db, keyA.token, T0)).toBeNull();
+    expect(await listAllApiTokens(db, { actorId: owner.id, workspaceId: a })).toEqual([]);
+    expect(await verifyApiToken(db, keyB.token, T0)).toMatchObject({ userId: admin.id });
+    expect(await inspectLink(db, linkB.token, T0)).toMatchObject({ workspaceName: "b" });
+
+    const back = await createInvite(db, { workspaceId: a, role: "member" }, T0, as(owner));
+    await joinWithInvite(db, back.token, admin.id, T0);
+    expect((await memberRoles(db, a)).admin).toBe("member");
+    expect(await verifyApiToken(db, keyA.token, T0)).toBeNull();
+    expect(await listApiTokens(db, { userId: admin.id, workspaceId: a })).toEqual([]);
+    await createApiToken(db, { userId: admin.id, workspaceId: a }, "agent", T0);
+  });
+
+  it("lets everybody but the owner leave", async () => {
+    const { db, a, owner, admin, member, outsider } = await setup();
+    await expect(leaveWorkspace(db, a, as(owner))).rejects.toMatchObject({
+      code: "forbidden",
+      message: "Make somebody else the owner before you leave",
+    });
+    await expect(leaveWorkspace(db, a, as(outsider))).rejects.toMatchObject(notFound);
+    const key = await createApiToken(db, { userId: member.id, workspaceId: a }, "agent", T0);
+    expect(await leaveWorkspace(db, a, as(member))).toEqual({ role: "member" });
+    expect(await leaveWorkspace(db, a, as(admin))).toEqual({ role: "admin" });
+    expect(await verifyApiToken(db, key.token, T0)).toBeNull();
+    expect((await listWorkspaceMembers(db, a)).map((person) => person.username)).toEqual(["owner1"]);
   });
 });

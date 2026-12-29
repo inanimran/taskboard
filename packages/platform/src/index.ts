@@ -1,11 +1,17 @@
 export * from "./accountInit";
 export * from "./hash";
+export * from "./invites";
 export * from "./links";
+export { InvalidLinkError } from "./linkTokens";
+export * from "./members";
+export * from "./resetLinks";
 export * from "./roles";
 export * from "./sessions";
 export * from "./setup";
+export * from "./slugs";
 export * from "./throttle";
 export * from "./timezone";
 export * from "./tokens";
 export * from "./users";
+export { activeRoleIn } from "./workspaceAccess";
 export * from "./workspaces";

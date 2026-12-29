@@ -76,7 +76,12 @@ describe("user:set", () => {
 
   it("defaults to the owner, selects accounts by name or email, and enables only with --enable", async () => {
     const testDb = await useTestDb();
-    await run(testDb.url, ["--username", "alex", "--email", "alex@example.com"], "correct horse");
+    const created = await run(
+      testDb.url,
+      ["--username", "alex", "--email", "alex@example.com"],
+      "correct horse",
+    );
+    expect(created.status).toBe(0);
     await addAccount(testDb.db, "blair", "blair password", { disabled: true });
 
     const ownerRename = await run(testDb.url, ["--username", "alex2", "--email", "owner2@example.com"], "");

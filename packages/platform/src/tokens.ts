@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
-import { apiTokens, users, workspaceMembers } from "@taskboard/database/schema";
+import { apiTokens, users, workspaceMembers, workspaces } from "@taskboard/database/schema";
 import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
-import { canManageMember, manageableRoles, type UserRole } from "./roles";
+import { manageableRoles, type UserRole } from "./roles";
 import {
   defaultRequestScope,
   type RequestScope,
@@ -12,7 +12,15 @@ import {
   type StoredWorkspace,
 } from "./timezone";
 import { platformTransaction } from "./transaction";
-import { actorOf, assertCanManageMember, lockUsers, touchUserActivity } from "./users";
+import { assertCanManageMember, lockUsers, touchUserActivity } from "./users";
+import {
+  lockAccess,
+  lockWorkspace,
+  rolesIn,
+  usableKeyJoins,
+  workspaceArchived,
+  workspaceNotFound,
+} from "./workspaceAccess";
 
 const TOKEN_PREFIX = "tb_";
 const PREFIX_LENGTH = 8;
@@ -44,12 +52,9 @@ export async function createApiToken(
       if (owner.disabledAt !== null) {
         throw new ServiceError("forbidden", "That account is disabled");
       }
-      const [member] = await tx
-        .select({ userId: workspaceMembers.userId })
-        .from(workspaceMembers)
-        .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)))
-        .limit(1);
-      if (!member) throw new ServiceError("not_found", "That account is not in the workspace");
+      const workspace = await lockWorkspace(tx, workspaceId, "share");
+      if (!workspace || !(await rolesIn(tx, workspaceId, [userId])).has(userId)) throw workspaceNotFound();
+      if (workspace.archivedAt !== null) throw workspaceArchived();
       const [duplicate] = await tx
         .select({ id: apiTokens.id })
         .from(apiTokens)
@@ -85,109 +90,111 @@ export async function createApiToken(
   }
 }
 
-/** Lists tokens newest first, without their hashes; revoked tokens only when asked. */
+const tokenColumns = {
+  id: apiTokens.id,
+  userId: apiTokens.userId,
+  name: apiTokens.name,
+  prefix: apiTokens.prefix,
+  lastUsedAt: apiTokens.lastUsedAt,
+  createdAt: apiTokens.createdAt,
+  revokedAt: apiTokens.revokedAt,
+};
+
+/** Somebody's own keys in one workspace, newest first; revoked ones only when asked. */
 export async function listApiTokens(
   db: Db,
-  userId: string,
+  { userId, workspaceId }: { userId: string; workspaceId: string },
   opts: { includeRevoked?: boolean } = {},
 ): Promise<ApiTokenRecord[]> {
-  const query = db
-    .select({
-      id: apiTokens.id,
-      userId: apiTokens.userId,
-      name: apiTokens.name,
-      prefix: apiTokens.prefix,
-      lastUsedAt: apiTokens.lastUsedAt,
-      createdAt: apiTokens.createdAt,
-      revokedAt: apiTokens.revokedAt,
-    })
-    .from(apiTokens);
-  return await (opts.includeRevoked
-    ? query.where(eq(apiTokens.userId, userId))
-    : query.where(and(eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)))
-  ).orderBy(desc(apiTokens.createdAt));
+  return await db
+    .select(tokenColumns)
+    .from(apiTokens)
+    .where(
+      and(
+        eq(apiTokens.workspaceId, workspaceId),
+        eq(apiTokens.userId, userId),
+        opts.includeRevoked ? undefined : isNull(apiTokens.revokedAt),
+      ),
+    )
+    .orderBy(desc(apiTokens.createdAt));
 }
 
-/** Lists the keys an owner (all) or admin (own and members') may manage, with owner usernames. */
+/**
+ * The keys in a workspace that its owner or an admin may manage: their own and those of the people
+ * below them, with whose they are. Keys of somebody who left stopped with the membership.
+ */
 export async function listAllApiTokens(
   db: Db,
-  actorId: string,
+  { actorId, workspaceId }: { actorId: string; workspaceId: string },
   opts: { includeRevoked?: boolean } = {},
 ): Promise<ListedApiToken[]> {
   return await platformTransaction(db, async (tx) => {
-    const txDb = tx as unknown as Db;
-    const locked = await lockUsers(txDb, [actorId]);
-    const actor = actorOf(locked, actorId);
-    if (!canManageMember(actor.role, "member")) {
-      throw new ServiceError("forbidden", "Only an admin can do that");
-    }
-    const managedRoles = manageableRoles(actor.role);
-    const visible = managedRoles.length
-      ? or(eq(apiTokens.userId, actor.id), inArray(users.role, managedRoles))
-      : eq(apiTokens.userId, actor.id);
-    const filters = [
-      ...(visible ? [visible] : []),
-      ...(opts.includeRevoked ? [] : [isNull(apiTokens.revokedAt)]),
-    ];
-    const query = tx
-      .select({
-        id: apiTokens.id,
-        userId: apiTokens.userId,
-        username: users.username,
-        name: apiTokens.name,
-        prefix: apiTokens.prefix,
-        lastUsedAt: apiTokens.lastUsedAt,
-        createdAt: apiTokens.createdAt,
-        revokedAt: apiTokens.revokedAt,
-      })
+    const { actorRole } = await lockAccess(tx, { workspaceId, actorId });
+    assertCanManageMember(actorRole, "member");
+    return await tx
+      .select({ ...tokenColumns, username: users.username })
       .from(apiTokens)
-      .innerJoin(users, eq(users.id, apiTokens.userId));
-    return await (filters.length ? query.where(and(...filters)) : query).orderBy(desc(apiTokens.createdAt));
+      .innerJoin(users, usableKeyJoins.owner)
+      .innerJoin(workspaceMembers, usableKeyJoins.member)
+      .where(
+        and(
+          eq(apiTokens.workspaceId, workspaceId),
+          or(eq(apiTokens.userId, actorId), inArray(workspaceMembers.role, manageableRoles(actorRole))),
+          opts.includeRevoked ? undefined : isNull(apiTokens.revokedAt),
+        ),
+      )
+      .orderBy(desc(apiTokens.createdAt));
   });
 }
 
-/** Whether a token row is still active (exists, not revoked and its owner is enabled). */
-export async function isApiTokenActive(db: Db, id: string): Promise<boolean> {
+/** Whether a key still works: not revoked, and its owner is an enabled member of an active workspace. */
+export async function isApiTokenActive(
+  db: Db,
+  { workspaceId, id }: { workspaceId: string; id: string },
+): Promise<boolean> {
   const [row] = await db
-    .select({ revokedAt: apiTokens.revokedAt, disabledAt: users.disabledAt })
+    .select({ id: apiTokens.id })
     .from(apiTokens)
-    .innerJoin(users, eq(users.id, apiTokens.userId))
-    .where(eq(apiTokens.id, id))
+    .innerJoin(users, usableKeyJoins.owner)
+    .innerJoin(workspaceMembers, usableKeyJoins.member)
+    .innerJoin(workspaces, usableKeyJoins.workspace)
+    .where(
+      and(
+        eq(apiTokens.workspaceId, workspaceId),
+        eq(apiTokens.id, id),
+        isNull(apiTokens.revokedAt),
+        isNull(users.disabledAt),
+      ),
+    )
     .limit(1);
-  return Boolean(row) && row?.revokedAt === null && row?.disabledAt === null;
+  return row !== undefined;
 }
 
-/** Revokes an actor's own key or one belonging to an account below them. */
+/** Revokes a key in the workspace: the actor's own, or one of somebody below them there. */
 export async function revokeAnyApiToken(
   db: Db,
-  actorId: string,
-  id: string,
+  { actorId, workspaceId, id }: { actorId: string; workspaceId: string; id: string },
   now: Date,
 ): Promise<{ revoked: boolean; ownerId: string | null; ownerRole: UserRole | null }> {
   return await platformTransaction(db, async (tx) => {
-    const txDb = tx as unknown as Db;
-    const [peek] = await tx
-      .select({ userId: apiTokens.userId })
-      .from(apiTokens)
-      .where(eq(apiTokens.id, id))
-      .limit(1);
-    if (!peek) return { revoked: false, ownerId: null, ownerRole: null };
-    const locked = await lockUsers(txDb, [actorId, peek.userId]);
-    const actor = actorOf(locked, actorId);
-    const owner = locked.get(peek.userId);
-    if (!owner) throw new ServiceError("forbidden", "Only an admin can do that");
-    if (actor.id !== peek.userId) assertCanManageMember(actor, owner.role);
+    const which = and(eq(apiTokens.workspaceId, workspaceId), eq(apiTokens.id, id));
+    const [peek] = await tx.select({ userId: apiTokens.userId }).from(apiTokens).where(which).limit(1);
+    const access = { workspaceId, actorId, ...(peek ? { targetId: peek.userId } : {}) };
+    const { actorRole, target } = await lockAccess(tx, access);
+    // A key of somebody who left is gone for good, the same as one that never was.
+    if (!peek || !target) return { revoked: false, ownerId: null, ownerRole: null };
+    if (actorId !== peek.userId) assertCanManageMember(actorRole, target.role);
     const result = await tx
       .update(apiTokens)
       .set({ revokedAt: now.toISOString() })
-      .where(and(eq(apiTokens.id, id), isNull(apiTokens.revokedAt)));
-    return { revoked: (result.rowCount ?? 0) > 0, ownerId: peek.userId, ownerRole: owner.role };
+      .where(and(which, isNull(apiTokens.revokedAt)));
+    return { revoked: (result.rowCount ?? 0) > 0, ownerId: peek.userId, ownerRole: target.role };
   });
 }
 
 /**
- * Looks a raw token up by hash through the unique index and rejects revoked tokens and tokens of
- * disabled accounts. Touches lastUsedAt at most once a minute.
+ * Looks a raw token up by hash through the unique index. A key works only while its owner is an
+ * enabled member of its workspace and that is not archived. Touches lastUsedAt at most once a minute.
  */
 export async function verifyApiToken(
   db: Db,
@@ -205,7 +212,9 @@ export async function verifyApiToken(
       workspace: scopeCols?.workspace ?? sql<StoredWorkspace | null>`null`,
     })
     .from(apiTokens)
-    .innerJoin(users, eq(users.id, apiTokens.userId))
+    .innerJoin(users, usableKeyJoins.owner)
+    .innerJoin(workspaceMembers, usableKeyJoins.member)
+    .innerJoin(workspaces, usableKeyJoins.workspace)
     .where(eq(apiTokens.tokenHash, hashToken(raw)))
     .limit(1);
   if (!row || row.token.revokedAt !== null || row.disabledAt !== null) return null;

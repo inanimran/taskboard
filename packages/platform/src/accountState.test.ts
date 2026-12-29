@@ -3,7 +3,9 @@ import * as schema from "@taskboard/database/schema";
 import { createTestDb, type TestDb } from "@taskboard/database/testing";
 import { afterEach, describe, expect, it } from "vitest";
 import { type AccountInitOptions, configureAccountInit } from "./accountInit";
-import { acceptUserLink, createUserLink } from "./links";
+import { createInvite } from "./invites";
+import { acceptLink } from "./links";
+import { onlyWorkspaceId } from "./testing";
 import { bootstrapUser, createUser } from "./users";
 
 const TEST_COST = 2 ** 10;
@@ -48,7 +50,13 @@ describe("account initialization seam", () => {
 
     const member = await createUser(
       db,
-      { username: "member", email: "member@example.com", password: "member password", role: "member" },
+      {
+        username: "member",
+        email: "member@example.com",
+        password: "member password",
+        role: "member",
+        workspaceId: await onlyWorkspaceId(db),
+      },
       { actorId: owner.id, cost: TEST_COST, now: T0 },
     );
     expect(calls.at(-1)).toMatchObject({
@@ -57,8 +65,10 @@ describe("account initialization seam", () => {
       opts: { timezone: null },
     });
 
-    const link = await createUserLink(db, { kind: "invite", role: "member" }, T0, { actorId: owner.id });
-    const invited = await acceptUserLink(
+    const link = await createInvite(db, { workspaceId: await onlyWorkspaceId(db), role: "member" }, T0, {
+      actorId: owner.id,
+    });
+    const invited = await acceptLink(
       db,
       link.token,
       {

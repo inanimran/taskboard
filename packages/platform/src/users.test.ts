@@ -3,9 +3,11 @@ import * as schema from "@taskboard/database/schema";
 import { createTestDb, type TestDb } from "@taskboard/database/testing";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
-import { createUserLink, revokeUserLink } from "./links";
+import { createInvite, revokeInvite } from "./invites";
+import { createResetLink, revokeResetLink } from "./resetLinks";
 import { canManageAccount, canManageMember } from "./roles";
 import { createSession, validateSession } from "./sessions";
+import { addWithBothRoles, onlyWorkspaceId, setBothRoles, TEST_COST } from "./testing";
 import { createApiToken, revokeAnyApiToken, verifyApiToken } from "./tokens";
 import {
   adminSetUserPassword,
@@ -24,9 +26,6 @@ import {
   verifyLoginWithHash,
   verifyPasswordById,
 } from "./users";
-import { firstWorkspaceOf } from "./workspaces";
-
-const TEST_COST = 2 ** 10;
 
 const opened: TestDb[] = [];
 
@@ -52,10 +51,10 @@ async function setup(): Promise<{ db: Db; owner: User }> {
 }
 
 async function addUser(db: Db, actor: User, username: string, role: string): Promise<User> {
-  return await createUser(
+  return await addWithBothRoles(
     db,
     { username, email: `${username}@example.com`, password: `${username} password`, role },
-    { actorId: actor.id, cost: TEST_COST },
+    { actorId: actor.id },
   );
 }
 
@@ -150,7 +149,13 @@ describe("users", () => {
     await expect(
       createUser(
         db,
-        { username: "second", email: "second@example.com", password: "password123", role: "owner" },
+        {
+          username: "second",
+          email: "second@example.com",
+          password: "password123",
+          role: "owner",
+          workspaceId: await onlyWorkspaceId(db),
+        },
         { actorId: owner.id, cost: TEST_COST },
       ),
     ).rejects.toMatchObject({ code: "forbidden", message: "The owner role can't be given" });
@@ -256,7 +261,13 @@ describe("users", () => {
     await expect(
       createUser(
         db,
-        { username: "me", email: "me@example.com", password: "correct horse", role: "member" },
+        {
+          username: "me",
+          email: "me@example.com",
+          password: "correct horse",
+          role: "member",
+          workspaceId: await onlyWorkspaceId(db),
+        },
         { actorId: owner.id, cost: TEST_COST },
       ),
     ).rejects.toMatchObject({ code: "invalid" });
@@ -313,7 +324,13 @@ describe("users", () => {
       await expect(
         createUser(
           db,
-          { username: "other", email: bad, password: "correct horse", role: "member" },
+          {
+            username: "other",
+            email: bad,
+            password: "correct horse",
+            role: "member",
+            workspaceId: await onlyWorkspaceId(db),
+          },
           { actorId: owner.id, cost: TEST_COST },
         ),
       ).rejects.toThrow();
@@ -322,14 +339,26 @@ describe("users", () => {
     await expect(
       createUser(
         db,
-        { username: "ROOT", email: "new@example.com", password: "correct horse", role: "member" },
+        {
+          username: "ROOT",
+          email: "new@example.com",
+          password: "correct horse",
+          role: "member",
+          workspaceId: await onlyWorkspaceId(db),
+        },
         { actorId: owner.id, cost: TEST_COST },
       ),
     ).rejects.toMatchObject({ code: "conflict", message: "That username is already taken" });
     await expect(
       createUser(
         db,
-        { username: "other", email: "OWNER@example.com", password: "correct horse", role: "member" },
+        {
+          username: "other",
+          email: "OWNER@example.com",
+          password: "correct horse",
+          role: "member",
+          workspaceId: await onlyWorkspaceId(db),
+        },
         { actorId: owner.id, cost: TEST_COST },
       ),
     ).rejects.toMatchObject({ code: "conflict", message: "That email is already taken" });
@@ -338,7 +367,13 @@ describe("users", () => {
     ).resolves.toMatchObject({ email: "other@example.com" });
     await createUser(
       db,
-      { username: "blair", email: "blair@example.com", password: "correct horse", role: "member" },
+      {
+        username: "blair",
+        email: "blair@example.com",
+        password: "correct horse",
+        role: "member",
+        workspaceId: await onlyWorkspaceId(db),
+      },
       { actorId: owner.id, cost: TEST_COST },
     );
     await expect(
@@ -388,23 +423,42 @@ describe("users", () => {
     const { db, owner } = await setup();
     const admin = await addUser(db, owner, "admin", "admin");
     const member = await addUser(db, owner, "member", "member");
-    const adminLink = await createUserLink(db, { kind: "invite", role: "member" }, new Date(), {
+    const adminLink = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      new Date(),
+      {
+        actorId: admin.id,
+      },
+    );
+    const memberReset = await createResetLink(db, member.id, new Date(), {
       actorId: admin.id,
     });
-    const memberReset = await createUserLink(db, { kind: "reset", userId: member.id }, new Date(), {
-      actorId: admin.id,
-    });
-    await updateUserAdmin(db, admin.id, { role: "member" }, { actorId: owner.id });
-    const openAfterDemote = await revokeUserLink(db, adminLink.record.id, new Date(), { actorId: owner.id });
+    await setBothRoles(db, admin.id, "member", { actorId: owner.id });
+    const openAfterDemote = await revokeInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), id: adminLink.record.id },
+      new Date(),
+      { actorId: owner.id },
+    );
     expect(openAfterDemote).toBeNull();
-    expect(await revokeUserLink(db, memberReset.record.id, new Date(), { actorId: owner.id })).toBeNull();
+    expect(await revokeResetLink(db, memberReset.record.id, new Date(), { actorId: owner.id })).toBeNull();
 
-    await updateUserAdmin(db, admin.id, { role: "admin" }, { actorId: owner.id });
-    const second = await createUserLink(db, { kind: "invite", role: "member" }, new Date(), {
-      actorId: admin.id,
-    });
+    await setBothRoles(db, admin.id, "admin", { actorId: owner.id });
+    const second = await createInvite(
+      db,
+      { workspaceId: await onlyWorkspaceId(db), role: "member" },
+      new Date(),
+      {
+        actorId: admin.id,
+      },
+    );
     await updateUserAdmin(db, admin.id, { disabled: true }, { actorId: owner.id });
-    expect(await revokeUserLink(db, second.record.id, new Date(), { actorId: owner.id })).toBeNull();
+    expect(
+      await revokeInvite(db, { workspaceId: await onlyWorkspaceId(db), id: second.record.id }, new Date(), {
+        actorId: owner.id,
+      }),
+    ).toBeNull();
     await expect(
       updateUserAdmin(db, owner.id, { disabled: true }, { actorId: owner.id }),
     ).rejects.toMatchObject({ code: "forbidden" });
@@ -449,39 +503,41 @@ describe("users", () => {
 
   it("requires an enabled manager actor for admin writes", async () => {
     const { db, owner } = await setup();
+    const workspaceId = await onlyWorkspaceId(db);
     const admin = await addUser(db, owner, "admin", "admin");
     const member = await addUser(db, owner, "member", "member");
-    const link = await createUserLink(db, { kind: "invite", role: "member" }, new Date(), {
+    const link = await createInvite(db, { workspaceId, role: "member" }, new Date(), {
       actorId: admin.id,
     });
-    const token = await createApiToken(
-      db,
-      { userId: member.id, workspaceId: await firstWorkspaceOf(db, member.id) },
-      "key",
-      new Date(),
-    );
-    await updateUserAdmin(db, admin.id, { role: "member" }, { actorId: owner.id });
+    const token = await createApiToken(db, { userId: member.id, workspaceId }, "key", new Date());
+    await setBothRoles(db, admin.id, "member", { actorId: owner.id });
 
     for (const call of [
       () =>
         createUser(
           db,
-          { username: "nope", email: "nope@example.com", password: "password123", role: "member" },
+          {
+            username: "nope",
+            email: "nope@example.com",
+            password: "password123",
+            role: "member",
+            workspaceId,
+          },
           { actorId: admin.id, cost: TEST_COST },
         ),
       () => updateUserAdmin(db, member.id, { username: "nope" }, { actorId: admin.id }),
       () => adminSetUserPassword(db, member.id, "new password", { actorId: admin.id, cost: TEST_COST }),
-      () => createUserLink(db, { kind: "invite", role: "member" }, new Date(), { actorId: admin.id }),
-      () => revokeUserLink(db, link.record.id, new Date(), { actorId: admin.id }),
-      () => revokeAnyApiToken(db, admin.id, token.record.id, new Date()),
+      () => createInvite(db, { workspaceId, role: "member" }, new Date(), { actorId: admin.id }),
+      () => revokeInvite(db, { workspaceId, id: link.record.id }, new Date(), { actorId: admin.id }),
+      () => revokeAnyApiToken(db, { actorId: admin.id, workspaceId, id: token.record.id }, new Date()),
     ]) {
       await expect(call()).rejects.toMatchObject({ code: "forbidden" });
     }
 
-    await updateUserAdmin(db, admin.id, { role: "admin" }, { actorId: owner.id });
+    await setBothRoles(db, admin.id, "admin", { actorId: owner.id });
     await updateUserAdmin(db, admin.id, { disabled: true }, { actorId: owner.id });
     await expect(
-      createUserLink(db, { kind: "invite", role: "member" }, new Date(), { actorId: admin.id }),
+      createInvite(db, { workspaceId, role: "member" }, new Date(), { actorId: admin.id }),
     ).rejects.toMatchObject({ code: "forbidden" });
   });
 
@@ -521,7 +577,13 @@ describe("users", () => {
     try {
       const creating = createUser(
         db,
-        { username: "new", email: "new@example.com", password: "password123", role: "member" },
+        {
+          username: "new",
+          email: "new@example.com",
+          password: "password123",
+          role: "member",
+          workspaceId: await onlyWorkspaceId(db),
+        },
         { actorId: owner.id, cost: TEST_COST },
       );
       expect(entered).toBe(false);
@@ -639,7 +701,7 @@ describe("users", () => {
     const session = await createSession(db, owner.id, { now: t0 });
     const { token } = await createApiToken(
       db,
-      { userId: owner.id, workspaceId: await firstWorkspaceOf(db, owner.id) },
+      { userId: owner.id, workspaceId: await onlyWorkspaceId(db) },
       "agent",
       t0,
     );

@@ -48,6 +48,7 @@ function read(text: string): Token[] {
     const match = pattern.exec(text);
     if (!match) refuse(`it cannot be read at "${text.slice(index, index + 20)}"`);
     index = pattern.lastIndex;
+    if (match[0].startsWith("/*") && match[0].includes("/*", 2)) refuse("it has a comment in a comment");
     const { text: string, name, param, word, sign } = match.groups ?? {};
     if (string !== undefined) {
       if (/^e/i.test(string)) refuse("it has a string with escapes");
@@ -141,6 +142,8 @@ const JOIN_WORDS = ["join", "inner", "left", "right", "full", "cross", "natural"
 
 class Checker {
   readonly ctes = new Set<string>();
+  /** The words that name a table which has been held to the workspace, or refused. */
+  private readonly seen = new Set<Token>();
   constructor(
     readonly params: unknown[],
     readonly workspaceId: string,
@@ -150,8 +153,32 @@ class Checker {
     return side !== undefined && "param" in side && this.params[side.param - 1] === this.workspaceId;
   }
 
+  /** The whole statement: its queries, and then that no table is named anywhere else in it. */
+  statement(tokens: Token[]): void {
+    this.query(tokens, new Map());
+    this.leavesNothingOut(tokens);
+  }
+
+  /**
+   * Refuses every form of SQL the rest does not read, such as `(table tasks)`: a table's name is only
+   * all right where it was seen as a table, in front of a column, or as the name something is given.
+   */
+  private leavesNothingOut(tokens: Token[]): void {
+    let locks = false;
+    tokens.forEach((token, index) => {
+      if (isGroup(token)) this.leavesNothingOut(token.tokens);
+      const before = tokens[index - 1];
+      // The names after `for update of`, which are those of tables seen before.
+      locks = isWord(before, "of") || (locks && (isSign(token, ",") || isSign(before, ",")));
+      if (!isName(token) || !ALL.has(token.value) || this.seen.has(token)) return;
+      if (locks || isWord(before, "as")) return;
+      if (isSign(before, ".") || isSign(tokens[index + 1], ".")) return;
+      refuse(`it names ${token.value} where this check does not expect a table`);
+    });
+  }
+
   /** One query, with everything inside it. */
-  query(tokens: Token[], outer: Outer): void {
+  private query(tokens: Token[], outer: Outer): void {
     let rest = tokens;
     if (isWord(rest[0], "with")) rest = this.with(rest.slice(1), outer);
     for (const part of split(rest, (token) => isWord(token, "union", "intersect", "except"))) {
@@ -193,6 +220,7 @@ class Checker {
   /** Reads `from a x join b y on … where …` from `start` and holds every table in it. */
   private sources(tokens: Token[], start: number, first: Source[], outer: Outer): Outer {
     const sources = [...first];
+    const derived = new Set<string>();
     const conditions: { tokens: Token[]; only?: string }[] = [];
     let i = start;
     let side = "";
@@ -212,12 +240,17 @@ class Checker {
       const alias = named ? (next as { value: string }).value : isGroup(token) ? "" : token.value;
       if (named) i += 1;
       if (isGroup(tokens[i])) i += 1;
-      if (isGroup(token) || isFunction) return alias;
-      if (!ALL.has(token.value)) {
-        if (!this.ctes.has(token.value)) refuse(`it reads ${token.value}, which this check does not know`);
+      if (derived.has(alias) || sources.some((source) => source.alias === alias)) {
+        refuse(`it uses the name ${alias} twice`);
+      }
+      if (isGroup(token) || isFunction || !ALL.has(token.value)) {
+        if (!isGroup(token) && !isFunction && !this.ctes.has(token.value)) {
+          refuse(`it reads ${token.value}, which this check does not know`);
+        }
+        if (alias) derived.add(alias);
         return alias;
       }
-      if (sources.some((source) => source.alias === alias)) refuse(`it uses the name ${alias} twice`);
+      this.seen.add(token);
       sources.push({ table: token.value, alias });
       return alias;
     };
@@ -251,9 +284,11 @@ class Checker {
       } else if (isWord(token, ...CLAUSES)) {
         // Nothing after these can name a table, except in brackets.
         break;
-      } else refuse("its tables cannot be read");
+      } else refuse("its tables cannot be read; write its joins as `join … on …`");
     }
-    return this.hold(sources, conditions, outer);
+    // A name given here hides the same name around this query, which may be held already.
+    const around: Outer = new Map([...outer].filter(([alias]) => !derived.has(alias)));
+    return this.hold(sources, conditions, around);
   }
 
   private ends(token: Token): boolean {
@@ -307,7 +342,9 @@ class Checker {
     for (const { table, alias } of sources) {
       const label = alias === table ? table : `${table} (${alias})`;
       if (!SCOPED.has(table) && table !== "workspaces" && !PEOPLE.has(table)) refuse(`it uses ${table}`);
-      if (!names.get(alias)?.safe) refuse(`nothing holds ${label} to it`);
+      if (!names.get(alias)?.safe) {
+        refuse(`nothing holds ${label} to it; compare its workspace_id with \`=\`, not beside an \`or\``);
+      }
     }
     return names;
   }
@@ -330,6 +367,7 @@ class Checker {
     const target = tokens[start];
     if (!isName(target) || !ALL.has(target.value)) refuse("the table it changes cannot be read");
     if (!SCOPED.has(target.value)) refuse(`it changes ${target.value}`);
+    this.seen.add(target);
     let i = start + 1;
     if (isWord(tokens[i], "as")) i += 1;
     const next = tokens[i];
@@ -364,6 +402,7 @@ class Checker {
     const [, into, table, columns, ...rest] = tokens;
     if (!isWord(into, "into") || !isName(table) || !SCOPED.has(table.value))
       refuse("it adds to an unknown table");
+    this.seen.add(table);
     if (!isGroup(columns)) refuse(`it does not name the columns of ${table.value}`);
     const at = byComma(columns.tokens).findIndex(
       ([column, more]) => isName(column) && column.value === "workspace_id" && !more,
@@ -403,19 +442,12 @@ class Checker {
     this.inside(rest, names);
   }
 
-  /** Checks the queries in brackets, and that no table is named in a way the rest did not see. */
+  /** Checks the queries in brackets. */
   private inside(tokens: Token[], names: Outer): void {
     for (const token of tokens) {
       if (!isGroup(token)) continue;
-      if (token.value === "(" && isQuery(token.tokens)) {
-        this.query(token.tokens, names);
-        continue;
-      }
-      const namesTable = token.tokens.some((inner) => isName(inner) && ALL.has(inner.value));
-      if (namesTable && this.indexOfFrom(token.tokens) >= 0) {
-        refuse("it names a table where this check does not expect one");
-      }
-      this.inside(token.tokens, names);
+      if (token.value === "(" && isQuery(token.tokens)) this.query(token.tokens, names);
+      else this.inside(token.tokens, names);
     }
   }
 }
@@ -425,7 +457,7 @@ export function checkWorkspaceQuery(text: string, params: unknown[], workspaceId
   const tokens = read(text);
   const [first] = tokens;
   const wrapped = tokens.length === 1 && isGroup(first) ? first.tokens : tokens;
-  new Checker(params, workspaceId).query(wrapped, new Map());
+  new Checker(params, workspaceId).statement(wrapped);
 }
 
 /** Throws when a statement that is about accounts names a table of a workspace. */

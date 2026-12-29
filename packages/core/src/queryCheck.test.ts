@@ -157,6 +157,62 @@ describe("the check on finished statements", () => {
     }
   });
 
+  it("refuses a table named in any form it does not read, wherever that is", () => {
+    for (const text of [
+      "select name from (table boards) b",
+      "select id from (table tasks) t",
+      "select 1 from ((table tasks)) t",
+      "select t.title, b.name from (tasks t join boards b on b.workspace_id = t.workspace_id and b.id = t.board_id) where $3::text is not null",
+      "select t.title from (tasks t cross join boards b) where t.workspace_id = $1",
+      "select t.id from (tasks t join boards b on b.workspace_id = $1 and b.id = t.board_id)",
+      "select l.id from labels l join (tasks t2 join boards b2 on true) on true where l.workspace_id = $1",
+      "select l.id from labels l, lateral (table tasks) x where l.workspace_id = $1",
+      "select 1 from labels where workspace_id = $1 and exists (table tasks)",
+      "select id from labels where workspace_id = $1 and board_id in (table boards)",
+      "select id from labels where workspace_id = $1 and name = any (table tasks)",
+      "select id from labels where workspace_id = $1 and name = any (array(table tasks))",
+      "select case when true then (table tasks) end from labels where workspace_id = $1",
+      "select id from labels where workspace_id = $1 order by (table tasks)",
+      "update labels set name = 'x' where workspace_id = $1 returning (table tasks)",
+      "update labels set name = (table tasks) where workspace_id = $1",
+      "insert into labels (workspace_id, id) values ($1, (table tasks))",
+      "delete from labels where workspace_id = $1 and exists (table sessions)",
+      "select id as x, tasks from labels where workspace_id = $1",
+      "with x as (select 1), y as (table tasks) select 1 from y",
+      "select id from labels where workspace_id = $1 union table tasks",
+    ]) {
+      expect(() => check(text), text).toThrow(/not held to its workspace/);
+    }
+    for (const text of [
+      "select t.id as tasks, 'tasks' as labels from tasks t where t.workspace_id = $1 for update of t",
+      "select tasks.id from tasks join labels on labels.workspace_id = tasks.workspace_id where tasks.workspace_id = $1 for share of tasks, labels",
+      "select count(tasks.*) from tasks where tasks.workspace_id = $1",
+    ]) {
+      expect(() => check(text), text).not.toThrow();
+    }
+  });
+
+  it("does not take a derived table for the table outside with the same name", () => {
+    for (const from of [
+      "(select $2::text as workspace_id) t",
+      "(select $2::text as workspace_id) as t",
+      "jsonb_to_recordset($3) as t(workspace_id text)",
+      "x t",
+    ]) {
+      const text = `with x as (select $2::text as workspace_id) select t.id from tasks t where t.workspace_id = $1 and exists (select 1 from ${from} join labels l on l.workspace_id = t.workspace_id)`;
+      expect(() => check(text), text).toThrow(/nothing holds labels/);
+    }
+  });
+
+  it("says what to write instead", () => {
+    expect(() => check("select id from tasks where workspace_id = any($1)")).toThrow(
+      "nothing holds tasks to it; compare its workspace_id with `=`, not beside an `or`",
+    );
+    expect(() => check("select 1 from tasks join labels using (id) where tasks.workspace_id = $1")).toThrow(
+      "write its joins as `join … on …`",
+    );
+  });
+
   it("keeps statements about accounts away from workspaces", () => {
     expect(() => checkServerQuery('select "id" from "users" where "users"."id" = $1')).not.toThrow();
     for (const text of [
