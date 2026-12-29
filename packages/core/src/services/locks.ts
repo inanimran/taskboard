@@ -31,8 +31,15 @@ const STRENGTH = { share: "key share", change: "no key update", exclusive: "upda
 const B = schema.boards;
 const A = schema.tasks;
 
-const BOARD_LIST_LOCK_A = 0x626f6172;
-const BOARD_LIST_LOCK_B = 0x6c697374;
+/** Takes a lock on a name instead of a row, within the workspace, until the transaction ends. */
+async function lockName(ctx: Ctx, ...name: string[]): Promise<void> {
+  await ctx.ws.execute((workspaceId) => {
+    const digest = createHash("sha256")
+      .update([workspaceId, ...name].join("\n"))
+      .digest();
+    return sql`select pg_advisory_xact_lock(${digest.readBigInt64BE(0).toString()}::bigint)`;
+  });
+}
 
 /** `column = any(ids)` with one parameter, so a long list still fits in one statement. */
 function isOneOf(column: AnyPgColumn, ids: string[]): SQL {
@@ -49,12 +56,10 @@ async function orStartOver<T>(query: Promise<T>, taskIds: string[] = []): Promis
   }
 }
 
-/** Locks the list of boards itself: new ones, their keys and order, and which is the default. */
+/** Locks the workspace's list of boards itself: new ones, their keys and order, and which is the default. */
 export async function lockBoardList(ctx: Ctx): Promise<void> {
   txLocks(ctx, "lockBoardList");
-  await ctx.db.execute(
-    sql`select pg_advisory_xact_lock(${BOARD_LIST_LOCK_A}::int4, ${BOARD_LIST_LOCK_B}::int4)`,
-  );
+  await lockName(ctx, "board list");
 }
 
 export async function lockBoards(ctx: Ctx, ids: string[], lock: BoardLock): Promise<void> {
@@ -68,7 +73,7 @@ async function selectBoards(
   taskIds: string[] = [],
 ): Promise<Set<string>> {
   const held = txLocks(ctx, "lockBoards");
-  const query = ctx.db.select({ id: B.id }).from(B).where(where).orderBy(sql`${B.id} collate "C" asc`);
+  const query = ctx.ws.select({ id: B.id }).from(B).where(where).orderBy(sql`${B.id} collate "C" asc`);
   const boards = held.boards
     ? await orStartOver(query.for(STRENGTH[lock], { noWait: true }), taskIds)
     : await query.for(STRENGTH[lock]);
@@ -102,12 +107,12 @@ export async function lockTasks(
     ctx,
     or(
       isOneOf(B.id, opts.boards ?? []),
-      sql`${B.id} in (select t.board_id from tasks t where t.id = any(${sql.param(all)}::text[]))`,
+      sql`${B.id} in (select t.board_id from tasks t where t.workspace_id = ${ctx.workspace.id} and t.id = any(${sql.param(all)}::text[]))`,
     ),
     opts.board ?? "share",
     all,
   );
-  const query = ctx.db.select().from(A).where(isOneOf(A.id, all)).orderBy(sql`${A.id} collate "C" asc`);
+  const query = ctx.ws.select().from(A).where(isOneOf(A.id, all)).orderBy(sql`${A.id} collate "C" asc`);
   const rows = held.tasks
     ? await orStartOver(query.for("no key update", { noWait: true }), all)
     : await query.for("no key update");
@@ -167,6 +172,5 @@ export async function lockSubtree(
 /** Makes a second request with the same Idempotency-Key wait for the first one. */
 export async function lockIdempotencyKey(ctx: Ctx, scope: string, key: string): Promise<void> {
   txLocks(ctx, "lockIdempotencyKey");
-  const hash = createHash("sha256").update(`${scope}\n${key}`).digest().readBigInt64BE(0);
-  await ctx.db.execute(sql`select pg_advisory_xact_lock(${hash.toString()}::bigint)`);
+  await lockName(ctx, "idempotency key", scope, key);
 }

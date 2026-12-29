@@ -1,4 +1,11 @@
-import { type Ctx, type Db, fireDueReminders, getSharedSettings, purgeTrash } from "@taskboard/core";
+import {
+  type Ctx,
+  createCtx,
+  type Db,
+  fireDueReminders,
+  loadRequestScope,
+  purgeTrash,
+} from "@taskboard/core";
 import { purgeExpiredSessions, purgeOldUserLinks } from "@taskboard/platform";
 import type { EventHub } from "./events";
 import { log } from "./log";
@@ -15,22 +22,24 @@ export type ReminderLoopDeps = {
   intervals?: { reminders?: number; sessions?: number; trash?: number };
 };
 
-async function systemCtx(db: Db, now: () => Date, events: EventHub): Promise<Ctx> {
-  const { timezone } = await getSharedSettings(db);
-  return {
+/** A context for work nobody asked for; null before the first account made a workspace. */
+async function systemCtx(db: Db, now: () => Date, events: EventHub): Promise<Ctx | null> {
+  const { tz, workspace } = await loadRequestScope(db, null);
+  if (!workspace) return null;
+  return createCtx({
     db,
     actor: "system",
     userId: null,
     role: null,
     now,
-    tz: timezone,
-    sharedTz: timezone,
+    tz,
+    workspace,
     onChange: (event) => {
       const { audience, ...rest } = event;
       events.publish(rest, audience);
     },
     onError: (message, err) => log.error({ component: "events", err }, message),
-  };
+  });
 }
 
 type TickName = "reminders" | "sessions" | "trash";
@@ -62,6 +71,7 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
     runTick("reminders", async () => {
       const at = now();
       const ctx = await systemCtx(db, now, events);
+      if (!ctx) return;
       const fired = await fireDueReminders(ctx, at);
       for (const { task, recipientId } of fired) {
         events.publish({ type: "reminder", task }, recipientId ? { userIds: [recipientId] } : undefined);
@@ -81,7 +91,9 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
 
   const trashTick = () =>
     runTick("trash", async () => {
-      const purged = await purgeTrash(await systemCtx(db, now, events));
+      const ctx = await systemCtx(db, now, events);
+      if (!ctx) return;
+      const purged = await purgeTrash(ctx);
       if (purged > 0) log.info({ component: "trash" }, `purged ${purged} rows`);
     });
 

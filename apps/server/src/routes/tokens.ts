@@ -1,4 +1,4 @@
-import { tokenListQuerySchema } from "@taskboard/core";
+import { accountsDb, tokenListQuerySchema } from "@taskboard/core";
 import {
   createApiToken,
   listAllApiTokens,
@@ -20,7 +20,7 @@ export function tokenRoutes({ events }: { events: EventHub }) {
   app.get("/tokens", async (c) => {
     const auth = requireSession(c);
     const { includeRevoked, all } = parseQuery(c, tokenListQuerySchema);
-    const db = c.get("ctx").db;
+    const db = accountsDb(c.get("ctx"));
     if (all) {
       return c.json(await listAllApiTokens(db, auth.user.id, { includeRevoked }));
     }
@@ -31,7 +31,7 @@ export function tokenRoutes({ events }: { events: EventHub }) {
     const auth = requireSession(c);
     const { name } = await parseBody(c, tokenCreateSchema);
     const ctx = c.get("ctx");
-    const created = await createApiToken(ctx.db, auth.user.id, name, ctx.now());
+    const created = await createApiToken(accountsDb(ctx), auth.user.id, name, ctx.now());
     events.publish(
       {
         entity: "token",
@@ -50,7 +50,12 @@ export function tokenRoutes({ events }: { events: EventHub }) {
     const auth = requireSession(c);
     const id = c.req.param("id");
     const ctx = c.get("ctx");
-    const { revoked, ownerId, ownerRole } = await revokeAnyApiToken(ctx.db, auth.user.id, id, ctx.now());
+    const { revoked, ownerId, ownerRole } = await revokeAnyApiToken(
+      accountsDb(ctx),
+      auth.user.id,
+      id,
+      ctx.now(),
+    );
     if (!revoked) throw new ApiError(404, "not_found", "Token not found");
     const keyOwnerId = ownerId ?? auth.user.id;
     events.invalidate({ kind: "token", tokenId: id, userId: keyOwnerId });

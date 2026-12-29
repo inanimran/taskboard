@@ -1,4 +1,4 @@
-import { openTaskCountsByAssignee, ServiceError, withIdempotency } from "@taskboard/core";
+import { accountsDb, openTaskCountsByAssignee, ServiceError, withIdempotency } from "@taskboard/core";
 import {
   adminSetUserPassword,
   canManageAccount,
@@ -102,13 +102,14 @@ export function userRoutes({ events }: { events: EventHub }) {
 
   app.get("/users", async (c) => {
     const auth = c.get("auth");
-    const db = c.get("ctx").db;
+    const ctx = c.get("ctx");
+    const db = accountsDb(ctx);
     if (
       auth.kind === "session" &&
       auth.user.disabledAt === null &&
       canManageAccount(auth.user.role, "member")
     ) {
-      const [users, counts] = await Promise.all([listUsersWithActivity(db), openTaskCountsByAssignee(db)]);
+      const [users, counts] = await Promise.all([listUsersWithActivity(db), openTaskCountsByAssignee(ctx)]);
       return c.json(users.map((user) => ({ ...adminUser(user), openTasks: counts.get(user.id) ?? 0 })));
     }
     const users = await listUsers(db);
@@ -122,7 +123,7 @@ export function userRoutes({ events }: { events: EventHub }) {
     const ctx = c.get("ctx");
     assertCanManageRole(auth.user.role, input.role);
     if (idempotencyKey === undefined) {
-      const user = await createUser(ctx.db, input, { actorId: auth.user.id });
+      const user = await createUser(accountsDb(ctx), input, { actorId: auth.user.id });
       events.publish({
         entity: "user",
         id: user.id,
@@ -142,11 +143,11 @@ export function userRoutes({ events }: { events: EventHub }) {
         request: { username: input.username, email: input.email, role: input.role },
       },
       async (txCtx) => {
-        const user = await createUser(txCtx.db, input, { actorId: auth.user.id });
+        const user = await createUser(accountsDb(txCtx), input, { actorId: auth.user.id });
         return { ...user, lastActivityAt: null, created: true };
       },
       async (readCtx, id) => {
-        const found = await getUserWithActivity(readCtx.db, id);
+        const found = await getUserWithActivity(accountsDb(readCtx), id);
         return found ? { ...found, created: false } : null;
       },
     );
@@ -172,9 +173,9 @@ export function userRoutes({ events }: { events: EventHub }) {
     const id = c.req.param("id");
     const ctx = c.get("ctx");
     const patch = await parseBody(c, updateUserSchema);
-    const before = await getUser(ctx.db, id);
+    const before = await getUser(accountsDb(ctx), id);
     if (!before) throw new ApiError(404, "not_found", "User not found");
-    const user = await updateUserAdmin(ctx.db, id, patch, { now: ctx.now(), actorId: auth.user.id });
+    const user = await updateUserAdmin(accountsDb(ctx), id, patch, { now: ctx.now(), actorId: auth.user.id });
     const wasDisabled = before.disabledAt !== null;
     const isDisabled = user.disabledAt !== null;
     const changed =
@@ -200,7 +201,7 @@ export function userRoutes({ events }: { events: EventHub }) {
     if (before.role !== user.role) {
       log.info({ component: "auth", userId: user.id }, "role changed");
     }
-    return c.json(await adminDtoFor(ctx.db, user.id));
+    return c.json(await adminDtoFor(accountsDb(ctx), user.id));
   });
 
   app.post("/users/:id/password", async (c) => {
@@ -211,9 +212,9 @@ export function userRoutes({ events }: { events: EventHub }) {
     const id = c.req.param("id");
     const ctx = c.get("ctx");
     const { password } = await parseBody(c, passwordSchema);
-    const existing = await getUser(ctx.db, id);
+    const existing = await getUser(accountsDb(ctx), id);
     if (!existing) throw new ApiError(404, "not_found", "User not found");
-    const user = await adminSetUserPassword(ctx.db, id, password, {
+    const user = await adminSetUserPassword(accountsDb(ctx), id, password, {
       actorId: auth.user.id,
       now: ctx.now(),
     });
@@ -226,7 +227,7 @@ export function userRoutes({ events }: { events: EventHub }) {
       ...(ctx.origin ? { origin: ctx.origin } : {}),
     });
     log.info({ component: "auth", userId: id }, "password reset");
-    return c.json(await adminDtoFor(ctx.db, user.id));
+    return c.json(await adminDtoFor(accountsDb(ctx), user.id));
   });
 
   app.post("/users/links", async (c) => {
@@ -237,14 +238,14 @@ export function userRoutes({ events }: { events: EventHub }) {
     if (input.kind === "invite") {
       assertCanManageRole(auth.user.role, input.role);
     } else {
-      const target = await getUser(ctx.db, input.userId);
+      const target = await getUser(accountsDb(ctx), input.userId);
       if (!target) throw new ApiError(404, "not_found", "user not found");
       assertCanManageRole(auth.user.role, target.role);
     }
     type LinkOutcome = UserLinkRecord & { token: string; replacedId: string | null };
     let outcome: LinkOutcome;
     if (idempotencyKey === undefined) {
-      const { token, record } = await createUserLink(ctx.db, input, ctx.now(), {
+      const { token, record } = await createUserLink(accountsDb(ctx), input, ctx.now(), {
         actorId: auth.user.id,
       });
       outcome = { ...record, token, replacedId: null };
@@ -259,20 +260,20 @@ export function userRoutes({ events }: { events: EventHub }) {
           request: input,
           replace: async (txCtx, previousId) => {
             const now = ctx.now();
-            const old = await revokeUserLink(txCtx.db, previousId, now, {
+            const old = await revokeUserLink(accountsDb(txCtx), previousId, now, {
               actorId: auth.user.id,
             });
             if (!old || old.expiresAt <= now.toISOString()) {
               throw new ServiceError("idempotency_gone", "The original request is no longer available");
             }
-            const created = await createUserLink(txCtx.db, input, now, {
+            const created = await createUserLink(accountsDb(txCtx), input, now, {
               actorId: auth.user.id,
             });
             return { ...created.record, token: created.token, replacedId: old.id };
           },
         },
         async (txCtx) => {
-          const created = await createUserLink(txCtx.db, input, ctx.now(), {
+          const created = await createUserLink(accountsDb(txCtx), input, ctx.now(), {
             actorId: auth.user.id,
           });
           return { ...created.record, token: created.token, replacedId: null as string | null };
@@ -290,7 +291,7 @@ export function userRoutes({ events }: { events: EventHub }) {
           action: "revoked",
           ...(ctx.origin ? { origin: ctx.origin } : {}),
         },
-        await linkAudienceFor(ctx.db, record),
+        await linkAudienceFor(accountsDb(ctx), record),
       );
     }
     events.publish(
@@ -301,7 +302,7 @@ export function userRoutes({ events }: { events: EventHub }) {
         action: "created",
         ...(ctx.origin ? { origin: ctx.origin } : {}),
       },
-      await linkAudienceFor(ctx.db, record),
+      await linkAudienceFor(accountsDb(ctx), record),
     );
     log.info({ component: "auth", userId: record.userId }, "link created");
     return c.json({ link: record, path: `/link#${token}` }, 201);
@@ -310,14 +311,14 @@ export function userRoutes({ events }: { events: EventHub }) {
   app.get("/users/links", async (c) => {
     const auth = requireSession(c);
     const ctx = c.get("ctx");
-    return c.json(await listOpenUserLinks(ctx.db, auth.user.id, ctx.now()));
+    return c.json(await listOpenUserLinks(accountsDb(ctx), auth.user.id, ctx.now()));
   });
 
   app.delete("/users/links/:id", async (c) => {
     const auth = requireSession(c);
     const ctx = c.get("ctx");
     const id = c.req.param("id");
-    const link = await revokeUserLink(ctx.db, id, ctx.now(), {
+    const link = await revokeUserLink(accountsDb(ctx), id, ctx.now(), {
       actorId: auth.user.id,
     });
     if (!link) throw new ApiError(404, "not_found", "Link not found");
@@ -325,7 +326,7 @@ export function userRoutes({ events }: { events: EventHub }) {
       link.kind === "invite"
         ? link.role
         : link.userId
-          ? ((await getUser(ctx.db, link.userId))?.role ?? null)
+          ? ((await getUser(accountsDb(ctx), link.userId))?.role ?? null)
           : null;
     events.publish(
       {

@@ -77,6 +77,14 @@ describe("account state", () => {
       state: { agentSeenAt: T0.toISOString(), agentSeenSeq: 1 },
     });
 
+    await db.insert(schema.users).values({
+      id: "outside",
+      username: "outside",
+      email: "outside@example.com",
+      passwordHash: "unused",
+    });
+    await expect(initializeAccount(db, "outside", T0)).rejects.toMatchObject({ code: "not_found" });
+
     await addUser(db, "bad");
     await expect(initializeAccount(db, "bad", T0, { timezone: "Mars/Olympus_Mons" })).rejects.toMatchObject({
       code: "invalid",

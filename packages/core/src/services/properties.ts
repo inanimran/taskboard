@@ -47,7 +47,7 @@ const V = schema.taskPropertyValues;
 const A = schema.tasks;
 
 export async function getProperty(ctx: Ctx, id: string): Promise<BoardProperty | null> {
-  const [row] = await ctx.db.select(shownColumns(P)).from(P).where(eq(P.id, id)).limit(1);
+  const [row] = await ctx.ws.select(shownColumns(P)).from(P).where(eq(P.id, id)).limit(1);
   return row ?? null;
 }
 
@@ -65,7 +65,7 @@ async function lockProperty(ctx: Ctx, id: string, lock: BoardLock): Promise<Boar
 
 export async function listProperties(ctx: Ctx, idOrKey: string): Promise<BoardProperty[]> {
   const board = await requireBoard(ctx, idOrKey);
-  return await ctx.db
+  return await ctx.ws
     .select(shownColumns(P))
     .from(P)
     .where(eq(P.boardId, board.id))
@@ -262,7 +262,7 @@ export function readablePropertyValue(def: Pick<BoardProperty, "options">, raw: 
 
 async function valuesOfTask(ctx: Ctx, taskId: string): Promise<Record<string, PropertyValue>> {
   const out: Record<string, PropertyValue> = {};
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select()
     .from(V)
     .where(eq(V.taskId, taskId))
@@ -283,14 +283,14 @@ export async function replaceTaskPropertyValues(
   taskId: string,
   values: Record<string, unknown>,
 ): Promise<void> {
-  await ctx.db.delete(V).where(eq(V.taskId, taskId));
+  await ctx.ws.delete(V).where(eq(V.taskId, taskId));
   const rows: (typeof V.$inferInsert)[] = [];
   for (const propertyId of Object.keys(values).sort()) {
     const value = values[propertyId];
     if (value === null || value === undefined) continue;
     rows.push({ taskId, propertyId, value });
   }
-  await insertMany(ctx.db, V, rows);
+  await insertMany(ctx, V, rows);
 }
 
 export async function copyTaskPropertyValues(ctx: Ctx, fromTaskId: string, toTaskId: string): Promise<void> {
@@ -298,7 +298,7 @@ export async function copyTaskPropertyValues(ctx: Ctx, fromTaskId: string, toTas
   const rows = Object.keys(values)
     .sort()
     .map((propertyId) => ({ taskId: toTaskId, propertyId, value: values[propertyId] }));
-  await insertMany(ctx.db, V, rows);
+  await insertMany(ctx, V, rows);
 }
 
 /**
@@ -352,7 +352,7 @@ export async function describeTaskPropertyChanges(
   const ids = [...new Set([...Object.keys(before), ...Object.keys(after)])];
   if (!ids.length) return {};
   const defs = new Map(
-    (await ctx.db.select(shownColumns(P)).from(P).where(inArray(P.id, ids))).map((def) => [def.id, def]),
+    (await ctx.ws.select(shownColumns(P)).from(P).where(inArray(P.id, ids))).map((def) => [def.id, def]),
   );
   const changes: PropertyChangeMap = {};
   const names = new Set<string>();
@@ -384,13 +384,13 @@ export async function migrateTaskPropertyValues(
 ): Promise<Map<string, PropertyChangeMap>> {
   const out = new Map<string, PropertyChangeMap>();
   if (!taskIds.length) return out;
-  const targetDefs = await ctx.db
+  const targetDefs = await ctx.ws
     .select(shownColumns(P))
     .from(P)
     .where(eq(P.boardId, targetBoardId))
     .orderBy(asc(P.position), sql`${P.name} collate "C" asc`, sql`${P.id} collate "C" asc`);
   const targetByName = new Map(targetDefs.map((def) => [def.name.toLowerCase(), def]));
-  const oldRows = await ctx.db
+  const oldRows = await ctx.ws
     .select({
       taskId: V.taskId,
       propertyId: V.propertyId,
@@ -468,7 +468,7 @@ export async function createProperty(
     const board = await lockBoard(ctx, idOrKey, "change");
     const boardId = board.id;
     const name = cleanPropertyName(input.name);
-    const [countRow] = await ctx.db
+    const [countRow] = await ctx.ws
       .select({ n: sql<number>`count(*)` })
       .from(P)
       .where(eq(P.boardId, boardId))
@@ -477,7 +477,7 @@ export async function createProperty(
     if (Number(existingCount) >= BOARD_PROPERTIES_MAX) {
       throw new ServiceError("conflict", `A board can have at most ${BOARD_PROPERTIES_MAX} properties`);
     }
-    const [duplicate] = await ctx.db
+    const [duplicate] = await ctx.ws
       .select({ id: P.id })
       .from(P)
       .where(and(eq(P.boardId, boardId), sql`lower(${P.name}) = lower(${name})`))
@@ -486,14 +486,14 @@ export async function createProperty(
       throw new ServiceError("conflict", "property: a property with that name already exists on this board");
     }
     const options = normalizeOptions(input.type, input.options);
-    const [max] = await ctx.db
+    const [max] = await ctx.ws
       .select({ position: sql<number>`coalesce(max(${P.position}), 0)` })
       .from(P)
       .where(eq(P.boardId, boardId))
       .limit(1);
     const nowIso = ctx.now().toISOString();
     const id = randomUUID();
-    await ctx.db.insert(P).values({
+    await ctx.ws.insert(P).values({
       id,
       boardId,
       name,
@@ -528,7 +528,7 @@ async function loadPropertyTasks(
   const out = new Map<string, { id: string; boardId: string; deletedAt: string | null }>();
   for (const chunk of chunks([...new Set(taskIds)])) {
     if (!chunk.length) continue;
-    for (const row of await ctx.db
+    for (const row of await ctx.ws
       .select({ id: A.id, boardId: A.boardId, deletedAt: A.deletedAt })
       .from(A)
       .where(inArray(A.id, chunk))) {
@@ -542,7 +542,7 @@ async function loadPropertyTasks(
 async function commitPropertyTouches(ctx: Ctx, touches: PropertyTouch[]): Promise<void> {
   if (!touches.length) return;
   const nowIso = ctx.now().toISOString();
-  await ctx.db
+  await ctx.ws
     .update(A)
     .set({ updatedAt: nowIso })
     .where(sql`${A.id} = any(${sql.param(touches.map((touch) => touch.taskId))}::text[])`);
@@ -569,7 +569,7 @@ export async function updateProperty(ctx: Ctx, id: string, patch: PropertyPatch)
     let nextOptions = before.options;
     if (patch.name !== undefined) {
       const name = cleanPropertyName(patch.name);
-      const [duplicate] = await ctx.db
+      const [duplicate] = await ctx.ws
         .select({ id: P.id })
         .from(P)
         .where(and(eq(P.boardId, boardId), sql`lower(${P.name}) = lower(${name})`, ne(P.id, id)))
@@ -590,13 +590,13 @@ export async function updateProperty(ctx: Ctx, id: string, patch: PropertyPatch)
     if (patch.position !== undefined) values.position = patch.position;
     if (Object.keys(values).length) {
       values.updatedAt = ctx.now().toISOString();
-      await ctx.db.update(P).set(values).where(eq(P.id, id));
+      await ctx.ws.update(P).set(values).where(eq(P.id, id));
     }
     const after = await requireProperty(ctx, id);
 
     if (patch.options !== undefined && isSelectType(before.type)) {
       const kept = new Set(nextOptions.map((option) => option.id));
-      const rows = await ctx.db.select().from(V).where(eq(V.propertyId, id));
+      const rows = await ctx.ws.select().from(V).where(eq(V.propertyId, id));
       const deleteIds: string[] = [];
       const updates: { taskId: string; value: PropertyValue }[] = [];
       const changed: { taskId: string; from: PropertyValue; to: PropertyValue | null }[] = [];
@@ -618,19 +618,21 @@ export async function updateProperty(ctx: Ctx, id: string, patch: PropertyPatch)
         changed.push({ taskId: row.taskId, from: row.value as PropertyValue, to: nextValue });
       }
       if (deleteIds.length) {
-        await ctx.db
+        await ctx.ws
           .delete(V)
           .where(and(eq(V.propertyId, id), sql`${V.taskId} = any(${sql.param(deleteIds)}::text[])`));
       }
       for (const chunk of chunks(updates, 1000)) {
         if (!chunk.length) continue;
         const payload = JSON.stringify(chunk.map((item) => ({ task_id: item.taskId, value: item.value })));
-        await ctx.db.execute(sql`
+        await ctx.ws.execute(
+          (workspaceId) => sql`
           update task_property_values as tpv
           set value = v.value
           from jsonb_to_recordset(${payload}::jsonb) as v(task_id text, value jsonb)
-          where tpv.property_id = ${id} and tpv.task_id = v.task_id
-        `);
+          where tpv.workspace_id = ${workspaceId} and tpv.property_id = ${id} and tpv.task_id = v.task_id
+        `,
+        );
       }
       if (changed.length) {
         const tasks = await loadPropertyTasks(
@@ -669,7 +671,7 @@ export async function reorderProperties(ctx: Ctx, idOrKey: string, ids: string[]
   return await tx(ctx, async (ctx) => {
     const board = await lockBoard(ctx, idOrKey, "change");
     const boardId = board.id;
-    const live = await ctx.db.select({ id: P.id }).from(P).where(eq(P.boardId, boardId));
+    const live = await ctx.ws.select({ id: P.id }).from(P).where(eq(P.boardId, boardId));
     const known = new Set(live.map((row) => row.id));
     const wanted = [...new Set(ids)];
     if (wanted.length !== ids.length || wanted.length !== known.size || wanted.some((id) => !known.has(id))) {
@@ -680,7 +682,7 @@ export async function reorderProperties(ctx: Ctx, idOrKey: string, ids: string[]
     }
     const nowIso = ctx.now().toISOString();
     for (const [i, id] of wanted.entries()) {
-      await ctx.db
+      await ctx.ws
         .update(P)
         .set({ position: (i + 1) * 1000, updatedAt: nowIso })
         .where(eq(P.id, id));
@@ -695,15 +697,15 @@ export async function reorderProperties(ctx: Ctx, idOrKey: string, ids: string[]
 export async function deleteProperty(ctx: Ctx, id: string): Promise<boolean> {
   return await tx(ctx, async (ctx) => {
     const property = await lockProperty(ctx, id, "exclusive");
-    const rows = await ctx.db.select().from(V).where(eq(V.propertyId, id));
+    const rows = await ctx.ws.select().from(V).where(eq(V.propertyId, id));
     const affected = new Map<string, PropertyValue[]>();
     for (const row of rows) {
       const list = affected.get(row.taskId);
       if (list) list.push(row.value as PropertyValue);
       else affected.set(row.taskId, [row.value as PropertyValue]);
     }
-    await ctx.db.delete(V).where(eq(V.propertyId, id));
-    await ctx.db.delete(P).where(eq(P.id, id));
+    await ctx.ws.delete(V).where(eq(V.propertyId, id));
+    await ctx.ws.delete(P).where(eq(P.id, id));
     emitChange(ctx, { entity: "property", id, boardId: property.boardId, action: "deleted" });
     await logActivity(ctx, {
       boardId: property.boardId,

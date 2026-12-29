@@ -13,7 +13,7 @@ const A = schema.tasks;
 const liveTask = isNull(A.deletedAt);
 
 export async function getTaskRow(ctx: Ctx, id: string): Promise<TaskRow | null> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select()
     .from(A)
     .where(and(eq(A.id, id), liveTask))
@@ -30,7 +30,7 @@ export async function findTaskRowByIdentifier(
   if (!parsed) return null;
   const boardId = await resolveBoardIdForKey(ctx, parsed.key);
   if (!boardId) return null;
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select()
     .from(A)
     .where(and(eq(A.boardId, boardId), eq(A.number, parsed.number)))
@@ -39,7 +39,7 @@ export async function findTaskRowByIdentifier(
     if (row.deletedAt && !opts.includeTrashed) return null;
     return row;
   }
-  const [old] = await ctx.db
+  const [old] = await ctx.ws
     .select({ taskId: schema.taskOldIdentifiers.taskId })
     .from(schema.taskOldIdentifiers)
     .where(
@@ -50,7 +50,7 @@ export async function findTaskRowByIdentifier(
     )
     .limit(1);
   if (!old) return null;
-  const [found] = await ctx.db
+  const [found] = await ctx.ws
     .select()
     .from(A)
     .where(and(eq(A.id, old.taskId), ...(opts.includeTrashed ? [] : [liveTask])))
@@ -69,7 +69,7 @@ export async function resolveTaskId(
   opts: { includeTrashed?: boolean } = {},
 ): Promise<string> {
   if (opts.includeTrashed) {
-    const [anyRow] = await ctx.db.select({ id: A.id }).from(A).where(eq(A.id, idOrIdentifier)).limit(1);
+    const [anyRow] = await ctx.ws.select({ id: A.id }).from(A).where(eq(A.id, idOrIdentifier)).limit(1);
     if (anyRow) return anyRow.id;
     return (
       (await findTaskRowByIdentifier(ctx, idOrIdentifier, { includeTrashed: true }))?.id ?? idOrIdentifier
@@ -94,42 +94,53 @@ export async function requireTaskRow(ctx: Ctx, idOrIdentifier: string): Promise<
 
 /** Every descendant id of a task or of several (not themselves), in stable order. */
 export async function taskDescendantIds(ctx: Ctx, taskId: string | string[]): Promise<string[]> {
-  const result = await ctx.db.execute<{ id: string }>(sql`
+  const result = await ctx.ws.execute<{ id: string }>(
+    (workspaceId) => sql`
     with recursive d(id) as (
-      select id from tasks where parent_task_id = any(${sql.param([taskId].flat())}::text[])
+      select id from tasks
+      where workspace_id = ${workspaceId} and parent_task_id = any(${sql.param([taskId].flat())}::text[])
       union
       select t.id from tasks t join d on t.parent_task_id = d.id
+      where t.workspace_id = ${workspaceId}
     ) select id from d order by id collate "C"
-  `);
+  `,
+  );
   return result.rows.map((r) => r.id);
 }
 
 /** Whether completing these tasks with everything below them can create a next occurrence. */
 export async function subtreeRepeats(ctx: Ctx, ids: string[]): Promise<boolean> {
-  const result = await ctx.db.execute(sql`
+  const result = await ctx.ws.execute(
+    (workspaceId) => sql`
     with recursive d(id) as (
-      select id from tasks where id = any(${sql.param(ids)}::text[])
+      select id from tasks where workspace_id = ${workspaceId} and id = any(${sql.param(ids)}::text[])
       union
       select t.id from tasks t join d on t.parent_task_id = d.id
-    ) select 1 from tasks t join d on d.id = t.id where t.recurrence is not null limit 1
-  `);
+      where t.workspace_id = ${workspaceId}
+    ) select 1 from tasks t join d on d.id = t.id
+    where t.workspace_id = ${workspaceId} and t.recurrence is not null limit 1
+  `,
+  );
   return result.rows.length > 0;
 }
 
 /** True when `candidate` is `root` itself or below it; a parent move must not create a cycle. */
 export async function inSubtree(ctx: Ctx, root: string, candidate: string): Promise<boolean> {
-  const result = await ctx.db.execute<{ n: number }>(sql`
+  const result = await ctx.ws.execute<{ n: number }>(
+    (workspaceId) => sql`
     with recursive d(id) as (
       select ${root}::text
       union
       select t.id from tasks t join d on t.parent_task_id = d.id
+      where t.workspace_id = ${workspaceId}
     ) select count(*) as n from d where id = ${candidate}
-  `);
+  `,
+  );
   return Number(result.rows[0]?.n ?? 0) > 0;
 }
 
 export async function endPosition(ctx: Ctx, where: SQL | undefined): Promise<number> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select({ position: sql<number>`coalesce(max(${A.position}), 0)` })
     .from(A)
     .where(and(liveTask, ...(where ? [where] : [])))
@@ -152,7 +163,7 @@ export async function siblingRows(
         stageId ? eq(A.stageId, stageId) : isNull(A.stageId),
         isNull(A.parentTaskId),
       );
-  return await ctx.db
+  return await ctx.ws
     .select()
     .from(A)
     .where(and(liveTask, where))
@@ -181,12 +192,14 @@ export async function updateTaskPositions(
       chunk.map((item) => sql`(${item.id}::text, ${item.position}::integer)`),
       sql`, `,
     );
-    await ctx.db.execute(sql`
+    await ctx.ws.execute(
+      (workspaceId) => sql`
       update tasks as t
       set position = v.position, updated_at = ${nowIso}::timestamptz
       from (values ${values}) as v(id, position)
-      where t.id = v.id
-    `);
+      where t.workspace_id = ${workspaceId} and t.id = v.id
+    `,
+    );
   }
 }
 
@@ -282,7 +295,7 @@ export async function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): Promise<
   const subtree = [id, ...(await taskDescendantIds(ctx, id))];
   const subtreeSet = new Set(subtree);
   const createdOn = new Map<string, string | null>();
-  const activity = await ctx.db
+  const activity = await ctx.ws
     .select({
       taskId: schema.taskActivity.taskId,
       action: schema.taskActivity.action,
@@ -299,11 +312,11 @@ export async function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): Promise<
     if (!isSpawn) return true;
     if (!createdOn.has(row.taskId)) createdOn.set(row.taskId, row.boardId);
   }
-  const rows = await ctx.db.select({ id: A.id, boardId: A.boardId }).from(A).where(inArray(A.id, subtree));
+  const rows = await ctx.ws.select({ id: A.id, boardId: A.boardId }).from(A).where(inArray(A.id, subtree));
   for (const row of rows) {
     if (createdOn.has(row.id) && createdOn.get(row.id) !== row.boardId) return true;
   }
-  const incoming = await ctx.db
+  const incoming = await ctx.ws
     .select({
       taskId: schema.taskDependencies.taskId,
       dependsOnId: schema.taskDependencies.dependsOnId,
@@ -318,7 +331,7 @@ export async function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): Promise<
 
 /** Whether `number` has never been handed out on a board (trashed tasks still count). */
 export async function taskNumberFree(ctx: Ctx, boardId: string, number: number): Promise<boolean> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select({ id: A.id })
     .from(A)
     .where(and(eq(A.boardId, boardId), eq(A.number, number)))

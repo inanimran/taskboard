@@ -11,9 +11,10 @@ import {
   openQuestionOnlyRoots,
   taskLineage,
 } from "./agentActivity";
+import { onActiveBoard } from "./boardAccess";
 import { resolveBoardId } from "./boards";
 import { openQuestionTaskIds } from "./questions";
-import { reminderRecipientSql } from "./reminders";
+import { reminderRecipientSql } from "./recipients";
 import { chunks } from "./util";
 
 const A = schema.taskActivity;
@@ -352,13 +353,11 @@ async function readUnseenCounts(ctx: Ctx): Promise<ActivityUnseenCounts> {
     .where(
       and(
         isNull(T.deletedAt),
-        sql`not exists (select 1 from boards b where b.id = ${T.boardId} and b.archived_at is not null)`,
+        onActiveBoard(ctx, T.boardId),
         eq(T.status, "open"),
         isNotNull(T.remindedAt),
         isNull(T.reminderSeenAt),
-        ctx.userId
-          ? sql`${reminderRecipientSql(T.assigneeId, T.createdByUserId)} = ${ctx.userId}`
-          : sql`false`,
+        ctx.userId ? sql`${reminderRecipientSql(ctx, T)} = ${ctx.userId}` : sql`false`,
       ),
     );
   const reminderIds = reminderRows.map((row) => row.id);
@@ -369,7 +368,7 @@ async function readUnseenCounts(ctx: Ctx): Promise<ActivityUnseenCounts> {
         .where(
           and(
             isNull(T.deletedAt),
-            sql`not exists (select 1 from boards b where b.id = ${T.boardId} and b.archived_at is not null)`,
+            onActiveBoard(ctx, T.boardId),
             eq(T.status, "open"),
             eq(T.assigneeId, ctx.userId),
             isNull(T.assignmentSeenAt),

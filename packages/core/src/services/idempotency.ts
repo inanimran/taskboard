@@ -66,7 +66,7 @@ async function replay<T extends { id: string }>(
 const scopeOf = (ctx: Ctx): string => ctx.idempotencyScope ?? ctx.actor;
 
 async function findKey(ctx: Ctx, key: string): Promise<typeof K.$inferSelect | undefined> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select()
     .from(K)
     .where(and(eq(K.actor, scopeOf(ctx)), eq(K.key, key)))
@@ -99,14 +99,14 @@ export async function withIdempotency<T extends { id: string }>(
       }
       if (!opts.replace) return await replay(ctx, existing, opts, requestHash, read);
       const created = await opts.replace(ctx, existing.rowId);
-      await ctx.db
+      await ctx.ws
         .update(K)
         .set({ rowId: created.id })
         .where(and(eq(K.actor, scopeOf(ctx)), eq(K.key, opts.key)));
       return created;
     }
     const created = await create(ctx);
-    await ctx.db.insert(K).values({
+    await ctx.ws.insert(K).values({
       actor: scopeOf(ctx),
       key: opts.key,
       kind: opts.kind,
@@ -121,6 +121,6 @@ export async function withIdempotency<T extends { id: string }>(
 /** Removes idempotency records older than the retention window (default 7 days). */
 export async function purgeIdempotencyKeys(ctx: Ctx, olderThanDays = 7): Promise<number> {
   const cutoff = new Date(ctx.now().getTime() - olderThanDays * DAY_MS).toISOString();
-  const result = await ctx.db.delete(K).where(sql`${K.createdAt} < ${cutoff}`);
+  const result = await ctx.ws.delete(K).where(sql`${K.createdAt} < ${cutoff}`);
   return result.rowCount ?? 0;
 }

@@ -20,7 +20,7 @@ async function boardKeyAvailable(ctx: Ctx, key: string): Promise<boolean> {
 
 /** Case-insensitive: writers store uppercase, but lookups never trust that. */
 export async function boardKeyTaken(ctx: Ctx, key: string, exceptBoardId?: string): Promise<boolean> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select({ id: schema.boards.id })
     .from(schema.boards)
     .where(
@@ -34,7 +34,7 @@ export async function boardKeyTaken(ctx: Ctx, key: string, exceptBoardId?: strin
 
 /** The board that retired `key` (case-insensitive), or null when no board ever used it. */
 export async function retiredBoardKeyOwner(ctx: Ctx, key: string): Promise<string | null> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select({ boardId: schema.retiredBoardKeys.boardId })
     .from(schema.retiredBoardKeys)
     .where(eq(schema.retiredBoardKeys.key, key.toUpperCase()))
@@ -44,7 +44,7 @@ export async function retiredBoardKeyOwner(ctx: Ctx, key: string): Promise<strin
 
 /** Records that a board used `key`, so no other board can ever be given it. Idempotent. */
 export async function retireBoardKey(ctx: Ctx, key: string, boardId: string): Promise<void> {
-  await ctx.db
+  await ctx.ws
     .insert(schema.retiredBoardKeys)
     .values({ key: key.toUpperCase(), boardId, retiredAt: ctx.now().toISOString() })
     .onConflictDoNothing();
@@ -67,7 +67,7 @@ export async function assertBoardKeyFree(ctx: Ctx, key: string, boardId?: string
 /** The board a key names today, or the board that retired it. Case-insensitive. */
 export async function resolveBoardIdForKey(ctx: Ctx, key: string): Promise<string | null> {
   const normalized = key.toUpperCase();
-  const [board] = await ctx.db
+  const [board] = await ctx.ws
     .select({ id: schema.boards.id })
     .from(schema.boards)
     .where(sql`lower(${schema.boards.key}) = ${normalized.toLowerCase()}`)
@@ -89,7 +89,7 @@ export async function allocateTaskNumber(ctx: Ctx, boardId: string): Promise<num
 /** Reserves `count` consecutive task numbers in one counter update. */
 export async function allocateTaskNumbers(ctx: Ctx, boardId: string, count: number): Promise<number[]> {
   if (count <= 0) return [];
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .update(schema.boards)
     .set({ nextTaskNumber: sql`${schema.boards.nextTaskNumber} + ${count}` })
     .where(eq(schema.boards.id, boardId))
@@ -103,7 +103,7 @@ export async function allocateTaskNumbers(ctx: Ctx, boardId: string, count: numb
 export async function boardKeysFor(ctx: Ctx, boardIds: string[]): Promise<Map<string, string>> {
   const ids = [...new Set(boardIds)];
   if (!ids.length) return new Map();
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select({ id: schema.boards.id, key: schema.boards.key })
     .from(schema.boards)
     .where(inArray(schema.boards.id, ids));

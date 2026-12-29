@@ -829,6 +829,7 @@ describe("acquireServerLock", () => {
     const { hostname, port } = new URL(url);
     const sockets = new Set<Socket>();
     const silent = new WeakSet<Socket>();
+    let onRequest = () => {};
     const server = createServer((near) => {
       const far = connect(Number(port), hostname);
       for (const [from, to] of [
@@ -837,6 +838,7 @@ describe("acquireServerLock", () => {
       ] as const) {
         sockets.add(from);
         from.on("data", (data) => {
+          if (from === near) onRequest();
           if (!silent.has(from)) to.write(data);
         });
         from.on("close", () => {
@@ -851,6 +853,11 @@ describe("acquireServerLock", () => {
     target.port = String((server.address() as AddressInfo).port);
     return {
       url: target.toString(),
+      /** Resolves when the client next sends something, before Postgres answers it. */
+      nextRequest: () =>
+        new Promise<void>((resolve) => {
+          onRequest = resolve;
+        }),
       silence: () => {
         for (const socket of sockets) silent.add(socket);
       },
@@ -905,6 +912,22 @@ describe("acquireServerLock", () => {
       }
     });
   }, 20_000);
+
+  it("releases the lock when asked to in the middle of a check", async () => {
+    await withTestDb(async (url) => {
+      const proxy = await startProxy(url);
+      const watch = await watchLock(url);
+      try {
+        const lock = await acquireServerLock(proxy.url, { checkMs: 5 });
+        await proxy.nextRequest();
+        await lock.release();
+        expect(await watch.holder()).toBeUndefined();
+      } finally {
+        await watch.client.end();
+        proxy.close();
+      }
+    });
+  });
 
   it("reconnects each time, also when the new connection drops at once", async () => {
     await withTestDb(async (url) => {

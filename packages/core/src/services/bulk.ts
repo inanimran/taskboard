@@ -821,7 +821,7 @@ export async function bulkUpdateTasks(
     if (pendingLabelDeletes.length) {
       await ctx.db.delete(schema.taskLabels).where(inArray(schema.taskLabels.taskId, pendingLabelDeletes));
     }
-    await insertMany(ctx.db, schema.taskLabels, pendingLabelRows);
+    await insertMany(ctx, schema.taskLabels, pendingLabelRows);
     for (const chunk of chunks(pendingLabelUpdates, 5000)) {
       if (!chunk.length) continue;
       const values = sql.join(

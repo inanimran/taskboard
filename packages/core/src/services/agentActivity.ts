@@ -89,7 +89,7 @@ async function taskAssignees(ctx: Ctx, ids: string[]): Promise<Map<string, strin
   const out = new Map<string, string | null>();
   for (const chunk of chunks(ids)) {
     if (!chunk.length) continue;
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({ id: schema.tasks.id, assigneeId: schema.tasks.assigneeId })
       .from(schema.tasks)
       .where(inArray(schema.tasks.id, chunk));
@@ -140,7 +140,7 @@ export type UnseenAgentActivity = {
 export async function listUnseenAgentActivityWithLineage(ctx: Ctx): Promise<UnseenAgentActivity> {
   const marker = await resolveAgentSeenMarker(ctx);
   if (!marker) return { rows: [], lineage: new Map() };
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select({
       id: A.id,
       taskId: A.taskId,
@@ -183,7 +183,7 @@ export async function taskLineage(ctx: Ctx, ids: string[]): Promise<Map<string, 
   while (pending.length) {
     const next: string[] = [];
     for (const chunk of chunks(pending)) {
-      const rows = await ctx.db
+      const rows = await ctx.ws
         .select({ id: schema.tasks.id, parentTaskId: schema.tasks.parentTaskId })
         .from(schema.tasks)
         .where(inArray(schema.tasks.id, chunk));
@@ -233,7 +233,7 @@ const nonVisibleFieldsSql = () =>
 
 /** The value as JSONB, or `[]` when missing or JSON null, matching `details?.x ?? []`. */
 function detailsValueOrEmptyArray(key: "from" | "to") {
-  const field = sql.raw(`'${key}'`);
+  const field = sql`${key}::text`;
   return sql`(case when json_typeof(${A.details}->${field}) in ('object', 'array', 'string', 'number', 'boolean') then (${A.details}->${field})::jsonb else '[]'::jsonb end)`;
 }
 
@@ -298,7 +298,7 @@ export async function openQuestionOnlyRoots(
   }
   const open = new Set<string>();
   for (const chunk of chunks([...commentIds])) {
-    for (const comment of await ctx.db
+    for (const comment of await ctx.ws
       .select({ id: schema.taskComments.id })
       .from(schema.taskComments)
       .where(and(inArray(schema.taskComments.id, chunk), openQuestionWhere()))) {
@@ -324,7 +324,7 @@ export async function openQuestionOnlyRoots(
 export async function loadAgentChangedTaskIds(ctx: Ctx): Promise<Set<string>> {
   const marker = await resolveAgentSeenMarker(ctx);
   if (!marker) return new Set();
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .selectDistinct({ taskId: A.taskId, userId: A.userId })
     .from(A)
     .where(and(unseenWhere(marker), isNotNull(A.taskId), effectiveAgentActivitySql()));

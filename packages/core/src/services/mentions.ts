@@ -411,7 +411,7 @@ async function loadMentionRefs(
   const out = new Map<string, TaskMentionRef[]>();
   for (const chunk of chunks([...new Set(ids)])) {
     if (!chunk.length) continue;
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({
         sourceTaskId: M.sourceTaskId,
         sourceCommentId: M.sourceCommentId,

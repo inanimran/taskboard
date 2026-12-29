@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sql } from "drizzle-orm";
@@ -70,6 +71,16 @@ function createPool(url: string, opts: OpenDbOptions): pg.Pool {
   return pool;
 }
 
+const WORKSPACES_MIGRATION = "0005_workspaces";
+
+/** When a migration was made, which is how the database remembers it; undefined when the folder lacks it. */
+function migrationTime(migrationsFolder: string, tag: string): number | undefined {
+  const journal = JSON.parse(readFileSync(resolve(migrationsFolder, "meta", "_journal.json"), "utf8")) as {
+    entries: { tag: string; when: number }[];
+  };
+  return journal.entries.find((entry) => entry.tag === tag)?.when;
+}
+
 /** Boards made before workspaces cannot be moved into one, so such a database is left exactly as it is. */
 async function refuseDataFromBeforeWorkspaces(db: Db): Promise<void> {
   const found = await db.execute<{ used: boolean }>(sql`
@@ -104,10 +115,8 @@ async function applyMigrations(db: Db, migrationsFolder: string): Promise<void> 
       (migration) =>
         lastMillis === null || !Number.isFinite(lastMillis) || lastMillis < migration.folderMillis,
     );
-    const addsWorkspaces = pending.some(({ sql }) =>
-      sql.some((statement) => statement.includes('CREATE TABLE "workspaces"')),
-    );
-    if (lastMillis !== null && addsWorkspaces) {
+    const workspacesAt = migrationTime(migrationsFolder, WORKSPACES_MIGRATION);
+    if (lastMillis !== null && pending.some(({ folderMillis }) => folderMillis === workspacesAt)) {
       await refuseDataFromBeforeWorkspaces(tx);
     }
     for (const migration of pending) {
@@ -397,6 +406,8 @@ export async function acquireServerLock(
   };
   /** Waits `ms`, or less when the lock is released or the given session drops. */
   const pause = async (ms: number, session?: LockSession): Promise<"stopped" | "gone" | "waited"> => {
+    // The release may have come during a query, when nothing was waiting for it.
+    if (released) return "stopped";
     let timer: ReturnType<typeof setTimeout> | undefined;
     let offGone: (() => void) | undefined;
     let done = false;

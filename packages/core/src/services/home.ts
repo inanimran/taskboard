@@ -2,9 +2,10 @@ import * as schema from "@taskboard/database/schema";
 import { and, asc, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { type Ctx, snapshot } from "../ctx";
 import { addDays, dayKey, dueDay, zonedTimeToUtc } from "../time";
+import { onActiveBoard } from "./boardAccess";
 import { loadCommentMentions, type TaskMentionRef } from "./mentions";
 import { newestOpenQuestionsByTask, type QuestionRow } from "./questions";
-import { reminderRecipientSql } from "./reminders";
+import { reminderRecipientSql } from "./recipients";
 import { loadReadContext, type TaskCard, type TaskRow, toTaskCard } from "./shared";
 
 const A = schema.tasks;
@@ -58,7 +59,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
   const startToday = zonedTimeToUtc(today, "00:00", tz).toISOString();
   const startTomorrow = zonedTimeToUtc(addDays(today, 1), "00:00", tz).toISOString();
   const startIn8 = zonedTimeToUtc(addDays(today, 8), "00:00", tz).toISOString();
-  const activeBoard = sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`;
+  const activeBoard = onActiveBoard(ctx, A.boardId);
   const mineOrUnassigned = ctx.userId
     ? sql`(${A.assigneeId} = ${ctx.userId} or ${A.assigneeId} is null)`
     : sql`true`;
@@ -123,9 +124,7 @@ async function readHome(ctx: Ctx, asOf: Date): Promise<HomeTaskGroups> {
         eq(A.status, "open"),
         isNotNull(A.remindedAt),
         isNull(A.reminderSeenAt),
-        ctx.userId
-          ? sql`${reminderRecipientSql(A.assigneeId, A.createdByUserId)} = ${ctx.userId}`
-          : sql`false`,
+        ctx.userId ? sql`${reminderRecipientSql(ctx, A)} = ${ctx.userId}` : sql`false`,
       ),
     )
     .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);

@@ -3,6 +3,7 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { type Ctx, snapshot, tx } from "../ctx";
 import { addDays, dueDay, isDateOnly, isDateString, zonedParts, zonedTimeToUtc } from "../time";
+import { onActiveBoard } from "./boardAccess";
 import { lockTask } from "./locks";
 import { assigneeFilterSql } from "./queries";
 import { dueFieldsOf, loadReadContext, type Task, type TaskCard, taskDto, toTaskCard } from "./shared";
@@ -56,7 +57,7 @@ async function readCalendar(
     .where(
       and(
         liveTask,
-        sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`,
+        onActiveBoard(ctx, A.boardId),
         assigneeWhere,
         or(
           and(

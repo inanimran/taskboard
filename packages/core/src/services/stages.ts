@@ -15,7 +15,7 @@ const A = schema.tasks;
 const liveStage = isNull(S.deletedAt);
 
 export async function getStage(ctx: Ctx, id: string): Promise<BoardStage | null> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select(shownColumns(S))
     .from(S)
     .where(and(eq(S.id, id), liveStage))
@@ -38,7 +38,7 @@ async function lockStage(ctx: Ctx, id: string, lock: BoardLock): Promise<BoardSt
 /** Live stages of a board in column order. */
 export async function listStages(ctx: Ctx, idOrKey: string): Promise<BoardStage[]> {
   const board = await requireBoard(ctx, idOrKey);
-  return await ctx.db
+  return await ctx.ws
     .select(shownColumns(S))
     .from(S)
     .where(and(eq(S.boardId, board.id), liveStage))
@@ -62,14 +62,14 @@ export async function createStage(ctx: Ctx, idOrKey: string, input: NewStageInpu
     const id = randomUUID();
     let position = input.position;
     if (position === undefined) {
-      const [row] = await ctx.db
+      const [row] = await ctx.ws
         .select({ position: sql<number>`coalesce(max(${S.position}), 0)` })
         .from(S)
         .where(and(eq(S.boardId, boardId), liveStage))
         .limit(1);
       position = Number(row?.position ?? 0) + 1000;
     }
-    await ctx.db.insert(S).values({
+    await ctx.ws.insert(S).values({
       id,
       boardId,
       name: input.name.trim() || "Untitled stage",
@@ -95,7 +95,7 @@ export async function updateStage(ctx: Ctx, id: string, patch: StagePatch): Prom
     if (patch.color !== undefined) values.color = patch.color?.trim() || null;
     if (Object.keys(values).length) {
       values.updatedAt = ctx.now().toISOString();
-      await ctx.db.update(S).set(values).where(eq(S.id, id));
+      await ctx.ws.update(S).set(values).where(eq(S.id, id));
     }
     const after = await requireStage(ctx, id);
     const changes = diff(before, after);
@@ -115,7 +115,7 @@ export async function reorderStages(ctx: Ctx, idOrKey: string, ids: string[]): P
   return await tx(ctx, async (ctx) => {
     const board = await lockBoard(ctx, idOrKey, "change");
     const boardId = board.id;
-    const live = await ctx.db
+    const live = await ctx.ws
       .select()
       .from(S)
       .where(and(eq(S.boardId, boardId), liveStage))
@@ -127,7 +127,7 @@ export async function reorderStages(ctx: Ctx, idOrKey: string, ids: string[]): P
     }
     const nowIso = ctx.now().toISOString();
     for (const [i, id] of wanted.entries()) {
-      await ctx.db
+      await ctx.ws
         .update(S)
         .set({ position: (i + 1) * 1000, updatedAt: nowIso })
         .where(eq(S.id, id));
@@ -158,7 +158,7 @@ export async function deleteStage(
 ): Promise<DeleteStageResult> {
   return await tx(ctx, async (ctx) => {
     const stage = await lockStage(ctx, id, "exclusive");
-    const live = await ctx.db
+    const live = await ctx.ws
       .select()
       .from(S)
       .where(and(eq(S.boardId, stage.boardId), liveStage))
@@ -176,7 +176,7 @@ export async function deleteStage(
       throw new ServiceError("invalid", "moveTo: that stage belongs to another board");
     }
 
-    const moved = await ctx.db
+    const moved = await ctx.ws
       .select({ id: A.id, position: A.position })
       .from(A)
       .where(and(eq(A.stageId, id), isNull(A.deletedAt)))
@@ -185,7 +185,7 @@ export async function deleteStage(
     const batchId = randomUUID();
     const ops: BatchOp[] = [];
     if (moved.length) {
-      const [last] = await ctx.db
+      const [last] = await ctx.ws
         .select({ position: sql<number>`coalesce(max(${A.position}), 0)` })
         .from(A)
         .where(and(eq(A.stageId, fallback), isNull(A.deletedAt), isNull(A.parentTaskId)))
@@ -193,7 +193,7 @@ export async function deleteStage(
       const start = Number(last?.position ?? 0);
       for (const [index, task] of moved.entries()) {
         const position = start + (index + 1) * 1000;
-        await ctx.db
+        await ctx.ws
           .update(A)
           .set({ stageId: fallback, position, updatedAt: nowIso })
           .where(eq(A.id, task.id));
@@ -207,7 +207,7 @@ export async function deleteStage(
       }
     }
     await softDelete(ctx, "stage", id);
-    const [deletedRow] = await ctx.db.select({ deletedAt: S.deletedAt }).from(S).where(eq(S.id, id)).limit(1);
+    const [deletedRow] = await ctx.ws.select({ deletedAt: S.deletedAt }).from(S).where(eq(S.id, id)).limit(1);
     const deletedAt = deletedRow?.deletedAt ?? null;
     ops.push({
       taskId: id,
@@ -215,7 +215,7 @@ export async function deleteStage(
       from: deletedAt,
       to: batchIdOf("stage", id),
     });
-    await ctx.db
+    await ctx.ws
       .insert(schema.taskBatches)
       .values({ id: batchId, actor: ctx.actor, userId: ctx.userId, ops, createdAt: nowIso });
     await logActivity(ctx, {

@@ -30,7 +30,7 @@ type ActivityLabelRef = { id: string; name: string };
 async function stageNameOf(ctx: Ctx, raw: unknown): Promise<string | null> {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== "string") return String(raw);
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select({ name: schema.boardStages.name })
     .from(schema.boardStages)
     .where(eq(schema.boardStages.id, raw))
@@ -39,7 +39,7 @@ async function stageNameOf(ctx: Ctx, raw: unknown): Promise<string | null> {
 }
 
 async function labelRefOf(ctx: Ctx, id: string): Promise<ActivityLabelRef> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select({ name: schema.labels.name })
     .from(schema.labels)
     .where(eq(schema.labels.id, id))
@@ -58,7 +58,7 @@ async function labelRefsOf(ctx: Ctx, raw: unknown): Promise<ActivityLabelRef[]> 
 
 async function boardRefOf(ctx: Ctx, raw: unknown): Promise<{ id: string; name: string } | null> {
   if (typeof raw !== "string" || !raw) return null;
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select({ name: schema.boards.name })
     .from(schema.boards)
     .where(eq(schema.boards.id, raw))
@@ -68,17 +68,18 @@ async function boardRefOf(ctx: Ctx, raw: unknown): Promise<{ id: string; name: s
 
 async function userRefOf(ctx: Ctx, raw: unknown): Promise<{ id: string; username: string } | null> {
   if (typeof raw !== "string" || !raw) return null;
-  const [row] = await ctx.db
-    .select({ id: schema.users.id, username: schema.users.username })
-    .from(schema.users)
-    .where(eq(schema.users.id, raw))
+  const [row] = await ctx.ws
+    .select({ username: schema.users.username })
+    .from(schema.workspaceMembers)
+    .innerJoin(schema.users, eq(schema.users.id, schema.workspaceMembers.userId))
+    .where(eq(schema.workspaceMembers.userId, raw))
     .limit(1);
   return { id: raw, username: row?.username ?? raw };
 }
 
 async function taskRefOf(ctx: Ctx, raw: unknown): Promise<ActivityTaskRef | null> {
   if (typeof raw !== "string" || !raw) return null;
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select({
       id: schema.tasks.id,
       title: schema.tasks.title,
@@ -89,7 +90,7 @@ async function taskRefOf(ctx: Ctx, raw: unknown): Promise<ActivityTaskRef | null
     .where(eq(schema.tasks.id, raw))
     .limit(1);
   if (!row) return { id: raw, identifier: raw, title: null };
-  const [board] = await ctx.db
+  const [board] = await ctx.ws
     .select({ key: schema.boards.key })
     .from(schema.boards)
     .where(eq(schema.boards.id, row.boardId))
@@ -199,7 +200,7 @@ export async function enrichActivityDetails(
     !Object.hasOwn(out, "body") &&
     typeof details.commentId === "string"
   ) {
-    const [comment] = await ctx.db
+    const [comment] = await ctx.ws
       .select({ body: schema.taskComments.body })
       .from(schema.taskComments)
       .where(eq(schema.taskComments.id, details.commentId))
@@ -207,7 +208,7 @@ export async function enrichActivityDetails(
     if (comment) out.body = comment.body;
   }
   if (action === "task.mentioned" && typeof details.sourceTaskId === "string") {
-    const [source] = await ctx.db
+    const [source] = await ctx.ws
       .select({
         id: schema.tasks.id,
         number: schema.tasks.number,
@@ -225,7 +226,7 @@ export async function enrichActivityDetails(
     const commentId = typeof details.commentId === "string" ? details.commentId : null;
     let comment: { id: string; deletedAt: string | null } | undefined;
     if (commentId !== null) {
-      const rows = await ctx.db
+      const rows = await ctx.ws
         .select({ id: schema.taskComments.id, deletedAt: schema.taskComments.deletedAt })
         .from(schema.taskComments)
         .where(eq(schema.taskComments.id, commentId))
@@ -257,7 +258,7 @@ export async function enrichActivityDetails(
 /** Appends one row to the immutable task/board log. Names and values are stored as written. */
 export async function logActivity(ctx: Ctx, entry: ActivityInput): Promise<string> {
   const id = randomUUID();
-  await ctx.db.insert(schema.taskActivity).values({
+  await ctx.ws.insert(schema.taskActivity).values({
     id,
     taskId: entry.taskId ?? null,
     boardId: entry.boardId ?? null,
@@ -290,7 +291,7 @@ export async function logActivities(ctx: Ctx, entries: PendingActivity[]): Promi
       at: ctx.now().toISOString(),
     });
   }
-  await insertMany(ctx.db, schema.taskActivity, rows);
+  await insertMany(ctx, schema.taskActivity, rows);
   return ids;
 }
 
@@ -309,7 +310,7 @@ export async function logNotesSaveActivity(
   to: string | null,
 ): Promise<void> {
   if (!ctx.actor.startsWith("token:")) {
-    const [latest] = await ctx.db
+    const [latest] = await ctx.ws
       .select()
       .from(schema.taskActivity)
       .where(eq(schema.taskActivity.taskId, taskId))
@@ -328,7 +329,7 @@ export async function logNotesSaveActivity(
       const age = ctx.now().getTime() - Date.parse(latest.at);
       if (isDict(notes) && age >= 0 && age < NOTES_MERGE_WINDOW_MS) {
         const firstFrom = typeof notes.from === "string" ? notes.from : null;
-        await ctx.db
+        await ctx.ws
           .update(schema.taskActivity)
           .set({ details: { ...latest.details, changes: { notes: { from: firstFrom, to } } } })
           .where(eq(schema.taskActivity.id, latest.id));
@@ -354,9 +355,10 @@ function visibleActivitySql() {
     or exists (
       select 1
       from task_mentions m
-      join tasks src on src.id = m.source_task_id
-      left join task_comments c on c.id = m.source_comment_id
-      where m.target_task_id = ${A.taskId}
+      join tasks src on src.workspace_id = m.workspace_id and src.id = m.source_task_id
+      left join task_comments c on c.workspace_id = m.workspace_id and c.id = m.source_comment_id
+      where m.workspace_id = ${A.workspaceId}
+        and m.target_task_id = ${A.taskId}
         and m.source_task_id = ${A.details}->>'sourceTaskId'
         and (
           (${A.details}->>'commentId' is null and m.source_comment_id is null)
@@ -382,7 +384,7 @@ export async function listActivity(ctx: Ctx, opts: ActivityQuery): Promise<TaskA
       ...(boardId ? [eq(schema.taskActivity.boardId, boardId)] : []),
       visibleActivitySql(),
     ];
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select()
       .from(schema.taskActivity)
       .where(and(...where))
@@ -411,7 +413,7 @@ export async function countActivity(ctx: Ctx, opts: { taskId?: string; boardId?:
       ...(boardId ? [eq(schema.taskActivity.boardId, boardId)] : []),
       visibleActivitySql(),
     ];
-    const [row] = await ctx.db
+    const [row] = await ctx.ws
       .select({ n: sql<number>`count(*)` })
       .from(schema.taskActivity)
       .where(and(...where));

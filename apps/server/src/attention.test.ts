@@ -1,4 +1,4 @@
-import { type Ctx, fireDueReminders, getSharedSettings } from "@taskboard/core";
+import { createCtx, fireDueReminders, loadRequestScope } from "@taskboard/core";
 import { describe, expect, it } from "vitest";
 import { json, sessionInit, setupApp } from "./test-util";
 
@@ -22,16 +22,17 @@ describe("attention api", () => {
     );
 
     const now = new Date("2099-01-05T10:05:00.000Z");
-    const sharedTz = (await getSharedSettings(db)).timezone;
-    const systemCtx: Ctx = {
+    const { tz, workspace } = await loadRequestScope(db, null);
+    if (!workspace) throw new Error("workspace missing");
+    const systemCtx = createCtx({
       db,
       actor: "system",
       userId: null,
       role: null,
       now: () => now,
-      tz: sharedTz,
-      sharedTz,
-    };
+      tz,
+      workspace,
+    });
     expect((await fireDueReminders(systemCtx, now)).map((item) => item.task.id)).toEqual([task.id]);
     const homeWithReminder = await json<{ reminders: { id: string }[] }>(
       await app.request("/api/v1/home", { headers: { Cookie: cookie } }),

@@ -14,7 +14,7 @@ export type Label = Omit<typeof schema.labels.$inferSelect, "workspaceId">;
 const L = schema.labels;
 
 async function getLabel(ctx: Ctx, id: string): Promise<Label | null> {
-  const [row] = await ctx.db.select(shownColumns(L)).from(L).where(eq(L.id, id)).limit(1);
+  const [row] = await ctx.ws.select(shownColumns(L)).from(L).where(eq(L.id, id)).limit(1);
   return row ?? null;
 }
 
@@ -39,7 +39,7 @@ function cleanName(name: string | null | undefined): string {
 
 export async function listLabels(ctx: Ctx, idOrKey: string): Promise<Label[]> {
   const board = await requireBoard(ctx, idOrKey);
-  return await ctx.db
+  return await ctx.ws
     .select(shownColumns(L))
     .from(L)
     .where(eq(L.boardId, board.id))
@@ -52,7 +52,7 @@ export async function createLabel(ctx: Ctx, idOrKey: string, input: NewLabelInpu
   return await tx(ctx, async (ctx) => {
     const boardId = (await lockBoard(ctx, idOrKey, "change")).id;
     const name = cleanName(input.name);
-    const [duplicate] = await ctx.db
+    const [duplicate] = await ctx.ws
       .select({ id: L.id })
       .from(L)
       .where(and(eq(L.boardId, boardId), sql`lower(${L.name}) = lower(${name})`))
@@ -60,14 +60,14 @@ export async function createLabel(ctx: Ctx, idOrKey: string, input: NewLabelInpu
     if (duplicate) {
       throw new ServiceError("conflict", "label: a label with that name already exists on this board");
     }
-    const [max] = await ctx.db
+    const [max] = await ctx.ws
       .select({ position: sql<number>`coalesce(max(${L.position}), 0)` })
       .from(L)
       .where(eq(L.boardId, boardId))
       .limit(1);
     const nowIso = ctx.now().toISOString();
     const id = randomUUID();
-    await ctx.db.insert(L).values({
+    await ctx.ws.insert(L).values({
       id,
       boardId,
       name,
@@ -91,7 +91,7 @@ export async function updateLabel(ctx: Ctx, id: string, patch: LabelPatch): Prom
     const values: Partial<typeof L.$inferInsert> = {};
     if (patch.name !== undefined) {
       const name = cleanName(patch.name);
-      const [duplicate] = await ctx.db
+      const [duplicate] = await ctx.ws
         .select({ id: L.id })
         .from(L)
         .where(and(eq(L.boardId, before.boardId), sql`lower(${L.name}) = lower(${name})`, ne(L.id, id)))
@@ -104,7 +104,7 @@ export async function updateLabel(ctx: Ctx, id: string, patch: LabelPatch): Prom
     if (patch.color !== undefined) values.color = patch.color?.trim() || null;
     if (Object.keys(values).length) {
       values.updatedAt = ctx.now().toISOString();
-      await ctx.db.update(L).set(values).where(eq(L.id, id));
+      await ctx.ws.update(L).set(values).where(eq(L.id, id));
     }
     const after = await requireLabel(ctx, id);
     const changes = diff(before, after);
@@ -124,13 +124,13 @@ export async function updateLabel(ctx: Ctx, id: string, patch: LabelPatch): Prom
 export async function deleteLabel(ctx: Ctx, id: string): Promise<boolean> {
   return await tx(ctx, async (ctx) => {
     const label = await lockLabel(ctx, id, "exclusive");
-    const affected = await ctx.db
+    const affected = await ctx.ws
       .select({ taskId: schema.tasks.id, boardId: schema.tasks.boardId })
       .from(schema.taskLabels)
       .innerJoin(schema.tasks, eq(schema.tasks.id, schema.taskLabels.taskId))
       .where(eq(schema.taskLabels.labelId, id))
       .orderBy(asc(schema.tasks.createdAt), sql`${schema.tasks.id} collate "C" asc`);
-    await ctx.db.delete(schema.taskLabels).where(eq(schema.taskLabels.labelId, id));
+    await ctx.ws.delete(schema.taskLabels).where(eq(schema.taskLabels.labelId, id));
     emitChange(ctx, { entity: "label", id, boardId: label.boardId, action: "deleted" });
     await logActivity(ctx, {
       boardId: label.boardId,
@@ -142,7 +142,7 @@ export async function deleteLabel(ctx: Ctx, id: string): Promise<boolean> {
       const taskIds = affected.map((task) => task.taskId);
       for (const chunk of chunks(taskIds)) {
         if (!chunk.length) continue;
-        await ctx.db.update(schema.tasks).set({ updatedAt: nowIso }).where(inArray(schema.tasks.id, chunk));
+        await ctx.ws.update(schema.tasks).set({ updatedAt: nowIso }).where(inArray(schema.tasks.id, chunk));
       }
       for (const task of affected) {
         emitChange(ctx, { entity: "task", id: task.taskId, boardId: task.boardId, action: "updated" });
@@ -158,13 +158,13 @@ export async function deleteLabel(ctx: Ctx, id: string): Promise<boolean> {
         })),
       );
     }
-    await ctx.db.delete(L).where(eq(L.id, id));
+    await ctx.ws.delete(L).where(eq(L.id, id));
     return true;
   });
 }
 
 export async function taskLabelIds(ctx: Ctx, taskId: string): Promise<string[]> {
-  const rows = await ctx.db
+  const rows = await ctx.ws
     .select({ labelId: schema.taskLabels.labelId })
     .from(schema.taskLabels)
     .where(eq(schema.taskLabels.taskId, taskId));
@@ -178,7 +178,7 @@ export async function validateLabelIds(ctx: Ctx, boardId: string, labelIds: stri
     const labels: Label[] = [];
     for (const chunk of chunks(wanted)) {
       if (!chunk.length) continue;
-      labels.push(...(await ctx.db.select(shownColumns(L)).from(L).where(inArray(L.id, chunk))));
+      labels.push(...(await ctx.ws.select(shownColumns(L)).from(L).where(inArray(L.id, chunk))));
     }
     if (labels.length !== wanted.length) {
       const found = new Set(labels.map((l) => l.id));
@@ -206,14 +206,14 @@ export async function setTaskLabels(ctx: Ctx, taskId: string, labelIds: string[]
     if (before.length === after.length && before.every((id, i) => id === after[i])) {
       return await taskDto(ctx, task);
     }
-    await ctx.db.delete(schema.taskLabels).where(eq(schema.taskLabels.taskId, task.id));
+    await ctx.ws.delete(schema.taskLabels).where(eq(schema.taskLabels.taskId, task.id));
     await insertMany(
-      ctx.db,
+      ctx,
       schema.taskLabels,
       after.map((labelId) => ({ taskId: task.id, labelId })),
     );
     const nowIso = ctx.now().toISOString();
-    await ctx.db.update(schema.tasks).set({ updatedAt: nowIso }).where(eq(schema.tasks.id, task.id));
+    await ctx.ws.update(schema.tasks).set({ updatedAt: nowIso }).where(eq(schema.tasks.id, task.id));
     emitChange(ctx, { entity: "task", id: task.id, boardId: task.boardId, action: "updated" });
     await logActivity(ctx, {
       taskId: task.id,
@@ -221,7 +221,7 @@ export async function setTaskLabels(ctx: Ctx, taskId: string, labelIds: string[]
       action: "task.labels_set",
       details: { from: before, to: after },
     });
-    const [row] = await ctx.db.select().from(schema.tasks).where(eq(schema.tasks.id, task.id)).limit(1);
+    const [row] = await ctx.ws.select().from(schema.tasks).where(eq(schema.tasks.id, task.id)).limit(1);
     if (!row) throw new ServiceError("not_found", "Task not found");
     return await taskDto(ctx, row);
   });

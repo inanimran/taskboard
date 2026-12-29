@@ -5,7 +5,12 @@ import { and, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
 import { canManageMember, manageableRoles, type UserRole } from "./roles";
-import { type AuthZoneOptions, defaultAuthZones } from "./timezone";
+import {
+  defaultRequestScope,
+  type RequestScope,
+  type RequestScopeOptions,
+  type StoredWorkspace,
+} from "./timezone";
 import { platformTransaction } from "./transaction";
 import { actorOf, assertCanManageMember, lockUsers, touchUserActivity } from "./users";
 
@@ -174,16 +179,16 @@ export async function verifyApiToken(
   db: Db,
   raw: string,
   now: Date,
-  opts: AuthZoneOptions = {},
-): Promise<(ApiTokenRecord & { tz: string; sharedTz: string }) | null> {
-  const zoneCols = opts.zones?.(apiTokens.userId);
+  opts: RequestScopeOptions = {},
+): Promise<(ApiTokenRecord & RequestScope) | null> {
+  const scopeCols = opts.scopeSql?.(apiTokens.userId);
   const [row] = await db
     .select({
       token: apiTokens,
       disabledAt: users.disabledAt,
       lastActiveAt: users.lastActiveAt,
-      personalTimezone: zoneCols?.personal ?? sql<string | null>`null`,
-      sharedRaw: zoneCols?.shared ?? sql<string | null>`null`,
+      personalTimezone: scopeCols?.personal ?? sql<string | null>`null`,
+      workspace: scopeCols?.workspace ?? sql<StoredWorkspace | null>`null`,
     })
     .from(apiTokens)
     .innerJoin(users, eq(users.id, apiTokens.userId))
@@ -192,7 +197,7 @@ export async function verifyApiToken(
   if (!row || row.token.revokedAt !== null || row.disabledAt !== null) return null;
 
   const token = row.token;
-  const timezones = (opts.parseZones ?? defaultAuthZones)(row.personalTimezone, row.sharedRaw);
+  const scope = (opts.parseScope ?? defaultRequestScope)(row.personalTimezone, row.workspace);
   await touchUserActivity(db, token.userId, now, row.lastActiveAt);
   const nowMs = now.getTime();
   const lastUsedMs = token.lastUsedAt ? Date.parse(token.lastUsedAt) : Number.NaN;
@@ -210,6 +215,6 @@ export async function verifyApiToken(
     lastUsedAt,
     createdAt: token.createdAt,
     revokedAt: token.revokedAt,
-    ...timezones,
+    ...scope,
   };
 }

@@ -2,34 +2,10 @@ import * as schema from "@taskboard/database/schema";
 import { and, asc, desc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { type Ctx, emitChange } from "../ctx";
+import { questionRecipientSql } from "./recipients";
 import { chunks } from "./util";
 
 const C = schema.taskComments;
-
-/**
- * The one recipient of a question: an enabled assignee, else an enabled author (the agent's owner),
- * else the installation owner. Shared by Home, the sidebar count and the needsYou filter.
- */
-export function questionRecipientSql(
-  authorUserId: AnyPgColumn | SQL,
-  assigneeId: AnyPgColumn | SQL,
-): SQL<string | null> {
-  return sql<string | null>`coalesce(
-    (select a.id from users a where a.id = ${assigneeId} and a.disabled_at is null),
-    (select a.id from users a where a.id = ${authorUserId} and a.disabled_at is null),
-    (select a.id from users a where a.role = 'owner')
-  )`;
-}
-
-/** The recipient of an open question, with the comment and task in scope as `qc` and `t`. */
-function questionRecipientForTaskSql(
-  commentAlias = "task_comments",
-  taskAlias = "tasks",
-): SQL<string | null> {
-  const c = sql.raw(commentAlias);
-  const t = sql.raw(taskAlias);
-  return questionRecipientSql(sql`${c}.author_user_id`, sql`${t}.assignee_id`);
-}
 
 /** An open question on a live task whose board is not archived. */
 export function openQuestionWhere() {
@@ -38,13 +14,15 @@ export function openQuestionWhere() {
     isNull(C.answeredAt),
     isNull(C.dismissedAt),
     isNull(C.deletedAt),
-    sql`exists (select 1 from tasks t join boards b on b.id = t.board_id where t.id = ${C.taskId} and t.deleted_at is null and b.archived_at is null)`,
+    sql`exists (select 1 from tasks t join boards b on b.workspace_id = t.workspace_id and b.id = t.board_id where t.workspace_id = ${C.workspaceId} and t.id = ${C.taskId} and t.deleted_at is null and b.archived_at is null)`,
   );
 }
 
 /** Correlated predicate for a task having at least one open question, optionally for one person. */
-export function hasOpenQuestionSql(taskId: SQL | AnyPgColumn, recipient?: string | null): SQL {
-  const forUser = recipient ? sql` and ${questionRecipientForTaskSql("qc", "t")} = ${recipient}` : sql``;
+export function hasOpenQuestionSql(ctx: Ctx, taskId: SQL | AnyPgColumn, recipient?: string | null): SQL {
+  const forUser = recipient
+    ? sql` and ${questionRecipientSql(ctx, { assigneeId: sql`t.assignee_id`, authorUserId: sql`qc.author_user_id` })} = ${recipient}`
+    : sql``;
   return sql`exists (select 1 from task_comments qc join tasks t on t.id = qc.task_id join boards b on b.id = t.board_id where qc.task_id = ${taskId} and qc.needs_answer and qc.answered_at is null and qc.dismissed_at is null and qc.deleted_at is null and t.deleted_at is null and b.archived_at is null${forUser})`;
 }
 
@@ -63,10 +41,10 @@ export async function listOpenQuestions(
   opts: { recipient?: string | null } = {},
 ): Promise<QuestionRow[]> {
   const recipientFilter = opts.recipient
-    ? sql`${questionRecipientSql(
-        C.authorUserId,
-        sql`(select t.assignee_id from tasks t where t.id = ${C.taskId})`,
-      )} = ${opts.recipient}`
+    ? sql`${questionRecipientSql(ctx, {
+        assigneeId: sql`(select t.assignee_id from tasks t where t.workspace_id = ${C.workspaceId} and t.id = ${C.taskId})`,
+        authorUserId: C.authorUserId,
+      })} = ${opts.recipient}`
     : undefined;
   const whereFor = (extra?: SQL) => and(openQuestionWhere(), recipientFilter, extra);
   if (taskIds) {
@@ -76,7 +54,7 @@ export async function listOpenQuestions(
     for (const chunk of chunks(unique)) {
       out.push(
         ...(
-          await ctx.db
+          await ctx.ws
             .select()
             .from(C)
             .where(whereFor(inArray(C.taskId, chunk)))
@@ -86,7 +64,7 @@ export async function listOpenQuestions(
     }
     return out.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
-  return (await ctx.db.select().from(C).where(whereFor()).orderBy(asc(C.createdAt), asc(C.seq))).map(
+  return (await ctx.ws.select().from(C).where(whereFor()).orderBy(asc(C.createdAt), asc(C.seq))).map(
     questionFields,
   );
 }
@@ -332,7 +310,7 @@ export async function newestOpenQuestionsByTask(
     .where(
       and(
         openQuestionWhere(),
-        sql`${questionRecipientSql(C.authorUserId, schema.tasks.assigneeId)} = ${ctx.userId}`,
+        sql`${questionRecipientSql(ctx, { assigneeId: schema.tasks.assigneeId, authorUserId: C.authorUserId })} = ${ctx.userId}`,
       ),
     )
     .orderBy(desc(C.createdAt), desc(C.seq));

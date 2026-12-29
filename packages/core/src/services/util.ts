@@ -1,6 +1,6 @@
-import type { Db } from "@taskboard/database";
 import { getTableColumns } from "drizzle-orm";
-import type { PgTable } from "drizzle-orm/pg-core";
+import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
+import type { Ctx } from "../ctx";
 
 export const CHUNK_SIZE = 500;
 
@@ -20,15 +20,16 @@ export function shownColumns<T extends PgTable>(table: T): Omit<T["_"]["columns"
 }
 
 /** Multi-row insert in chunks that stay below Postgres's 65535 bind parameters per statement. */
-export async function insertMany<T extends PgTable>(
-  db: Db,
+export async function insertMany<T extends PgTable & { workspaceId: PgColumn }>(
+  ctx: Ctx,
   table: T,
-  rows: T["$inferInsert"][],
+  rows: Omit<T["$inferInsert"], "workspaceId">[],
 ): Promise<void> {
   if (!rows.length) return;
-  const width = Object.keys(rows[0] as object).length;
-  const perStatement = Math.max(1, Math.floor(60_000 / Math.max(1, width)));
+  // One more for the workspace, which the guard adds to every row.
+  const width = Object.keys(rows[0] as object).length + 1;
+  const perStatement = Math.max(1, Math.floor(60_000 / width));
   for (const chunk of chunks(rows, perStatement)) {
-    await db.insert(table).values(chunk as never);
+    await ctx.ws.insert(table).values(chunk as never);
   }
 }

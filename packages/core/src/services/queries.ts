@@ -1,10 +1,10 @@
-import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, desc, eq, getTableColumns, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
 import { type Ctx, snapshot } from "../ctx";
 import { parseTaskIdentifier } from "../identifiers";
 import { addDays, isDateString, zonedTimeToUtc } from "../time";
+import { onActiveBoard } from "./boardAccess";
 import { requireBoard, resolveBoardId } from "./boards";
 import { type BoardProperty, type PropertyValue, parsePropertyFilterValue } from "./properties";
 import { answeredQuestionSql, hasOpenQuestionSql, isHumanActor } from "./questions";
@@ -186,17 +186,12 @@ export function assigneeFilterSql(ctx: Ctx, value: string | string[] | undefined
 }
 
 /** Open live tasks per assignee, in one grouped query. */
-export async function openTaskCountsByAssignee(db: Db): Promise<Map<string, number>> {
-  const rows = await db
+export async function openTaskCountsByAssignee(ctx: Ctx): Promise<Map<string, number>> {
+  const rows = await ctx.db
     .select({ assigneeId: A.assigneeId, n: sql<number>`count(*)` })
     .from(A)
     .where(
-      and(
-        isNull(A.deletedAt),
-        eq(A.status, "open"),
-        isNotNull(A.assigneeId),
-        sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`,
-      ),
+      and(isNull(A.deletedAt), eq(A.status, "open"), isNotNull(A.assigneeId), onActiveBoard(ctx, A.boardId)),
     )
     .groupBy(A.assigneeId);
   const out = new Map<string, number>();
@@ -210,10 +205,7 @@ export async function openTaskCountsByAssignee(db: Db): Promise<Map<string, numb
 export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQL[]> {
   const where: SQL[] = [liveTask];
   if (filters.boardId) where.push(eq(A.boardId, filters.boardId));
-  else
-    where.push(
-      sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`,
-    );
+  else where.push(onActiveBoard(ctx, A.boardId));
   if (filters.stageId) where.push(eq(A.stageId, filters.stageId));
   const status = filters.status ?? "all";
   if (status !== "all") where.push(eq(A.status, status));
@@ -278,7 +270,7 @@ export async function taskQueryWhere(ctx: Ctx, filters: TaskFilters): Promise<SQ
   }
   if (filters.needsYou !== undefined) {
     const recipient = isHumanActor(ctx.actor) && ctx.userId !== null ? ctx.userId : null;
-    const questionExpr = hasOpenQuestionSql(A.id, recipient);
+    const questionExpr = hasOpenQuestionSql(ctx, A.id, recipient);
     where.push(filters.needsYou ? questionExpr : sql`not (${questionExpr})`);
   }
   if (filters.answered !== undefined) {

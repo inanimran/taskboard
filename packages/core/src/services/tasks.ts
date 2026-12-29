@@ -251,9 +251,9 @@ export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
     }
     const recurrence = validateRecurrence(input.recurrence, due.dueAt);
     const recurrenceDay = due.dueAt
-      ? recurrenceDayFor(recurrence ?? "", "", due.dueAt, "", null, ctx.sharedTz)
+      ? recurrenceDayFor(recurrence ?? "", "", due.dueAt, "", null, ctx.workspace.timezone)
       : null;
-    const recurrenceClock = recurrence && due.dueHasTime ? clockOf(due.dueAt, ctx.sharedTz) : null;
+    const recurrenceClock = recurrence && due.dueHasTime ? clockOf(due.dueAt, ctx.workspace.timezone) : null;
     const status = input.status === "done" ? "done" : "open";
     const now = ctx.now();
     const nowIso = now.toISOString();
@@ -524,7 +524,7 @@ export async function updateTaskInTx(
           rawDue,
           before.recurrenceClock as string,
           ctx.tz,
-          ctx.sharedTz,
+          ctx.workspace.timezone,
           beforeDue.dueAt as string,
         );
         if (next) {
@@ -541,7 +541,7 @@ export async function updateTaskInTx(
               chosenDay,
               before.recurrenceClock as string,
               ctx.tz,
-              ctx.sharedTz,
+              ctx.workspace.timezone,
               beforeDue.dueAt,
             );
             if (next) {
@@ -563,7 +563,7 @@ export async function updateTaskInTx(
             due.dueAt,
             beforeDue.dueAt ?? "",
             before.recurrenceDay,
-            ctx.sharedTz,
+            ctx.workspace.timezone,
           )
         : null;
     } else if (before.recurrence) {
@@ -574,7 +574,7 @@ export async function updateTaskInTx(
             due.dueAt,
             beforeDue.dueAt ?? "",
             before.recurrenceDay,
-            ctx.sharedTz,
+            ctx.workspace.timezone,
           )
         : null;
     }
@@ -584,7 +584,7 @@ export async function updateTaskInTx(
         preservedClock ??
         (due.dueAt === beforeDue.dueAt && before.recurrence !== null
           ? before.recurrenceClock
-          : clockOf(due.dueAt, ctx.sharedTz));
+          : clockOf(due.dueAt, ctx.workspace.timezone));
     } else {
       values.recurrenceClock = null;
     }
@@ -613,10 +613,11 @@ export async function updateTaskInTx(
           beforeDue.dueAt,
           beforeDue.dueAt,
           before.recurrenceDay,
-          ctx.sharedTz,
+          ctx.workspace.timezone,
         )
       : null;
-    const kept = before.recurrence !== null ? before.recurrenceClock : clockOf(beforeDue.dueAt, ctx.sharedTz);
+    const kept =
+      before.recurrence !== null ? before.recurrenceClock : clockOf(beforeDue.dueAt, ctx.workspace.timezone);
     values.recurrenceClock = values.recurrence && beforeDue.dueHasTime ? kept : null;
   }
 
@@ -1356,11 +1357,11 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
       });
       changes.push({ id: newId, boardId: node.boardId });
     }
-    await insertMany(ctx.db, A, taskRows);
-    await insertMany(ctx.db, schema.taskLabels, labelRows);
-    await insertMany(ctx.db, schema.taskPropertyValues, propertyRows);
-    await insertMany(ctx.db, schema.taskMentions, mentionRows);
-    await insertMany(ctx.db, schema.taskActivity, activityRows);
+    await insertMany(ctx, A, taskRows);
+    await insertMany(ctx, schema.taskLabels, labelRows);
+    await insertMany(ctx, schema.taskPropertyValues, propertyRows);
+    await insertMany(ctx, schema.taskMentions, mentionRows);
+    await insertMany(ctx, schema.taskActivity, activityRows);
     for (const change of changes) {
       emitChange(ctx, { entity: "task", id: change.id, boardId: change.boardId, action: "created" });
     }

@@ -3,41 +3,52 @@ import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { ensureTestWorkspace, useTestDb } from "@taskboard/database/testing";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import type { Ctx } from "./ctx";
+import { type Ctx, createCtx } from "./ctx";
 
 /** An in-memory context for tests; callers may override any field, e.g. `tz` or a fixed clock. */
-export async function createTestCtx(overrides: Partial<Ctx> = {}): Promise<Ctx> {
+export async function createTestCtx({
+  sharedTz = "UTC",
+  ...overrides
+}: Partial<Ctx> & { sharedTz?: string } = {}): Promise<Ctx> {
   let db = overrides.db;
   if (!db) {
     db = (await useTestDb()).db;
   }
-  await ensureTestWorkspace(db);
+  const workspace = overrides.workspace ?? {
+    id: schema.ONLY_WORKSPACE_ID,
+    slug: "workspace",
+    timezone: sharedTz,
+  };
+  await ensureTestWorkspace(db, workspace);
   const actor = overrides.actor ?? "test";
   const userId =
-    overrides.userId !== undefined ? overrides.userId : await ensureTestUser(db, testUsernameOf(actor));
+    overrides.userId !== undefined
+      ? overrides.userId
+      : await ensureTestUser(db, testUsernameOf(actor), workspace.id);
   const role: Ctx["role"] =
     overrides.role !== undefined
       ? overrides.role
       : actor.startsWith("token:") || userId === null
         ? null
         : "member";
-  if (overrides.role && overrides.role !== null && userId !== null) {
+  const membership = and(
+    eq(schema.workspaceMembers.workspaceId, workspace.id),
+    eq(schema.workspaceMembers.userId, userId ?? ""),
+  );
+  if (overrides.role && userId !== null) {
     await db.update(schema.users).set({ role: overrides.role }).where(eq(schema.users.id, userId));
-    await db
-      .update(schema.workspaceMembers)
-      .set({ role: overrides.role })
-      .where(eq(schema.workspaceMembers.userId, userId));
+    await db.update(schema.workspaceMembers).set({ role: overrides.role }).where(membership);
   }
-  const ctx: Ctx = {
+  const ctx = createCtx({
     actor,
     userId,
     role,
     now: () => new Date(),
     tz: "UTC",
-    sharedTz: "UTC",
+    workspace,
     ...overrides,
     db,
-  };
+  });
   if (userId !== null) {
     const nowIso = ctx.now().toISOString();
     await db
@@ -53,7 +64,7 @@ export async function createTestCtx(overrides: Partial<Ctx> = {}): Promise<Ctx> 
     await db
       .update(schema.workspaceMembers)
       .set({ agentSeenAt: nowIso, agentSeenSeq: Number(latest?.seq ?? 0) })
-      .where(and(eq(schema.workspaceMembers.userId, userId), isNull(schema.workspaceMembers.agentSeenAt)));
+      .where(and(membership, isNull(schema.workspaceMembers.agentSeenAt)));
   }
   return ctx;
 }
@@ -63,19 +74,21 @@ function testUsernameOf(actor: string): string {
   return actor.startsWith("token:") ? "owner" : actor.trim().toLowerCase();
 }
 
-/** A real account, in the workspace, for tests that write an actor label; reused by name within one database. */
-export async function ensureTestUser(db: Db, username: string): Promise<string> {
+/** A real account in an existing workspace, for tests that write an actor label; reused by name. */
+export async function ensureTestUser(
+  db: Db,
+  username: string,
+  workspaceId: string = schema.ONLY_WORKSPACE_ID,
+): Promise<string> {
   const normalized = username.trim().toLowerCase();
-  const [existing] = await db
-    .select({ id: schema.users.id })
-    .from(schema.users)
-    .where(sql`lower(${schema.users.username}) = ${normalized}`)
-    .limit(1);
-  if (existing) return existing.id;
-  const id = randomUUID();
   await db
     .insert(schema.users)
-    .values({ id, username: normalized, email: `${normalized}@example.test`, passwordHash: "test" })
+    .values({
+      id: randomUUID(),
+      username: normalized,
+      email: `${normalized}@example.test`,
+      passwordHash: "test",
+    })
     .onConflictDoNothing();
   const [row] = await db
     .select({ id: schema.users.id })
@@ -83,10 +96,6 @@ export async function ensureTestUser(db: Db, username: string): Promise<string> 
     .where(sql`lower(${schema.users.username}) = ${normalized}`)
     .limit(1);
   if (!row) throw new Error(`could not create test user ${username}`);
-  await ensureTestWorkspace(db);
-  await db
-    .insert(schema.workspaceMembers)
-    .values({ workspaceId: schema.ONLY_WORKSPACE_ID, userId: row.id })
-    .onConflictDoNothing();
+  await db.insert(schema.workspaceMembers).values({ workspaceId, userId: row.id }).onConflictDoNothing();
   return row.id;
 }

@@ -2,13 +2,14 @@ import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
-import { getAgentSeenCursor, membershipOf } from "../agentSeen";
+import { getAgentSeenCursor } from "../agentSeen";
 import type { DefaultStage } from "../constants";
 import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { normalizeBoardKey, suggestBoardKey } from "../identifiers";
 import { getSharedSettings } from "../sharedSettings";
 import { dayKey } from "../time";
 import { logActivity } from "./activity";
+import { mayReadBoard } from "./boardAccess";
 import { defaultBoardIdSql, readDefaultBoardId } from "./boardDefaults";
 import { lockBoard, lockBoardList, lockBoards } from "./locks";
 import { diff, nextBoardPosition } from "./shared";
@@ -38,7 +39,7 @@ const liveBoards = isNull(B.deletedAt);
 
 function starredSql(ctx: Ctx) {
   return ctx.userId
-    ? sql<boolean>`exists (select 1 from user_board_stars s where s.user_id = ${ctx.userId} and s.board_id = ${B.id})`
+    ? sql<boolean>`exists (select 1 from user_board_stars s where s.workspace_id = ${ctx.workspace.id} and s.user_id = ${ctx.userId} and s.board_id = ${B.id})`
     : sql<boolean>`false`;
 }
 
@@ -46,13 +47,13 @@ function boardSelection(ctx: Ctx) {
   return {
     ...shownColumns(B),
     starred: starredSql(ctx),
-    isDefault: sql<boolean>`coalesce(${B.id} = ${defaultBoardIdSql(ctx.userId)}, false)`,
+    isDefault: sql<boolean>`coalesce(${B.id} = ${defaultBoardIdSql(ctx)}, false)`,
   };
 }
 
 /** The first live stage of a board (where new tasks and recurrence occurrences land). */
 export async function firstStage(ctx: Ctx, boardId: string): Promise<BoardStage | null> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select(shownColumns(S))
     .from(S)
     .where(and(eq(S.boardId, boardId), isNull(S.deletedAt)))
@@ -62,7 +63,7 @@ export async function firstStage(ctx: Ctx, boardId: string): Promise<BoardStage 
 }
 
 async function liveStages(ctx: Ctx, boardId: string): Promise<BoardStage[]> {
-  return await ctx.db
+  return await ctx.ws
     .select(shownColumns(S))
     .from(S)
     .where(and(eq(S.boardId, boardId), isNull(S.deletedAt)))
@@ -81,12 +82,12 @@ async function readBoards(ctx: Ctx, opts: { includeArchived?: boolean }): Promis
   const now = ctx.now();
   const today = dayKey(now, ctx.tz);
   const nowIso = now.toISOString();
-  const open = await ctx.db
+  const open = await ctx.ws
     .select({ boardId: A.boardId, n: sql<number>`count(*)` })
     .from(A)
     .where(and(isNull(A.deletedAt), isNull(A.parentTaskId), eq(A.status, "open")))
     .groupBy(A.boardId);
-  const overdue = await ctx.db
+  const overdue = await ctx.ws
     .select({ boardId: A.boardId, n: sql<number>`count(*)` })
     .from(A)
     .where(
@@ -98,7 +99,7 @@ async function readBoards(ctx: Ctx, opts: { includeArchived?: boolean }): Promis
       ),
     )
     .groupBy(A.boardId);
-  const stages = await ctx.db
+  const stages = await ctx.ws
     .select({ boardId: S.boardId, n: sql<number>`count(*)` })
     .from(S)
     .where(isNull(S.deletedAt))
@@ -107,12 +108,12 @@ async function readBoards(ctx: Ctx, opts: { includeArchived?: boolean }): Promis
   const overdueOf = new Map(overdue.map((r) => [r.boardId, Number(r.n)]));
   const stageOf = new Map(stages.map((r) => [r.boardId, Number(r.n)]));
 
-  const where = opts.includeArchived ? liveBoards : and(liveBoards, isNull(B.archivedAt));
-  const base = ctx.db
+  const where = and(liveBoards, mayReadBoard(ctx), opts.includeArchived ? undefined : isNull(B.archivedAt));
+  const base = ctx.ws
     .select({
       ...shownColumns(B),
       starred: ctx.userId ? sql<boolean>`${STARS.userId} is not null` : sql<boolean>`false`,
-      isDefault: sql<boolean>`coalesce(${B.id} = ${defaultBoardIdSql(ctx.userId)}, false)`,
+      isDefault: sql<boolean>`coalesce(${B.id} = ${defaultBoardIdSql(ctx)}, false)`,
     })
     .from(B);
   const joined = ctx.userId
@@ -142,26 +143,35 @@ async function readBoards(ctx: Ctx, opts: { includeArchived?: boolean }): Promis
 export async function resolveBoardId(ctx: Ctx, idOrKey: string): Promise<string | null> {
   const value = idOrKey.trim();
   if (!value) return null;
-  const [byId] = await ctx.db.select({ id: B.id }).from(B).where(eq(B.id, value)).limit(1);
-  if (byId) return byId.id;
-  const [byIdCi] = await ctx.db
+  const readable = mayReadBoard(ctx);
+  const [byId] = await ctx.ws
     .select({ id: B.id })
     .from(B)
-    .where(sql`lower(${B.id}) = ${value.toLowerCase()}`)
+    .where(and(eq(B.id, value), readable))
+    .limit(1);
+  if (byId) return byId.id;
+  const [byIdCi] = await ctx.ws
+    .select({ id: B.id })
+    .from(B)
+    .where(and(sql`lower(${B.id}) = ${value.toLowerCase()}`, readable))
     .limit(1);
   if (byIdCi) return byIdCi.id;
   const byKey = await resolveBoardIdForKey(ctx, value);
   if (!byKey) return null;
-  const [board] = await ctx.db.select({ id: B.id }).from(B).where(eq(B.id, byKey)).limit(1);
+  const [board] = await ctx.ws
+    .select({ id: B.id })
+    .from(B)
+    .where(and(eq(B.id, byKey), readable))
+    .limit(1);
   return board?.id ?? null;
 }
 
 export async function getBoard(ctx: Ctx, idOrKey: string): Promise<Board | null> {
   const id = (await resolveBoardId(ctx, idOrKey)) ?? idOrKey;
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select(boardSelection(ctx))
     .from(B)
-    .where(and(eq(B.id, id), liveBoards))
+    .where(and(eq(B.id, id), liveBoards, mayReadBoard(ctx)))
     .limit(1);
   return row ?? null;
 }
@@ -211,8 +221,8 @@ export async function createBoard(
     await assertBoardKeyFree(ctx, key);
     const newStages: DefaultStage[] = input.stages?.length
       ? input.stages.map((stage) => ({ name: stage.trim() || "Backlog", color: null }))
-      : (await getSharedSettings(ctx.db)).defaultStages;
-    await ctx.db.insert(B).values({
+      : (await getSharedSettings(ctx)).defaultStages;
+    await ctx.ws.insert(B).values({
       id,
       name,
       key,
@@ -229,7 +239,7 @@ export async function createBoard(
     let position = 1000;
     for (const { name: stageName, color } of newStages) {
       const stageId = randomUUID();
-      await ctx.db.insert(S).values({
+      await ctx.ws.insert(S).values({
         id: stageId,
         boardId: id,
         name: stageName,
@@ -238,7 +248,7 @@ export async function createBoard(
         createdAt: nowIso,
         updatedAt: nowIso,
       });
-      const [stage] = await ctx.db.select(shownColumns(S)).from(S).where(eq(S.id, stageId)).limit(1);
+      const [stage] = await ctx.ws.select(shownColumns(S)).from(S).where(eq(S.id, stageId)).limit(1);
       if (!stage) throw new ServiceError("not_found", "Stage not found");
       emitChange(ctx, { entity: "stage", id: stageId, boardId: id, action: "created" });
       await logActivity(ctx, { boardId: id, action: "board_stage.created", details: { name: stage.name } });
@@ -293,7 +303,7 @@ export async function updateBoard(ctx: Ctx, idOrKey: string, patch: BoardPatch):
     let sharedChanged = false;
     if (Object.keys(values).length) {
       values.updatedAt = nowIso;
-      await ctx.db.update(B).set(values).where(eq(B.id, id));
+      await ctx.ws.update(B).set(values).where(eq(B.id, id));
       sharedChanged = true;
     }
     let starChanged = false;
@@ -302,12 +312,12 @@ export async function updateBoard(ctx: Ctx, idOrKey: string, patch: BoardPatch):
         throw new ServiceError("forbidden", "Only a signed-in session can star a board");
       }
       if (patch.starred) {
-        await ctx.db
+        await ctx.ws
           .insert(STARS)
           .values({ userId: ctx.userId, boardId: id, starredAt: nowIso })
           .onConflictDoNothing();
       } else {
-        await ctx.db.delete(STARS).where(and(eq(STARS.userId, ctx.userId), eq(STARS.boardId, id)));
+        await ctx.ws.delete(STARS).where(and(eq(STARS.userId, ctx.userId), eq(STARS.boardId, id)));
       }
       starChanged = true;
     }
@@ -358,28 +368,28 @@ export async function writeDefaultBoard(ctx: Ctx, idOrKey: string | null): Promi
   }
   const nowIso = ctx.now().toISOString();
   const marker = await getAgentSeenCursor(ctx);
-  const [state] = await ctx.db
+  const [state] = await ctx.ws
     .select({
       defaultBoardId: MEMBERS.defaultBoardId,
       agentSeenAt: MEMBERS.agentSeenAt,
       agentSeenSeq: MEMBERS.agentSeenSeq,
     })
     .from(MEMBERS)
-    .where(membershipOf(userId))
+    .where(eq(MEMBERS.userId, userId))
     .limit(1)
     .for("no key update");
   if (!state) throw new ServiceError("not_found", "That account is not in the workspace");
   const markerMissing = state.agentSeenAt === null || state.agentSeenSeq === null;
   const changed = state.defaultBoardId !== id;
   if (changed || markerMissing) {
-    await ctx.db
+    await ctx.ws
       .update(MEMBERS)
       .set({
         defaultBoardId: id,
         agentSeenAt: state.agentSeenAt ?? marker?.at ?? nowIso,
         agentSeenSeq: state.agentSeenSeq === null ? (marker?.seq ?? 0) : Number(state.agentSeenSeq),
       })
-      .where(membershipOf(userId));
+      .where(eq(MEMBERS.userId, userId));
   }
   if (changed && id !== null) {
     emitChange(ctx, {
@@ -409,7 +419,7 @@ export async function setDefaultBoard(ctx: Ctx, idOrKey: string): Promise<Board>
 
 /** Live, active boards in shared order. */
 async function activeBoardRows(ctx: Ctx): Promise<Pick<BoardRow, "id" | "position">[]> {
-  return await ctx.db
+  return await ctx.ws
     .select({ id: B.id, position: B.position })
     .from(B)
     .where(and(liveBoards, isNull(B.archivedAt)))
@@ -422,7 +432,7 @@ async function writeBoardPositions(ctx: Ctx, ids: string[], nowIso: string): Pro
   for (const [i, id] of ids.entries()) {
     const position = (i + 1) * 1000;
     if (current.get(id) === position) continue;
-    await ctx.db.update(B).set({ position, updatedAt: nowIso }).where(eq(B.id, id));
+    await ctx.ws.update(B).set({ position, updatedAt: nowIso }).where(eq(B.id, id));
   }
 }
 
@@ -458,7 +468,7 @@ export async function archiveBoard(ctx: Ctx, idOrKey: string, archived = true): 
     const id = before.id;
     const archivedAt = archived ? ctx.now().toISOString() : null;
     if (before.archivedAt === archivedAt) return before;
-    await ctx.db
+    await ctx.ws
       .update(B)
       .set({
         archivedAt,

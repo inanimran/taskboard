@@ -1,6 +1,14 @@
-import { authTimezonesSql, type Ctx, type Db, loadCtxTimezones, timezonesFromRows } from "@taskboard/core";
+import {
+  type Ctx,
+  createCtx,
+  type Db,
+  loadRequestScope,
+  requestScopeOf,
+  requestScopeSql,
+} from "@taskboard/core";
 import {
   DEFAULT_SESSION_TTL_DAYS,
+  type RequestScope,
   type UserRole,
   validateSessionState,
   verifyApiToken,
@@ -108,17 +116,18 @@ export async function createRequestCtx(
   origin?: string,
   baseUrl?: string,
   idempotencyScope?: string,
-  timezones?: { tz: string; sharedTz: string },
+  scope?: RequestScope,
 ): Promise<Ctx> {
-  const { tz, sharedTz } = timezones ?? (await loadCtxTimezones(deps.db, userId));
-  return {
+  const { tz, workspace } = scope ?? (await loadRequestScope(deps.db, userId));
+  if (!workspace) throw new ApiError(404, "not_found", "Workspace not found");
+  return createCtx({
     db: deps.db,
     actor,
     userId,
     role,
     now: deps.now,
     tz,
-    sharedTz,
+    workspace,
     ...(origin ? { origin } : {}),
     ...(baseUrl ? { baseUrl } : {}),
     ...(idempotencyScope ? { idempotencyScope } : {}),
@@ -127,7 +136,7 @@ export async function createRequestCtx(
       deps.events.publish(rest, audience);
     },
     onError: (message, err) => log.error({ component: "events", err }, message),
-  };
+  });
 }
 
 export function createAuthMiddleware({
@@ -156,22 +165,22 @@ export function createAuthMiddleware({
     let userId: string | null;
     let role: UserRole | null;
     let idempotencyScope: string;
-    let timezones: { tz: string; sharedTz: string };
+    let scope: RequestScope;
 
-    const zoneOptions = { zones: authTimezonesSql, parseZones: timezonesFromRows };
+    const scopeOptions = { scopeSql: requestScopeSql, parseScope: requestScopeOf };
     if (authorization?.toLowerCase().startsWith("bearer")) {
       const raw = bearerToken(authorization);
-      const token = raw ? await verifyApiToken(db, raw, now(), zoneOptions) : null;
+      const token = raw ? await verifyApiToken(db, raw, now(), scopeOptions) : null;
       if (!token) throw new ApiError(401, "unauthorized", "Invalid or revoked API token");
       auth = { kind: "token", token };
       actor = `token:${token.name}`;
       userId = token.userId;
       role = null;
       idempotencyScope = `token:${token.id}`;
-      timezones = { tz: token.tz, sharedTz: token.sharedTz };
+      scope = { tz: token.tz, workspace: token.workspace };
     } else {
       const sessionToken = getCookie(c, SESSION_COOKIE);
-      const state = sessionToken ? await validateSessionState(db, sessionToken, now(), zoneOptions) : null;
+      const state = sessionToken ? await validateSessionState(db, sessionToken, now(), scopeOptions) : null;
       if (!sessionToken || !state) throw new ApiError(401, "unauthorized", "Authentication required");
 
       const isWrite = !["GET", "HEAD", "OPTIONS"].includes(c.req.method.toUpperCase());
@@ -187,7 +196,7 @@ export function createAuthMiddleware({
       userId = state.user.id;
       role = state.user.role;
       idempotencyScope = `user:${state.user.id}`;
-      timezones = { tz: state.tz, sharedTz: state.sharedTz };
+      scope = { tz: state.tz, workspace: state.workspace };
     }
     setActor(actor);
 
@@ -202,7 +211,7 @@ export function createAuthMiddleware({
         parseClientId(c.req.header("x-taskboard-client")),
         requestOrigin(c.req.url, c.req.raw.headers, trustProxy),
         idempotencyScope,
-        timezones,
+        scope,
       ),
     );
     await next();

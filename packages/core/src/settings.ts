@@ -1,9 +1,9 @@
-import { ONLY_WORKSPACE_ID, userSettings, workspaces } from "@taskboard/database/schema";
+import { userSettings, workspaces } from "@taskboard/database/schema";
 import { canManageMember, lockUsers } from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { type Ctx, tx } from "./ctx";
+import { accountsDb, type Ctx, tx } from "./ctx";
 import { defaultBoardIdSql } from "./services/boardDefaults";
 import { writeDefaultBoard } from "./services/boards";
 import {
@@ -66,7 +66,7 @@ export type SettingsPatch = z.input<typeof settingsPatchSchema>;
 
 /** All settings: the caller's personal ones and the shared ones, in one query. */
 export async function getSettings(ctx: Ctx): Promise<Settings> {
-  const result = await ctx.db.execute<{
+  const result = await ctx.ws.execute<{
     shared_timezone: string | null;
     shared_stages: unknown;
     timezone: string | null;
@@ -74,7 +74,8 @@ export async function getSettings(ctx: Ctx): Promise<Settings> {
     agent_seen_at: string | null;
     user_created_at: string | null;
     default_board_id: string | null;
-  }>(sql`
+  }>(
+    (workspaceId) => sql`
     select
       w.timezone as shared_timezone,
       w.default_stages as shared_stages,
@@ -82,12 +83,13 @@ export async function getSettings(ctx: Ctx): Promise<Settings> {
       us.time_format as time_format,
       to_char(m.agent_seen_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as agent_seen_at,
       to_char((select created_at from users where id = ${ctx.userId ?? ""}) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as user_created_at,
-      ${defaultBoardIdSql(ctx.userId)} as default_board_id
+      ${defaultBoardIdSql(ctx)} as default_board_id
     from (select 1) x
     left join user_settings us on us.user_id = ${ctx.userId ?? ""}
-    left join workspaces w on w.id = ${ONLY_WORKSPACE_ID}
-    left join workspace_members m on m.workspace_id = w.id and m.user_id = ${ctx.userId ?? ""}
-  `);
+    left join workspaces w on w.id = ${workspaceId}
+    left join workspace_members m on m.workspace_id = ${workspaceId} and m.user_id = ${ctx.userId ?? ""}
+  `,
+  );
   const row = result.rows[0];
   const shared = sharedSettingsOf({ timezone: row?.shared_timezone, defaultStages: row?.shared_stages });
   const timezone = timezoneSchema.safeParse(row?.timezone ?? undefined);
@@ -142,7 +144,7 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Se
     const userId = ctx.userId;
     if (!userId) throw new ServiceError("forbidden", "Only an account can change settings");
     // Lock the account row so a concurrent disable or demotion has committed before the check.
-    const locked = await lockUsers(ctx.db, [userId]);
+    const locked = await lockUsers(accountsDb(ctx), [userId]);
     const actor = locked.get(userId);
     if (!actor || actor.disabledAt !== null) {
       throw new ServiceError("forbidden", "Only an enabled account can change settings");
@@ -155,15 +157,15 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Se
     if (hasTimezone || hasTimeFormat) {
       let existing: { timezone: string; timeFormat: TimeFormat } | undefined;
       if (!hasTimezone || !hasTimeFormat) {
-        [existing] = await ctx.db
+        [existing] = await ctx.server
           .select({ timezone: userSettings.timezone, timeFormat: userSettings.timeFormat })
           .from(userSettings)
           .where(eq(userSettings.userId, userId))
           .limit(1);
       }
-      const timezone = personal.timezone ?? existing?.timezone ?? (await getSharedSettings(ctx.db)).timezone;
+      const timezone = personal.timezone ?? existing?.timezone ?? (await getSharedSettings(ctx)).timezone;
       const timeFormat = personal.timeFormat ?? existing?.timeFormat ?? "auto";
-      await ctx.db
+      await ctx.server
         .insert(userSettings)
         .values({ userId, timezone, timeFormat, updatedAt: nowIso })
         .onConflictDoUpdate({
@@ -175,10 +177,7 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Se
       await writeDefaultBoard(ctx, personal.defaultBoardId);
     }
     if (changesShared) {
-      await ctx.db
-        .update(workspaces)
-        .set({ ...shared, updatedAt: nowIso })
-        .where(eq(workspaces.id, ONLY_WORKSPACE_ID));
+      await ctx.ws.update(workspaces).set({ ...shared, updatedAt: nowIso });
     }
   });
   return await getSettings(ctx);

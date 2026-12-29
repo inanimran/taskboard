@@ -1,5 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { type Ctx, ServiceError } from "@taskboard/core";
+import { accountsDb, type Ctx, ServiceError } from "@taskboard/core";
 import { listUsers } from "@taskboard/platform";
 import { z } from "zod";
 import { runTool } from "./shared";
@@ -24,7 +24,7 @@ export function registerUserTools(server: McpServer, ctx: Ctx): void {
     (args) =>
       runTool(async () => {
         if (!ctx.userId) throw new ServiceError("forbidden", "An account is needed for this key");
-        const all = (await listUsers(ctx.db)).sort((a, b) => a.username.localeCompare(b.username));
+        const all = (await listUsers(accountsDb(ctx))).sort((a, b) => a.username.localeCompare(b.username));
         const owner = all.find((user) => user.id === ctx.userId);
         if (!owner) throw new ServiceError("not_found", "Owner account not found");
         return {

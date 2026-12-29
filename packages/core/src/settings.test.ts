@@ -1,5 +1,4 @@
 import * as schema from "@taskboard/database/schema";
-import { ensureTestWorkspace, useTestDb } from "@taskboard/database/testing";
 import { ServiceError } from "@taskboard/platform/errors";
 import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
@@ -14,16 +13,16 @@ describe("settings", () => {
     const originalTz = process.env.TZ;
     try {
       delete process.env.TZ;
-      expect(await getSharedSettings(admin.db)).toEqual({
+      expect(await getSharedSettings(admin)).toEqual({
         timezone: "UTC",
         defaultStages: BUILT_IN_DEFAULT_STAGES,
       });
 
       process.env.TZ = "Europe/London";
-      expect((await getSharedSettings(admin.db)).timezone).toBe("Europe/London");
+      expect((await getSharedSettings(admin)).timezone).toBe("Europe/London");
 
       process.env.TZ = "+05:30";
-      expect((await getSharedSettings(admin.db)).timezone).toBe("UTC");
+      expect((await getSharedSettings(admin)).timezone).toBe("UTC");
     } finally {
       if (originalTz === undefined) delete process.env.TZ;
       else process.env.TZ = originalTz;
@@ -162,13 +161,12 @@ describe("personal settings patches", () => {
 
 describe("stored timezone", () => {
   it("falls back to the default for an offset stored before offsets were refused", async () => {
-    const { db } = await useTestDb();
+    const ctx = await createTestCtx();
     const originalTz = process.env.TZ;
     try {
       delete process.env.TZ;
-      await ensureTestWorkspace(db);
-      await db.update(schema.workspaces).set({ timezone: "+05:30" });
-      expect((await getSharedSettings(db)).timezone).toBe("UTC");
+      await ctx.db.update(schema.workspaces).set({ timezone: "+05:30" });
+      expect((await getSharedSettings(ctx)).timezone).toBe("UTC");
     } finally {
       if (originalTz === undefined) delete process.env.TZ;
       else process.env.TZ = originalTz;
@@ -186,11 +184,10 @@ describe("default stages", () => {
     stages.map(({ name, color }) => ({ name, color }));
 
   it("falls back to the built-in stages when the stored value is not valid", async () => {
-    const { db } = await useTestDb();
-    await ensureTestWorkspace(db);
+    const ctx = await createTestCtx();
     for (const value of ["[]", '"Backlog"', '[{"name":""}]']) {
-      await db.execute(sql`update workspaces set default_stages = ${value}::jsonb`);
-      expect((await getSharedSettings(db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
+      await ctx.db.execute(sql`update workspaces set default_stages = ${value}::jsonb`);
+      expect((await getSharedSettings(ctx)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
     }
   });
 
@@ -204,7 +201,7 @@ describe("default stages", () => {
         ],
       },
     });
-    expect((await getSharedSettings(admin.db)).defaultStages).toEqual([
+    expect((await getSharedSettings(admin)).defaultStages).toEqual([
       { name: "Todo", color: null },
       { name: "Todo", color: "#9159d0" },
     ]);
@@ -229,7 +226,7 @@ describe("default stages", () => {
     }
     expect(error).toBeInstanceOf(ServiceError);
     expect((error as ServiceError).code).toBe("invalid");
-    expect((await getSharedSettings(admin.db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
+    expect((await getSharedSettings(admin)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
   });
 
   it("refuses shared settings from a member while allowing their personal settings", async () => {
@@ -237,7 +234,7 @@ describe("default stages", () => {
     await expect(updateSettings(member, { shared: { defaultStages: custom } })).rejects.toMatchObject({
       code: "forbidden",
     });
-    expect((await getSharedSettings(member.db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
+    expect((await getSharedSettings(member)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
     expect(await updateSettings(member, { personal: { timezone: "Europe/Berlin" } })).toMatchObject({
       personal: { timezone: "Europe/Berlin" },
     });
@@ -269,7 +266,7 @@ it("checks the acting account is still enabled and still allowed inside the sett
   const owner = await createTestCtx({ actor: "owner", role: "owner" });
   const stages = [{ name: "Only", color: null }];
   await updateSettings(owner, { shared: { defaultStages: stages } });
-  expect((await getSharedSettings(owner.db)).defaultStages).toEqual(stages);
+  expect((await getSharedSettings(owner)).defaultStages).toEqual(stages);
 
   // A stale role in the request must not let a demoted account change shared settings.
   const demotedBase = await createTestCtx({ db: owner.db, actor: "demoted", role: "member" });
@@ -277,7 +274,7 @@ it("checks the acting account is still enabled and still allowed inside the sett
   await expect(
     updateSettings(demoted, { shared: { defaultStages: [{ name: "Nope", color: null }] } }),
   ).rejects.toMatchObject({ code: "forbidden" });
-  expect((await getSharedSettings(owner.db)).defaultStages).toEqual(stages);
+  expect((await getSharedSettings(owner)).defaultStages).toEqual(stages);
 
   // An account disabled after its request started cannot write any setting.
   const disabled = await createTestCtx({ db: owner.db, actor: "disabled", role: "admin" });
@@ -289,5 +286,5 @@ it("checks the acting account is still enabled and still allowed inside the sett
   await expect(
     updateSettings(staleDisabled, { personal: { timezone: "Europe/Berlin" } }),
   ).rejects.toMatchObject({ code: "forbidden" });
-  expect((await getSharedSettings(owner.db)).timezone).toBe("UTC");
+  expect((await getSharedSettings(owner)).timezone).toBe("UTC");
 });

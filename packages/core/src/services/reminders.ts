@@ -1,30 +1,16 @@
 import * as schema from "@taskboard/database/schema";
-import { and, asc, eq, inArray, isNotNull, isNull, or, type SQL, sql } from "drizzle-orm";
-import type { AnyPgColumn } from "drizzle-orm/pg-core";
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { reminderInstant } from "../recurrence";
 import { logActivity } from "./activity";
+import { onActiveBoard } from "./boardAccess";
 import { lockTasks } from "./locks";
+import { reminderRecipientSql } from "./recipients";
 import { dueFieldsOf, type Task, tasksDto } from "./shared";
 import { resolveTaskId } from "./taskRows";
 
 const A = schema.tasks;
 const liveTask = isNull(A.deletedAt);
-
-/**
- * The one recipient of a task's reminder: an enabled assignee, else an enabled creator, else the
- * installation owner. Shared by Home, the sidebar count, confirming and live delivery.
- */
-export function reminderRecipientSql(
-  assigneeId: AnyPgColumn | SQL,
-  createdByUserId: AnyPgColumn | SQL,
-): SQL<string | null> {
-  return sql<string | null>`coalesce(
-    (select u.id from users u where u.id = ${assigneeId} and u.disabled_at is null),
-    (select u.id from users u where u.id = ${createdByUserId} and u.disabled_at is null),
-    (select u.id from users u where u.role = 'owner')
-  )`;
-}
 
 export type FiredReminder = { task: Task; recipientId: string | null };
 
@@ -35,14 +21,13 @@ export type FiredReminder = { task: Task; recipientId: string | null };
  */
 export async function fireDueReminders(ctx: Ctx, at: Date): Promise<FiredReminder[]> {
   const iso = at.toISOString();
-  const onActiveBoard = sql`not exists (select 1 from boards b where b.id = ${A.boardId} and b.archived_at is not null)`;
   const due = await ctx.db
     .select()
     .from(A)
     .where(
       and(
         liveTask,
-        onActiveBoard,
+        onActiveBoard(ctx, A.boardId),
         eq(A.status, "open"),
         isNull(A.remindedAt),
         isNotNull(A.remindOffset),
@@ -52,7 +37,7 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<FiredReminde
     .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
   const firedRows: Array<{ row: typeof A.$inferSelect; recipient: string | null }> = [];
   for (const row of due) {
-    const instant = reminderInstant(dueFieldsOf(row).dueAt, row.remindOffset, ctx.sharedTz);
+    const instant = reminderInstant(dueFieldsOf(row).dueAt, row.remindOffset, ctx.workspace.timezone);
     if (!instant || instant.getTime() > at.getTime()) continue;
     let after: { row: typeof A.$inferSelect; recipient: string | null } | null;
     try {
@@ -67,15 +52,19 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<FiredReminde
         ) {
           return null;
         }
-        const freshInstant = reminderInstant(dueFieldsOf(fresh).dueAt, fresh.remindOffset, ctx.sharedTz);
+        const freshInstant = reminderInstant(
+          dueFieldsOf(fresh).dueAt,
+          fresh.remindOffset,
+          ctx.workspace.timezone,
+        );
         if (!freshInstant || freshInstant.getTime() > at.getTime()) return null;
         const result = await ctx.db
           .update(A)
           .set({ remindedAt: iso })
-          .where(and(eq(A.id, row.id), onActiveBoard));
+          .where(and(eq(A.id, row.id), onActiveBoard(ctx, A.boardId)));
         if (!result.rowCount) return null;
         const [recipientRow] = await ctx.db
-          .select({ recipient: reminderRecipientSql(A.assigneeId, A.createdByUserId) })
+          .select({ recipient: reminderRecipientSql(ctx, A) })
           .from(A)
           .where(eq(A.id, row.id))
           .limit(1);
@@ -125,7 +114,7 @@ export function reminderStateFor(
   remindOffset: number | null,
   now: Date = ctx.now(),
 ): ReminderState {
-  const instant = reminderInstant(dueAt, remindOffset, ctx.sharedTz);
+  const instant = reminderInstant(dueAt, remindOffset, ctx.workspace.timezone);
   if (instant && instant.getTime() < now.getTime()) {
     const nowIso = now.toISOString();
     return { remindedAt: nowIso, reminderSeenAt: nowIso };
@@ -149,8 +138,10 @@ export function reminderStateAfterEdit(
   nextRemindOffset: number | null,
   now: Date = ctx.now(),
 ): ReminderState | null {
-  const nextRemind = reminderInstant(nextDueAt, nextRemindOffset, ctx.sharedTz)?.toISOString() ?? null;
-  const prevRemind = reminderInstant(before.dueAt, before.remindOffset, ctx.sharedTz)?.toISOString() ?? null;
+  const nextRemind =
+    reminderInstant(nextDueAt, nextRemindOffset, ctx.workspace.timezone)?.toISOString() ?? null;
+  const prevRemind =
+    reminderInstant(before.dueAt, before.remindOffset, ctx.workspace.timezone)?.toISOString() ?? null;
   if (nextRemind === null || nextRemind !== prevRemind) {
     return reminderStateFor(ctx, nextDueAt, nextRemindOffset, now);
   }
@@ -173,7 +164,7 @@ export async function confirmReminders(ctx: Ctx, ids: string[]): Promise<string[
     if (!ctx.userId) return [];
     const userId = ctx.userId;
     const recipientRows = await ctx.db
-      .select({ id: A.id, recipient: reminderRecipientSql(A.assigneeId, A.createdByUserId) })
+      .select({ id: A.id, recipient: reminderRecipientSql(ctx, A) })
       .from(A)
       .where(inArray(A.id, unique));
     const recipients = new Map(recipientRows.map((row) => [row.id, row.recipient]));

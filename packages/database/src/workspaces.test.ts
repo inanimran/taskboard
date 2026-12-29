@@ -248,6 +248,15 @@ describe("workspace tables", () => {
     expect(dbErrorConstraint(number)).toBe("tasks_board_number_unique");
   });
 
+  it("keeps agent keys apart on the whole server, because a key says which workspace it is for", async () => {
+    const { db } = await useTestDb();
+    const one = await addWorkspace(db, "one");
+    const two = await addWorkspace(db, "two");
+    const copy = { ...two.api_tokens, id: "other", name: "other", token_hash: one.api_tokens?.token_hash };
+    const err = await caught(insert(db, "api_tokens", copy));
+    expect(dbErrorConstraint(err)).toBe("api_tokens_token_hash_unique");
+  });
+
   it("clears only the stage when a stage goes, and only the default board when a board goes", async () => {
     const { db } = await useTestDb();
     for (const id of ["one", "two"]) {

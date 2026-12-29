@@ -4,7 +4,6 @@ import { desc, eq, inArray, lte } from "drizzle-orm";
 import {
   getAgentSeenCursor,
   markerFromAccountCreation,
-  membershipOf,
   storeAgentSeenCursor,
   storedAgentSeenCursor,
 } from "../agentSeen";
@@ -613,17 +612,17 @@ export async function markAgentChangesSeen(ctx: Ctx, input: AgentSeenInput): Pro
     }
 
     // Lock the membership that holds the marker, so two marks cannot move it back.
-    const [member] = await ctx.db
+    const [member] = await ctx.ws
       .select({ userId: schema.workspaceMembers.userId })
       .from(schema.workspaceMembers)
-      .where(membershipOf(userId))
+      .where(eq(schema.workspaceMembers.userId, userId))
       .for("no key update");
     if (!member) throw new ServiceError("forbidden", "An account is needed to mark changes seen");
-    const stored = await storedAgentSeenCursor(ctx.db, userId);
+    const stored = await storedAgentSeenCursor(ctx, userId);
     if (stored) {
       if (candidate.seq <= stored.seq) return await getSettings(ctx);
     } else {
-      const creation = await markerFromAccountCreation(ctx.db, userId, ctx.now().toISOString());
+      const creation = await markerFromAccountCreation(ctx, userId);
       if (candidate.seq < creation.seq) return await getSettings(ctx);
     }
 

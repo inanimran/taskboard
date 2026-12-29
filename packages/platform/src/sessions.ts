@@ -4,7 +4,12 @@ import { sessions, userLinks, users } from "@taskboard/database/schema";
 import { and, eq, isNull, lte, sql } from "drizzle-orm";
 import { ServiceError } from "./errors";
 import { hashToken } from "./hash";
-import { type AuthZoneOptions, defaultAuthZones } from "./timezone";
+import {
+  defaultRequestScope,
+  type RequestScope,
+  type RequestScopeOptions,
+  type StoredWorkspace,
+} from "./timezone";
 import { platformTransaction } from "./transaction";
 import {
   hashPassword,
@@ -114,9 +119,7 @@ export type SessionValidation = {
   user: User;
   slid: boolean;
   expiresAt: Date;
-  tz: string;
-  sharedTz: string;
-};
+} & RequestScope;
 
 /**
  * Resolves a session token to its user and whether this use slid the expiry forward. Once more than
@@ -127,18 +130,18 @@ export async function validateSessionState(
   db: Db,
   token: string,
   now: Date,
-  opts: { slide?: boolean } & AuthZoneOptions = {},
+  opts: { slide?: boolean } & RequestScopeOptions = {},
 ): Promise<SessionValidation | null> {
   if (!token) return null;
 
   const id = hashToken(token);
-  const zoneCols = opts.zones?.(sessions.userId);
+  const scopeCols = opts.scopeSql?.(sessions.userId);
   const [row] = await db
     .select({
       session: sessions,
       user: users,
-      personalTimezone: zoneCols?.personal ?? sql<string | null>`null`,
-      sharedRaw: zoneCols?.shared ?? sql<string | null>`null`,
+      personalTimezone: scopeCols?.personal ?? sql<string | null>`null`,
+      workspace: scopeCols?.workspace ?? sql<StoredWorkspace | null>`null`,
     })
     .from(sessions)
     .innerJoin(users, eq(users.id, sessions.userId))
@@ -147,7 +150,7 @@ export async function validateSessionState(
   if (!row) return null;
   const { session } = row;
   const user = userFromRow(row.user);
-  const timezones = (opts.parseZones ?? defaultAuthZones)(row.personalTimezone, row.sharedRaw);
+  const scope = (opts.parseScope ?? defaultRequestScope)(row.personalTimezone, row.workspace);
 
   const nowMs = now.getTime();
   const currentExpires = new Date(session.expiresAt);
@@ -179,7 +182,7 @@ export async function validateSessionState(
     slid = true;
   }
 
-  return { user, slid, expiresAt, ...timezones };
+  return { user, slid, expiresAt, ...scope };
 }
 
 /** Resolves a session token to its user, optionally without sliding the expiry forward. */
@@ -187,7 +190,7 @@ export async function validateSession(
   db: Db,
   token: string,
   now: Date,
-  opts: { slide?: boolean } & AuthZoneOptions = {},
+  opts: { slide?: boolean } & RequestScopeOptions = {},
 ): Promise<User | null> {
   return (await validateSessionState(db, token, now, opts))?.user ?? null;
 }

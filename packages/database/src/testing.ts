@@ -361,9 +361,9 @@ function installExitHook(): void {
 }
 
 /** The workspace that setup makes together with the first account, for tests that skip setup. */
-export async function ensureTestWorkspace(db: Db): Promise<void> {
-  await db
-    .insert(workspaces)
-    .values({ id: ONLY_WORKSPACE_ID, slug: "workspace", name: "Workspace" })
-    .onConflictDoNothing();
+export async function ensureTestWorkspace(
+  db: Db,
+  { id, slug }: { id: string; slug: string } = { id: ONLY_WORKSPACE_ID, slug: "workspace" },
+): Promise<void> {
+  await db.insert(workspaces).values({ id, slug, name: "Workspace" }).onConflictDoNothing();
 }

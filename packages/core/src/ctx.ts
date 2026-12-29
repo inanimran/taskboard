@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { type Db, dbErrorCode } from "@taskboard/database";
 import type { UserRole } from "@taskboard/platform";
 import { sql } from "drizzle-orm";
+import { plainDbOf, type ServerDb, serverDb, type WorkspaceDb, workspaceDb } from "./workspaceDb";
 import { WRITE_WAIT_MS, withWriteSlot } from "./writeSlots";
 
 export type ChangeAudience = {
@@ -34,8 +35,25 @@ export type ChangeEvent = {
   origin?: string;
 };
 
+/** The workspace a request works in. */
+export type CtxWorkspace = {
+  id: string;
+  slug: string;
+  /** Its time zone: all-day reminders and repeating task rules. */
+  timezone: string;
+};
+
 export type Ctx = {
-  db: Db;
+  /** The database as this workspace sees it; every query stays inside the workspace. */
+  readonly ws: WorkspaceDb;
+  /** Accounts and their own settings, which belong to no workspace. Not limited to this one. */
+  readonly server: ServerDb;
+  /**
+   * TEMPORARY: the plain database, for the services that `workspaceScope.invariant.test.ts` lists as
+   * not converted yet. It goes away with the last of them.
+   */
+  readonly db: Db;
+  readonly workspace: CtxWorkspace;
   actor: string;
   /** The account behind `actor`; null for system work such as reminders. */
   userId: string | null;
@@ -46,8 +64,6 @@ export type Ctx = {
   now(): Date;
   /** The caller's own time zone: days, due filters, sorting and typed times. */
   tz: string;
-  /** The shared time zone: all-day reminders and repeating task rules. */
-  sharedTz: string;
   /** Client id (X-Taskboard-Client) of the current request; attached to every emitted event. */
   origin?: string;
   /** Public origin of the server for links in prompt text (e.g. https://tasks.example). */
@@ -57,6 +73,16 @@ export type Ctx = {
   /** Called instead of console.error when a listener fails; the server sends this to its log. */
   onError?: (message: string, err: unknown) => void;
 };
+
+/** Makes a context; also from an existing one with something changed, such as the database. */
+export function createCtx(input: Omit<Ctx, "ws" | "server">): Ctx {
+  return { ...input, ws: workspaceDb(input.db, input.workspace.id), server: serverDb(input.db) };
+}
+
+/** The plain database, only to hand to @taskboard/platform, which owns accounts, sessions and keys. */
+export function accountsDb(ctx: Ctx): Db {
+  return plainDbOf(ctx.ws);
+}
 
 /** What a transaction has locked so far; kept by `services/locks.ts`. */
 export type TxLocks = {
@@ -140,8 +166,17 @@ export function emitChange(ctx: Ctx, event: ChangeEvent): void {
   else notify(ctx, event);
 }
 
+/** The plain database behind `ctx`, once it is certain that everything in `ctx` names the same one. */
+function databaseOf(ctx: Ctx): Db {
+  const db = plainDbOf(ctx.ws);
+  if (ctx.workspace.id !== ctx.ws.workspaceId || ctx.db !== db) {
+    throw new Error("Change the workspace or database of a ctx with createCtx, not by copying it");
+  }
+  return db;
+}
+
 async function runBound<T>(ctx: Ctx, txDb: Db, state: TxState, fn: (ctx: Ctx) => Promise<T>): Promise<T> {
-  const inner: Ctx = { ...ctx, db: txDb };
+  const inner = createCtx({ ...ctx, db: txDb });
   txStates.set(inner, state);
   try {
     return await fn(inner);
@@ -164,7 +199,7 @@ export async function tx<T>(ctx: Ctx, fn: (ctx: Ctx) => Promise<T>): Promise<T> 
   if (existing) {
     const checkpoint = existing.pending.length;
     try {
-      return await ctx.db.transaction((txDb) => runBound(ctx, txDb, existing, fn));
+      return await databaseOf(ctx).transaction((txDb) => runBound(ctx, txDb, existing, fn));
     } catch (err) {
       existing.pending.length = checkpoint;
       throw err;
@@ -187,8 +222,8 @@ export async function tx<T>(ctx: Ctx, fn: (ctx: Ctx) => Promise<T>): Promise<T> 
     };
     let result: T;
     try {
-      result = await withWriteSlot(ctx.db, () =>
-        activeTx.run(state, () => ctx.db.transaction(run, { isolationLevel: "read committed" })),
+      result = await withWriteSlot(databaseOf(ctx), () =>
+        activeTx.run(state, () => databaseOf(ctx).transaction(run, { isolationLevel: "read committed" })),
       );
     } catch (err) {
       if (err instanceof StartOver) {
@@ -223,7 +258,7 @@ export async function snapshot<T>(ctx: Ctx, fn: (ctx: Ctx) => Promise<T>): Promi
     locks: { boards: false, tasks: false, known: new Set() },
   };
   return await activeTx.run(state, () =>
-    ctx.db.transaction((txDb) => runBound(ctx, txDb, state, fn), {
+    databaseOf(ctx).transaction((txDb) => runBound(ctx, txDb, state, fn), {
       isolationLevel: "repeatable read",
       accessMode: "read only",
     }),

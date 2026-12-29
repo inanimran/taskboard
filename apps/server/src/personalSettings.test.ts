@@ -86,7 +86,12 @@ describe("personal settings API", () => {
       const settings = await json<SettingsBody>(
         await app.request("/api/v1/settings", { headers: { Cookie: cookie } }),
       );
-      expect(settings.personal).toMatchObject({ timezone: "Asia/Tokyo", defaultBoardId: null });
+      expect(settings.personal).toMatchObject({
+        timezone: "Asia/Tokyo",
+        defaultBoardId: null,
+        // Nothing from before the setup shows up as unseen.
+        agentSeenAt: now.toISOString(),
+      });
       expect(settings.shared.timezone).toBe("Asia/Tokyo");
     });
   });

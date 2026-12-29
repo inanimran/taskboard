@@ -115,7 +115,7 @@ export async function completeTask(
         batchId: null,
         at: ctx.now().toISOString(),
       }));
-      await insertMany(ctx.db, schema.taskActivity, activityRows);
+      await insertMany(ctx, schema.taskActivity, activityRows);
       for (const taskId of present) {
         emitChange(ctx, {
           entity: "task",
@@ -243,7 +243,7 @@ export async function reopenTask(
       }
     }
     if (undoOccurrenceActivities.length) {
-      await insertMany(ctx.db, schema.taskActivity, undoOccurrenceActivities);
+      await insertMany(ctx, schema.taskActivity, undoOccurrenceActivities);
     }
     if (undoDeleteIds.length) {
       await ctx.db.update(A).set({ nextTaskId: null, updatedAt: at }).where(inArray(A.id, undoDeleteIds));
@@ -278,7 +278,7 @@ export async function reopenTask(
       batchId: null,
       at: ctx.now().toISOString(),
     }));
-    await insertMany(ctx.db, schema.taskActivity, activityRows);
+    await insertMany(ctx, schema.taskActivity, activityRows);
     for (const row of rows) {
       emitChange(ctx, { entity: "task", id: row.id, boardId: row.boardId, action: "reopened" });
     }
@@ -371,7 +371,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
   const [row] = await ctx.db.select().from(A).where(eq(A.id, taskId)).limit(1);
   if (!row?.recurrence) return null;
   if (await hasLiveOccurrence(ctx, row)) return null;
-  const tz = ctx.sharedTz;
+  const tz = ctx.workspace.timezone;
   const rowDue = dueFieldsOf(row);
   const newDue = nextDue(
     row.recurrence,
@@ -646,11 +646,11 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     at: ctx.now().toISOString(),
   });
 
-  await insertMany(ctx.db, A, taskRows);
-  await insertMany(ctx.db, schema.taskLabels, labelRows);
-  await insertMany(ctx.db, schema.taskPropertyValues, propertyRows);
-  await insertMany(ctx.db, schema.taskMentions, mentionRows);
-  await insertMany(ctx.db, schema.taskActivity, activityRows);
+  await insertMany(ctx, A, taskRows);
+  await insertMany(ctx, schema.taskLabels, labelRows);
+  await insertMany(ctx, schema.taskPropertyValues, propertyRows);
+  await insertMany(ctx, schema.taskMentions, mentionRows);
+  await insertMany(ctx, schema.taskActivity, activityRows);
   for (const change of changes) {
     emitChange(ctx, { entity: "task", id: change.id, boardId: change.boardId, action: "created" });
   }

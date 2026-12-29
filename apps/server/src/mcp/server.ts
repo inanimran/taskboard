@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
-import { authTimezonesSql, type Db, timezonesFromRows } from "@taskboard/core";
+import { type Db, requestScopeOf, requestScopeSql } from "@taskboard/core";
 import { verifyApiToken } from "@taskboard/platform";
 import { bearerToken, createRequestCtx, requestOrigin } from "../auth";
 import type { EventHub } from "../events";
@@ -86,8 +86,8 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
   try {
     token = raw
       ? await verifyApiToken(deps.db, raw, deps.now(), {
-          zones: authTimezonesSql,
-          parseZones: timezonesFromRows,
+          scopeSql: requestScopeSql,
+          parseScope: requestScopeOf,
         })
       : null;
   } catch (err) {
@@ -121,7 +121,7 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
       undefined,
       requestOrigin(req.url, req.headers, deps.trustProxy),
       `token:${token.id}`,
-      { tz: token.tz, sharedTz: token.sharedTz },
+      { tz: token.tz, workspace: token.workspace },
     );
   } catch (err) {
     return setupFailure(err);

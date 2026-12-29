@@ -1,8 +1,7 @@
-import type { Db } from "@taskboard/database";
-import { ONLY_WORKSPACE_ID, workspaces } from "@taskboard/database/schema";
-import { eq } from "drizzle-orm";
+import { workspaces } from "@taskboard/database/schema";
 import { z } from "zod";
 import { BUILT_IN_DEFAULT_STAGES, DEFAULT_STAGES_MAX, type DefaultStage, STAGE_NAME_MAX } from "./constants";
+import type { Ctx } from "./ctx";
 import { colorSchema } from "./inputs";
 import { canonicalTimezone, isValidTimezone } from "./time";
 
@@ -56,12 +55,11 @@ export function sharedSettingsOf(stored: { timezone?: unknown; defaultStages?: u
   };
 }
 
-/** The settings shared by everybody: the shared time zone and the stages new boards start with. */
-export async function getSharedSettings(db: Db): Promise<SharedSettings> {
-  const [stored] = await db
+/** The settings shared by everybody in the workspace: its time zone and the stages new boards start with. */
+export async function getSharedSettings(ctx: Ctx): Promise<SharedSettings> {
+  const [stored] = await ctx.ws
     .select({ timezone: workspaces.timezone, defaultStages: workspaces.defaultStages })
     .from(workspaces)
-    .where(eq(workspaces.id, ONLY_WORKSPACE_ID))
     .limit(1);
   return sharedSettingsOf(stored ?? {});
 }

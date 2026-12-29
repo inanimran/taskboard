@@ -1,4 +1,5 @@
 import {
+  accountsDb,
   type Board,
   type BoardProperty,
   type BoardStage,
@@ -52,10 +53,10 @@ export async function resolveAssignee(
   if (!needle) throw new ServiceError("invalid", 'assignee: enter a username, a user id, or "me"');
   if (lower === "me" || lower === "owner") {
     if (!ctx.userId) throw new ServiceError("not_found", "No owner for this API key");
-    const owner = await getUser(ctx.db, ctx.userId);
+    const owner = await getUser(accountsDb(ctx), ctx.userId);
     if (!owner) throw new ServiceError("not_found", "Owner account not found");
     if (owner.disabledAt !== null && !opts.allowDisabled) {
-      const all = await listUsers(ctx.db);
+      const all = await listUsers(accountsDb(ctx));
       throw new ServiceError(
         "invalid",
         `assignee: "${owner.username}" is disabled. Active users: ${activeUsernames(all)}`,
@@ -66,7 +67,7 @@ export async function resolveAssignee(
   if (opts.allowUnassigned && (lower === "unassigned" || lower === "none")) {
     return { kind: "unassigned" };
   }
-  const all = await listUsers(ctx.db);
+  const all = await listUsers(accountsDb(ctx));
   const found =
     all.find((user) => user.id === needle) ?? all.find((user) => user.username.toLowerCase() === lower);
   if (!found) {

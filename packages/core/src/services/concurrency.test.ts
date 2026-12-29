@@ -5,7 +5,7 @@ import { updateUserAdmin } from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
 import { eq, isNull, sql } from "drizzle-orm";
 import { expect, it, onTestFinished } from "vitest";
-import { type Ctx, emitChange, snapshot, tx } from "../ctx";
+import { type Ctx, createCtx, emitChange, snapshot, tx } from "../ctx";
 import { createTestCtx } from "../testing";
 import {
   archiveBoard,
@@ -57,7 +57,7 @@ async function setup(overrides: Partial<Ctx> = {}): Promise<Ctx> {
     return db;
   };
   const ctx = await createTestCtx({ ...overrides, db: await open("first") });
-  waiters.set(ctx, { ...ctx, db: await open("waiter") });
+  waiters.set(ctx, createCtx({ ...ctx, db: await open("waiter") }));
   return ctx;
 }
 
@@ -573,7 +573,9 @@ it("restarts a bulk edit when a task it did not lock becomes live while it waite
       return typeof value === "function" ? value.bind(target) : value;
     },
   }) as typeof waiter.db;
-  const waiting = settle(bulkUpdateTasks({ ...waiter, db: countedDb }, [a.id, b.id], { priority: "high" }));
+  const waiting = settle(
+    bulkUpdateTasks(createCtx({ ...waiter, db: countedDb }), [a.id, b.id], { priority: "high" }),
+  );
   try {
     await untilWaiting(ctx, held.pid);
     // A trashed id the edit skipped while locking becomes live before prepare reads.

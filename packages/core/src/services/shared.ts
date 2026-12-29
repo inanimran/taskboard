@@ -38,7 +38,7 @@ export function dueColumns(
 
 /** The next manual position for a live board (after every existing one). */
 export async function nextBoardPosition(ctx: Ctx): Promise<number> {
-  const [row] = await ctx.db
+  const [row] = await ctx.ws
     .select({ position: sql<number>`coalesce(max(${schema.boards.position}), 0)` })
     .from(schema.boards)
     .where(isNull(schema.boards.deletedAt))
@@ -143,7 +143,7 @@ export function assignmentColumnsFor(
 }
 
 /**
- * The enabled accounts among these ids, with their usernames. Call it after the board and task locks: it
+ * The enabled accounts of the workspace among these ids, with their usernames. Call it after the board and task locks: it
  * locks the accounts in id order, so none is turned off before the tasks given to them are written.
  */
 export async function activeUsers(
@@ -153,18 +153,19 @@ export async function activeUsers(
   const out = new Map<string, { id: string; username: string }>();
   for (const chunk of chunks([...new Set(ids)].sort())) {
     if (!chunk.length) continue;
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({ id: schema.users.id, username: schema.users.username })
-      .from(schema.users)
+      .from(schema.workspaceMembers)
+      .innerJoin(schema.users, eq(schema.users.id, schema.workspaceMembers.userId))
       .where(and(inArray(schema.users.id, chunk), isNull(schema.users.disabledAt)))
       .orderBy(sql`${schema.users.id} collate "C" asc`)
-      .for("share");
+      .for("share", { of: schema.users });
     for (const row of rows) out.set(row.id, row);
   }
   return out;
 }
 
-/** The enabled accounts among these ids. */
+/** The enabled accounts of the workspace among these ids. */
 export async function activeUserIds(ctx: Ctx, ids: string[]): Promise<Set<string>> {
   return new Set((await activeUsers(ctx, ids)).keys());
 }
@@ -221,7 +222,7 @@ async function loadAssignees(ctx: Ctx, userIds: string[]): Promise<Map<string, T
   const out = new Map<string, TaskAssigneeRef>();
   for (const chunk of chunks([...new Set(userIds)])) {
     if (!chunk.length) continue;
-    const rows = await ctx.db
+    const rows = await ctx.server
       .select({ id: schema.users.id, username: schema.users.username, disabledAt: schema.users.disabledAt })
       .from(schema.users)
       .where(inArray(schema.users.id, chunk));
@@ -236,7 +237,7 @@ async function loadLabels(ctx: Ctx, taskIds: string[]): Promise<Map<string, Task
   const out = new Map<string, TaskLabelRef[]>();
   for (const chunk of chunks([...new Set(taskIds)])) {
     if (!chunk.length) continue;
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({
         taskId: schema.taskLabels.taskId,
         id: schema.labels.id,
@@ -302,7 +303,7 @@ async function loadTaskDependencies(
   const requiredBy = new Map<string, TaskDependencyRef[]>();
   for (const chunk of chunks([...new Set(taskIds)])) {
     if (!chunk.length) continue;
-    const outgoing = await ctx.db
+    const outgoing = await ctx.ws
       .select({
         ownerId: schema.taskDependencies.taskId,
         id: schema.tasks.id,
@@ -317,7 +318,7 @@ async function loadTaskDependencies(
       .innerJoin(schema.boards, eq(schema.boards.id, schema.tasks.boardId))
       .where(and(inArray(schema.taskDependencies.taskId, chunk), isNull(schema.tasks.deletedAt)));
     for (const [ownerId, list] of dependencyRefs(outgoing)) dependsOn.set(ownerId, list);
-    const incoming = await ctx.db
+    const incoming = await ctx.ws
       .select({
         ownerId: schema.taskDependencies.dependsOnId,
         id: schema.tasks.id,
@@ -340,11 +341,12 @@ export async function descendantProgress(ctx: Ctx, rootIds: string[]): Promise<M
   const out = new Map<string, TaskProgress>();
   for (const chunk of chunks([...new Set(rootIds)])) {
     if (!chunk.length) continue;
-    const result = await ctx.db.execute<{ root: string; total: number; done: number }>(sql`
+    const result = await ctx.ws.execute<{ root: string; total: number; done: number }>(
+      (workspaceId) => sql`
       with recursive d(root, id, done) as (
         select parent_task_id::text, id::text, case when status = 'done' then 1 else 0 end
         from tasks
-        where parent_task_id in (${sql.join(
+        where workspace_id = ${workspaceId} and parent_task_id in (${sql.join(
           chunk.map((id) => sql`${id}`),
           sql`, `,
         )})
@@ -352,10 +354,11 @@ export async function descendantProgress(ctx: Ctx, rootIds: string[]): Promise<M
         union
         select d.root, t.id, case when t.status = 'done' then 1 else 0 end
         from tasks t join d on t.parent_task_id = d.id
-        where t.deleted_at is null
+        where t.workspace_id = ${workspaceId} and t.deleted_at is null
       )
       select root, count(*) as total, coalesce(sum(done), 0) as done from d group by root
-    `);
+    `,
+    );
     for (const row of result.rows) {
       out.set(row.root, { done: Number(row.done), total: Number(row.total) });
     }
@@ -371,7 +374,7 @@ async function loadTaskProperties(
   for (const chunk of chunks([...new Set(taskIds)])) {
     if (!chunk.length) continue;
     // One query for every value on these tasks, not one query per card.
-    const rows = await ctx.db
+    const rows = await ctx.ws
       .select({
         taskId: schema.taskPropertyValues.taskId,
         propertyId: schema.taskPropertyValues.propertyId,
@@ -399,7 +402,7 @@ export async function loadReadContext(
   const boardKeys = new Map<string, string>();
   for (const chunk of chunks(boardIds)) {
     if (!chunk.length) continue;
-    const found = await ctx.db
+    const found = await ctx.ws
       .select({ id: schema.boards.id, key: schema.boards.key })
       .from(schema.boards)
       .where(inArray(schema.boards.id, chunk));
@@ -452,7 +455,7 @@ export function toTask(ctx: Ctx, row: TaskRow, rc: TaskReadContext): Task {
     dueAt: due.dueAt,
     dueHasTime: due.dueHasTime,
     remindOffset: row.remindOffset,
-    remindAt: reminderInstant(due.dueAt, row.remindOffset, ctx.sharedTz)?.toISOString() ?? null,
+    remindAt: reminderInstant(due.dueAt, row.remindOffset, ctx.workspace.timezone)?.toISOString() ?? null,
     remindedAt: row.remindedAt,
     reminderSeenAt: row.reminderSeenAt,
     recurrence: row.recurrence,

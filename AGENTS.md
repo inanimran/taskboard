@@ -38,6 +38,8 @@ something new.
 - A write is on disk before it is confirmed. The machine may lose power at any moment.
 - Sending the same create request twice must not make two items; see `Idempotency-Key`.
 - Inside `tx`, use only the `ctx` it hands you and await every database call.
+- Services reach the database through `ctx.ws`, which keeps every query inside the workspace. Raw SQL names the
+  workspace on every table. `ctx.server` is for accounts and their own settings only.
 - Writes run side by side. Inside `tx`, lock first (`services/locks.ts`), then read what you decide on, and
   keep nothing outside it: it runs again when two writes block each other.
 

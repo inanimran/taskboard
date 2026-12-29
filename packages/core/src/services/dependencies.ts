@@ -432,7 +432,7 @@ export async function pruneRestoredDependencyCycles(ctx: Ctx, restoredIds: strin
   }
   if (changedOwners.length) {
     await ctx.db.update(A).set({ updatedAt: nowIso }).where(inArray(A.id, changedOwners));
-    await insertMany(ctx.db, schema.taskActivity, activityRows);
+    await insertMany(ctx, schema.taskActivity, activityRows);
   }
   await emitUpdatedTasks(ctx, [...changedOwners, ...changedTargets], new Set(changedOwners));
 }

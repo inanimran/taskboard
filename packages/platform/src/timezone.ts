@@ -13,25 +13,27 @@ export function normalizeTimezone(value: string): string | null {
   }
 }
 
-export type AuthZoneSql = {
-  personal: SQL<string | null>;
-  shared: SQL<string | null>;
-};
+/** The workspace a request works in, with its time zone. */
+export type RequestWorkspace = { id: string; slug: string; timezone: string };
+export type StoredWorkspace = { id: string; slug: string; timezone: string | null };
 
-export type AuthZones = { tz: string; sharedTz: string };
+export type RequestScope = { tz: string; workspace: RequestWorkspace | null };
 
-export type AuthZoneOptions = {
+export type RequestScopeOptions = {
   /** SQL columns owned by core, added to the one authentication lookup query. */
-  zones?: (userId: SQLWrapper) => AuthZoneSql;
-  /** Turns the two stored values into the caller's zone and the shared zone. */
-  parseZones?: (personal: string | null | undefined, sharedRaw: string | null | undefined) => AuthZones;
+  scopeSql?: (userId: SQLWrapper) => {
+    personal: SQL<string | null>;
+    workspace: SQL<StoredWorkspace | null>;
+  };
+  /** Turns the two stored values into the caller's zone and workspace. */
+  parseScope?: (
+    personal: string | null | undefined,
+    workspace: StoredWorkspace | null | undefined,
+  ) => RequestScope;
 };
 
-/** Fallback when no core zone parser was supplied (platform-only callers). */
-export function defaultAuthZones(
-  personal: string | null | undefined,
-  _sharedRaw: string | null | undefined,
-): AuthZones {
+/** Fallback when core did not supply a parser (platform-only callers). */
+export function defaultRequestScope(personal: string | null | undefined): RequestScope {
   const tz = typeof personal === "string" ? (normalizeTimezone(personal) ?? "UTC") : "UTC";
-  return { tz, sharedTz: "UTC" };
+  return { tz, workspace: null };
 }
