@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../../../api/client";
 import { useChangePassword } from "../../../api/hooks";
 import { focusField } from "../../../lib/focusField";
+import { useRequestGuard } from "../../../lib/requestGuard";
 import { useCountdown } from "../../../lib/useCountdown";
 import {
   Button,
@@ -28,6 +29,7 @@ export function ChangePasswordDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const changePassword = useChangePassword();
+  const guard = useRequestGuard();
   const { toast } = useToast();
   const countdown = useCountdown();
   const currentRef = useRef<HTMLInputElement>(null);
@@ -40,6 +42,18 @@ export function ChangePasswordDialog({
   const [fieldError, setFieldError] = useState<Field | null>(null);
   const [fieldMessage, setFieldMessage] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+
+  const close = () => {
+    guard.cancel();
+    changePassword.reset();
+    setCurrent("");
+    setNext("");
+    setConfirm("");
+    setFieldError(null);
+    setFieldMessage("");
+    setFormError(null);
+    onOpenChange(false);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -71,11 +85,15 @@ export function ChangePasswordDialog({
     if (!current) return fail("current", "Enter your current password.");
     if (next.length < 8) return fail("next", "New password must be at least 8 characters.");
     if (next !== confirm) return fail("confirm", "New passwords do not match.");
+    const claim = guard.begin();
+    if (!claim) return;
     try {
       await changePassword.mutateAsync({ current, next });
+      if (!claim.current()) return;
       toast({ title: "Password changed", variant: "success" });
-      onOpenChange(false);
+      close();
     } catch (err) {
+      if (!claim.current()) return;
       if (isApiError(err) && err.status === 429) {
         countdown.start(retryAfterSecondsFrom(err));
         setFormError(errorMessage(err, err.message));
@@ -86,6 +104,9 @@ export function ChangePasswordDialog({
       } else {
         setFormError(errorMessage(err, "Could not change password. Try again."));
       }
+    } finally {
+      if (claim.current()) changePassword.reset();
+      claim.end();
     }
   };
 
@@ -94,7 +115,8 @@ export function ChangePasswordDialog({
       open={open}
       onOpenChange={(nextOpen) => {
         if (!nextOpen && changePassword.isPending) return;
-        onOpenChange(nextOpen);
+        if (!nextOpen) close();
+        else onOpenChange(true);
       }}
     >
       <DialogContent>
@@ -173,7 +195,7 @@ export function ChangePasswordDialog({
           </div>
           {formError && <FormAlert retryAfter={countdown.remaining}>{formError}</FormAlert>}
           <DialogFooter>
-            <Button variant="ghost" disabled={changePassword.isPending} onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" disabled={changePassword.isPending} onClick={close}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={changePassword.isPending} disabled={locked}>

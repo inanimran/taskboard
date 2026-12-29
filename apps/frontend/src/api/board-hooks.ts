@@ -83,7 +83,7 @@ export function boardActionInvalidation(action: BoardAction): {
   if (action === "setDefault") {
     return { taskViews: false, settings: true, boards: true, boardDetails: true, trash: false };
   }
-  return { taskViews: true, settings: false, boards: false, boardDetails: false, trash: true };
+  return { taskViews: true, settings: true, boards: false, boardDetails: false, trash: true };
 }
 
 export function useBoardAction() {
@@ -132,6 +132,7 @@ export function useBoardAction() {
       if (action === "delete" && !err) {
         // The board page is leaving; refetching the deleted board's own queries would only 404.
         void qc.invalidateQueries({ queryKey: queryKeys.boards() });
+        void qc.invalidateQueries({ queryKey: queryKeys.settings });
         void qc.invalidateQueries({ queryKey: queryKeys.tasks() });
         void qc.invalidateQueries({ queryKey: queryKeys.home() });
         void qc.invalidateQueries({ queryKey: queryKeys.calendar() });

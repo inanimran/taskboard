@@ -14,7 +14,7 @@ export const PasswordInput = forwardRef<HTMLInputElement, InputProps>(function P
         ref={ref}
         {...props}
         type={shown ? "text" : "password"}
-        className={`pr-8 pointer-coarse:pr-12${className ? ` ${className}` : ""}`}
+        className={`pr-8! pointer-coarse:pr-12!${className ? ` ${className}` : ""}`}
       />
       <button
         type="button"

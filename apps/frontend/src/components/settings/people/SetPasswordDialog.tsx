@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../../../api/client";
 import { useSetUserPassword } from "../../../api/hooks";
 import { focusField } from "../../../lib/focusField";
+import { useRequestGuard } from "../../../lib/requestGuard";
 import {
   Button,
   Dialog,
@@ -19,6 +20,7 @@ import { PasswordInput } from "../PasswordInput";
 
 export function SetPasswordDialog({ user, onClose }: { user: AdminUser | null; onClose: () => void }) {
   const setPasswordMutation = useSetUserPassword();
+  const guard = useRequestGuard();
   const { toast } = useToast();
   const passwordRef = useRef<HTMLInputElement>(null);
   const [password, setPassword] = useState("");
@@ -32,6 +34,15 @@ export function SetPasswordDialog({ user, onClose }: { user: AdminUser | null; o
     setFormError(null);
   }, [user]);
 
+  const close = () => {
+    guard.cancel();
+    setPasswordMutation.reset();
+    setPassword("");
+    setFieldError(null);
+    setFormError(null);
+    onClose();
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!user || setPasswordMutation.isPending) return;
@@ -42,17 +53,24 @@ export function SetPasswordDialog({ user, onClose }: { user: AdminUser | null; o
       focusField(passwordRef.current);
       return;
     }
+    const claim = guard.begin();
+    if (!claim) return;
     try {
       await setPasswordMutation.mutateAsync({ id: user.id, password });
+      if (!claim.current()) return;
       toast({ title: `Password updated for ${user.username}` });
-      onClose();
+      close();
     } catch (err) {
+      if (!claim.current()) return;
       if (isApiError(err) && err.code === "invalid") {
         setFieldError(err.message);
         focusField(passwordRef.current);
       } else {
         setFormError(errorMessage(err, "Could not set the password."));
       }
+    } finally {
+      if (claim.current()) setPasswordMutation.reset();
+      claim.end();
     }
   };
 
@@ -61,7 +79,7 @@ export function SetPasswordDialog({ user, onClose }: { user: AdminUser | null; o
       open={Boolean(user)}
       onOpenChange={(open) => {
         if (!open && setPasswordMutation.isPending) return;
-        if (!open) onClose();
+        if (!open) close();
       }}
     >
       {user && (
@@ -100,7 +118,7 @@ export function SetPasswordDialog({ user, onClose }: { user: AdminUser | null; o
             </div>
             {formError && <FormAlert>{formError}</FormAlert>}
             <DialogFooter>
-              <Button variant="ghost" disabled={setPasswordMutation.isPending} onClick={onClose}>
+              <Button variant="ghost" disabled={setPasswordMutation.isPending} onClick={close}>
                 Cancel
               </Button>
               <Button type="submit" variant="primary" loading={setPasswordMutation.isPending}>

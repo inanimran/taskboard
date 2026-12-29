@@ -81,7 +81,7 @@ export function PersonRow({
         <div className="w-24 shrink-0 text-right text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
           {exact ? (
             <Tooltip content={exact}>
-              <span title={exact}>{relatable}</span>
+              <span>{relatable}</span>
             </Tooltip>
           ) : (
             relatable
@@ -94,7 +94,7 @@ export function PersonRow({
 
       {/* Phone row */}
       <div className="px-3 py-3 sm:hidden pointer-coarse:min-h-[var(--tb-row-h)]">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex min-h-6 items-center justify-between gap-2 pointer-coarse:min-h-[var(--tb-control-h)]">
           <div className="flex min-w-0 flex-1 items-center gap-1.5">
             <span
               className={cn(

@@ -70,3 +70,21 @@ export function gateLink(link: InspectedLink | null, signedInAs: string | null):
 export function initialLinkState(token: string): "invalid" | "checking" {
   return token.trim() ? "checking" : "invalid";
 }
+
+export type LinkRequest = { token: string; generation: number };
+
+export function initialLinkRequest(token: string): LinkRequest {
+  return { token, generation: 0 };
+}
+
+/** A new token from the hash starts a fresh request; the same or an empty hash changes nothing. */
+export function nextLinkRequest(current: LinkRequest, hash: string): LinkRequest | null {
+  const token = tokenFromHash(hash);
+  if (!token || token === current.token) return null;
+  return { token, generation: current.generation + 1 };
+}
+
+/** Whether an answer belongs to the request still being checked, not an earlier token. */
+export function linkAnswerIsCurrent(answerGeneration: number, currentGeneration: number): boolean {
+  return answerGeneration === currentGeneration;
+}

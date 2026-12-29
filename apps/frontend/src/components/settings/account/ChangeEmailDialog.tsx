@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../../../api/client";
 import { useChangeEmail } from "../../../api/hooks";
 import { focusField } from "../../../lib/focusField";
+import { useRequestGuard } from "../../../lib/requestGuard";
 import { useCountdown } from "../../../lib/useCountdown";
 import {
   Button,
@@ -30,6 +31,7 @@ export function ChangeEmailDialog({
   currentEmail: string;
 }) {
   const changeEmail = useChangeEmail();
+  const guard = useRequestGuard();
   const { toast } = useToast();
   const countdown = useCountdown();
   const emailRef = useRef<HTMLInputElement>(null);
@@ -40,6 +42,16 @@ export function ChangeEmailDialog({
   const [fieldError, setFieldError] = useState<"email" | "current" | null>(null);
   const [fieldMessage, setFieldMessage] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+
+  const close = () => {
+    guard.cancel();
+    changeEmail.reset();
+    setCurrent("");
+    setFieldError(null);
+    setFieldMessage("");
+    setFormError(null);
+    onOpenChange(false);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -69,11 +81,15 @@ export function ChangeEmailDialog({
     if (!email.trim()) return fail("email", "Enter an email address.");
     if (!EMAIL.test(email.trim())) return fail("email", "Enter a valid email address.");
     if (!current) return fail("current", "Enter your current password.");
+    const claim = guard.begin();
+    if (!claim) return;
     try {
       await changeEmail.mutateAsync({ current, email: email.trim() });
+      if (!claim.current()) return;
       toast({ title: "Email changed", variant: "success" });
-      onOpenChange(false);
+      close();
     } catch (err) {
+      if (!claim.current()) return;
       if (isApiError(err) && err.status === 429) {
         countdown.start(retryAfterSecondsFrom(err));
         setFormError(errorMessage(err, err.message));
@@ -86,6 +102,9 @@ export function ChangeEmailDialog({
       } else {
         setFormError(errorMessage(err, "Could not change email. Try again."));
       }
+    } finally {
+      if (claim.current()) changeEmail.reset();
+      claim.end();
     }
   };
 
@@ -94,7 +113,8 @@ export function ChangeEmailDialog({
       open={open}
       onOpenChange={(next) => {
         if (!next && changeEmail.isPending) return;
-        onOpenChange(next);
+        if (!next) close();
+        else onOpenChange(true);
       }}
     >
       <DialogContent>
@@ -151,7 +171,7 @@ export function ChangeEmailDialog({
           </div>
           {formError && <FormAlert retryAfter={countdown.remaining}>{formError}</FormAlert>}
           <DialogFooter>
-            <Button variant="ghost" disabled={changeEmail.isPending} onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" disabled={changeEmail.isPending} onClick={close}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={changeEmail.isPending} disabled={locked}>

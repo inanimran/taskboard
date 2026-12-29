@@ -66,7 +66,7 @@ export function TimezoneSelect({
           id={id}
           type="button"
           disabled={disabled}
-          className="inline-flex h-7 w-full items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border-strong/80 bg-surface px-3 text-sm text-ink hover:border-border-strong focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-body)]"
+          className="inline-flex h-7 w-full items-center justify-between gap-2 rounded-[var(--radius-md)] border border-border-strong bg-surface px-3 text-sm text-ink dark:bg-surface-hover hover:border-border-strong focus:border-accent focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:text-[length:var(--tb-text-body)]"
         >
           <span className="truncate">{value || "Select time zone…"}</span>
           <ChevronDown

@@ -100,6 +100,7 @@ export function useTokens({ enabled = true } = {}) {
 export function useCreateToken() {
   const qc = useQueryClient();
   return useMutation({
+    gcTime: 0,
     mutationFn: (input: TokenCreateInput) => api.tokens.create(input),
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.tokens });

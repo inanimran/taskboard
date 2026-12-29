@@ -1,5 +1,5 @@
 import type { AdminUser, UserRole } from "@taskboard/client";
-import { Plus, Search, X } from "lucide-react";
+import { Link2, Search, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "../../../lib/cn";
 import {
@@ -44,6 +44,7 @@ export function PeopleRoster({
   const visible = useMemo(() => filterPeople(users, { search, filter }), [users, search, filter]);
   const showToolbar = users.length >= 10;
   const onlySelf = users.length === 1 && users[0]?.id === actorId;
+  const onlyFilter = !search && filter !== "all";
 
   useEffect(() => {
     if (showToolbar) return;
@@ -66,7 +67,7 @@ export function PeopleRoster({
               placeholder="Search name or email…"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              className="pl-7 pr-8 pointer-coarse:pl-9 pointer-coarse:pr-12"
+              className="pl-7! pr-8! pointer-coarse:pl-9! pointer-coarse:pr-12!"
             />
             {search && (
               <button
@@ -95,7 +96,7 @@ export function PeopleRoster({
                   aria-pressed={active}
                   onClick={() => setFilter(item.value)}
                   className={cn(
-                    "flex h-6 items-center justify-center gap-1 rounded-[var(--radius-sm)] px-2 text-xs transition-colors duration-100 pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:rounded-[var(--radius-md)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-secondary)] cursor-pointer",
+                    "flex h-6 min-w-0 items-center justify-center gap-0.5 whitespace-nowrap rounded-[var(--radius-sm)] px-2 text-xs transition-colors duration-100 pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:rounded-[var(--radius-md)] pointer-coarse:px-1 pointer-coarse:text-[length:var(--tb-text-secondary)] cursor-pointer",
                     active ? "bg-surface-active font-medium text-ink" : "text-ink-secondary hover:text-ink",
                   )}
                 >
@@ -129,7 +130,7 @@ export function PeopleRoster({
               setFilter("all");
             }}
           >
-            Clear search
+            {onlyFilter ? "Show all" : "Clear search"}
           </Button>
         </div>
       ) : (
@@ -158,7 +159,7 @@ export function PeopleRoster({
           </p>
           <div className="flex items-center gap-2">
             <Button size="sm" variant="secondary" onClick={onCreateLink}>
-              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Create link</span>
             </Button>
             <Button size="sm" variant="secondary" onClick={onAdd}>

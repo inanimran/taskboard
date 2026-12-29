@@ -66,7 +66,10 @@ export function useCreateBoard() {
     onSuccess: (created) => {
       qc.setQueryData(queryKeys.board(created.id), created);
     },
-    onSettled: () => void qc.invalidateQueries({ queryKey: queryKeys.boards() }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.boards() });
+      void qc.invalidateQueries({ queryKey: queryKeys.settings });
+    },
   });
 }
 
@@ -198,7 +201,10 @@ export function useReorderBoards() {
         },
       });
     },
-    onSettled: () => void qc.invalidateQueries({ queryKey: queryKeys.boards() }),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.boards() });
+      void qc.invalidateQueries({ queryKey: queryKeys.settings });
+    },
   });
 }
 
@@ -209,6 +215,9 @@ export function useUnarchiveBoard() {
     onSuccess: (updated) => {
       qc.setQueryData(queryKeys.board(updated.id), updated);
     },
-    onSettled: () => invalidateBoardViews(qc),
+    onSettled: () => {
+      invalidateBoardViews(qc);
+      void qc.invalidateQueries({ queryKey: queryKeys.settings });
+    },
   });
 }

@@ -39,6 +39,7 @@ function useRefreshPeople() {
 export function useCreateUser() {
   const refresh = useRefreshPeople();
   return useMutation({
+    gcTime: 0,
     mutationFn: ({ idempotencyKey, ...input }: CreateUserInput & { idempotencyKey?: string }) =>
       api.users.create(input, { idempotencyKey }),
     onSettled: refresh,
@@ -55,6 +56,7 @@ export function useUpdateUser() {
 
 export function useSetUserPassword() {
   return useMutation({
+    gcTime: 0,
     mutationFn: ({ id, password }: { id: string; password: string }) => api.users.setPassword(id, password),
   });
 }
@@ -62,6 +64,7 @@ export function useSetUserPassword() {
 export function useCreateUserLink() {
   const refresh = useRefreshPeople();
   return useMutation({
+    gcTime: 0,
     mutationFn: ({ idempotencyKey, ...input }: CreateUserLinkInput & { idempotencyKey?: string }) =>
       api.users.createLink(input, { idempotencyKey }),
     onSettled: refresh,

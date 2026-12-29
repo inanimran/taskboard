@@ -51,7 +51,12 @@ export function AccountPage() {
                 {username}
               </div>
             </div>
-            <Button size="sm" variant="secondary" onClick={() => setDialog("username")}>
+            <Button
+              size="sm"
+              variant="secondary"
+              aria-label="Change username"
+              onClick={() => setDialog("username")}
+            >
               Change
             </Button>
           </li>
@@ -67,7 +72,12 @@ export function AccountPage() {
                 {email}
               </div>
             </div>
-            <Button size="sm" variant="secondary" onClick={() => setDialog("email")}>
+            <Button
+              size="sm"
+              variant="secondary"
+              aria-label="Change email"
+              onClick={() => setDialog("email")}
+            >
               Change
             </Button>
           </li>
@@ -80,8 +90,13 @@ export function AccountPage() {
                 Signs out other browsers; agent keys stay active.
               </div>
             </div>
-            <Button size="sm" variant="secondary" onClick={() => setDialog("password")}>
-              Change password
+            <Button
+              size="sm"
+              variant="secondary"
+              aria-label="Change password"
+              onClick={() => setDialog("password")}
+            >
+              Change
             </Button>
           </li>
         </ul>

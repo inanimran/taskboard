@@ -14,7 +14,13 @@ export type IdempotencyKind =
 export type IdempotencyOptions<T extends { id: string } = { id: string }> = {
   key: string;
   kind: IdempotencyKind;
+  /** What makes two requests the same. Never put a password or other secret in it. */
   request: unknown;
+  /**
+   * Checks a secret that is not part of the request hash on a replay. A false answer is a
+   * conflict, not a replay, so the same key with another password does not return the account.
+   */
+  verify?: (ctx: Ctx, row: T) => boolean | Promise<boolean>;
   /**
    * For a record whose secret is shown only once (such as an invite link), a repeat with the
    * same key replaces the first record with a fresh one and points the key at it.
@@ -35,21 +41,30 @@ function canonical(value: unknown): string {
   return JSON.stringify(value) ?? "undefined";
 }
 
-/** SHA-256 of the request, with object keys sorted so the same body always hashes alike. */
+const SECRET_FIELDS = new Set(["password", "secret", "token"]);
+
+/** Drops credentials from the top level so they can never land in the stored request hash. */
+function withoutSecrets(request: unknown): unknown {
+  if (!request || typeof request !== "object" || Array.isArray(request)) return request;
+  const record = request as Record<string, unknown>;
+  return Object.fromEntries(Object.entries(record).filter(([key]) => !SECRET_FIELDS.has(key)));
+}
+
+/** SHA-256 of the request, without secrets, with object keys sorted so the same body hashes alike. */
 export function idempotencyHash(kind: IdempotencyKind, request: unknown): string {
   return createHash("sha256")
-    .update(`${kind}\n${canonical(request)}`)
+    .update(`${kind}\n${canonical(withoutSecrets(request))}`)
     .digest("hex");
 }
 
-async function replay<T>(
+async function replay<T extends { id: string }>(
   ctx: Ctx,
   existing: typeof K.$inferSelect,
-  kind: IdempotencyKind,
+  opts: IdempotencyOptions<T>,
   requestHash: string,
   read: (ctx: Ctx, id: string) => Promise<T | null>,
 ): Promise<T> {
-  if (existing.kind !== kind || existing.requestHash !== requestHash) {
+  if (existing.kind !== opts.kind || existing.requestHash !== requestHash) {
     throw new ServiceError(
       "idempotency_conflict",
       "Idempotency-Key was already used for a different request",
@@ -58,6 +73,12 @@ async function replay<T>(
   const row = await read(ctx, existing.rowId);
   if (!row) {
     throw new ServiceError("idempotency_gone", "The original request is no longer available");
+  }
+  if (opts.verify && !(await opts.verify(ctx, row))) {
+    throw new ServiceError(
+      "idempotency_conflict",
+      "Idempotency-Key was already used for a different request",
+    );
   }
   return row;
 }
@@ -96,7 +117,7 @@ export async function withIdempotency<T extends { id: string }>(
           "Idempotency-Key was already used for a different request",
         );
       }
-      if (!opts.replace) return await replay(ctx, existing, opts.kind, requestHash, read);
+      if (!opts.replace) return await replay(ctx, existing, opts, requestHash, read);
       const created = await opts.replace(ctx, existing.rowId);
       await ctx.db
         .update(K)

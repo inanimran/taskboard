@@ -7,7 +7,13 @@ import { noteMotion } from "../lib/motion";
 import { useToast } from "../ui";
 import { api, errorMessage, isApiError, setLiveUpdates, signOutLocally } from "./client";
 import { eventFlushDelay } from "./eventBatching";
-import { accountEventQueryKeys, boardEventPlan, type EventQueryPlan, settingEventPlan } from "./eventEffects";
+import {
+  accountEventQueryKeys,
+  boardEventChangesDefault,
+  boardEventPlan,
+  type EventQueryPlan,
+  settingEventPlan,
+} from "./eventEffects";
 import { confirmReminders } from "./hooks/home";
 import { dropDeletedTask, findTaskInCaches, mentionsTask, resolveBoardKeys } from "./hooks/taskCaches";
 import { noteForeignChange } from "./hooks/taskWrites";
@@ -234,6 +240,8 @@ export function useEventStream(enabled = true): EventStreamStatus {
           applyPlan(plan);
           return;
         }
+        // Archiving or deleting the default board changes which board settings report as default.
+        if (boardEventChangesDefault(action)) enqueue(queryKeys.settings);
       }
 
       // Only an edit of one task leaves the others alone; anything else can change their fields.

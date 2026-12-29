@@ -11,4 +11,10 @@ describe("board action invalidation", () => {
       trash: false,
     });
   });
+
+  it("refreshes settings when archiving, unarchiving, deleting or restoring boards", () => {
+    for (const action of ["archive", "unarchive", "delete", "restore"] as const) {
+      expect(boardActionInvalidation(action).settings).toBe(true);
+    }
+  });
 });

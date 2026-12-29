@@ -20,17 +20,29 @@ export function PersonKeysDialog({
   user,
   tokens,
   loading,
+  failed,
+  retrying,
+  onRetry,
   onClose,
 }: {
   user: AdminUser | null;
   tokens: ListedApiToken[] | undefined;
   loading: boolean;
+  failed: boolean;
+  retrying: boolean;
+  onRetry: () => void;
   onClose: () => void;
 }) {
   const revoke = useRevokeToken();
   const { toast } = useToast();
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const active = (tokens ?? []).filter((token) => token.userId === user?.id && token.revokedAt === null);
+  const showLoading = (loading || retrying) && !tokens;
+
+  const close = () => {
+    setConfirmingId(null);
+    onClose();
+  };
 
   const revokeKey = async (token: ListedApiToken) => {
     try {
@@ -50,10 +62,7 @@ export function PersonKeysDialog({
     <Dialog
       open={Boolean(user)}
       onOpenChange={(open) => {
-        if (!open) {
-          setConfirmingId(null);
-          onClose();
-        }
+        if (!open) close();
       }}
     >
       {user && (
@@ -64,10 +73,22 @@ export function PersonKeysDialog({
               Revoking a key stops any agent or script using it right away.
             </DialogDescription>
           </DialogHeader>
-          {loading && !tokens ? (
+          {showLoading ? (
             <div className="flex items-center gap-2 text-sm text-ink-secondary">
               <Spinner size="sm" />
               <span>Loading keys…</span>
+            </div>
+          ) : failed && !tokens ? (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p
+                role="alert"
+                className="text-sm text-danger pointer-coarse:text-[length:var(--tb-text-body)]"
+              >
+                Could not load agent keys.
+              </p>
+              <Button size="sm" variant="secondary" loading={retrying} onClick={onRetry}>
+                Try again
+              </Button>
             </div>
           ) : active.length === 0 ? (
             <p className="text-sm text-ink-muted pointer-coarse:text-[length:var(--tb-text-body)]">
@@ -135,7 +156,7 @@ export function PersonKeysDialog({
             </ul>
           )}
           <DialogFooter>
-            <Button variant="secondary" onClick={onClose}>
+            <Button variant="secondary" onClick={close}>
               Close
             </Button>
           </DialogFooter>

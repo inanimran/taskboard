@@ -2,6 +2,7 @@ import type { AdminUser } from "@taskboard/client";
 import { useState } from "react";
 import { errorMessage } from "../../../api/client";
 import { useUpdateUser } from "../../../api/hooks";
+import { useRequestGuard } from "../../../lib/requestGuard";
 import {
   Button,
   Dialog,
@@ -16,22 +17,36 @@ import { FormAlert } from "../../FormAlert";
 
 export function RoleDialog({ user, onClose }: { user: AdminUser | null; onClose: () => void }) {
   const updateUser = useUpdateUser();
+  const guard = useRequestGuard();
   const { toast } = useToast();
   const [error, setError] = useState<string | null>(null);
   const toAdmin = user?.role !== "admin";
+
+  const close = () => {
+    guard.cancel();
+    updateUser.reset();
+    setError(null);
+    onClose();
+  };
 
   const confirm = async () => {
     if (!user || updateUser.isPending) return;
     setError(null);
     const nextRole = toAdmin ? "admin" : "member";
+    const claim = guard.begin();
+    if (!claim) return;
     try {
       const updated = await updateUser.mutateAsync({ id: user.id, patch: { role: nextRole } });
+      if (!claim.current()) return;
       toast({
         title: toAdmin ? `${updated.username} is now an admin` : `${updated.username} is now a member`,
       });
-      onClose();
+      close();
     } catch (err) {
-      setError(errorMessage(err, "Could not change the role."));
+      if (claim.current()) setError(errorMessage(err, "Could not change the role."));
+    } finally {
+      if (claim.current()) updateUser.reset();
+      claim.end();
     }
   };
 
@@ -40,10 +55,7 @@ export function RoleDialog({ user, onClose }: { user: AdminUser | null; onClose:
       open={Boolean(user)}
       onOpenChange={(open) => {
         if (!open && updateUser.isPending) return;
-        if (!open) {
-          setError(null);
-          onClose();
-        }
+        if (!open) close();
       }}
     >
       {user && (
@@ -60,7 +72,7 @@ export function RoleDialog({ user, onClose }: { user: AdminUser | null; onClose:
           </DialogHeader>
           {error && <FormAlert>{error}</FormAlert>}
           <DialogFooter>
-            <Button variant="ghost" autoFocus disabled={updateUser.isPending} onClick={onClose}>
+            <Button variant="ghost" autoFocus disabled={updateUser.isPending} onClick={close}>
               Cancel
             </Button>
             <Button variant="primary" loading={updateUser.isPending} onClick={() => void confirm()}>

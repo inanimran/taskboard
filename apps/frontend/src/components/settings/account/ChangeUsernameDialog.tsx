@@ -2,6 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../../../api/client";
 import { useChangeUsername } from "../../../api/hooks";
 import { focusField } from "../../../lib/focusField";
+import { useRequestGuard } from "../../../lib/requestGuard";
 import { useCountdown } from "../../../lib/useCountdown";
 import {
   Button,
@@ -28,6 +29,7 @@ export function ChangeUsernameDialog({
   currentUsername: string;
 }) {
   const changeUsername = useChangeUsername();
+  const guard = useRequestGuard();
   const { toast } = useToast();
   const countdown = useCountdown();
   const usernameRef = useRef<HTMLInputElement>(null);
@@ -38,6 +40,16 @@ export function ChangeUsernameDialog({
   const [fieldError, setFieldError] = useState<"username" | "current" | null>(null);
   const [fieldMessage, setFieldMessage] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
+
+  const close = () => {
+    guard.cancel();
+    changeUsername.reset();
+    setCurrent("");
+    setFieldError(null);
+    setFieldMessage("");
+    setFormError(null);
+    onOpenChange(false);
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -66,11 +78,15 @@ export function ChangeUsernameDialog({
     setFormError(null);
     if (!username.trim()) return fail("username", "Enter a username.");
     if (!current) return fail("current", "Enter your current password.");
+    const claim = guard.begin();
+    if (!claim) return;
     try {
       await changeUsername.mutateAsync({ current, username: username.trim() });
+      if (!claim.current()) return;
       toast({ title: "Username changed", variant: "success" });
-      onOpenChange(false);
+      close();
     } catch (err) {
+      if (!claim.current()) return;
       if (isApiError(err) && err.status === 429) {
         countdown.start(retryAfterSecondsFrom(err));
         setFormError(errorMessage(err, err.message));
@@ -83,6 +99,9 @@ export function ChangeUsernameDialog({
       } else {
         setFormError(errorMessage(err, "Could not change username. Try again."));
       }
+    } finally {
+      if (claim.current()) changeUsername.reset();
+      claim.end();
     }
   };
 
@@ -91,7 +110,8 @@ export function ChangeUsernameDialog({
       open={open}
       onOpenChange={(next) => {
         if (!next && changeUsername.isPending) return;
-        onOpenChange(next);
+        if (!next) close();
+        else onOpenChange(true);
       }}
     >
       <DialogContent>
@@ -147,7 +167,7 @@ export function ChangeUsernameDialog({
           </div>
           {formError && <FormAlert retryAfter={countdown.remaining}>{formError}</FormAlert>}
           <DialogFooter>
-            <Button variant="ghost" disabled={changeUsername.isPending} onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" disabled={changeUsername.isPending} onClick={close}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={changeUsername.isPending} disabled={locked}>

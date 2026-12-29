@@ -1,8 +1,9 @@
 import { useNavigate } from "@tanstack/react-router";
 import { AlertCircle } from "lucide-react";
-import { type FormEvent, useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../api/client";
 import { useSetupAccount } from "../api/hooks";
+import { focusField } from "../lib/focusField";
 import { Button, Input } from "../ui";
 
 type FieldErrors = Partial<Record<"code" | "username" | "email" | "password" | "repeat", string>>;
@@ -23,6 +24,23 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
   const [errors, setErrors] = useState<FieldErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [retryAfter, setRetryAfter] = useState(0);
+  const codeRef = useRef<HTMLInputElement>(null);
+  const usernameRef = useRef<HTMLInputElement>(null);
+  const emailRef = useRef<HTMLInputElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const repeatRef = useRef<HTMLInputElement>(null);
+  const refs = {
+    code: codeRef,
+    username: usernameRef,
+    email: emailRef,
+    password: passwordRef,
+    repeat: repeatRef,
+  };
+
+  const fail = (field: keyof FieldErrors, message: string) => {
+    setErrors({ [field]: message });
+    focusField(refs[field].current);
+  };
 
   useEffect(() => {
     if (retryAfter <= 0) return;
@@ -45,8 +63,12 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
       nextErrors.email = "Enter a valid email address.";
     if (password.length < 8) nextErrors.password = "Password must be at least 8 characters.";
     if (repeat !== password) nextErrors.repeat = "Passwords do not match.";
-    if (Object.keys(nextErrors).length > 0) {
+    const first = (["code", "username", "email", "password", "repeat"] as Array<keyof FieldErrors>).find(
+      (field) => nextErrors[field],
+    );
+    if (first) {
       setErrors(nextErrors);
+      focusField(refs[first].current);
       return;
     }
 
@@ -67,7 +89,7 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
           return;
         }
         if (err.code === "invalid_setup_code") {
-          setErrors({ code: "That setup code is wrong." });
+          fail("code", "That setup code is wrong.");
           return;
         }
         if (err.status === 429) {
@@ -83,19 +105,20 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
         if (err.code === "invalid") {
           const message = err.message.toLowerCase();
           if (message.includes("username") || message.includes("letters a to z")) {
-            setErrors({ username: err.message });
+            fail("username", err.message);
             return;
           }
           if (message.includes("email")) {
-            setErrors({ email: "Enter a valid email address." });
+            fail("email", "Enter a valid email address.");
             return;
           }
           if (message.includes("password")) {
-            setErrors({
-              password: message.includes("at least 8")
+            fail(
+              "password",
+              message.includes("at least 8")
                 ? "Password must be at least 8 characters."
                 : "Choose another password.",
-            });
+            );
             return;
           }
         }
@@ -121,6 +144,7 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
           Setup code
         </label>
         <Input
+          ref={codeRef}
           id="setup-code"
           name="setup-code"
           autoComplete="off"
@@ -148,6 +172,7 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
           Username
         </label>
         <Input
+          ref={usernameRef}
           id="setup-username"
           name="username"
           autoComplete="username"
@@ -171,6 +196,7 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
           Email
         </label>
         <Input
+          ref={emailRef}
           id="setup-email"
           name="email"
           type="email"
@@ -195,6 +221,7 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
           Password
         </label>
         <Input
+          ref={passwordRef}
           id="setup-password"
           name="password"
           type="password"
@@ -220,6 +247,7 @@ export function CreateAccountForm({ onSetupDone }: { onSetupDone: (message: stri
           Repeat password
         </label>
         <Input
+          ref={repeatRef}
           id="setup-repeat-password"
           name="repeat-password"
           type="password"

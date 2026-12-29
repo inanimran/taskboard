@@ -1,5 +1,6 @@
 import type { AdminUser } from "@taskboard/client";
 import { Key, Link2, MoreHorizontal, Pencil, Power, Shield } from "lucide-react";
+import { useRef } from "react";
 import type { PersonActions } from "../../../lib/peopleLogic";
 import {
   Button,
@@ -34,8 +35,18 @@ export function PersonMenu({
   className?: string;
 }) {
   const icon = "h-3.5 w-3.5 shrink-0 text-ink-muted";
+  // A dialog opened from the menu takes focus itself (Copy on a ready link, its first field, or Cancel).
+  const dialogTakesFocus = useRef(false);
+  const opensDialog = (run: () => void) => () => {
+    dialogTakesFocus.current = true;
+    run();
+  };
   return (
-    <DropdownMenu>
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (open) dialogTakesFocus.current = false;
+      }}
+    >
       <DropdownMenuTrigger asChild>
         <Button
           size="sm"
@@ -48,22 +59,32 @@ export function PersonMenu({
           <MoreHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuItem onSelect={() => handlers.onEdit(user)}>
+      <DropdownMenuContent
+        align="end"
+        onCloseAutoFocus={(event) => {
+          if (!dialogTakesFocus.current) return;
+          dialogTakesFocus.current = false;
+          event.preventDefault();
+        }}
+      >
+        <DropdownMenuItem onSelect={opensDialog(() => handlers.onEdit(user))}>
           <Pencil className={icon} aria-hidden="true" />
           <span>Edit details…</span>
         </DropdownMenuItem>
         {actions.role && (
-          <DropdownMenuItem onSelect={() => handlers.onRole(user)}>
+          <DropdownMenuItem onSelect={opensDialog(() => handlers.onRole(user))}>
             <Shield className={icon} aria-hidden="true" />
             <span>{user.role === "admin" ? "Make member…" : "Make admin…"}</span>
           </DropdownMenuItem>
         )}
-        <DropdownMenuItem onSelect={() => handlers.onPassword(user)}>
+        <DropdownMenuItem onSelect={opensDialog(() => handlers.onPassword(user))}>
           <Key className={icon} aria-hidden="true" />
           <span>Set password…</span>
         </DropdownMenuItem>
-        <DropdownMenuItem disabled={!actions.resetLink} onSelect={() => handlers.onResetLink(user)}>
+        <DropdownMenuItem
+          disabled={!actions.resetLink}
+          onSelect={opensDialog(() => handlers.onResetLink(user))}
+        >
           <Link2 className={icon} aria-hidden="true" />
           <span>Create reset link</span>
           {actions.resetLinkDisabledReason && (
@@ -72,18 +93,23 @@ export function PersonMenu({
             </span>
           )}
         </DropdownMenuItem>
-        <DropdownMenuItem onSelect={() => handlers.onKeys(user)}>
+        <DropdownMenuItem onSelect={opensDialog(() => handlers.onKeys(user))}>
           <Key className={icon} aria-hidden="true" />
           <span>Agent keys{keyCount > 0 ? ` (${keyCount})` : ""}…</span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         {actions.turnOn ? (
-          <DropdownMenuItem onSelect={() => handlers.onTurnOn(user)}>
+          <DropdownMenuItem
+            onSelect={() => {
+              dialogTakesFocus.current = false;
+              handlers.onTurnOn(user);
+            }}
+          >
             <Power className={icon} aria-hidden="true" />
             <span>Turn on</span>
           </DropdownMenuItem>
         ) : (
-          <DropdownMenuItem danger onSelect={() => handlers.onTurnOff(user)}>
+          <DropdownMenuItem danger onSelect={opensDialog(() => handlers.onTurnOff(user))}>
             <Power className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>Turn off…</span>
           </DropdownMenuItem>

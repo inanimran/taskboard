@@ -4,7 +4,42 @@ import { accountKeyOf } from "./accountKey";
 import { queryKeys } from "./keys";
 import { clientId } from "./ownEvents";
 
-export const api = createClient({ baseUrl: "", clientId });
+/** Bumped whenever this browser forgets an account, so answers started before it are dropped. */
+let requestGeneration = 0;
+
+function urlOf(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
+function neverAnswer<T>(): Promise<T> {
+  // A request from the previous account must not write its answer into the new account's cache or
+  // call any of its error handlers. The write was already sent, so it still reaches the server.
+  return new Promise<T>(() => {});
+}
+
+async function accountFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  const generation = requestGeneration;
+  const url = urlOf(input);
+  // The event stream stays open across requests and handles account changes on its own.
+  if (url.includes("/api/v1/events")) return await globalThis.fetch(input, init);
+  try {
+    const response = await globalThis.fetch(input, init);
+    if (response.status === 204 || response.status === 205 || response.status === 304) {
+      if (generation !== requestGeneration) return await neverAnswer();
+      return response;
+    }
+    const text = await response.text();
+    if (generation !== requestGeneration) return await neverAnswer();
+    return new Response(text, { status: response.status, statusText: response.statusText });
+  } catch (error) {
+    if (generation !== requestGeneration) return await neverAnswer();
+    throw error;
+  }
+}
+
+export const api = createClient({ baseUrl: "", clientId, fetch: accountFetch });
 
 type UnauthorizedHandler = () => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
@@ -97,6 +132,7 @@ export function onAccountChange(listener: (previous: string) => void): () => voi
 
 /** Forgets everything loaded for the user, in memory and on disk. */
 export function signOutLocally(deliberate = false) {
+  requestGeneration += 1;
   queryClient.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0] });
   queryClient.setQueryData(queryKeys.auth, null);
   for (const listener of signOutListeners) listener(deliberate);
@@ -150,6 +186,7 @@ queryClient.getQueryCache().subscribe((event) => {
   const next = accountKeyOf(event.query.state.data as MeResponse | null | undefined);
   if (!next) return;
   if (activeAccount !== null && activeAccount !== next) {
+    requestGeneration += 1;
     queryClient.removeQueries({
       predicate: ({ queryKey }) => queryKey[0] !== queryKeys.auth[0],
     });

@@ -1,6 +1,6 @@
 import type { UserRole } from "@taskboard/client";
 import { Check, Copy } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { errorMessage } from "../../../api/client";
 import { copyText } from "../../../lib/clipboard";
 import { roleLabel } from "../../../lib/peopleLogic";
@@ -24,18 +24,12 @@ export type ReadyLink = {
 
 export function LinkReadyDialog({ link, onClose }: { link: ReadyLink | null; onClose: () => void }) {
   const [copied, setCopied] = useState(false);
-  const copyRef = useRef<HTMLButtonElement>(null);
   const { toast } = useToast();
 
-  useEffect(() => {
-    if (!link) return;
-    const timer = window.setTimeout(() => copyRef.current?.focus(), 50);
-    return () => window.clearTimeout(timer);
-  }, [link]);
-
-  useEffect(() => {
-    if (!link) setCopied(false);
-  }, [link]);
+  const close = () => {
+    setCopied(false);
+    onClose();
+  };
 
   useEffect(() => {
     if (!copied) return;
@@ -59,19 +53,28 @@ export function LinkReadyDialog({ link, onClose }: { link: ReadyLink | null; onC
 
   const isReset = link?.kind === "reset";
   return (
-    <Dialog open={Boolean(link)} onOpenChange={(open) => !open && onClose()}>
+    <Dialog open={Boolean(link)} onOpenChange={(open) => !open && close()}>
       <DialogContent>
         {link && (
           <>
             <DialogHeader>
-              <DialogTitle>{isReset ? "Reset link ready" : "Invite link ready"}</DialogTitle>
+              <DialogTitle className="break-words">
+                {isReset
+                  ? link.username
+                    ? `Reset link for ${link.username}`
+                    : "Reset link ready"
+                  : "Invite link ready"}
+              </DialogTitle>
               <DialogDescription>
                 {isReset
                   ? "Send this link yourself — taskboard does not send email."
                   : "Send this link to the person yourself — taskboard does not send email."}
               </DialogDescription>
             </DialogHeader>
-            <div className="space-y-2 rounded-[var(--radius-md)] border border-warning/40 bg-warning-soft p-3">
+            <div
+              role="status"
+              className="space-y-2 rounded-[var(--radius-md)] border border-warning/40 bg-warning-soft p-3"
+            >
               <p className="text-sm font-medium text-ink pointer-coarse:text-[length:var(--tb-text-body)]">
                 Copy this link now — you will not be able to see it again.
               </p>
@@ -99,8 +102,11 @@ export function LinkReadyDialog({ link, onClose }: { link: ReadyLink | null; onC
                 ? "Expires in 7 days · Works once"
                 : `Role: ${roleLabel(link.role ?? "member")} · Expires in 7 days · Works once`}
             </p>
+            <span role="status" className="sr-only">
+              {copied ? "Link copied" : ""}
+            </span>
             <DialogFooter>
-              <Button variant="primary" onClick={onClose}>
+              <Button variant="primary" onClick={close}>
                 Done
               </Button>
             </DialogFooter>

@@ -5,6 +5,7 @@ import { errorMessage } from "../../api/client";
 import { useCreateToken, useRevokeToken, useTokens } from "../../api/hooks";
 import { copyText } from "../../lib/clipboard";
 import { formatRelativeTime } from "../../lib/date";
+import { useRequestGuard } from "../../lib/requestGuard";
 import {
   Badge,
   Button,
@@ -33,6 +34,7 @@ export function TokensSection({
   const { data: tokens = [], isLoading: tokensLoading } = useTokens();
   const createToken = useCreateToken();
   const revokeToken = useRevokeToken();
+  const guard = useRequestGuard();
   const { toast } = useToast();
 
   const [tokenName, setTokenName] = useState("");
@@ -63,13 +65,17 @@ export function TokensSection({
   const handleCreateToken = async (e: FormEvent) => {
     e.preventDefault();
     const name = tokenName.trim();
-    if (!name || createToken.isPending) return;
+    if (!name) return;
+    const claim = guard.begin();
+    if (!claim) return;
     try {
       const res = await createToken.mutateAsync({ name });
+      if (!claim.current()) return;
       onCreated({ id: res.record.id, token: res.token });
       setTokenName("");
       toast({ title: `Created key "${res.record.name}"`, variant: "success" });
     } catch (err) {
+      if (!claim.current()) return;
       toast({
         title: "Could not create key",
         description: errorMessage(err, "Failed to create agent key."),
@@ -79,6 +85,9 @@ export function TokensSection({
           title: (count) => `Could not update ${count} tokens`,
         },
       });
+    } finally {
+      if (claim.current()) createToken.reset();
+      claim.end();
     }
   };
 
@@ -160,26 +169,32 @@ export function TokensSection({
             <p className="text-sm font-medium text-ink">
               Copy this key now — you will not be able to see it again.
             </p>
-            <div className="flex items-center gap-2">
-              <code className="min-w-0 flex-1 overflow-x-auto rounded-[var(--radius-sm)] bg-surface-subtle px-2 py-1 font-mono text-xs text-ink">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <code className="min-w-0 overflow-x-auto rounded-[var(--radius-sm)] bg-surface-subtle px-2 py-1 font-mono text-xs text-ink sm:flex-1">
                 {createdToken.token}
               </code>
-              <Button size="sm" variant="secondary" onClick={() => void handleCopyToken(createdToken.token)}>
-                {copiedToken ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
-                    <span>Copied</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>Copy</span>
-                  </>
-                )}
-              </Button>
-              <Button size="sm" variant="ghost" onClick={onDismiss}>
-                Dismiss
-              </Button>
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => void handleCopyToken(createdToken.token)}
+                >
+                  {copiedToken ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-success" aria-hidden="true" />
+                      <span>Copied</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>Copy</span>
+                    </>
+                  )}
+                </Button>
+                <Button size="sm" variant="ghost" onClick={onDismiss}>
+                  Dismiss
+                </Button>
+              </div>
             </div>
           </div>
         )}

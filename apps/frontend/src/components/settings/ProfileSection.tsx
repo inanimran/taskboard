@@ -86,7 +86,7 @@ export function ProfileSection() {
               <Button
                 size="sm"
                 variant="ghost"
-                className="mt-1 px-0 text-accent hover:bg-transparent hover:text-accent-hover hover:underline"
+                className="mt-1 justify-start! px-0! text-accent! hover:bg-transparent! hover:text-accent-hover! active:bg-transparent! hover:underline"
                 disabled={updateSettings.isPending}
                 onClick={() => void chooseTimezone(offer)}
               >
@@ -102,10 +102,7 @@ export function ProfileSection() {
               >
                 Time format
               </span>
-              <span
-                className="text-xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]"
-                aria-live="polite"
-              >
+              <span className="text-xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]">
                 Example: {example}
               </span>
             </div>

@@ -3,6 +3,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../../../api/client";
 import { useUpdateUser } from "../../../api/hooks";
 import { focusField } from "../../../lib/focusField";
+import { useRequestGuard } from "../../../lib/requestGuard";
 import {
   Button,
   Dialog,
@@ -18,6 +19,7 @@ import { DIALOG_FORM, FIELD_ERROR, FIELD_LABEL } from "../formStyles";
 
 export function EditPersonDialog({ user, onClose }: { user: AdminUser | null; onClose: () => void }) {
   const updateUser = useUpdateUser();
+  const guard = useRequestGuard();
   const { toast } = useToast();
   const usernameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
@@ -45,6 +47,15 @@ export function EditPersonDialog({ user, onClose }: { user: AdminUser | null; on
     focusField((field === "username" ? usernameRef : emailRef).current);
   };
 
+  const close = () => {
+    guard.cancel();
+    updateUser.reset();
+    setFieldError(null);
+    setFieldMessage("");
+    setFormError(null);
+    onClose();
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     if (!user || !dirty || updateUser.isPending) return;
@@ -53,14 +64,18 @@ export function EditPersonDialog({ user, onClose }: { user: AdminUser | null; on
     setFormError(null);
     if (!trimmedUsername) return fail("username", "Enter a username.");
     if (!trimmedEmail) return fail("email", "Enter an email address.");
+    const claim = guard.begin();
+    if (!claim) return;
     try {
       const updated = await updateUser.mutateAsync({
         id: user.id,
         patch: { username: trimmedUsername, email: trimmedEmail },
       });
+      if (!claim.current()) return;
       toast({ title: `Updated ${updated.username}` });
-      onClose();
+      close();
     } catch (err) {
+      if (!claim.current()) return;
       if (isApiError(err) && err.status === 409) {
         const message = err.message.toLowerCase();
         if (message.includes("email")) fail("email", err.message);
@@ -72,6 +87,9 @@ export function EditPersonDialog({ user, onClose }: { user: AdminUser | null; on
       } else {
         setFormError(errorMessage(err, "Could not update the person. Try again."));
       }
+    } finally {
+      if (claim.current()) updateUser.reset();
+      claim.end();
     }
   };
 
@@ -80,7 +98,7 @@ export function EditPersonDialog({ user, onClose }: { user: AdminUser | null; on
       open={Boolean(user)}
       onOpenChange={(open) => {
         if (!open && updateUser.isPending) return;
-        if (!open) onClose();
+        if (!open) close();
       }}
     >
       {user && (
@@ -139,7 +157,7 @@ export function EditPersonDialog({ user, onClose }: { user: AdminUser | null; on
             </div>
             {formError && <FormAlert>{formError}</FormAlert>}
             <DialogFooter>
-              <Button variant="ghost" disabled={updateUser.isPending} onClick={onClose}>
+              <Button variant="ghost" disabled={updateUser.isPending} onClick={close}>
                 Cancel
               </Button>
               <Button type="submit" variant="primary" loading={updateUser.isPending} disabled={!dirty}>

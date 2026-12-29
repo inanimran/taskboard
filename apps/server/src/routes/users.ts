@@ -1,4 +1,4 @@
-import { withIdempotency } from "@taskboard/core";
+import { ServiceError, withIdempotency } from "@taskboard/core";
 import {
   adminSetUserPassword,
   canManageAccount,
@@ -16,6 +16,7 @@ import {
   type UserRole,
   type UserWithActivity,
   updateUserAdmin,
+  verifyPasswordById,
 } from "@taskboard/platform";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -73,6 +74,17 @@ function linkAudience(role: UserRole | null) {
   return { roles: rolesManaging(role), sessionsOnly: true };
 }
 
+function assertCanManageRole(actorRole: UserRole, targetRole: UserRole): void {
+  if (canManageAccount(actorRole, targetRole)) return;
+  const message =
+    targetRole === "owner"
+      ? "The owner role can't be given"
+      : targetRole === "admin"
+        ? "Only the owner can do that"
+        : "Only an admin can do that";
+  throw new ApiError(403, "forbidden", message);
+}
+
 async function linkAudienceFor(
   db: Parameters<typeof getUser>[0],
   link: Pick<UserLinkRecord, "kind" | "role" | "userId">,
@@ -109,6 +121,7 @@ export function userRoutes({ events }: { events: EventHub }) {
     const idempotencyKey = parseIdempotencyKey(c);
     const input = await parseBody(c, createUserSchema);
     const ctx = c.get("ctx");
+    assertCanManageRole(auth.user.role, input.role);
     if (idempotencyKey === undefined) {
       const user = await createUser(ctx.db, input, { actorId: auth.user.id });
       events.publish({
@@ -121,9 +134,21 @@ export function userRoutes({ events }: { events: EventHub }) {
       log.info({ component: "auth", userId: user.id }, "user created");
       return c.json(adminUser({ ...user, lastActivityAt: null }), 201);
     }
-    const outcome = await withIdempotency(
+    const outcome = await withIdempotency<UserWithActivity & { created: boolean }>(
       ctx,
-      { key: idempotencyKey, kind: "user", request: input },
+      {
+        key: idempotencyKey,
+        kind: "user",
+        // Passwords never go into the stored request hash; a replay checks the password separately.
+        request: { username: input.username, email: input.email, role: input.role },
+        verify: async (readCtx, row) => {
+          try {
+            return (await verifyPasswordById(readCtx.db, row.id, input.password)) !== null;
+          } catch {
+            return false;
+          }
+        },
+      },
       async (txCtx) => {
         const user = await createUser(txCtx.db, input, { actorId: auth.user.id });
         return { ...user, lastActivityAt: null, created: true };
@@ -217,6 +242,13 @@ export function userRoutes({ events }: { events: EventHub }) {
     const idempotencyKey = parseIdempotencyKey(c);
     const ctx = c.get("ctx");
     const input = await parseBody(c, linkCreateSchema);
+    if (input.kind === "invite") {
+      assertCanManageRole(auth.user.role, input.role);
+    } else {
+      const target = await getUser(ctx.db, input.userId);
+      if (!target) throw new ApiError(404, "not_found", "user not found");
+      assertCanManageRole(auth.user.role, target.role);
+    }
     type LinkOutcome = UserLinkRecord & { token: string; replacedId: string | null };
     let outcome: LinkOutcome;
     if (idempotencyKey === undefined) {
@@ -234,13 +266,17 @@ export function userRoutes({ events }: { events: EventHub }) {
           kind: "user_link",
           request: input,
           replace: async (txCtx, previousId) => {
-            const old = await revokeUserLink(txCtx.db, previousId, ctx.now(), {
+            const now = ctx.now();
+            const old = await revokeUserLink(txCtx.db, previousId, now, {
               actorId: auth.user.id,
             });
-            const created = await createUserLink(txCtx.db, input, ctx.now(), {
+            if (!old || old.expiresAt <= now.toISOString()) {
+              throw new ServiceError("idempotency_gone", "The original request is no longer available");
+            }
+            const created = await createUserLink(txCtx.db, input, now, {
               actorId: auth.user.id,
             });
-            return { ...created.record, token: created.token, replacedId: old?.id ?? null };
+            return { ...created.record, token: created.token, replacedId: old.id };
           },
         },
         async (txCtx) => {

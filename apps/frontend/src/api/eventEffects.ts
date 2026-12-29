@@ -55,6 +55,18 @@ export function settingEventPlan(id: string, action: string): EventQueryPlan | n
   };
 }
 
+/** Board changes that can change which active board is the caller's effective default. */
+export function boardEventChangesDefault(action: string): boolean {
+  return (
+    action === "created" ||
+    action === "archived" ||
+    action === "unarchived" ||
+    action === "deleted" ||
+    action === "restored" ||
+    action === "reordered"
+  );
+}
+
 /** What a personal board event (star or default) refreshes. */
 export function boardEventPlan(id: string, action: string): EventQueryPlan | null {
   if (action === "starred" || action === "unstarred") {

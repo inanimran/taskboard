@@ -29,6 +29,7 @@ export function useSetupStatus(enabled: boolean) {
 export function useSetupAccount() {
   const qc = useQueryClient();
   return useMutation({
+    gcTime: 0,
     meta: { ignoreUnauthorized: true },
     mutationFn: (input: SetupAccountInput) => api.auth.setup(input),
     onSuccess: (res) => {
@@ -47,6 +48,7 @@ export function useSetupAccount() {
 export function useLogin() {
   const qc = useQueryClient();
   return useMutation({
+    gcTime: 0,
     meta: { ignoreUnauthorized: true },
     mutationFn: ({ username, password }: { username: string; password: string }) =>
       api.auth.login(username, password),
@@ -60,6 +62,7 @@ export function useLogin() {
 export function useChangePassword() {
   const qc = useQueryClient();
   return useMutation({
+    gcTime: 0,
     // A wrong current password is a 401, which must not sign this browser out.
     meta: { ignoreUnauthorized: true },
     mutationFn: ({ current, next }: { current: string; next: string }) =>
@@ -73,6 +76,7 @@ export function useChangePassword() {
 export function useChangeUsername() {
   const qc = useQueryClient();
   return useMutation({
+    gcTime: 0,
     meta: { ignoreUnauthorized: true },
     mutationFn: ({ current, username }: { current: string; username: string }) =>
       api.auth.changeUsername({ current, username }),
@@ -88,6 +92,7 @@ export function useChangeUsername() {
 export function useChangeEmail() {
   const qc = useQueryClient();
   return useMutation({
+    gcTime: 0,
     meta: { ignoreUnauthorized: true },
     mutationFn: ({ current, email }: { current: string; email: string }) =>
       api.auth.changeEmail({ current, email }),

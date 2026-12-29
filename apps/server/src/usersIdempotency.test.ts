@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { idempotencyHash } from "@taskboard/core";
+import * as schema from "@taskboard/database/schema";
 import { describe, expect, it } from "vitest";
 import { json, sessionInit, setupApp, TEST_USER } from "./test-util";
 
@@ -156,5 +159,164 @@ describe("account creates with Idempotency-Key", () => {
       await app.request("/api/v1/users/links", { headers: { Cookie: cookie } }),
     );
     expect(listed.map((link) => link.id)).toEqual([second.link.id]);
+  });
+});
+
+describe("idempotency checks on account writes", () => {
+  it("checks the caller's current role before replaying user and link creates", async () => {
+    const { app, login } = await setupApp();
+    const { cookie: ownerCookie } = await login();
+
+    const admin = await json<{ id: string }>(
+      await app.request(
+        "/api/v1/users",
+        sessionInit(ownerCookie, "POST", {
+          username: "formeradmin",
+          email: "formeradmin@example.com",
+          password: "former admin password",
+          role: "admin",
+        }),
+      ),
+    );
+    const { cookie: adminCookie } = await login("formeradmin", "former admin password");
+    const personInput = {
+      username: "addbyadmin",
+      email: "addbyadmin@example.com",
+      password: "person password",
+      role: "member",
+    };
+    expect(
+      (
+        await app.request(
+          "/api/v1/users",
+          requestWithKey(adminCookie, "POST", personInput, "person-by-admin"),
+        )
+      ).status,
+    ).toBe(201);
+    const linkInput = { kind: "invite", role: "member" };
+    expect(
+      (
+        await app.request(
+          "/api/v1/users/links",
+          requestWithKey(adminCookie, "POST", linkInput, "link-by-admin"),
+        )
+      ).status,
+    ).toBe(201);
+
+    expect(
+      (await app.request(`/api/v1/users/${admin.id}`, sessionInit(ownerCookie, "PATCH", { role: "member" })))
+        .status,
+    ).toBe(200);
+
+    const personReplay = await app.request(
+      "/api/v1/users",
+      requestWithKey(adminCookie, "POST", personInput, "person-by-admin"),
+    );
+    expect(personReplay.status).toBe(403);
+    expect(await json(personReplay)).toMatchObject({ error: { code: "forbidden" } });
+    const linkReplay = await app.request(
+      "/api/v1/users/links",
+      requestWithKey(adminCookie, "POST", linkInput, "link-by-admin"),
+    );
+    expect(linkReplay.status).toBe(403);
+    expect(await json(linkReplay)).toMatchObject({ error: { code: "forbidden" } });
+  });
+
+  it("never hashes the password and rejects a retry with a different one", async () => {
+    const { app, db, login } = await setupApp();
+    const { cookie } = await login();
+    const input = {
+      username: "secretperson",
+      email: "secretperson@example.com",
+      password: "first secret password",
+      role: "member",
+    };
+    const first = await app.request("/api/v1/users", requestWithKey(cookie, "POST", input, "secret-person"));
+    expect(first.status).toBe(201);
+    const created = await json<{ id: string }>(first);
+
+    const rows = await db.select().from(schema.idempotencyKeys);
+    const row = rows.find((item) => item.key === "secret-person");
+    expect(row).toBeDefined();
+    const canonical = JSON.stringify({
+      email: input.email,
+      password: input.password,
+      role: input.role,
+      username: input.username,
+    });
+    const leaked = createHash("sha256").update(`user\n${canonical}`).digest("hex");
+    expect(row?.requestHash).not.toBe(leaked);
+    expect(row?.requestHash).toBe(
+      idempotencyHash("user", {
+        username: input.username,
+        email: input.email,
+        role: input.role,
+      }),
+    );
+
+    const samePassword = await app.request(
+      "/api/v1/users",
+      requestWithKey(cookie, "POST", input, "secret-person"),
+    );
+    expect(samePassword.status).toBe(201);
+    expect(await json(samePassword)).toMatchObject({ id: created.id });
+
+    const differentPassword = await app.request(
+      "/api/v1/users",
+      requestWithKey(cookie, "POST", { ...input, password: "second secret password" }, "secret-person"),
+    );
+    expect(differentPassword.status).toBe(409);
+    expect(await json(differentPassword)).toMatchObject({ error: { code: "idempotency_conflict" } });
+
+    const listed = await json<Array<{ username: string }>>(
+      await app.request("/api/v1/users", { headers: { Cookie: cookie } }),
+    );
+    expect(listed.filter((user) => user.username === "secretperson")).toHaveLength(1);
+  });
+
+  it("answers gone instead of minting again after the first link was used or revoked", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const invite = { kind: "invite", role: "member" };
+
+    const usedRes = await app.request(
+      "/api/v1/users/links",
+      requestWithKey(cookie, "POST", invite, "used-link-key"),
+    );
+    expect(usedRes.status).toBe(201);
+    const used = await json<{ link: { id: string }; path: string }>(usedRes);
+    const accepted = await app.request("/api/v1/auth/link/accept", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
+      body: JSON.stringify({
+        token: tokenOf(used.path),
+        username: "joinedperson",
+        email: "joinedperson@example.com",
+        password: "joined person password",
+      }),
+    });
+    expect(accepted.status).toBe(200);
+    const usedReplay = await app.request(
+      "/api/v1/users/links",
+      requestWithKey(cookie, "POST", invite, "used-link-key"),
+    );
+    expect(usedReplay.status).toBe(409);
+    expect(await json(usedReplay)).toMatchObject({ error: { code: "idempotency_gone" } });
+
+    const revokedRes = await app.request(
+      "/api/v1/users/links",
+      requestWithKey(cookie, "POST", invite, "revoked-link-key"),
+    );
+    expect(revokedRes.status).toBe(201);
+    const revoked = await json<{ link: { id: string } }>(revokedRes);
+    expect(
+      (await app.request(`/api/v1/users/links/${revoked.link.id}`, sessionInit(cookie, "DELETE"))).status,
+    ).toBe(204);
+    const revokedReplay = await app.request(
+      "/api/v1/users/links",
+      requestWithKey(cookie, "POST", invite, "revoked-link-key"),
+    );
+    expect(revokedReplay.status).toBe(409);
+    expect(await json(revokedReplay)).toMatchObject({ error: { code: "idempotency_gone" } });
   });
 });

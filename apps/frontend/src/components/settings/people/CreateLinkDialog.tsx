@@ -4,6 +4,7 @@ import { errorMessage } from "../../../api/client";
 import { useCreateUserLink } from "../../../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../../api/idempotency";
 import { randomId } from "../../../api/ownEvents";
+import { useRequestGuard } from "../../../lib/requestGuard";
 import { canPickAdminRole } from "../../../lib/settingsSections";
 import {
   Button,
@@ -33,6 +34,7 @@ export function CreateLinkDialog({
   const createLink = useCreateUserLink();
   const keyRef = useRef<{ signature: string; key: string } | null>(null);
   const suppressReturnFocus = useRef(false);
+  const guard = useRequestGuard();
   const [role, setRole] = useState<"member" | "admin">("member");
   const [error, setError] = useState<string | null>(null);
   const canPick = canPickAdminRole(actorRole);
@@ -46,9 +48,19 @@ export function CreateLinkDialog({
     suppressReturnFocus.current = false;
   }, [open]);
 
+  const close = () => {
+    guard.cancel();
+    createLink.reset();
+    setError(null);
+    keyRef.current = null;
+    suppressReturnFocus.current = false;
+    onOpenChange(false);
+  };
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (createLink.isPending) return;
+    const claim = guard.begin();
+    if (!claim) return;
     setError(null);
     const input = { kind: "invite" as const, role: effectiveRole };
     const signature = JSON.stringify(input);
@@ -58,10 +70,11 @@ export function CreateLinkDialog({
       const result = await sendIdempotent(
         key,
         (nextKey) => {
-          keyRef.current = { signature, key: nextKey };
+          if (claim.current()) keyRef.current = { signature, key: nextKey };
         },
         (idempotencyKey) => createLink.mutateAsync({ ...input, idempotencyKey }),
       );
+      if (!claim.current()) return;
       if (!result.ok) {
         setError(
           result.gone ? IDEMPOTENCY_GONE_MESSAGE : errorMessage(result.error, "Could not create the link."),
@@ -74,7 +87,10 @@ export function CreateLinkDialog({
       suppressReturnFocus.current = true;
       onCreated({ kind: "invite", role: effectiveRole, url });
     } catch (err) {
-      setError(errorMessage(err, "Could not create the link."));
+      if (claim.current()) setError(errorMessage(err, "Could not create the link."));
+    } finally {
+      if (claim.current()) createLink.reset();
+      claim.end();
     }
   };
 
@@ -83,7 +99,7 @@ export function CreateLinkDialog({
       open={open}
       onOpenChange={(next) => {
         if (!next && createLink.isPending) return;
-        onOpenChange(next);
+        if (!next) close();
       }}
     >
       <DialogContent
@@ -101,11 +117,11 @@ export function CreateLinkDialog({
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className={DIALOG_FORM} noValidate>
-          <div>
-            <label htmlFor="create-link-role" className={FIELD_LABEL}>
-              Role
-            </label>
-            {canPick ? (
+          {canPick ? (
+            <div>
+              <label htmlFor="create-link-role" className={FIELD_LABEL}>
+                Role
+              </label>
               <Select
                 id="create-link-role"
                 value={role}
@@ -116,15 +132,15 @@ export function CreateLinkDialog({
                 ]}
                 disabled={createLink.isPending}
               />
-            ) : (
-              <p className="text-sm text-ink-secondary pointer-coarse:text-[length:var(--tb-text-body)]">
-                Role: Member <span className="text-ink-muted">· Only the owner can add admins.</span>
-              </p>
-            )}
-          </div>
+            </div>
+          ) : (
+            <p className="text-sm text-ink-secondary pointer-coarse:text-[length:var(--tb-text-body)]">
+              Role: Member <span className="text-ink-muted">· Only the owner can add admins.</span>
+            </p>
+          )}
           {error && <FormAlert>{error}</FormAlert>}
           <DialogFooter>
-            <Button variant="ghost" disabled={createLink.isPending} onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" disabled={createLink.isPending} onClick={close}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={createLink.isPending}>

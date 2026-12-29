@@ -5,6 +5,7 @@ import { useCreateUser } from "../../../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../../api/idempotency";
 import { randomId } from "../../../api/ownEvents";
 import { focusField } from "../../../lib/focusField";
+import { useRequestGuard } from "../../../lib/requestGuard";
 import { canPickAdminRole } from "../../../lib/settingsSections";
 import {
   Button,
@@ -43,6 +44,7 @@ export function AddPersonDialog({
   const usernameRef = useRef<HTMLInputElement>(null);
   const emailRef = useRef<HTMLInputElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
+  const guard = useRequestGuard();
 
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
@@ -67,6 +69,16 @@ export function AddPersonDialog({
   const fail = (field: Field, message: string) => {
     setErrors((prev) => ({ ...prev, [field]: message }));
     focusField(refs[field].current);
+  };
+
+  const close = () => {
+    guard.cancel();
+    createUser.reset();
+    setPassword("");
+    setErrors({});
+    setFormError(null);
+    keyRef.current = null;
+    onOpenChange(false);
   };
 
   const handleError = (err: unknown, gone: boolean) => {
@@ -108,6 +120,8 @@ export function AddPersonDialog({
       password,
       role: canPick ? role : ("member" as const),
     };
+    const claim = guard.begin();
+    if (!claim) return;
     const signature = JSON.stringify(input);
     const key = keyRef.current?.signature === signature ? keyRef.current.key : randomId();
     keyRef.current = { signature, key };
@@ -115,10 +129,11 @@ export function AddPersonDialog({
       const result = await sendIdempotent(
         key,
         (nextKey) => {
-          keyRef.current = { signature, key: nextKey };
+          if (claim.current()) keyRef.current = { signature, key: nextKey };
         },
         (idempotencyKey) => createUser.mutateAsync({ ...input, idempotencyKey }),
       );
+      if (!claim.current()) return;
       if (!result.ok) {
         handleError(result.error, result.gone);
         return;
@@ -126,10 +141,13 @@ export function AddPersonDialog({
       keyRef.current = null;
       const created = result.value;
       toast({ title: `Added ${created.username}` });
-      onOpenChange(false);
+      close();
       onAdded(created);
     } catch (err) {
-      handleError(err, false);
+      if (claim.current()) handleError(err, false);
+    } finally {
+      if (claim.current()) createUser.reset();
+      claim.end();
     }
   };
 
@@ -138,7 +156,7 @@ export function AddPersonDialog({
       open={open}
       onOpenChange={(next) => {
         if (!next && createUser.isPending) return;
-        onOpenChange(next);
+        if (!next) close();
       }}
     >
       <DialogContent>
@@ -221,11 +239,11 @@ export function AddPersonDialog({
               </p>
             )}
           </div>
-          <div>
-            <label htmlFor="add-person-role" className={FIELD_LABEL}>
-              Role
-            </label>
-            {canPick ? (
+          {canPick ? (
+            <div>
+              <label htmlFor="add-person-role" className={FIELD_LABEL}>
+                Role
+              </label>
               <Select
                 id="add-person-role"
                 value={role}
@@ -236,15 +254,15 @@ export function AddPersonDialog({
                 ]}
                 disabled={createUser.isPending}
               />
-            ) : (
-              <p className="text-sm text-ink-secondary pointer-coarse:text-[length:var(--tb-text-body)]">
-                Role: Member <span className="text-ink-muted">· Only the owner can add admins.</span>
-              </p>
-            )}
-          </div>
+            </div>
+          ) : (
+            <p className="text-sm text-ink-secondary pointer-coarse:text-[length:var(--tb-text-body)]">
+              Role: Member <span className="text-ink-muted">· Only the owner can add admins.</span>
+            </p>
+          )}
           {formError && <FormAlert>{formError}</FormAlert>}
           <DialogFooter>
-            <Button variant="ghost" disabled={createUser.isPending} onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" disabled={createUser.isPending} onClick={close}>
               Cancel
             </Button>
             <Button type="submit" variant="primary" loading={createUser.isPending}>

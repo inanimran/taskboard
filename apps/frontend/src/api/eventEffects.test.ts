@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { accountEventQueryKeys, boardEventPlan, settingEventPlan } from "./eventEffects";
+import {
+  accountEventQueryKeys,
+  boardEventChangesDefault,
+  boardEventPlan,
+  settingEventPlan,
+} from "./eventEffects";
 import { queryKeys } from "./keys";
 
 describe("account event refreshes", () => {
@@ -88,5 +93,16 @@ describe("setting and board event refreshes", () => {
     expect(plan?.keys).not.toContainEqual(queryKeys.activity());
     expect(plan?.keys).not.toContainEqual(queryKeys.activityUnseen);
     expect(plan?.keys).not.toContainEqual(queryKeys.agentChanges);
+  });
+});
+
+describe("board lifecycle default refreshes", () => {
+  it("refreshes settings when an active board set or order can change the effective default", () => {
+    for (const action of ["created", "archived", "unarchived", "deleted", "restored", "reordered"]) {
+      expect(boardEventChangesDefault(action)).toBe(true);
+    }
+    for (const action of ["updated", "starred", "unstarred"]) {
+      expect(boardEventChangesDefault(action)).toBe(false);
+    }
   });
 });

@@ -3,13 +3,22 @@ import { useNavigate } from "@tanstack/react-router";
 import type { InspectedLink, MeResponse, User } from "@taskboard/client";
 import { useEffect, useRef, useState } from "react";
 import { api, errorMessage, isApiError } from "../api/client";
-import { useLogout } from "../api/hooks";
+import { useLogout, useMe } from "../api/hooks";
 import { queryKeys } from "../api/keys";
 import { AuthFrame } from "../components/AuthFrame";
 import { LinkInviteForm } from "../components/link/LinkInviteForm";
 import { LinkResetForm } from "../components/link/LinkResetForm";
 import { LinkInvalidView, LinkSignedInView, LinkThrottledView } from "../components/link/LinkStatusViews";
-import { classifyLinkError, gateLink, type LinkGate, tokenFromHash } from "../components/link/linkLogic";
+import {
+  classifyLinkError,
+  gateLink,
+  initialLinkRequest,
+  type LinkGate,
+  type LinkRequest,
+  linkAnswerIsCurrent,
+  nextLinkRequest,
+  tokenFromHash,
+} from "../components/link/linkLogic";
 import { hasFailedAdds } from "../components/quick-add/failedAdds";
 import { ServerAway } from "../components/states/ServerAway";
 import { hasUnsavedDraftText } from "../components/task-pane/drafts";
@@ -31,11 +40,7 @@ type Phase =
 
 let capturedToken: string | undefined;
 
-/** Reads the token once and takes it out of the address bar; it is kept only in memory. */
-function takeLinkToken(): string {
-  if (capturedToken !== undefined) return capturedToken;
-  const token = tokenFromHash(typeof window === "undefined" ? "" : window.location.hash);
-  capturedToken = token;
+function stripLinkHash(): void {
   if (typeof window !== "undefined" && window.location.hash) {
     window.history.replaceState(
       window.history.state,
@@ -43,6 +48,14 @@ function takeLinkToken(): string {
       `${window.location.pathname}${window.location.search}`,
     );
   }
+}
+
+/** Reads the token once and takes it out of the address bar; it is kept only in memory. */
+function takeLinkToken(): string {
+  if (capturedToken !== undefined) return capturedToken;
+  const token = tokenFromHash(typeof window === "undefined" ? "" : window.location.hash);
+  capturedToken = token;
+  stripLinkHash();
   return token;
 }
 
@@ -51,7 +64,10 @@ function forgetLinkToken(): void {
 }
 
 export function LinkPage() {
-  const [token] = useState(takeLinkToken);
+  const [request, setRequest] = useState<LinkRequest>(() => initialLinkRequest(takeLinkToken()));
+  const token = request.token;
+  const currentRequestRef = useRef(request);
+  currentRequestRef.current = request;
   const [phase, setPhase] = useState<Phase>(() =>
     token ? { kind: "checking" } : { kind: "invalid", signedIn: false },
   );
@@ -64,6 +80,7 @@ export function LinkPage() {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { toast } = useToast();
+  const { data: me } = useMe();
 
   useEffect(
     () => () => {
@@ -73,14 +90,41 @@ export function LinkPage() {
   );
 
   useEffect(() => {
+    const onHashChange = () => {
+      const next = nextLinkRequest(currentRequestRef.current, window.location.hash);
+      stripLinkHash();
+      if (!next) return;
+      currentRequestRef.current = next;
+      capturedToken = next.token;
+      silentRef.current = false;
+      setRetrying(false);
+      setSigningOut(false);
+      setSignOutError(null);
+      setAttempt(0);
+      setPhase({ kind: "checking" });
+      setRequest(next);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  useEffect(() => {
     if (!token) return;
+    const generation = request.generation;
+    const requestToken = token;
     let cancelled = false;
     const silent = silentRef.current;
     silentRef.current = false;
     if (!silent) setPhase({ kind: "checking" });
     void (async () => {
       const [meRes, linkRes] = await Promise.allSettled([api.auth.me(), api.auth.inspectLink(token)]);
-      if (cancelled) return;
+      if (
+        cancelled ||
+        !linkAnswerIsCurrent(generation, currentRequestRef.current.generation) ||
+        currentRequestRef.current.token !== requestToken
+      ) {
+        return;
+      }
       setRetrying(false);
       const meUnauthorized =
         meRes.status === "rejected" && isApiError(meRes.reason) && meRes.reason.status === 401;
@@ -119,7 +163,7 @@ export function LinkPage() {
     return () => {
       cancelled = true;
     };
-  }, [token, attempt]);
+  }, [request, token, attempt]);
 
   useEffect(() => {
     if (phase.kind !== "away") return;
@@ -189,11 +233,12 @@ export function LinkPage() {
   }
 
   if (phase.kind === "invalid") {
+    const signedIn = phase.signedIn || Boolean(me?.user);
     return (
       <AuthFrame>
         <LinkInvalidView
-          signedIn={phase.signedIn}
-          onBack={() => void navigate({ to: phase.signedIn ? "/" : "/login", replace: true })}
+          signedIn={signedIn}
+          onBack={() => void navigate({ to: signedIn ? "/" : "/login", replace: true })}
         />
       </AuthFrame>
     );

@@ -23,6 +23,7 @@ import { RoleDialog } from "../../components/settings/people/RoleDialog";
 import { SetPasswordDialog } from "../../components/settings/people/SetPasswordDialog";
 import { TurnOffDialog } from "../../components/settings/people/TurnOffDialog";
 import { activeKeyCount, linkIsOpen, peopleCounts, sortPeople } from "../../lib/peopleLogic";
+import { useRequestGuard } from "../../lib/requestGuard";
 import { canViewSharedSettings, showsAdminScope } from "../../lib/settingsSections";
 import { Button, Spinner, useToast } from "../../ui";
 
@@ -53,6 +54,7 @@ export function PeoplePage() {
   const allTokensQuery = useAllTokens(allowed);
   const updateUser = useUpdateUser();
   const createLink = useCreateUserLink();
+  const resetGuard = useRequestGuard();
   const { toast } = useToast();
 
   const [dialog, setDialog] = useState<PeopleDialog>(null);
@@ -125,6 +127,7 @@ export function PeoplePage() {
     resetting.current.add(user.id);
     const key = resetKeys.current.get(user.id) ?? randomId();
     resetKeys.current.set(user.id, key);
+    const claim = resetGuard.beginLatest();
     try {
       const created = await createLink.mutateAsync({
         kind: "reset",
@@ -132,6 +135,7 @@ export function PeoplePage() {
         idempotencyKey: key,
       });
       resetKeys.current.delete(user.id);
+      if (!claim.current()) return;
       setDialog({
         type: "link-ready",
         focus: `person:${user.id}`,
@@ -147,12 +151,15 @@ export function PeoplePage() {
       } else {
         resetKeys.current.delete(user.id);
       }
+      if (!claim.current()) return;
       toast({
         title: "Could not create the reset link",
         description: errorMessage(err, "Failed to create the reset link."),
         variant: "danger",
       });
     } finally {
+      if (claim.current()) createLink.reset();
+      claim.end();
       resetting.current.delete(user.id);
     }
   };
@@ -294,6 +301,9 @@ export function PeoplePage() {
         user={personDialog("keys")}
         tokens={allTokensQuery.data}
         loading={allTokensQuery.isLoading}
+        failed={allTokensQuery.isError}
+        retrying={allTokensQuery.isFetching}
+        onRetry={() => void allTokensQuery.refetch()}
         onClose={closeDialog}
       />
       <TurnOffDialog user={personDialog("turn-off")} onClose={closeDialog} />

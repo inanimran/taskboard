@@ -3,9 +3,12 @@ import { describe, expect, it } from "vitest";
 import {
   classifyLinkError,
   gateLink,
+  initialLinkRequest,
   initialLinkState,
   isInvalidLinkError,
   linkAddress,
+  linkAnswerIsCurrent,
+  nextLinkRequest,
   retryAfterSecondsFrom,
   tokenFromHash,
 } from "./linkLogic";
@@ -94,5 +97,21 @@ describe("link page states", () => {
       retryAfterSecondsFrom(new TaskboardApiError(429, "throttled", "Too many", { retryAfterSeconds: 12.2 })),
     ).toBe(13);
     expect(retryAfterSecondsFrom(new TaskboardApiError(429, "throttled", "Too many"))).toBe(60);
+  });
+});
+
+describe("link hash changes", () => {
+  it("starts again with a new token and ignores the old token's late answer", () => {
+    const first = initialLinkRequest("old-token");
+    expect(first).toEqual({ token: "old-token", generation: 0 });
+
+    const next = nextLinkRequest(first, "#new-token");
+    expect(next).toEqual({ token: "new-token", generation: 1 });
+    expect(nextLinkRequest(first, "#old-token")).toBeNull();
+    expect(nextLinkRequest(first, "")).toBeNull();
+    expect(nextLinkRequest(first, "#")).toBeNull();
+
+    expect(linkAnswerIsCurrent(first.generation, next?.generation ?? -1)).toBe(false);
+    expect(linkAnswerIsCurrent(next?.generation ?? -1, next?.generation ?? -1)).toBe(true);
   });
 });
