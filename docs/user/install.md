@@ -79,5 +79,6 @@ SECURE_COOKIES=true
 ```
 
 - The proxy must send `X-Forwarded-For` and `X-Forwarded-Proto`.
+- Without `TRUST_PROXY`, taskboard sees everyone as one address, so sign-in limits are shared.
 - Live updates use a connection that stays open. In nginx, turn off `proxy_buffering` for taskboard.
 - If the proxy runs in Docker, remove the port from `compose.yaml` and add taskboard to the proxy's network.

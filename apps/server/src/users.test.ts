@@ -560,6 +560,72 @@ describe("user links API", () => {
     expect((await attempt(link.token)).status).toBe(429);
   });
 
+  it("keeps earlier bad link tokens after a success without spending link attempts", async () => {
+    const linkThrottle = new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 });
+    const { app, login } = await setupApp({ trustProxy: 1, linkThrottle });
+    const { cookie } = await login();
+    const first = await createLink(app, cookie, { kind: "invite", role: "member" });
+    const second = await createLink(app, cookie, { kind: "invite", role: "member" });
+    const inspect = (token: string, ip: string) =>
+      app.request("/api/v1/auth/link", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Taskboard": "1",
+          "X-Forwarded-For": ip,
+        },
+        body: JSON.stringify({ token }),
+      });
+    const accept = (body: Record<string, unknown>, ip: string) =>
+      app.request("/api/v1/auth/link/accept", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Taskboard": "1",
+          "X-Forwarded-For": ip,
+        },
+        body: JSON.stringify(body),
+      });
+
+    const inspectIp = "198.51.100.50";
+    expect((await inspect("bad-one", inspectIp)).status).toBe(400);
+    expect((await inspect(first.token, inspectIp)).status).toBe(200);
+    expect((await inspect(first.token, inspectIp)).status).toBe(200);
+    expect((await inspect("bad-two", inspectIp)).status).toBe(400);
+    expect((await inspect("bad-three", inspectIp)).status).toBe(429);
+
+    const acceptIp = "198.51.100.51";
+    expect((await accept({ token: "bad-one" }, acceptIp)).status).toBe(400);
+    expect(
+      (
+        await accept(
+          {
+            token: first.token,
+            username: "invitee1",
+            email: "invitee1@example.com",
+            password: "correct horse",
+          },
+          acceptIp,
+        )
+      ).status,
+    ).toBe(200);
+    expect(
+      (
+        await accept(
+          {
+            token: second.token,
+            username: "invitee2",
+            email: "invitee2@example.com",
+            password: "correct horse",
+          },
+          acceptIp,
+        )
+      ).status,
+    ).toBe(200);
+    expect((await accept({ token: "bad-two" }, acceptIp)).status).toBe(400);
+    expect((await accept({ token: "bad-three" }, acceptIp)).status).toBe(429);
+  });
+
   it("revokes reset links on promotion and keeps them dead after demotion", async () => {
     const { app, login } = await setupApp();
     const { cookie: ownerCookie } = await login();

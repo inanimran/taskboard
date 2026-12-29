@@ -4,6 +4,13 @@ import { addAccount, json, sessionInit, setupApp, TEST_USER } from "./test-util"
 
 const NEW_PASSWORD = "new correct horse";
 
+function withIp(init: RequestInit, ip: string): RequestInit {
+  return {
+    ...init,
+    headers: { ...(init.headers as Record<string, string>), "X-Forwarded-For": ip },
+  };
+}
+
 describe("password change", () => {
   it("refuses a wrong current password and keeps the session", async () => {
     const { app, login } = await setupApp();
@@ -125,6 +132,77 @@ describe("signed-in password checks", () => {
       const res = await app.request(`/api/v1/auth/${endpoint}`, sessionInit(cookie, "POST", body));
       expect(res.status, endpoint).toBe(200);
     }
+  });
+
+  it("counts failed current passwords on the address without clearing them on success", async () => {
+    const throttle = new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 });
+    const { app, login } = await setupApp({ trustProxy: 1, throttle });
+    const { cookie } = await login();
+    const change = (current: string, username: string) =>
+      app.request(
+        "/api/v1/auth/username",
+        withIp(sessionInit(cookie, "POST", { current, username }), "198.51.100.40"),
+      );
+
+    expect((await change("wrong password", "first")).status).toBe(401);
+    expect((await change(TEST_USER.password, "first")).status).toBe(200);
+    expect((await change(TEST_USER.password, "second")).status).toBe(200);
+    expect((await change("wrong password", "third")).status).toBe(401);
+    expect((await change(TEST_USER.password, "third")).status).toBe(429);
+  });
+
+  it("clears the per-session password bucket after a correct current password", async () => {
+    const { app, login } = await setupApp({
+      trustProxy: 1,
+      accountThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+    });
+    const { cookie } = await login();
+    const change = (current: string, username: string) =>
+      app.request(
+        "/api/v1/auth/username",
+        withIp(sessionInit(cookie, "POST", { current, username }), "198.51.100.42"),
+      );
+
+    expect((await change("wrong password", "first")).status).toBe(401);
+    expect((await change(TEST_USER.password, "renamed")).status).toBe(200);
+    expect((await change("wrong password", "second")).status).toBe(401);
+    expect((await change("wrong password", "third")).status).toBe(401);
+    expect((await change("wrong password", "fourth")).status).toBe(429);
+  });
+
+  it("gives back address and session reservations when a password check cannot proceed", async () => {
+    const refused = await setupApp({
+      trustProxy: 1,
+      throttle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+      accountThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
+    });
+    const refusedSession = await refused.login();
+    const changeRefused = (current: string, ip: string) =>
+      refused.app.request(
+        "/api/v1/auth/password",
+        withIp(sessionInit(refusedSession.cookie, "POST", { current, next: NEW_PASSWORD }), ip),
+      );
+
+    expect((await changeRefused("wrong password", "198.51.100.41")).status).toBe(401);
+    expect((await changeRefused(TEST_USER.password, "198.51.100.43")).status).toBe(429);
+    const ip = { "X-Forwarded-For": "198.51.100.43" };
+    expect((await refused.login("nobody-1", "wrong password", ip)).res.status).toBe(401);
+    expect((await refused.login("nobody-2", "wrong password", ip)).res.status).toBe(401);
+
+    const thrown = await setupApp({
+      trustProxy: 1,
+      throttle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
+      accountThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
+    });
+    const thrownSession = await thrown.login();
+    const changeThrown = (current: string) =>
+      thrown.app.request(
+        "/api/v1/auth/password",
+        withIp(sessionInit(thrownSession.cookie, "POST", { current, next: NEW_PASSWORD }), "198.51.100.44"),
+      );
+
+    expect((await changeThrown("x".repeat(1100))).status).toBe(400);
+    expect((await changeThrown(TEST_USER.password)).status).toBe(200);
   });
 
   it("limits guesses with a stolen session in its own bucket across IPs", async () => {

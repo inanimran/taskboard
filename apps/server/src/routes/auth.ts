@@ -83,6 +83,7 @@ type AuthRouteDeps = {
   db: Db;
   now: () => Date;
   throttle: LoginThrottle;
+  addressAccountThrottle: LoginThrottle;
   usernameThrottle: LoginThrottle;
   accountThrottle: LoginThrottle;
   setupThrottle: LoginThrottle;
@@ -99,6 +100,7 @@ export function authRoutes({
   db,
   now,
   throttle,
+  addressAccountThrottle,
   usernameThrottle,
   accountThrottle,
   setupThrottle,
@@ -112,6 +114,7 @@ export function authRoutes({
 }: AuthRouteDeps) {
   const app = new Hono<AppEnv>();
   let activeSetupCode = setupCode ?? null;
+  let warnedProxyHeader = false;
 
   function requestOrigin(c: Context<AppEnv>): { origin?: string } {
     const origin = parseClientId(c.req.header("x-taskboard-client"));
@@ -192,7 +195,7 @@ export function authRoutes({
         ),
       };
     }
-    throttle.succeed(ipKey);
+    throttle.release(ipKey, at);
     accountThrottle.succeed(accountKey);
     return { ok: true, passwordHash: verified.passwordHash };
   }
@@ -270,6 +273,13 @@ export function authRoutes({
         403,
       );
     }
+    if (trustProxy === 0 && !warnedProxyHeader && c.req.header("x-forwarded-for") !== undefined) {
+      warnedProxyHeader = true;
+      log.warn(
+        { component: "auth" },
+        "requests come through a proxy but TRUST_PROXY is 0, so everyone shares one address for sign-in limits",
+      );
+    }
 
     const ip = clientIp(c, trustProxy);
     const ipKey = throttleIp(ip);
@@ -280,13 +290,20 @@ export function authRoutes({
 
     const { username, password } = await parseBody(c, loginSchema);
     const userKey = await loginThrottleKey(db, username);
-    // Reserve both attempts before the async password check so parallel guesses cannot exceed the
-    // limits: the attempt is counted now and cleared on success.
+    const addressAccountKey = `${ipKey}|${userKey}`;
+    // Reserve all attempts before the async password check so parallel guesses cannot exceed the
+    // limits: the attempt is counted now and released on success.
     const ipNow = throttle.reserve(ipKey, at);
     if (!ipNow.allowed) return throttleReply(c, ipNow);
+    const addressAccountNow = addressAccountThrottle.reserve(addressAccountKey, at);
+    if (!addressAccountNow.allowed) {
+      throttle.release(ipKey, at);
+      return throttleReply(c, addressAccountNow);
+    }
     const userNow = usernameThrottle.reserve(userKey, at);
     if (!userNow.allowed) {
       throttle.release(ipKey, at);
+      addressAccountThrottle.release(addressAccountKey, at);
       return throttleReply(c, userNow);
     }
 
@@ -295,6 +312,7 @@ export function authRoutes({
       signedIn = await loginWithSession(db, username, password, at);
     } catch (err) {
       throttle.release(ipKey, at);
+      addressAccountThrottle.release(addressAccountKey, at);
       usernameThrottle.release(userKey, at);
       throw err;
     }
@@ -305,8 +323,9 @@ export function authRoutes({
         401,
       );
     }
-    throttle.succeed(ipKey);
+    addressAccountThrottle.succeed(addressAccountKey);
     usernameThrottle.succeed(userKey);
+    throttle.release(ipKey, at);
 
     await endExistingSession(c, signedIn.user.id);
     setSessionCookie(c, signedIn.sessionToken, { secureCookies, trustProxy });
@@ -445,7 +464,7 @@ export function authRoutes({
       }
       throw err;
     }
-    linkThrottle.succeed(ipKey);
+    linkThrottle.release(ipKey, at);
     return c.json(inspected);
   });
 
@@ -511,7 +530,6 @@ export function authRoutes({
       throw err;
     }
     linkFormThrottle.succeed(formKey);
-    linkThrottle.succeed(ipKey);
 
     await endExistingSession(c, accepted.user.id);
     setSessionCookie(c, accepted.sessionToken, { secureCookies, trustProxy });

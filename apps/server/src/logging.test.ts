@@ -423,6 +423,26 @@ describe("sign-in logging", () => {
     });
   });
 
+  it("warns once when login requests carry X-Forwarded-For without TRUST_PROXY", async () => {
+    const message =
+      "requests come through a proxy but TRUST_PROXY is 0, so everyone shares one address for sign-in limits";
+    const forwarded = "203.0.113.77";
+    const { lines, records } = capture();
+    const { login } = await setupApp();
+    const headers = { "X-Forwarded-For": forwarded };
+    expect((await login(TEST_USER.username, TEST_USER.password, headers)).res.status).toBe(200);
+    expect((await login(TEST_USER.username, TEST_USER.password, headers)).res.status).toBe(200);
+    const warnings = records().filter((line) => line.msg === message);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toMatchObject({ level: "warn", component: "auth" });
+    expect(lines.join("")).not.toContain(forwarded);
+
+    const trusted = capture();
+    const trustedApp = await setupApp({ trustProxy: 1 });
+    expect((await trustedApp.login(TEST_USER.username, TEST_USER.password, headers)).res.status).toBe(200);
+    expect(trusted.records().some((line) => line.msg === message)).toBe(false);
+  });
+
   it("names the target user id on user, link and password logs", async () => {
     const { lines, records } = capture();
     const { app, login } = await setupApp({ linkThrottle: new LoginThrottle({ maxAttempts: 50 }) });

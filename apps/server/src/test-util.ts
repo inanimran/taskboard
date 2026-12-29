@@ -12,6 +12,7 @@ export const TEST_USER = { username: "alex", email: "alex@example.com", password
 export async function setupApp(
   opts: {
     throttle?: LoginThrottle;
+    addressAccountThrottle?: LoginThrottle;
     usernameThrottle?: LoginThrottle;
     accountThrottle?: LoginThrottle;
     linkThrottle?: LoginThrottle;
@@ -31,6 +32,7 @@ export async function setupApp(
     db,
     events,
     throttle: opts.throttle,
+    addressAccountThrottle: opts.addressAccountThrottle,
     usernameThrottle: opts.usernameThrottle,
     accountThrottle: opts.accountThrottle,
     linkThrottle: opts.linkThrottle,

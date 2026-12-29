@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
 import { sessions, type UserRole, userLinks, users } from "@taskboard/database/schema";
 import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
@@ -603,7 +603,9 @@ function loginWhere(identifier: string) {
 export async function loginThrottleKey(db: Db, identifier: string): Promise<string> {
   const normalized = identifier.trim().toLowerCase();
   const [row] = await db.select({ id: users.id }).from(users).where(loginWhere(normalized)).limit(1);
-  return `user:${row?.id ?? normalized}`;
+  if (row) return `user:${row.id}`;
+  const digest = createHash("sha256").update(normalized).digest("hex");
+  return `unknown:${digest}`;
 }
 
 export type VerifiedLogin = { user: User; passwordHash: string };

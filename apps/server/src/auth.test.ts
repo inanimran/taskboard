@@ -338,6 +338,122 @@ describe("auth", () => {
     expect(statuses.filter((status) => status === 429)).toHaveLength(7);
   });
 
+  it("limits bad passwords per address and account without locking other accounts or addresses", async () => {
+    const { db, login } = await setupApp({ trustProxy: 1 });
+    await addAccount(db, "bob", "bob password");
+    const same = { "X-Forwarded-For": "198.51.100.10" };
+    for (let i = 0; i < 5; i++) {
+      expect((await login(TEST_USER.username, "wrong password", same)).res.status).toBe(401);
+    }
+    expect((await login(TEST_USER.username, TEST_USER.password, same)).res.status).toBe(429);
+    expect((await login("bob", "bob password", same)).res.status).toBe(200);
+    expect(
+      (await login(TEST_USER.username, TEST_USER.password, { "X-Forwarded-For": "198.51.100.11" })).res
+        .status,
+    ).toBe(200);
+  });
+
+  it("counts a username and its email together per address and account", async () => {
+    const { login } = await setupApp({ trustProxy: 1 });
+    const ip = { "X-Forwarded-For": "198.51.100.12" };
+    for (let i = 0; i < 3; i++) {
+      expect((await login(TEST_USER.username, "wrong password", ip)).res.status).toBe(401);
+    }
+    for (let i = 0; i < 2; i++) {
+      expect((await login(TEST_USER.email, "wrong password", ip)).res.status).toBe(401);
+    }
+    expect((await login(TEST_USER.email, TEST_USER.password, ip)).res.status).toBe(429);
+  });
+
+  it("does not reset the address count after a successful sign-in to another account", async () => {
+    const throttle = new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 });
+    const { db, login } = await setupApp({ trustProxy: 1, throttle });
+    await addAccount(db, "bob", "bob password");
+    const ip = { "X-Forwarded-For": "198.51.100.13" };
+    expect((await login("bob", "wrong password", ip)).res.status).toBe(401);
+    expect((await login(TEST_USER.username, TEST_USER.password, ip)).res.status).toBe(200);
+    expect((await login("bob", "wrong password", ip)).res.status).toBe(401);
+    expect((await login("bob", "bob password", ip)).res.status).toBe(429);
+  });
+
+  it("does not spend the address bucket when a later limiter refuses", async () => {
+    const { db, login } = await setupApp({ trustProxy: 1 });
+    await addAccount(db, "bob", "bob password");
+    const ip = { "X-Forwarded-For": "198.51.100.14" };
+    for (let i = 0; i < 94; i++) {
+      expect((await login(`nobody-${i}`, "wrong password", ip)).res.status).toBe(401);
+    }
+    for (let i = 0; i < 5; i++) {
+      expect((await login("bob", "wrong password", ip)).res.status).toBe(401);
+    }
+    expect((await login("bob", "bob password", ip)).res.status).toBe(429);
+    expect((await login("nobody-after", "wrong password", ip)).res.status).toBe(401);
+  }, 30_000);
+
+  it("gives back address and address+account reservations when the username limiter refuses", async () => {
+    const ipA = { "X-Forwarded-For": "198.51.100.60" };
+    const ipB = { "X-Forwarded-For": "198.51.100.61" };
+    const noAddress = await setupApp({
+      trustProxy: 1,
+      throttle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+      usernameThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
+    });
+    expect((await noAddress.login(TEST_USER.username, "wrong password", ipA)).res.status).toBe(401);
+    expect((await noAddress.login(TEST_USER.username, "wrong password", ipB)).res.status).toBe(429);
+    expect((await noAddress.login("nobody-1", "wrong password", ipB)).res.status).toBe(401);
+    expect((await noAddress.login("nobody-2", "wrong password", ipB)).res.status).toBe(401);
+
+    let now = new Date("2026-01-01T00:00:00.000Z");
+    const noAccount = await setupApp({
+      trustProxy: 1,
+      now: () => now,
+      addressAccountThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+      usernameThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 1_000 }),
+    });
+    expect((await noAccount.login(TEST_USER.username, "wrong password", ipA)).res.status).toBe(401);
+    expect((await noAccount.login(TEST_USER.username, "wrong password", ipB)).res.status).toBe(429);
+    now = new Date(now.getTime() + 2_000);
+    expect((await noAccount.login(TEST_USER.username, "wrong password", ipB)).res.status).toBe(401);
+    now = new Date(now.getTime() + 2_000);
+    expect((await noAccount.login(TEST_USER.username, "wrong password", ipB)).res.status).toBe(401);
+  });
+
+  it("caps parallel guesses by the address+account and username limits", async () => {
+    const perAddress = await setupApp({
+      trustProxy: 1,
+      throttle: new LoginThrottle({ maxAttempts: 1000, windowMs: 60_000 }),
+      addressAccountThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+      usernameThrottle: new LoginThrottle({ maxAttempts: 1000, windowMs: 60_000 }),
+    });
+    const oneAddress = await Promise.all(
+      Array.from({ length: 10 }, () =>
+        perAddress.login(TEST_USER.username, "wrong password", {
+          "X-Forwarded-For": "198.51.100.70",
+        }),
+      ),
+    );
+    const oneStatuses = oneAddress.map((item) => item.res.status);
+    expect(oneStatuses.filter((status) => status === 401)).toHaveLength(2);
+    expect(oneStatuses.filter((status) => status === 429)).toHaveLength(8);
+
+    const perAccount = await setupApp({
+      trustProxy: 1,
+      throttle: new LoginThrottle({ maxAttempts: 1000, windowMs: 60_000 }),
+      addressAccountThrottle: new LoginThrottle({ maxAttempts: 1000, windowMs: 60_000 }),
+      usernameThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+    });
+    const manyAddresses = await Promise.all(
+      Array.from({ length: 10 }, (_, index) =>
+        perAccount.login(TEST_USER.username, "wrong password", {
+          "X-Forwarded-For": `198.51.100.${index + 80}`,
+        }),
+      ),
+    );
+    const manyStatuses = manyAddresses.map((item) => item.res.status);
+    expect(manyStatuses.filter((status) => status === 401)).toHaveLength(2);
+    expect(manyStatuses.filter((status) => status === 429)).toHaveLength(8);
+  });
+
   it("ignores spoofed X-Forwarded-For hops to the left of the trusted proxy hop", async () => {
     const { login } = await setupApp({
       trustProxy: 1,
@@ -468,17 +584,19 @@ describe("auth", () => {
     expect(deleted.headers.get("cache-control")).toBe("no-store");
   });
 
-  it("gives back a reserved login attempt when the database fails during verification", async () => {
+  it("gives back reserved login attempts when the database fails during verification", async () => {
     const throttle = new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 });
-    const { app, login, db } = await setupApp({ throttle });
+    const { app, login, db } = await setupApp({
+      throttle,
+      addressAccountThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
+      usernameThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
+    });
     const target = db as unknown as { select: (...args: unknown[]) => unknown };
     const realSelect = target.select.bind(db);
-    let failNext = true;
+    let selects = 0;
     target.select = (...args: unknown[]) => {
-      if (failNext) {
-        failNext = false;
-        throw new Error("database unavailable");
-      }
+      selects += 1;
+      if (selects === 2) throw new Error("database unavailable");
       return realSelect(...args);
     };
 
@@ -498,12 +616,10 @@ describe("auth", () => {
 
     const target = db as unknown as { select: (...args: unknown[]) => unknown };
     const realSelect = target.select.bind(db);
-    let failNext = true;
+    let selects = 0;
     target.select = (...args: unknown[]) => {
-      if (failNext) {
-        failNext = false;
-        throw new Error("database unavailable");
-      }
+      selects += 1;
+      if (selects === 2) throw new Error("database unavailable");
       return realSelect(...args);
     };
 

@@ -44,6 +44,7 @@ export type CreateAppDeps = {
   db: Db;
   now?: () => Date;
   throttle?: LoginThrottle;
+  addressAccountThrottle?: LoginThrottle;
   usernameThrottle?: LoginThrottle;
   accountThrottle?: LoginThrottle;
   events: EventHub;
@@ -69,7 +70,9 @@ export type CreateAppDeps = {
 export async function createApp(deps: CreateAppDeps) {
   const { db, events } = deps;
   const now = deps.now ?? (() => new Date());
-  const throttle = deps.throttle ?? new LoginThrottle();
+  // Generous because many people can share one address; the per-account limit does the real work.
+  const throttle = deps.throttle ?? new LoginThrottle({ maxAttempts: 100, windowMs: 15 * 60_000 });
+  const addressAccountThrottle = deps.addressAccountThrottle ?? new LoginThrottle();
   const usernameThrottle =
     deps.usernameThrottle ?? new LoginThrottle({ maxAttempts: 20, windowMs: 15 * 60_000 });
   const accountThrottle = deps.accountThrottle ?? new LoginThrottle();
@@ -77,7 +80,8 @@ export async function createApp(deps: CreateAppDeps) {
   // All addresses together: generous, so a stranger's wrong guesses can't keep the owner out.
   const setupCodeThrottle =
     deps.setupCodeThrottle ?? new LoginThrottle({ maxAttempts: 100, windowMs: 15 * 60_000 });
-  const linkThrottle = deps.linkThrottle ?? new LoginThrottle();
+  // Generous because many people can share one address; link tokens are long random values.
+  const linkThrottle = deps.linkThrottle ?? new LoginThrottle({ maxAttempts: 100, windowMs: 15 * 60_000 });
   const linkFormThrottle =
     deps.linkFormThrottle ?? new LoginThrottle({ maxAttempts: 50, windowMs: 60 * 60_000 });
   const secureCookies = deps.secureCookies ?? false;
@@ -185,6 +189,7 @@ export async function createApp(deps: CreateAppDeps) {
       db,
       now,
       throttle,
+      addressAccountThrottle,
       usernameThrottle,
       accountThrottle,
       setupThrottle,
