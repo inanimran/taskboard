@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { and, asc, eq, getTableColumns, isNull, sql } from "drizzle-orm";
-import { getAgentSeenCursor } from "../agentSeen";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { getAgentSeenCursor, membershipOf } from "../agentSeen";
 import type { DefaultStage } from "../constants";
 import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { normalizeBoardKey, suggestBoardKey } from "../identifiers";
@@ -14,10 +14,11 @@ import { lockBoard, lockBoardList, lockBoards } from "./locks";
 import { diff, nextBoardPosition } from "./shared";
 import { assertBoardKeyFree, resolveBoardIdForKey, retireBoardKey, uniqueBoardKey } from "./taskIdentifiers";
 import { batchIdOf, restoreBatch, softDelete } from "./trash";
+import { shownColumns } from "./util";
 
-type BoardRow = typeof schema.boards.$inferSelect;
+type BoardRow = Omit<typeof schema.boards.$inferSelect, "workspaceId">;
 export type Board = BoardRow & { starred: boolean; isDefault: boolean };
-export type BoardStage = typeof schema.boardStages.$inferSelect;
+export type BoardStage = Omit<typeof schema.boardStages.$inferSelect, "workspaceId">;
 
 export const DEFAULT_BOARD_NAME = "Personal";
 
@@ -32,6 +33,7 @@ const B = schema.boards;
 const S = schema.boardStages;
 const A = schema.tasks;
 const STARS = schema.userBoardStars;
+const MEMBERS = schema.workspaceMembers;
 const liveBoards = isNull(B.deletedAt);
 
 function starredSql(ctx: Ctx) {
@@ -42,7 +44,7 @@ function starredSql(ctx: Ctx) {
 
 function boardSelection(ctx: Ctx) {
   return {
-    ...getTableColumns(B),
+    ...shownColumns(B),
     starred: starredSql(ctx),
     isDefault: sql<boolean>`coalesce(${B.id} = ${defaultBoardIdSql(ctx.userId)}, false)`,
   };
@@ -51,7 +53,7 @@ function boardSelection(ctx: Ctx) {
 /** The first live stage of a board (where new tasks and recurrence occurrences land). */
 export async function firstStage(ctx: Ctx, boardId: string): Promise<BoardStage | null> {
   const [row] = await ctx.db
-    .select()
+    .select(shownColumns(S))
     .from(S)
     .where(and(eq(S.boardId, boardId), isNull(S.deletedAt)))
     .orderBy(asc(S.position), asc(S.createdAt))
@@ -61,7 +63,7 @@ export async function firstStage(ctx: Ctx, boardId: string): Promise<BoardStage 
 
 async function liveStages(ctx: Ctx, boardId: string): Promise<BoardStage[]> {
   return await ctx.db
-    .select()
+    .select(shownColumns(S))
     .from(S)
     .where(and(eq(S.boardId, boardId), isNull(S.deletedAt)))
     .orderBy(asc(S.position), asc(S.createdAt));
@@ -108,7 +110,7 @@ async function readBoards(ctx: Ctx, opts: { includeArchived?: boolean }): Promis
   const where = opts.includeArchived ? liveBoards : and(liveBoards, isNull(B.archivedAt));
   const base = ctx.db
     .select({
-      ...getTableColumns(B),
+      ...shownColumns(B),
       starred: ctx.userId ? sql<boolean>`${STARS.userId} is not null` : sql<boolean>`false`,
       isDefault: sql<boolean>`coalesce(${B.id} = ${defaultBoardIdSql(ctx.userId)}, false)`,
     })
@@ -236,7 +238,7 @@ export async function createBoard(
         createdAt: nowIso,
         updatedAt: nowIso,
       });
-      const [stage] = await ctx.db.select().from(S).where(eq(S.id, stageId)).limit(1);
+      const [stage] = await ctx.db.select(shownColumns(S)).from(S).where(eq(S.id, stageId)).limit(1);
       if (!stage) throw new ServiceError("not_found", "Stage not found");
       emitChange(ctx, { entity: "stage", id: stageId, boardId: id, action: "created" });
       await logActivity(ctx, { boardId: id, action: "board_stage.created", details: { name: stage.name } });
@@ -339,8 +341,8 @@ export async function starBoard(ctx: Ctx, id: string, starred: boolean): Promise
 
 /**
  * Writes the caller's stored default board (or clears it) inside a transaction. Locks the chosen
- * board share and then the state row, checks the board is live and active, and fills in a missing
- * seen marker so a state row created here never hides agent changes. Returns the board id or null.
+ * board share and then the membership, checks the board is live and active, and fills in a missing
+ * seen marker. Returns the board id or null.
  */
 export async function writeDefaultBoard(ctx: Ctx, idOrKey: string | null): Promise<string | null> {
   if (!ctx.userId) throw new ServiceError("forbidden", "A default board belongs to an account");
@@ -356,39 +358,28 @@ export async function writeDefaultBoard(ctx: Ctx, idOrKey: string | null): Promi
   }
   const nowIso = ctx.now().toISOString();
   const marker = await getAgentSeenCursor(ctx);
-  await ctx.db
-    .insert(schema.userWorkspaceState)
-    .values({
-      userId,
-      defaultBoardId: id,
-      agentSeenAt: marker?.at ?? nowIso,
-      agentSeenSeq: marker?.seq ?? 0,
-      updatedAt: nowIso,
-    })
-    .onConflictDoNothing();
   const [state] = await ctx.db
     .select({
-      defaultBoardId: schema.userWorkspaceState.defaultBoardId,
-      agentSeenAt: schema.userWorkspaceState.agentSeenAt,
-      agentSeenSeq: schema.userWorkspaceState.agentSeenSeq,
+      defaultBoardId: MEMBERS.defaultBoardId,
+      agentSeenAt: MEMBERS.agentSeenAt,
+      agentSeenSeq: MEMBERS.agentSeenSeq,
     })
-    .from(schema.userWorkspaceState)
-    .where(eq(schema.userWorkspaceState.userId, userId))
+    .from(MEMBERS)
+    .where(membershipOf(userId))
     .limit(1)
     .for("no key update");
-  if (!state) throw new ServiceError("not_found", "Workspace state not found");
+  if (!state) throw new ServiceError("not_found", "That account is not in the workspace");
   const markerMissing = state.agentSeenAt === null || state.agentSeenSeq === null;
   const changed = state.defaultBoardId !== id;
   if (changed || markerMissing) {
     await ctx.db
-      .update(schema.userWorkspaceState)
+      .update(MEMBERS)
       .set({
         defaultBoardId: id,
         agentSeenAt: state.agentSeenAt ?? marker?.at ?? nowIso,
         agentSeenSeq: state.agentSeenSeq === null ? (marker?.seq ?? 0) : Number(state.agentSeenSeq),
-        updatedAt: nowIso,
       })
-      .where(eq(schema.userWorkspaceState.userId, userId));
+      .where(membershipOf(userId));
   }
   if (changed && id !== null) {
     emitChange(ctx, {

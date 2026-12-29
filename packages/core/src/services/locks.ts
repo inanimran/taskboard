@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { dbErrorCode } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { eq, or, type SQL, sql } from "drizzle-orm";
+import { or, type SQL, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { type Ctx, StartOver, txLocks } from "../ctx";
 import { type Board, requireBoard, resolveBoardId } from "./boards";
@@ -169,14 +169,4 @@ export async function lockIdempotencyKey(ctx: Ctx, scope: string, key: string): 
   txLocks(ctx, "lockIdempotencyKey");
   const hash = createHash("sha256").update(`${scope}\n${key}`).digest().readBigInt64BE(0);
   await ctx.db.execute(sql`select pg_advisory_xact_lock(${hash.toString()}::bigint)`);
-}
-
-/** Locks one stored setting that a write compares with before replacing it. */
-export async function lockSetting(ctx: Ctx, key: string): Promise<void> {
-  txLocks(ctx, "lockSetting");
-  await ctx.db
-    .select({ key: schema.settings.key })
-    .from(schema.settings)
-    .where(eq(schema.settings.key, key))
-    .for("no key update");
 }

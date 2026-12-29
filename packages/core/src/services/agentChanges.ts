@@ -4,6 +4,7 @@ import { desc, eq, inArray, lte } from "drizzle-orm";
 import {
   getAgentSeenCursor,
   markerFromAccountCreation,
+  membershipOf,
   storeAgentSeenCursor,
   storedAgentSeenCursor,
 } from "../agentSeen";
@@ -611,26 +612,22 @@ export async function markAgentChangesSeen(ctx: Ctx, input: AgentSeenInput): Pro
       throw new ServiceError("invalid", "Pass at (ISO time) or eventId");
     }
 
-    // Make sure the state row exists before locking it; keep its other fields.
-    const nowIso = ctx.now().toISOString();
-    await ctx.db
-      .insert(schema.userWorkspaceState)
-      .values({ userId, updatedAt: nowIso })
-      .onConflictDoNothing();
-    await ctx.db
-      .select({ userId: schema.userWorkspaceState.userId })
-      .from(schema.userWorkspaceState)
-      .where(eq(schema.userWorkspaceState.userId, userId))
+    // Lock the membership that holds the marker, so two marks cannot move it back.
+    const [member] = await ctx.db
+      .select({ userId: schema.workspaceMembers.userId })
+      .from(schema.workspaceMembers)
+      .where(membershipOf(userId))
       .for("no key update");
+    if (!member) throw new ServiceError("forbidden", "An account is needed to mark changes seen");
     const stored = await storedAgentSeenCursor(ctx.db, userId);
     if (stored) {
       if (candidate.seq <= stored.seq) return await getSettings(ctx);
     } else {
-      const creation = await markerFromAccountCreation(ctx.db, userId, nowIso);
+      const creation = await markerFromAccountCreation(ctx.db, userId, ctx.now().toISOString());
       if (candidate.seq < creation.seq) return await getSettings(ctx);
     }
 
-    await storeAgentSeenCursor(ctx, candidate, nowIso);
+    await storeAgentSeenCursor(ctx, candidate);
     emitChange(ctx, {
       entity: "setting",
       id: "agentSeenAt",

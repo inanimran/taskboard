@@ -14,7 +14,7 @@ const PREFIX_LENGTH = 8;
 /** lastUsedAt is a display hint; writing it on every request would be wasted work. */
 const LAST_USED_THROTTLE_MS = 60_000;
 
-export type ApiTokenRecord = Omit<typeof apiTokens.$inferSelect, "tokenHash">;
+export type ApiTokenRecord = Omit<typeof apiTokens.$inferSelect, "tokenHash" | "workspaceId">;
 export type ListedApiToken = ApiTokenRecord & { username: string };
 
 /** Mints an API token. The raw token is returned once; only its SHA-256 hash is stored. */

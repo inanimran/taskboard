@@ -34,6 +34,8 @@ user, set `DATABASE_URL` in `.env` (for example `postgres://user:password@host:5
 - Connect directly to Postgres, not through a transaction pooler such as PgBouncer: taskboard holds a lock on its
   database connection.
 - Allow at least 12 connections for taskboard.
+- taskboard turns on the extensions `pg_trgm` and `btree_gin`, which come with Postgres. Some systems put them in a
+  separate package, often named `postgresql-contrib`.
 - For TLS, add `?sslmode=` with the mode your server needs (for example `?sslmode=require`) to `DATABASE_URL`.
 
 ## Another port

@@ -9,7 +9,7 @@ export function defaultBoardIdSql(userId: string | null) {
   if (userId) {
     return sql<
       string | null
-    >`(select b2.id from boards b2 where b2.deleted_at is null and b2.archived_at is null order by case when b2.id = (select ws.default_board_id from user_workspace_state ws where ws.user_id = ${userId}) then 0 else 1 end, b2.position asc, b2.created_at asc, b2.id collate "C" asc limit 1)`;
+    >`(select b2.id from boards b2 where b2.deleted_at is null and b2.archived_at is null order by case when b2.id = (select m.default_board_id from workspace_members m where m.workspace_id = ${schema.ONLY_WORKSPACE_ID} and m.user_id = ${userId}) then 0 else 1 end, b2.position asc, b2.created_at asc, b2.id collate "C" asc limit 1)`;
   }
   return sql<
     string | null
@@ -24,7 +24,7 @@ export async function readDefaultBoardId(ctx: Ctx): Promise<string | null> {
     .where(sql`${B.deletedAt} is null and ${B.archivedAt} is null`)
     .orderBy(
       ctx.userId
-        ? sql`case when ${B.id} = (select ws.default_board_id from user_workspace_state ws where ws.user_id = ${ctx.userId}) then 0 else 1 end`
+        ? sql`case when ${B.id} = (select m.default_board_id from workspace_members m where m.workspace_id = ${schema.ONLY_WORKSPACE_ID} and m.user_id = ${ctx.userId}) then 0 else 1 end`
         : sql`0`,
       sql`${B.position} asc`,
       sql`${B.createdAt} asc`,

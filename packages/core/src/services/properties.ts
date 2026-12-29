@@ -15,10 +15,10 @@ import { logActivities, logActivity } from "./activity";
 import { requireBoard } from "./boards";
 import { type BoardLock, lockBoard, lockBoards } from "./locks";
 import { diff } from "./shared";
-import { chunks, insertMany } from "./util";
+import { chunks, insertMany, shownColumns } from "./util";
 
 export type PropertyOption = { id: string; name: string; color: string | null };
-export type BoardProperty = typeof schema.boardProperties.$inferSelect;
+export type BoardProperty = Omit<typeof schema.boardProperties.$inferSelect, "workspaceId">;
 export type PropertyValue = string | number | boolean | string[];
 export type PropertyChangeMap = Record<string, { from: unknown; to: unknown }>;
 export type PropertyOptionInput = { id?: string; name: string; color?: string | null };
@@ -47,7 +47,7 @@ const V = schema.taskPropertyValues;
 const A = schema.tasks;
 
 export async function getProperty(ctx: Ctx, id: string): Promise<BoardProperty | null> {
-  const [row] = await ctx.db.select().from(P).where(eq(P.id, id)).limit(1);
+  const [row] = await ctx.db.select(shownColumns(P)).from(P).where(eq(P.id, id)).limit(1);
   return row ?? null;
 }
 
@@ -66,7 +66,7 @@ async function lockProperty(ctx: Ctx, id: string, lock: BoardLock): Promise<Boar
 export async function listProperties(ctx: Ctx, idOrKey: string): Promise<BoardProperty[]> {
   const board = await requireBoard(ctx, idOrKey);
   return await ctx.db
-    .select()
+    .select(shownColumns(P))
     .from(P)
     .where(eq(P.boardId, board.id))
     .orderBy(asc(P.position), sql`${P.name} collate "C" asc`, sql`${P.id} collate "C" asc`);
@@ -351,7 +351,9 @@ export async function describeTaskPropertyChanges(
 ): Promise<PropertyChangeMap> {
   const ids = [...new Set([...Object.keys(before), ...Object.keys(after)])];
   if (!ids.length) return {};
-  const defs = new Map((await ctx.db.select().from(P).where(inArray(P.id, ids))).map((def) => [def.id, def]));
+  const defs = new Map(
+    (await ctx.db.select(shownColumns(P)).from(P).where(inArray(P.id, ids))).map((def) => [def.id, def]),
+  );
   const changes: PropertyChangeMap = {};
   const names = new Set<string>();
   for (const id of ids) {
@@ -383,7 +385,7 @@ export async function migrateTaskPropertyValues(
   const out = new Map<string, PropertyChangeMap>();
   if (!taskIds.length) return out;
   const targetDefs = await ctx.db
-    .select()
+    .select(shownColumns(P))
     .from(P)
     .where(eq(P.boardId, targetBoardId))
     .orderBy(asc(P.position), sql`${P.name} collate "C" asc`, sql`${P.id} collate "C" asc`);

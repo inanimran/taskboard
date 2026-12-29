@@ -1,5 +1,5 @@
 import * as schema from "@taskboard/database/schema";
-import { useTestDb } from "@taskboard/database/testing";
+import { ensureTestWorkspace, useTestDb } from "@taskboard/database/testing";
 import { ServiceError } from "@taskboard/platform/errors";
 import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
@@ -51,10 +51,9 @@ describe("settings", () => {
     expect(await getSettings(admin)).toEqual(updated);
     expect((await getSettings(admin)).personal).toEqual(updated.personal);
 
-    const sharedRows = await admin.db.select().from(schema.settings);
-    expect(Object.fromEntries(sharedRows.map((r) => [r.key, JSON.parse(r.value)]))).toEqual({
-      timezone: "Asia/Karachi",
-    });
+    expect(await admin.db.select().from(schema.workspaces)).toMatchObject([
+      { timezone: "Asia/Karachi", defaultStages: null },
+    ]);
     const personalRows = await admin.db.select().from(schema.userSettings);
     expect(personalRows.find((row) => row.userId === admin.userId)).toMatchObject({
       timezone: "Asia/Tehran",
@@ -94,14 +93,7 @@ describe("settings", () => {
 describe("personal settings patches", () => {
   it("uses the shared zone when a missing user_settings row only gets timeFormat", async () => {
     const ctx = await createTestCtx({ actor: "alex", role: "member" });
-    await ctx.db
-      .insert(schema.settings)
-      .values({
-        key: "timezone",
-        value: JSON.stringify("Europe/Berlin"),
-        updatedAt: "2026-01-01T00:00:00.000Z",
-      })
-      .onConflictDoUpdate({ target: schema.settings.key, set: { value: JSON.stringify("Europe/Berlin") } });
+    await ctx.db.update(schema.workspaces).set({ timezone: "Europe/Berlin" });
     await ctx.db.delete(schema.userSettings).where(eq(schema.userSettings.userId, ctx.userId as string));
 
     const first = await updateSettings(ctx, { personal: { timeFormat: "24h" } });
@@ -162,8 +154,8 @@ describe("personal settings patches", () => {
     expect(cleared.personal.defaultBoardId).toBe(alpha.id);
     const [state] = await ctx.db
       .select()
-      .from(schema.userWorkspaceState)
-      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+      .from(schema.workspaceMembers)
+      .where(eq(schema.workspaceMembers.userId, ctx.userId as string));
     expect(state?.defaultBoardId).toBeNull();
   });
 });
@@ -174,10 +166,8 @@ describe("stored timezone", () => {
     const originalTz = process.env.TZ;
     try {
       delete process.env.TZ;
-      await db
-        .insert(schema.settings)
-        .values({ key: "timezone", value: JSON.stringify("+05:30"), updatedAt: "2026-01-01T00:00:00.000Z" })
-        .onConflictDoUpdate({ target: schema.settings.key, set: { value: JSON.stringify("+05:30") } });
+      await ensureTestWorkspace(db);
+      await db.update(schema.workspaces).set({ timezone: "+05:30" });
       expect((await getSharedSettings(db)).timezone).toBe("UTC");
     } finally {
       if (originalTz === undefined) delete process.env.TZ;
@@ -197,12 +187,9 @@ describe("default stages", () => {
 
   it("falls back to the built-in stages when the stored value is not valid", async () => {
     const { db } = await useTestDb();
-    const at = "2026-01-01T00:00:00.000Z";
-    for (const value of ["[]", '"Backlog"', '[{"name":""}]', "not json"]) {
-      await db
-        .insert(schema.settings)
-        .values({ key: "defaultStages", value, updatedAt: at })
-        .onConflictDoUpdate({ target: schema.settings.key, set: { value } });
+    await ensureTestWorkspace(db);
+    for (const value of ["[]", '"Backlog"', '[{"name":""}]']) {
+      await db.execute(sql`update workspaces set default_stages = ${value}::jsonb`);
       expect((await getSharedSettings(db)).defaultStages).toEqual(BUILT_IN_DEFAULT_STAGES);
     }
   });
@@ -303,54 +290,4 @@ it("checks the acting account is still enabled and still allowed inside the sett
     updateSettings(staleDisabled, { personal: { timezone: "Europe/Berlin" } }),
   ).rejects.toMatchObject({ code: "forbidden" });
   expect((await getSharedSettings(owner.db)).timezone).toBe("UTC");
-});
-
-describe("settings writes", () => {
-  it("writes shared keys in sorted order", async () => {
-    const admin = await createTestCtx({ role: "admin" });
-    const keys: string[] = [];
-    const wrapped = new Proxy(admin.db, {
-      get(target, prop, receiver) {
-        if (prop === "transaction") {
-          return async (fn: (tx: unknown) => unknown) =>
-            await target.transaction(async (tx) => {
-              const wrappedTx = new Proxy(tx, {
-                get(txTarget, txProp, txReceiver) {
-                  if (txProp === "insert") {
-                    return (table: unknown) => {
-                      const builder = txTarget.insert(table as never) as unknown as {
-                        values: (value: unknown) => unknown;
-                      };
-                      const originalValues = builder.values.bind(builder);
-                      builder.values = (value: unknown) => {
-                        if (table === schema.settings) {
-                          keys.push((value as { key: string }).key);
-                        }
-                        return originalValues(value);
-                      };
-                      return builder;
-                    };
-                  }
-                  const value = Reflect.get(txTarget, txProp, txReceiver);
-                  return typeof value === "function" ? value.bind(txTarget) : value;
-                },
-              });
-              return await fn(wrappedTx);
-            });
-        }
-        const value = Reflect.get(target, prop, receiver);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
-    await updateSettings(
-      { ...admin, db: wrapped },
-      {
-        shared: {
-          timezone: "UTC",
-          defaultStages: [{ name: "Todo", color: null }],
-        },
-      },
-    );
-    expect(keys).toEqual(["defaultStages", "timezone"]);
-  });
 });

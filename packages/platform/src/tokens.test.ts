@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
-import { createTestDb, type TestDb } from "@taskboard/database/testing";
+import { createTestDb, ensureTestWorkspace, type TestDb } from "@taskboard/database/testing";
 import { sql } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { createApiToken, isApiTokenActive, listApiTokens, revokeAnyApiToken, verifyApiToken } from "./tokens";
@@ -17,6 +17,7 @@ afterEach(async () => {
 async function newDb(): Promise<Db> {
   const testDb = await createTestDb();
   opened.push(testDb);
+  await ensureTestWorkspace(testDb.db);
   return testDb.db;
 }
 

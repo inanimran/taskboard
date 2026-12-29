@@ -1,6 +1,6 @@
 import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
-import { createTestDb, type TestDb } from "@taskboard/database/testing";
+import { createTestDb, ensureTestWorkspace, type TestDb } from "@taskboard/database/testing";
 import { eq } from "drizzle-orm";
 import { afterEach, describe, expect, it } from "vitest";
 import { initializeAccount, setFirstSetupSharedTimezone } from "./accountState";
@@ -15,6 +15,7 @@ afterEach(async () => {
 async function newDb(): Promise<Db> {
   const testDb = await createTestDb();
   opened.push(testDb);
+  await ensureTestWorkspace(testDb.db);
   return testDb.db;
 }
 
@@ -25,6 +26,7 @@ async function addUser(db: Db, id: string) {
     email: `${id}@example.com`,
     passwordHash: "unused",
   });
+  await db.insert(schema.workspaceMembers).values({ workspaceId: schema.ONLY_WORKSPACE_ID, userId: id });
 }
 
 async function stateOf(db: Db, userId: string) {
@@ -34,8 +36,8 @@ async function stateOf(db: Db, userId: string) {
     .where(eq(schema.userSettings.userId, userId));
   const [state] = await db
     .select()
-    .from(schema.userWorkspaceState)
-    .where(eq(schema.userWorkspaceState.userId, userId));
+    .from(schema.workspaceMembers)
+    .where(eq(schema.workspaceMembers.userId, userId));
   return { settings, state };
 }
 
@@ -55,11 +57,7 @@ describe("account state", () => {
   it("gives a new account the chosen or shared zone and the current activity position", async () => {
     const db = await newDb();
     await addUser(db, "owner");
-    await db.insert(schema.settings).values({
-      key: "timezone",
-      value: JSON.stringify("Europe/Berlin"),
-      updatedAt: T0.toISOString(),
-    });
+    await db.update(schema.workspaces).set({ timezone: "Europe/Berlin" });
     await db.insert(schema.taskActivity).values({
       id: "old-activity",
       action: "task.updated",
@@ -88,11 +86,10 @@ describe("account state", () => {
   it("sets the shared zone on first setup only when TZ is unset", async () => {
     const db = await newDb();
     await withEnvTz(undefined, () => setFirstSetupSharedTimezone(db, "Asia/Tokyo", T0));
-    const shared = await db.select().from(schema.settings).where(eq(schema.settings.key, "timezone"));
-    expect(JSON.parse(shared[0]?.value ?? "null")).toBe("Asia/Tokyo");
+    expect(await db.select().from(schema.workspaces)).toMatchObject([{ timezone: "Asia/Tokyo" }]);
 
     const db2 = await newDb();
     await withEnvTz("Europe/London", () => setFirstSetupSharedTimezone(db2, "Asia/Tokyo", T0));
-    expect(await db2.select().from(schema.settings).where(eq(schema.settings.key, "timezone"))).toEqual([]);
+    expect(await db2.select().from(schema.workspaces)).toMatchObject([{ timezone: null }]);
   });
 });

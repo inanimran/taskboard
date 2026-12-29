@@ -8,6 +8,7 @@ import { type BoardStage, requireBoard } from "./boards";
 import { type BoardLock, lockBoard, lockBoards } from "./locks";
 import { type BatchOp, diff } from "./shared";
 import { batchIdOf, restoreBatch, softDelete } from "./trash";
+import { shownColumns } from "./util";
 
 const S = schema.boardStages;
 const A = schema.tasks;
@@ -15,7 +16,7 @@ const liveStage = isNull(S.deletedAt);
 
 export async function getStage(ctx: Ctx, id: string): Promise<BoardStage | null> {
   const [row] = await ctx.db
-    .select()
+    .select(shownColumns(S))
     .from(S)
     .where(and(eq(S.id, id), liveStage))
     .limit(1);
@@ -38,7 +39,7 @@ async function lockStage(ctx: Ctx, id: string, lock: BoardLock): Promise<BoardSt
 export async function listStages(ctx: Ctx, idOrKey: string): Promise<BoardStage[]> {
   const board = await requireBoard(ctx, idOrKey);
   return await ctx.db
-    .select()
+    .select(shownColumns(S))
     .from(S)
     .where(and(eq(S.boardId, board.id), liveStage))
     .orderBy(asc(S.position), asc(S.createdAt));

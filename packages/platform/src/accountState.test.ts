@@ -77,7 +77,7 @@ describe("account initialization seam", () => {
     });
   });
 
-  it("does not write workspace rows itself when no initializer is configured", async () => {
+  it("leaves settings and the seen marker to the initializer", async () => {
     const db = await newDb();
     const owner = await bootstrapUser(
       db,
@@ -91,8 +91,12 @@ describe("account initialization seam", () => {
     );
     if (!owner) throw new Error("owner missing");
     expect(await db.select().from(schema.userSettings)).toEqual([]);
-    expect(await db.select().from(schema.userWorkspaceState)).toEqual([]);
-    expect(await db.select().from(schema.settings)).toEqual([]);
+    expect(await db.select().from(schema.workspaces)).toMatchObject([
+      { timezone: null, defaultStages: null },
+    ]);
+    expect(await db.select().from(schema.workspaceMembers)).toMatchObject([
+      { userId: owner.id, role: "owner", defaultBoardId: null, agentSeenAt: null, agentSeenSeq: null },
+    ]);
   });
 
   it("rejects an unknown time zone before creating the account", async () => {

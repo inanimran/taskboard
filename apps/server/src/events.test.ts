@@ -562,7 +562,7 @@ describe("SSE", () => {
     const starBoard = await createBoardAsMember("Star board");
     const defaultBoard = await createBoardAsMember("Default board");
     await db
-      .update(schema.userWorkspaceState)
+      .update(schema.workspaceMembers)
       .set({ agentSeenAt: "2000-01-01T00:00:00.000Z", agentSeenSeq: 0 });
 
     const open = async (headers: Record<string, string>) => {

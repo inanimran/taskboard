@@ -1,11 +1,14 @@
 import { sql } from "drizzle-orm";
-import { index, integer, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
+import { index, integer, primaryKey, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
 import { createdAt, softDelete, timestamp, updatedAt } from "./columns";
+import { workspaceId } from "./workspaceId";
+import { workspaces } from "./workspaces";
 
 export const boards = t(
   "boards",
   {
-    id: text("id").primaryKey(),
+    workspaceId: workspaceId().references(() => workspaces.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
     name: text("name").notNull(),
     description: text("description"),
     /** Short uppercase identifier prefix (WEB); every task on the board reads `${key}-${number}`. */
@@ -20,10 +23,17 @@ export const boards = t(
     updatedAt: updatedAt(),
   },
   (tbl) => [
-    index("boards_position_idx").on(tbl.position),
-    /** Keys are stored uppercase; the case-insensitive index keeps two spellings apart at the DB level too. */
-    uniqueIndex("boards_key_unique").on(sql`lower(${tbl.key})`),
-    index("boards_deleted_at_idx").on(tbl.deletedAt).where(sql`${tbl.deletedAt} is not null`),
-    index("boards_delete_batch_idx").on(tbl.deleteBatchId).where(sql`${tbl.deleteBatchId} is not null`),
+    primaryKey({ columns: [tbl.workspaceId, tbl.id] }),
+    index("boards_position_idx").on(tbl.workspaceId, tbl.position, tbl.createdAt),
+    /** Unique within a workspace. Keys are stored uppercase; the case-insensitive index keeps two spellings apart at the DB level too. */
+    uniqueIndex("boards_key_unique").on(tbl.workspaceId, sql`lower(${tbl.key})`),
+    /** Lists leave out tasks on archived boards; this lets that check read only those few boards. */
+    index("boards_archived_idx").on(tbl.workspaceId, tbl.id).where(sql`${tbl.archivedAt} is not null`),
+    index("boards_deleted_at_idx")
+      .on(tbl.workspaceId, tbl.deletedAt)
+      .where(sql`${tbl.deletedAt} is not null`),
+    index("boards_delete_batch_idx")
+      .on(tbl.workspaceId, tbl.deleteBatchId)
+      .where(sql`${tbl.deleteBatchId} is not null`),
   ],
 );

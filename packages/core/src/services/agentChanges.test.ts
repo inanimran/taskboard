@@ -349,21 +349,20 @@ describe("agent changes feed", () => {
     expect(sqlRows).toEqual(expected);
   });
 
-  it("writes the seen marker to the person's workspace state and sends the event only to them", async () => {
+  it("writes the seen marker to the person's membership and sends the event only to them", async () => {
     const now = new Date("2026-12-22T10:00:00.000Z");
     const ctx = await createTestCtx({ now: () => now });
     const audience: unknown[] = [];
     const tracked = { ...ctx, onChange: (event: { audience?: unknown }) => audience.push(event.audience) };
-    await ctx.db.delete(schema.userWorkspaceState);
+    await ctx.db.update(schema.workspaceMembers).set({ agentSeenAt: null, agentSeenSeq: null });
     const marked = await markAgentChangesSeen(tracked, { at: now.toISOString() });
     expect(marked.personal.agentSeenAt).toBe(now.toISOString());
-    const rows = await tracked.db.select().from(schema.userWorkspaceState);
+    const rows = await tracked.db.select().from(schema.workspaceMembers);
     expect(rows.find((row) => row.userId === tracked.userId)).toMatchObject({
       agentSeenAt: now.toISOString(),
       agentSeenSeq: 0,
     });
     expect(audience).toContainEqual({ userIds: [tracked.userId], sessionsOnly: true });
-    expect(await tracked.db.select().from(schema.settings)).toEqual([]);
   });
 
   it("keeps seen markers and agent flags apart for two people", async () => {
@@ -396,7 +395,7 @@ describe("agent changes feed", () => {
     expect((await activityUnseenCounts(blair)).agentChanges).toBe(1);
   });
 
-  it("counts a missing or null marker from account creation and fills it when setting a default board", async () => {
+  it("counts a missing marker from account creation and fills it when setting a default board", async () => {
     let now = new Date("2026-12-22T10:00:00.000Z");
     const ctx = await createTestCtx({ actor: "alex", now: () => now });
     await ctx.db
@@ -409,31 +408,24 @@ describe("agent changes feed", () => {
     const agent = { ...ctx, actor: "token:Claude", now: () => now };
     await updateTask(agent, task.id, { priority: "high" });
 
-    await ctx.db
-      .delete(schema.userWorkspaceState)
-      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+    const clearMarker = () =>
+      ctx.db
+        .update(schema.workspaceMembers)
+        .set({ agentSeenAt: null, agentSeenSeq: null })
+        .where(eq(schema.workspaceMembers.userId, ctx.userId as string));
+    await clearMarker();
     expect((await getAgentChanges(ctx)).total).toBe(1);
 
-    await ctx.db
-      .delete(schema.userWorkspaceState)
-      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
     await setDefaultBoard(ctx, board.id);
     const [state] = await ctx.db
       .select()
-      .from(schema.userWorkspaceState)
-      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+      .from(schema.workspaceMembers)
+      .where(eq(schema.workspaceMembers.userId, ctx.userId as string));
     expect(state?.agentSeenAt).not.toBeNull();
     expect(state?.agentSeenSeq).not.toBeNull();
     expect((await getAgentChanges(ctx)).total).toBe(1);
 
-    await ctx.db
-      .delete(schema.userWorkspaceState)
-      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
-    await ctx.db.insert(schema.userWorkspaceState).values({
-      userId: ctx.userId as string,
-      defaultBoardId: board.id,
-      updatedAt: now.toISOString(),
-    });
+    await clearMarker();
     expect((await getAgentChanges(ctx)).total).toBe(1);
   });
 
@@ -493,11 +485,11 @@ describe("agent changes feed", () => {
     expect((await getAgentChanges(ctx)).total).toBe(0);
     const stored = await ctx.db
       .select({
-        at: schema.userWorkspaceState.agentSeenAt,
-        seq: schema.userWorkspaceState.agentSeenSeq,
+        at: schema.workspaceMembers.agentSeenAt,
+        seq: schema.workspaceMembers.agentSeenSeq,
       })
-      .from(schema.userWorkspaceState)
-      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+      .from(schema.workspaceMembers)
+      .where(eq(schema.workspaceMembers.userId, ctx.userId as string));
     const seqOf = async (id: string) =>
       Number(
         (
@@ -511,9 +503,9 @@ describe("agent changes feed", () => {
     expect(stored[0]?.seq).toBe(highSeq);
     await markAgentChangesSeen(ctx, { eventId: "low-seq-late-at" });
     const storedAfter = await ctx.db
-      .select({ seq: schema.userWorkspaceState.agentSeenSeq })
-      .from(schema.userWorkspaceState)
-      .where(eq(schema.userWorkspaceState.userId, ctx.userId as string));
+      .select({ seq: schema.workspaceMembers.agentSeenSeq })
+      .from(schema.workspaceMembers)
+      .where(eq(schema.workspaceMembers.userId, ctx.userId as string));
     expect(Number(storedAfter[0]?.seq)).toBe(highSeq);
     expect((await getAgentChanges(ctx)).total).toBe(0);
   });

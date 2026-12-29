@@ -70,6 +70,18 @@ function createPool(url: string, opts: OpenDbOptions): pg.Pool {
   return pool;
 }
 
+/** Boards made before workspaces cannot be moved into one, so such a database is left exactly as it is. */
+async function refuseDataFromBeforeWorkspaces(db: Db): Promise<void> {
+  const found = await db.execute<{ used: boolean }>(sql`
+    select exists (select 1 from users) or exists (select 1 from boards) or exists (select 1 from settings) as used
+  `);
+  if (!found.rows[0]?.used) return;
+  throw new Error(
+    "this database was made by an older version and holds data that this version cannot take over. " +
+      "Start this version with a new, empty database, or go back to the version you used before",
+  );
+}
+
 /** Applies pending migrations in one transaction, including the migration bookkeeping. */
 async function applyMigrations(db: Db, migrationsFolder: string): Promise<void> {
   const migrations = readMigrationFiles({ migrationsFolder });
@@ -88,10 +100,17 @@ async function applyMigrations(db: Db, migrationsFolder: string): Promise<void> 
     );
     const lastCreatedAt = last.rows[0]?.created_at;
     const lastMillis = lastCreatedAt === null || lastCreatedAt === undefined ? null : Number(lastCreatedAt);
-    for (const migration of migrations) {
-      if (lastMillis !== null && Number.isFinite(lastMillis) && lastMillis >= migration.folderMillis) {
-        continue;
-      }
+    const pending = migrations.filter(
+      (migration) =>
+        lastMillis === null || !Number.isFinite(lastMillis) || lastMillis < migration.folderMillis,
+    );
+    const addsWorkspaces = pending.some(({ sql }) =>
+      sql.some((statement) => statement.includes('CREATE TABLE "workspaces"')),
+    );
+    if (lastMillis !== null && addsWorkspaces) {
+      await refuseDataFromBeforeWorkspaces(tx);
+    }
+    for (const migration of pending) {
       for (const statement of migration.sql) {
         if (!statement.trim()) continue;
         await tx.execute(sql.raw(statement));

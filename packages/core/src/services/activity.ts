@@ -8,7 +8,7 @@ import { resolveBoardId } from "./boards";
 import { resolveTaskId } from "./taskRows";
 import { insertMany, isDict } from "./util";
 
-export type TaskActivityEntry = Omit<typeof schema.taskActivity.$inferSelect, "seq">;
+export type TaskActivityEntry = Omit<typeof schema.taskActivity.$inferSelect, "seq" | "workspaceId">;
 
 export type ActivityInput = {
   taskId?: string | null;
@@ -391,7 +391,7 @@ export async function listActivity(ctx: Ctx, opts: ActivityQuery): Promise<TaskA
       .offset(opts.offset ?? 0);
     const out: TaskActivityEntry[] = [];
     for (const row of rows) {
-      const { seq: _seq, ...entry } = row;
+      const { seq: _seq, workspaceId: _workspaceId, ...entry } = row;
       out.push({
         ...entry,
         details: await enrichActivityDetails(ctx, row.action, row.details),

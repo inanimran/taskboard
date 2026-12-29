@@ -1,18 +1,16 @@
-import { settings, userSettings } from "@taskboard/database/schema";
+import { ONLY_WORKSPACE_ID, userSettings, workspaces } from "@taskboard/database/schema";
 import { canManageMember, lockUsers } from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
 import { eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { decodeSettingValue } from "./accountState";
 import { type Ctx, tx } from "./ctx";
 import { defaultBoardIdSql } from "./services/boardDefaults";
 import { writeDefaultBoard } from "./services/boards";
 import {
-  builtInDefaultStageList,
   defaultStagesField,
   getSharedSettings,
-  parseSharedTimezone,
   type SharedSettings,
+  sharedSettingsOf,
   timezoneSchema,
 } from "./sharedSettings";
 import { TIME_FORMATS, type TimeFormat } from "./time";
@@ -70,7 +68,7 @@ export type SettingsPatch = z.input<typeof settingsPatchSchema>;
 export async function getSettings(ctx: Ctx): Promise<Settings> {
   const result = await ctx.db.execute<{
     shared_timezone: string | null;
-    shared_stages: string | null;
+    shared_stages: unknown;
     timezone: string | null;
     time_format: string | null;
     agent_seen_at: string | null;
@@ -78,35 +76,32 @@ export async function getSettings(ctx: Ctx): Promise<Settings> {
     default_board_id: string | null;
   }>(sql`
     select
-      (select value from settings where key = 'timezone') as shared_timezone,
-      (select value from settings where key = 'defaultStages') as shared_stages,
+      w.timezone as shared_timezone,
+      w.default_stages as shared_stages,
       us.timezone as timezone,
       us.time_format as time_format,
-      to_char(ws.agent_seen_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as agent_seen_at,
+      to_char(m.agent_seen_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as agent_seen_at,
       to_char((select created_at from users where id = ${ctx.userId ?? ""}) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') as user_created_at,
       ${defaultBoardIdSql(ctx.userId)} as default_board_id
     from (select 1) x
     left join user_settings us on us.user_id = ${ctx.userId ?? ""}
-    left join user_workspace_state ws on ws.user_id = ${ctx.userId ?? ""}
+    left join workspaces w on w.id = ${ONLY_WORKSPACE_ID}
+    left join workspace_members m on m.workspace_id = w.id and m.user_id = ${ctx.userId ?? ""}
   `);
   const row = result.rows[0];
-  const sharedTz = parseSharedTimezone(row?.shared_timezone ?? null);
-  const sharedStages = defaultStagesField.safeParse(decodeSettingValue(row?.shared_stages));
+  const shared = sharedSettingsOf({ timezone: row?.shared_timezone, defaultStages: row?.shared_stages });
   const timezone = timezoneSchema.safeParse(row?.timezone ?? undefined);
   const format = timeFormatField.safeParse(row?.time_format);
   const seen = timestampField.safeParse(row?.agent_seen_at ?? undefined);
   const created = timestampField.safeParse(row?.user_created_at ?? undefined);
   return {
     personal: {
-      timezone: timezone.success ? timezone.data : sharedTz,
+      timezone: timezone.success ? timezone.data : shared.timezone,
       timeFormat: format.success ? format.data : "auto",
       defaultBoardId: row?.default_board_id ?? null,
       agentSeenAt: seen.success ? seen.data : created.success ? created.data : null,
     },
-    shared: {
-      timezone: sharedTz,
-      defaultStages: sharedStages.success ? sharedStages.data : builtInDefaultStageList(),
-    },
+    shared,
   };
 }
 
@@ -129,15 +124,15 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Se
   for (const [key, value] of Object.entries(parsed.data.shared ?? {})) {
     if (value !== undefined) Object.assign(shared, { [key]: value });
   }
-  const personalEntries = Object.entries(personal).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  const sharedEntries = Object.entries(shared).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  if (!personalEntries.length && !sharedEntries.length) return await getSettings(ctx);
-  if (personalEntries.length) {
+  const changesPersonal = Object.keys(personal).length > 0;
+  const changesShared = Object.keys(shared).length > 0;
+  if (!changesPersonal && !changesShared) return await getSettings(ctx);
+  if (changesPersonal) {
     if (!ctx.userId || !ctx.role) {
       throw new ServiceError("forbidden", "Personal settings can only be changed by you");
     }
   }
-  if (sharedEntries.length) {
+  if (changesShared) {
     if (!ctx.userId || !ctx.role) {
       throw new ServiceError("forbidden", "Only owners and admins can change shared settings");
     }
@@ -152,7 +147,7 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Se
     if (!actor || actor.disabledAt !== null) {
       throw new ServiceError("forbidden", "Only an enabled account can change settings");
     }
-    if (sharedEntries.length && !canManageMember(actor.role, "member")) {
+    if (changesShared && !canManageMember(actor.role, "member")) {
       throw new ServiceError("forbidden", "Only owners and admins can change shared settings");
     }
     const hasTimezone = personal.timezone !== undefined;
@@ -179,15 +174,11 @@ export async function updateSettings(ctx: Ctx, patch: SettingsPatch): Promise<Se
     if (personal.defaultBoardId !== undefined) {
       await writeDefaultBoard(ctx, personal.defaultBoardId);
     }
-    for (const [key, value] of sharedEntries) {
-      const encoded = JSON.stringify(value);
+    if (changesShared) {
       await ctx.db
-        .insert(settings)
-        .values({ key, value: encoded, updatedAt: nowIso })
-        .onConflictDoUpdate({
-          target: settings.key,
-          set: { value: encoded, updatedAt: nowIso },
-        });
+        .update(workspaces)
+        .set({ ...shared, updatedAt: nowIso })
+        .where(eq(workspaces.id, ONLY_WORKSPACE_ID));
     }
   });
   return await getSettings(ctx);

@@ -1,4 +1,3 @@
-import * as schema from "@taskboard/database/schema";
 import { describe, expect, it } from "vitest";
 import { json, sessionInit, setupApp, setupSetupApp } from "./test-util";
 
@@ -22,34 +21,6 @@ async function withEnvTz<T>(value: string | undefined, fn: () => Promise<T>): Pr
     if (old === undefined) delete process.env.TZ;
     else process.env.TZ = old;
   }
-}
-
-async function addOldAgentActivity(db: Awaited<ReturnType<typeof setupApp>>["db"]) {
-  const since = new Date("2026-12-01T00:00:00.000Z").toISOString();
-  await db.insert(schema.boards).values({
-    id: "old-board",
-    name: "Old",
-    key: "OLD",
-    createdAt: since,
-    updatedAt: since,
-  });
-  await db.insert(schema.tasks).values({
-    id: "old-task",
-    number: 1,
-    boardId: "old-board",
-    title: "Old task",
-    createdAt: since,
-    updatedAt: since,
-  });
-  await db.insert(schema.taskActivity).values({
-    id: "old-activity",
-    taskId: "old-task",
-    boardId: "old-board",
-    action: "task.updated",
-    actor: "token:old",
-    details: { changes: { title: { from: "A", to: "B" } } },
-    at: since,
-  });
 }
 
 describe("personal settings API", () => {
@@ -92,14 +63,13 @@ describe("personal settings API", () => {
     expect(afterArchive.personal.defaultBoardId).toBe(firstBoard.id);
   });
 
-  it("makes setup store the browser zone in personal and shared settings, with nothing old unseen", async () => {
+  it("makes setup store the browser zone in personal and shared settings", async () => {
     await withEnvTz(undefined, async () => {
       const now = new Date("2026-12-28T12:00:00.000Z");
-      const { db, app } = await setupSetupApp({
+      const { app } = await setupSetupApp({
         setupCode: "ABCD-EFGH",
         now: () => now,
       });
-      await addOldAgentActivity(db);
       const res = await app.request("/api/v1/auth/setup", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Taskboard": "1" },
@@ -116,26 +86,8 @@ describe("personal settings API", () => {
       const settings = await json<SettingsBody>(
         await app.request("/api/v1/settings", { headers: { Cookie: cookie } }),
       );
-      expect(settings.personal).toMatchObject({ timezone: "Asia/Tokyo", defaultBoardId: "old-board" });
+      expect(settings.personal).toMatchObject({ timezone: "Asia/Tokyo", defaultBoardId: null });
       expect(settings.shared.timezone).toBe("Asia/Tokyo");
-      expect(
-        (
-          await json<{ total: number }>(
-            await app.request("/api/v1/agent-changes", { headers: { Cookie: cookie } }),
-          )
-        ).total,
-      ).toBe(0);
-      expect(
-        (
-          await json<{ agentChanges: number }>(
-            await app.request("/api/v1/activity/unseen", { headers: { Cookie: cookie } }),
-          )
-        ).agentChanges,
-      ).toBe(0);
-      const task = await json<{ agentChanged: boolean }>(
-        await app.request("/api/v1/tasks/old-task", { headers: { Cookie: cookie } }),
-      );
-      expect(task.agentChanged).toBe(false);
     });
   });
 

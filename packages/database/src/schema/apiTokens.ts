@@ -1,12 +1,15 @@
 import { sql } from "drizzle-orm";
-import { index, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
+import { index, primaryKey, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
 import { createdAt, timestamp } from "./columns";
 import { users } from "./users";
+import { workspaceId } from "./workspaceId";
+import { workspaces } from "./workspaces";
 
 export const apiTokens = t(
   "api_tokens",
   {
-    id: text("id").primaryKey(),
+    workspaceId: workspaceId().references(() => workspaces.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
     userId: text("user_id")
       .notNull()
       .references(() => users.id),
@@ -20,9 +23,10 @@ export const apiTokens = t(
     revokedAt: timestamp("revoked_at"),
   },
   (tbl) => [
-    index("api_tokens_user_idx").on(tbl.userId),
+    primaryKey({ columns: [tbl.workspaceId, tbl.id] }),
+    index("api_tokens_user_idx").on(tbl.workspaceId, tbl.userId, tbl.createdAt.desc().nullsFirst()),
     uniqueIndex("api_tokens_active_name_unique")
-      .on(tbl.userId, tbl.name)
+      .on(tbl.workspaceId, tbl.userId, tbl.name)
       .where(sql`${tbl.revokedAt} is null`),
   ],
 );

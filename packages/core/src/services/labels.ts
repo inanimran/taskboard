@@ -7,14 +7,14 @@ import { logActivities, logActivity } from "./activity";
 import { requireBoard } from "./boards";
 import { type BoardLock, lockBoard, lockBoards, lockTask } from "./locks";
 import { diff, type Task, taskDto } from "./shared";
-import { chunks, insertMany } from "./util";
+import { chunks, insertMany, shownColumns } from "./util";
 
-export type Label = typeof schema.labels.$inferSelect;
+export type Label = Omit<typeof schema.labels.$inferSelect, "workspaceId">;
 
 const L = schema.labels;
 
 async function getLabel(ctx: Ctx, id: string): Promise<Label | null> {
-  const [row] = await ctx.db.select().from(L).where(eq(L.id, id)).limit(1);
+  const [row] = await ctx.db.select(shownColumns(L)).from(L).where(eq(L.id, id)).limit(1);
   return row ?? null;
 }
 
@@ -40,7 +40,7 @@ function cleanName(name: string | null | undefined): string {
 export async function listLabels(ctx: Ctx, idOrKey: string): Promise<Label[]> {
   const board = await requireBoard(ctx, idOrKey);
   return await ctx.db
-    .select()
+    .select(shownColumns(L))
     .from(L)
     .where(eq(L.boardId, board.id))
     .orderBy(asc(L.position), sql`${L.name} collate "C" asc`, sql`${L.id} collate "C" asc`);
@@ -178,7 +178,7 @@ export async function validateLabelIds(ctx: Ctx, boardId: string, labelIds: stri
     const labels: Label[] = [];
     for (const chunk of chunks(wanted)) {
       if (!chunk.length) continue;
-      labels.push(...(await ctx.db.select().from(L).where(inArray(L.id, chunk))));
+      labels.push(...(await ctx.db.select(shownColumns(L)).from(L).where(inArray(L.id, chunk))));
     }
     if (labels.length !== wanted.length) {
       const found = new Set(labels.map((l) => l.id));

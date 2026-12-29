@@ -8,6 +8,7 @@ import { canManageAccount, canManageMember, isDemotion } from "./roles";
 import { createSession } from "./sessions";
 import { normalizeTimezone } from "./timezone";
 import { platformTransaction } from "./transaction";
+import { addWorkspaceMember, createFirstWorkspace, setWorkspaceRole } from "./workspaces";
 
 const DEFAULT_SCRYPT_N = 2 ** 15;
 const SCRYPT_R = 8;
@@ -330,6 +331,7 @@ export async function bootstrapUser(
       .returning();
     if (!row) throw new ServiceError("not_found", "user not found");
     const txDb = tx as unknown as Db;
+    await createFirstWorkspace(txDb, row.id, now);
     await initializePlatformAccount(txDb, row.id, now, {
       timezone,
       firstShared: timezone !== null,
@@ -359,6 +361,7 @@ export async function bootstrapUserWithSession(
       .returning();
     if (!row) throw new ServiceError("not_found", "user not found");
     const txDb = tx as unknown as Db;
+    await createFirstWorkspace(txDb, row.id, now);
     await initializePlatformAccount(txDb, row.id, now, {
       timezone,
       firstShared: timezone !== null,
@@ -385,7 +388,9 @@ export async function createUser(db: Db, input: CreateUserInput, opts: AdminWrit
         .values({ id: randomUUID(), username, email, passwordHash, role })
         .returning();
       if (!row) throw new ServiceError("not_found", "user not found");
-      await initializePlatformAccount(txDb, row.id, opts.now ?? new Date(), { timezone: null });
+      const now = opts.now ?? new Date();
+      await addWorkspaceMember(txDb, row.id, row.role, now);
+      await initializePlatformAccount(txDb, row.id, now, { timezone: null });
       return userFromRow(row);
     });
   } catch (err) {
@@ -551,6 +556,7 @@ export async function updateUserAdmin(
       if (Object.keys(values).length) {
         await tx.update(users).set(values).where(eq(users.id, target.id));
       }
+      if (roleChanged) await setWorkspaceRole(txDb, target.id, nextRole);
       if (patch.disabled === true) {
         await tx.delete(sessions).where(eq(sessions.userId, target.id));
       }

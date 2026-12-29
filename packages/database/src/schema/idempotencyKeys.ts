@@ -1,10 +1,13 @@
-import { index, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
+import { index, primaryKey, pgTable as t, text } from "drizzle-orm/pg-core";
 import { createdAt } from "./columns";
+import { workspaceId } from "./workspaceId";
+import { workspaces } from "./workspaces";
 
 /** Keys for idempotent REST creates; a row records the created record for one scope and key. `actor` holds that scope. */
 export const idempotencyKeys = t(
   "idempotency_keys",
   {
+    workspaceId: workspaceId().references(() => workspaces.id, { onDelete: "cascade" }),
     actor: text("actor").notNull(),
     key: text("key").notNull(),
     kind: text("kind").notNull(),
@@ -13,7 +16,7 @@ export const idempotencyKeys = t(
     createdAt: createdAt(),
   },
   (tbl) => [
-    uniqueIndex("idempotency_keys_actor_key_unique").on(tbl.actor, tbl.key),
+    primaryKey({ columns: [tbl.workspaceId, tbl.actor, tbl.key] }),
     index("idempotency_keys_created_at_idx").on(tbl.createdAt),
   ],
 );

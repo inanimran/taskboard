@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
-import { createApiToken, createSession, type UserRole } from "@taskboard/platform";
+import { addWorkspaceMember, createApiToken, createSession, type UserRole } from "@taskboard/platform";
 import { describe, expect, it } from "vitest";
 import { addAccount, json, sessionInit, setupApp, setupSetupApp } from "./test-util";
 
@@ -189,6 +189,7 @@ async function rawTarget(db: Db, role: UserRole): Promise<Target> {
   const username = `target-${n}`;
   const email = `target-${n}@example.com`;
   await db.insert(schema.users).values({ id, username, email, passwordHash: "unused", role });
+  await addWorkspaceMember(db, id, role, new Date());
   return { id, username, role };
 }
 

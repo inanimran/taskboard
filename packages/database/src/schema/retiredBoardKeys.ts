@@ -1,6 +1,8 @@
 import { sql } from "drizzle-orm";
-import { index, pgTable as t, text } from "drizzle-orm/pg-core";
+import { index, primaryKey, pgTable as t, text } from "drizzle-orm/pg-core";
 import { timestamp } from "./columns";
+import { workspaceId } from "./workspaceId";
+import { workspaces } from "./workspaces";
 
 /**
  * Board keys a board has moved away from. A key is never given to a different board afterwards (a
@@ -9,10 +11,14 @@ import { timestamp } from "./columns";
 export const retiredBoardKeys = t(
   "retired_board_keys",
   {
-    key: text("key").primaryKey(),
+    workspaceId: workspaceId().references(() => workspaces.id, { onDelete: "cascade" }),
+    key: text("key").notNull(),
     /** No foreign key: the key stays retired even if the board is later purged for good. */
     boardId: text("board_id").notNull(),
     retiredAt: timestamp("retired_at").notNull().default(sql`now()`),
   },
-  (tbl) => [index("retired_board_keys_board_idx").on(tbl.boardId)],
+  (tbl) => [
+    primaryKey({ columns: [tbl.workspaceId, tbl.key] }),
+    index("retired_board_keys_board_idx").on(tbl.workspaceId, tbl.boardId),
+  ],
 );

@@ -1,15 +1,24 @@
 import { sql } from "drizzle-orm";
-import { boolean, index, integer, pgTable as t, text, uniqueIndex } from "drizzle-orm/pg-core";
+import {
+  boolean,
+  foreignKey,
+  index,
+  integer,
+  primaryKey,
+  pgTable as t,
+  text,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
 import { boards } from "./boards";
 import { createdAt, json, updatedAt } from "./columns";
+import { workspaceId } from "./workspaceId";
 
 export const boardProperties = t(
   "board_properties",
   {
-    id: text("id").primaryKey(),
-    boardId: text("board_id")
-      .notNull()
-      .references(() => boards.id, { onDelete: "cascade" }),
+    workspaceId: workspaceId(),
+    id: text("id").notNull(),
+    boardId: text("board_id").notNull(),
     name: text("name").notNull(),
     /** text | number | select | multi_select | date | checkbox | url; immutable after creation. */
     type: text("type").notNull(),
@@ -23,8 +32,18 @@ export const boardProperties = t(
     updatedAt: updatedAt(),
   },
   (tbl) => [
-    index("board_properties_board_idx").on(tbl.boardId, tbl.position),
+    primaryKey({ columns: [tbl.workspaceId, tbl.id] }),
+    foreignKey({
+      name: "board_properties_board_fk",
+      columns: [tbl.workspaceId, tbl.boardId],
+      foreignColumns: [boards.workspaceId, boards.id],
+    }).onDelete("cascade"),
+    index("board_properties_board_idx").on(tbl.workspaceId, tbl.boardId, tbl.position),
     /** Property names are unique per board, ignoring case. */
-    uniqueIndex("board_properties_board_name_unique").on(tbl.boardId, sql`lower(${tbl.name})`),
+    uniqueIndex("board_properties_board_name_unique").on(
+      tbl.workspaceId,
+      tbl.boardId,
+      sql`lower(${tbl.name})`,
+    ),
   ],
 );

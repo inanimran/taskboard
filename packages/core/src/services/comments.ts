@@ -13,12 +13,12 @@ import { diff } from "./shared";
 import { resolveTaskId } from "./taskRows";
 import { batchIdOf, restoreBatch, softDelete } from "./trash";
 
-export type TaskComment = Omit<typeof schema.taskComments.$inferSelect, "seq"> & {
+export type TaskComment = Omit<typeof schema.taskComments.$inferSelect, "seq" | "workspaceId"> & {
   mentions: TaskMentionRef[];
 };
 
 function commentFields(row: typeof schema.taskComments.$inferSelect): Omit<TaskComment, "mentions"> {
-  const { seq: _seq, ...comment } = row;
+  const { seq: _seq, workspaceId: _workspaceId, ...comment } = row;
   return comment;
 }
 

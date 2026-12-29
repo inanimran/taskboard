@@ -49,10 +49,10 @@ export function hasOpenQuestionSql(taskId: SQL | AnyPgColumn, recipient?: string
 }
 
 type QuestionCommentRow = typeof C.$inferSelect;
-export type QuestionRow = Omit<QuestionCommentRow, "seq">;
+export type QuestionRow = Omit<QuestionCommentRow, "seq" | "workspaceId">;
 
 function questionFields(row: QuestionCommentRow): QuestionRow {
-  const { seq: _seq, ...comment } = row;
+  const { seq: _seq, workspaceId: _workspaceId, ...comment } = row;
   return comment;
 }
 

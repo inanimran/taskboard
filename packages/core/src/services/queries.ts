@@ -11,6 +11,7 @@ import { answeredQuestionSql, hasOpenQuestionSql, isHumanActor } from "./questio
 import { loadReadContext, type Task, type TaskCard, type TaskPriority, toTask, toTaskCard } from "./shared";
 import { resolveBoardIdForKey } from "./taskIdentifiers";
 import { resolveTaskId } from "./taskRows";
+import { shownColumns } from "./util";
 
 const A = schema.tasks;
 const S = schema.boardStages;
@@ -60,7 +61,7 @@ async function resolveQueryProperty(
   ref: string,
   field: "property" | "sortByProperty" = "property",
 ): Promise<BoardProperty> {
-  const [byId] = await ctx.db.select().from(BP).where(eq(BP.id, ref)).limit(1);
+  const [byId] = await ctx.db.select(shownColumns(BP)).from(BP).where(eq(BP.id, ref)).limit(1);
   if (byId) {
     if (boardId && byId.boardId !== boardId) {
       throw new ServiceError("invalid", `${field}: that property is not on this board`);
@@ -68,7 +69,7 @@ async function resolveQueryProperty(
     return byId;
   }
   const lower = ref.trim().toLowerCase();
-  const query = ctx.db.select().from(BP);
+  const query = ctx.db.select(shownColumns(BP)).from(BP);
   const matches = boardId
     ? await query.where(and(eq(BP.boardId, boardId), sql`lower(${BP.name}) = ${lower}`))
     : await query.where(sql`lower(${BP.name}) = ${lower}`);

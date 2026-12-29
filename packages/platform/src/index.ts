@@ -8,3 +8,4 @@ export * from "./throttle";
 export * from "./timezone";
 export * from "./tokens";
 export * from "./users";
+export * from "./workspaces";

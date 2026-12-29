@@ -1,13 +1,16 @@
 import { sql } from "drizzle-orm";
-import { bigint, index, pgTable as t, text } from "drizzle-orm/pg-core";
+import { bigint, index, primaryKey, pgTable as t, text } from "drizzle-orm/pg-core";
 import { jsonOrdered, timestamp } from "./columns";
 import { users } from "./users";
+import { workspaceId } from "./workspaceId";
+import { workspaces } from "./workspaces";
 
 /** Append-only task and board log; owner notes saves merge while typing. purgeTrash removes rows of purged tasks/boards. */
 export const taskActivity = t(
   "task_activity",
   {
-    id: text("id").primaryKey(),
+    workspaceId: workspaceId().references(() => workspaces.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
     /** Internal insertion order. */
     seq: bigint("seq", { mode: "number" }).generatedAlwaysAsIdentity(),
     taskId: text("task_id"),
@@ -20,14 +23,15 @@ export const taskActivity = t(
     at: timestamp("at").notNull().default(sql`now()`),
   },
   (tbl) => [
-    index("task_activity_task_idx").on(tbl.taskId, tbl.at, tbl.seq),
-    index("task_activity_board_idx").on(tbl.boardId, tbl.at, tbl.seq),
-    index("task_activity_at_idx").on(tbl.at, tbl.seq),
-    index("task_activity_batch_idx").on(tbl.batchId),
+    primaryKey({ columns: [tbl.workspaceId, tbl.id] }),
+    index("task_activity_task_idx").on(tbl.workspaceId, tbl.taskId, tbl.at, tbl.seq),
+    index("task_activity_board_idx").on(tbl.workspaceId, tbl.boardId, tbl.at, tbl.seq),
+    index("task_activity_at_idx").on(tbl.workspaceId, tbl.at, tbl.seq),
+    index("task_activity_batch_idx").on(tbl.workspaceId, tbl.batchId).where(sql`${tbl.batchId} is not null`),
     /** Feed and per-card agent flags scan only token (agent) events since the seen marker. */
     index("task_activity_agent_idx")
-      .on(tbl.at, tbl.seq, tbl.taskId)
+      .on(tbl.workspaceId, tbl.at, tbl.seq, tbl.taskId)
       .where(sql`left(${tbl.actor}, 6) = 'token:'`),
-    index("task_activity_action_task_idx").on(tbl.action, tbl.taskId),
+    index("task_activity_action_task_idx").on(tbl.workspaceId, tbl.action, tbl.taskId),
   ],
 );

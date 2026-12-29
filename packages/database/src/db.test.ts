@@ -8,7 +8,7 @@ import pg from "pg";
 import { describe, expect, it, vi } from "vitest";
 import { acquireServerLock, closeDb, dbErrorCode, dbErrorConstraint, openDb } from "./db";
 import * as schema from "./schema";
-import { createTestDb, testDatabaseUrl, useTestDb } from "./testing";
+import { createTestDb, ensureTestWorkspace, testDatabaseUrl, useTestDb } from "./testing";
 
 let freshCounter = 0;
 
@@ -75,7 +75,7 @@ describe("openDb", () => {
         const migrations = await db.execute<{ n: number }>(
           sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
         );
-        expect(migrations.rows[0]?.n).toBe(5);
+        expect(migrations.rows[0]?.n).toBe(6);
         expect(await db.select().from(schema.boards)).toEqual([]);
       } finally {
         await closeDb(db);
@@ -89,6 +89,7 @@ describe("openDb", () => {
     const fresh = await createFreshDatabase();
     try {
       const first = await openDb(fresh.url);
+      await ensureTestWorkspace(first);
       await first.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
       const before = await first.execute<{ n: number }>(
         sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
@@ -134,7 +135,7 @@ describe("openDb", () => {
       const migrations = await first.execute<{ n: number }>(
         sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
       );
-      expect(migrations.rows[0]?.n).toBe(5);
+      expect(migrations.rows[0]?.n).toBe(6);
       expect(await first.select().from(schema.boards)).toEqual([]);
     } finally {
       await Promise.all(dbs.map((db) => closeDb(db)));
@@ -175,13 +176,14 @@ describe("openDb", () => {
 
   it("enforces foreign keys, checks and the due date rule", async () => {
     await withTestDb(async (_url, db) => {
+      await ensureTestWorkspace(db);
       await db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
 
       const fkError = await caught(
         db.insert(schema.boardStages).values({ id: "s-bad", boardId: "missing", name: "Backlog" }),
       );
       expect(dbErrorCode(fkError)).toBe("23503");
-      expect(dbErrorConstraint(fkError)).toBe("board_stages_board_id_boards_id_fk");
+      expect(dbErrorConstraint(fkError)).toBe("board_stages_board_fk");
 
       await db.insert(schema.boardStages).values({ id: "s1", boardId: "b1", name: "Backlog" });
       expect(await db.select().from(schema.boardStages)).toHaveLength(1);
@@ -247,10 +249,10 @@ describe("openDb", () => {
       const agentIndex = defOf("task_activity_agent_idx");
       expect(agentIndex).toMatch(/left"?\(actor, 6\)/);
       expect(agentIndex).not.toContain("substr");
-      expect(agentIndex).toContain("(at, seq, task_id)");
-      expect(defOf("task_activity_at_idx")).toContain("(at, seq)");
-      expect(defOf("task_activity_task_idx")).toContain("(task_id, at, seq)");
-      expect(defOf("task_activity_board_idx")).toContain("(board_id, at, seq)");
+      expect(agentIndex).toContain("(workspace_id, at, seq, task_id)");
+      expect(defOf("task_activity_at_idx")).toContain("(workspace_id, at, seq)");
+      expect(defOf("task_activity_task_idx")).toContain("(workspace_id, task_id, at, seq)");
+      expect(defOf("task_activity_board_idx")).toContain("(workspace_id, board_id, at, seq)");
       const remindIndex = defOf("tasks_remind_idx") ?? "";
       expect(remindIndex).toContain("status");
       expect(remindIndex).toContain("deleted_at");
@@ -341,13 +343,14 @@ describe("openDb", () => {
       expect(linksUserIndex).toContain("(user_id)");
       expect(linksUserIndex).toMatch(/WHERE.*used_at IS NULL/i);
       expect(linksUserIndex).toMatch(/revoked_at IS NULL/i);
-      expect(defOf("api_tokens_user_idx")).toContain("(user_id)");
+      expect(defOf("api_tokens_user_idx")).toContain("(workspace_id, user_id, created_at DESC)");
     });
   });
 
   it("stores timestamps as ISO strings with milliseconds", async () => {
     await withTestDb(async (_url, db) => {
       const fixed = "2026-12-27T16:00:00.123Z";
+      await ensureTestWorkspace(db);
       await db.insert(schema.boards).values({
         id: "b1",
         name: "Work",
@@ -394,6 +397,7 @@ describe("openDb", () => {
 
   it("rejects invalid timestamp strings", async () => {
     await withTestDb(async (_url, db) => {
+      await ensureTestWorkspace(db);
       await db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
       for (const bad of [
         "infinity",
@@ -423,6 +427,7 @@ describe("openDb", () => {
 
   it("returns count and sum as numbers", async () => {
     await withTestDb(async (_url, db) => {
+      await ensureTestWorkspace(db);
       await db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
       const count = await db.execute<{ n: number }>(sql`select count(*) as n from boards`);
       expect(count.rows[0]?.n).toBe(1);
@@ -655,6 +660,95 @@ describe("0001 user ids migration", () => {
         await closeDb(db);
       }
     } finally {
+      await fresh.drop();
+    }
+  });
+});
+
+describe("0005 workspaces migration", () => {
+  /** Tables, columns, constraints, indexes, applied migrations and account rows: what must not change. */
+  async function contentsOf(url: string) {
+    const client = new pg.Client({ connectionString: url, options: "-c TimeZone=UTC" });
+    await client.connect();
+    try {
+      const all: unknown[] = [];
+      for (const query of [
+        "select table_name, column_name, data_type, column_default, is_nullable from information_schema.columns where table_schema = 'public' order by 1, 2",
+        "select conrelid::regclass::text, conname, pg_get_constraintdef(oid) from pg_constraint where connamespace = 'public'::regnamespace order by 1, 2",
+        "select indexname, indexdef from pg_indexes where schemaname = 'public' order by 1",
+        "select extname from pg_extension order by 1",
+        "select * from drizzle.__drizzle_migrations order by id",
+        "select * from users",
+      ]) {
+        all.push((await client.query(query)).rows);
+      }
+      return all;
+    } finally {
+      await client.end();
+    }
+  }
+
+  async function run(url: string, query: string): Promise<void> {
+    const client = new pg.Client({ connectionString: url, options: "-c TimeZone=UTC" });
+    await client.connect();
+    try {
+      await client.query(query);
+    } finally {
+      await client.end();
+    }
+  }
+
+  it.each([
+    ["0.1.0", "0000_init", "insert into users (id, username, password_hash) values ('u1', 'alex', 'hash')"],
+    [
+      "0.1.1",
+      "0004_overjoyed_tarantula",
+      "insert into users (id, username, email, password_hash) values ('u1', 'alex', 'alex@example.com', 'hash')",
+    ],
+  ])("refuses a %s database with data and changes nothing", async (_version, tag, addAccount) => {
+    const fresh = await createFreshDatabase();
+    const older = copyMigrationsThrough(tag);
+    try {
+      await closeDb(await openDb(fresh.url, { migrationsFolder: older.dir }));
+      await run(fresh.url, addAccount);
+      const before = await contentsOf(fresh.url);
+      expect(before.at(-1)).toHaveLength(1);
+
+      const err = await caught(openDb(fresh.url));
+      expect((err as Error).message).toMatch(/^this database was made by an older version and holds data/);
+      expect(await contentsOf(fresh.url)).toEqual(before);
+
+      // The older version still opens it.
+      await closeDb(await openDb(fresh.url, { migrationsFolder: older.dir }));
+    } finally {
+      older.cleanup();
+      await fresh.drop();
+    }
+  });
+
+  it("installs next to tables of another program", async () => {
+    const fresh = await createFreshDatabase();
+    try {
+      await run(fresh.url, "create table other (n int); insert into other values (1)");
+      await closeDb(await openDb(fresh.url));
+    } finally {
+      await fresh.drop();
+    }
+  });
+
+  it("applies to an empty 0.1.1 database", async () => {
+    const fresh = await createFreshDatabase();
+    const older = copyMigrationsThrough("0004_overjoyed_tarantula");
+    try {
+      await closeDb(await openDb(fresh.url, { migrationsFolder: older.dir }));
+      const db = await openDb(fresh.url);
+      try {
+        expect(await db.select().from(schema.workspaces)).toEqual([]);
+      } finally {
+        await closeDb(db);
+      }
+    } finally {
+      older.cleanup();
       await fresh.drop();
     }
   });
@@ -948,6 +1042,7 @@ describe("createTestDb", () => {
       expect(nameB.rows[0]?.name).toMatch(/^tb_test_/);
       expect(nameA.rows[0]?.name).not.toBe(nameB.rows[0]?.name);
 
+      await ensureTestWorkspace(a.db);
       await a.db.insert(schema.boards).values({ id: "b1", name: "Work", key: "WRK" });
       expect(await a.db.select().from(schema.boards)).toHaveLength(1);
       expect(await b.db.select().from(schema.boards)).toHaveLength(0);

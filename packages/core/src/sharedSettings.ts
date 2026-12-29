@@ -1,8 +1,7 @@
 import type { Db } from "@taskboard/database";
-import { settings } from "@taskboard/database/schema";
-import { inArray } from "drizzle-orm";
+import { ONLY_WORKSPACE_ID, workspaces } from "@taskboard/database/schema";
+import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { decodeSettingValue, sharedTimezoneFromRaw } from "./accountState";
 import { BUILT_IN_DEFAULT_STAGES, DEFAULT_STAGES_MAX, type DefaultStage, STAGE_NAME_MAX } from "./constants";
 import { colorSchema } from "./inputs";
 import { canonicalTimezone, isValidTimezone } from "./time";
@@ -42,41 +41,27 @@ export const defaultStagesField = z
   .min(1, "A board needs at least one stage")
   .max(DEFAULT_STAGES_MAX, `A board can start with at most ${DEFAULT_STAGES_MAX} stages`);
 
-export function builtInDefaultStageList(): DefaultStage[] {
-  return builtInDefaultStages();
-}
-
 export type SharedSettings = {
   timezone: string;
   defaultStages: DefaultStage[];
 };
 
-/** The shared time zone from a raw stored settings value, falling back to TZ or UTC. */
-export function parseSharedTimezone(raw: unknown): string {
-  if (typeof raw === "string") {
-    const parsed = timezoneSchema.safeParse(decodeSettingValue(raw));
-    if (parsed.success) return parsed.data;
-  }
-  return sharedTimezoneFromRaw(null);
-}
-
-async function readStored(db: Db, keys: string[]): Promise<Map<string, unknown>> {
-  const stored = new Map<string, unknown>();
-  const rows = await db.select().from(settings).where(inArray(settings.key, keys));
-  for (const row of rows) {
-    const value = decodeSettingValue(row.value);
-    if (value !== undefined) stored.set(row.key, value);
-  }
-  return stored;
-}
-
-/** The settings shared by everybody: the shared time zone and the stages new boards start with. */
-export async function getSharedSettings(db: Db): Promise<SharedSettings> {
-  const stored = await readStored(db, ["timezone", "defaultStages"]);
-  const timezone = timezoneSchema.safeParse(stored.get("timezone"));
-  const defaultStages = defaultStagesField.safeParse(stored.get("defaultStages"));
+/** The shared settings from the workspace's stored values; anything missing or invalid gets its default. */
+export function sharedSettingsOf(stored: { timezone?: unknown; defaultStages?: unknown }): SharedSettings {
+  const timezone = timezoneSchema.safeParse(stored.timezone);
+  const defaultStages = defaultStagesField.safeParse(stored.defaultStages);
   return {
     timezone: timezone.success ? timezone.data : defaultTimezone(),
     defaultStages: defaultStages.success ? defaultStages.data : builtInDefaultStages(),
   };
+}
+
+/** The settings shared by everybody: the shared time zone and the stages new boards start with. */
+export async function getSharedSettings(db: Db): Promise<SharedSettings> {
+  const [stored] = await db
+    .select({ timezone: workspaces.timezone, defaultStages: workspaces.defaultStages })
+    .from(workspaces)
+    .where(eq(workspaces.id, ONLY_WORKSPACE_ID))
+    .limit(1);
+  return sharedSettingsOf(stored ?? {});
 }
