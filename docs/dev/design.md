@@ -174,6 +174,10 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - Rows are 32px (40px on touch): stage circle, priority, id (64px, wider when an id needs it), title, subtask ring, date (80px), with
   16px between the circle, priority and id, and 12px before the title. The priority column stays when empty, so
   titles line up. The board name is the id's tooltip.
+- Every quick add reads a date, time and repeat only at the end of the title, and leaves them there when the words
+  before need them ("Prepare for Monday") or the one right before can be a part of when: a day, a time, an order such as
+  "second", or a number up to 31 ("Call at 7 tomorrow"). Staying plain is the safe answer. The line below says what was read, with a small × that puts it back into the
+  title; Backspace right behind it does the same. It stays plain until its words change.
 - Below 448px the board picker of the quick add sits under the field, beside the line that says what will be set. That
   line scrolls sideways, so nothing below moves while typing. The board's name gives way first. With one board there is
   no picker.

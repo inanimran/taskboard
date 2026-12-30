@@ -53,6 +53,48 @@ function FailedAdds({ quick }: { quick: QuickAdd }) {
   );
 }
 
+type Part = { key: string; text: string; tone?: string };
+
+const Dot = () => <span className="px-1.5 text-ink-muted">·</span>;
+
+const Parts = ({ parts }: { parts: readonly Part[] }) =>
+  parts.map((part, i) => (
+    <span key={part.key}>
+      {i > 0 && <Dot />}
+      <span className={part.tone}>{part.text}</span>
+    </span>
+  ));
+
+/** Turns the date back into words of the title. */
+function KeepPlainButton({ quick, className }: { quick: QuickAdd; className?: string | false }) {
+  const label = `Keep “${quick.dueText}” in the title`;
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      title={label}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={(event) => {
+        // Pressed with the keyboard it has the focus, and is gone after this.
+        if (document.activeElement === event.currentTarget) {
+          event.currentTarget.closest("div:has(input)")?.querySelector("input")?.focus();
+        }
+        quick.keepDatePlain();
+      }}
+      className={cn(
+        // It reaches over its line, which so stays as high as without it.
+        "ml-0.5 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] align-middle text-ink-muted hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]",
+        className,
+      )}
+    >
+      <X
+        className="h-3 w-3 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"
+        aria-hidden="true"
+      />
+    </button>
+  );
+}
+
 /** Under a quick-add field: why nothing was added, what the typed tokens will set, label and board hints, and failed adds. */
 export function QuickAddSummary({
   quick,
@@ -60,15 +102,25 @@ export function QuickAddSummary({
   className,
 }: {
   quick: QuickAdd;
-  /** Scrolls sideways instead of taking another line, so nothing below moves while typing. */
+  /**
+   * Takes one line however much there is, so nothing below moves while typing. The date and its button stay in
+   * sight, and the rest scrolls sideways.
+   */
   oneLine?: boolean;
   className?: string;
 }) {
   const { parsed, tz, timeFormat, board, defaultDue, unknownLabel, problem } = quick;
   const ignoredBoard = parsed.boardIgnored ? parsed.tokens.find((t) => t.kind === "board") : undefined;
-  const parts: Array<{ key: string; text: string; tone?: string }> = [];
+  const parts: Part[] = [];
   const due = parsed.due ?? defaultDue;
   if (due) parts.push({ key: "due", text: formatDue(due, { tz, timeFormat })?.replace(", ", " ") ?? "" });
+  if (parsed.recurrence) parts.push({ key: "recurrence", text: recurrenceLabel(parsed.recurrence) });
+  // Said once as it changes. What the field starts with by itself is no news.
+  const news = quick.dueText
+    ? `Due ${parts.map(({ text }) => text).join(", ")}`
+    : quick.plainText && `“${quick.plainText}” stays in the title`;
+  // What was typed as the date, with the button that takes it back.
+  const typedDue = quick.dueText ? parts.splice(0) : [];
   if (parsed.priority) {
     parts.push({
       key: "priority",
@@ -84,32 +136,47 @@ export function QuickAddSummary({
       text: parsed.assigneeName === "you" ? "Assigned to you" : `Assigned to ${parsed.assigneeName}`,
     });
   }
-  if (parsed.recurrence) parts.push({ key: "recurrence", text: recurrenceLabel(parsed.recurrence) });
 
   const hasFailed = quick.failedAdds.length > 0;
-  if (parts.length === 0 && !unknownLabel && !ignoredBoard && !hasFailed && !problem) return null;
+  const status = (
+    <span role="status" className="sr-only">
+      {news}
+    </span>
+  );
+  if (typedDue.length + parts.length === 0 && !unknownLabel && !ignoredBoard && !hasFailed && !problem)
+    return status;
 
   return (
     <div
       className={cn(
         "tb-fade-in flex min-w-0 items-center gap-x-2 gap-y-1 text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]",
-        oneLine ? "overflow-x-auto whitespace-nowrap [scrollbar-width:none] *:shrink-0" : "flex-wrap",
+        oneLine
+          ? cn(
+              "whitespace-nowrap",
+              typedDue.length === 0 && "overflow-x-auto [scrollbar-width:none] *:shrink-0",
+            )
+          : "flex-wrap",
         className,
       )}
     >
+      {status}
       {problem && (
         <p role="alert" className="w-full text-danger">
           {problem}
         </p>
       )}
+      {typedDue.length > 0 && (
+        <span className="flex min-w-0 items-center">
+          <span className="min-w-0 truncate">
+            <Parts parts={typedDue} />
+          </span>
+          <KeepPlainButton quick={quick} className={!oneLine && "pointer-coarse:-my-3"} />
+        </span>
+      )}
       {parts.length > 0 && (
-        <span className="min-w-0">
-          {parts.map((part, i) => (
-            <span key={part.key}>
-              {i > 0 && <span className="px-1.5 text-ink-muted">·</span>}
-              <span className={part.tone}>{part.text}</span>
-            </span>
-          ))}
+        <span className={cn("min-w-0", oneLine && "shrink-[9999] overflow-x-auto [scrollbar-width:none]")}>
+          {typedDue.length > 0 && <Dot />}
+          <Parts parts={parts} />
         </span>
       )}
       {unknownLabel && (

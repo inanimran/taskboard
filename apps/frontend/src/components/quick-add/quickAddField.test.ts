@@ -43,16 +43,20 @@ function tellTabs(name: string) {
   for (const tell of tabs) tell({ key, newValue: localStorage.getItem(key) });
 }
 
-const empty = { text: "", boardId: null, assigneeId: null, failedId: null };
+const empty = { text: "", boardId: null, assigneeId: null, failedId: null, plainDates: [] };
 
 it("brings a text and what was chosen for it back to the place it was typed in, and to no other", async () => {
   const { QuickAddField, work, home, unsavedTexts } = await load();
   const field = new QuickAddField(work, "home");
   const leave = field.attach();
-  field.set({ text: "Pay rent !high", boardId: "b2", assigneeId: "sam" });
+  const plainDates = [
+    { start: 0, end: 3 },
+    { start: 4, end: 8 },
+  ];
+  field.set({ text: "Pay rent !high", boardId: "b2", assigneeId: "sam", plainDates });
   leave();
 
-  const typed = { text: "Pay rent !high", boardId: "b2", assigneeId: "sam", failedId: null };
+  const typed = { text: "Pay rent !high", boardId: "b2", assigneeId: "sam", failedId: null, plainDates };
   expect(new QuickAddField(work, "home").get()).toEqual(typed);
   for (const place of ["dialog", "calendar:2026-12-30", "b2:s1"]) {
     expect(new QuickAddField(work, place).get()).toEqual(empty);

@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { findScope, scopeOf, type WorkspaceScope } from "../../api/scope";
+import type { PlainDate } from "../../lib/quickAdd";
 import {
   draftKeyIn,
   onDraftStorage,
@@ -19,9 +20,11 @@ export type QuickAddValues = {
   assigneeId: string | null;
   /** The failed add whose text is being edited. */
   failedId: string | null;
+  /** Dates in the text that the person turned back into plain words. */
+  plainDates: readonly PlainDate[];
 };
 
-const EMPTY: QuickAddValues = { text: "", boardId: null, assigneeId: null, failedId: null };
+const EMPTY: QuickAddValues = { text: "", boardId: null, assigneeId: null, failedId: null, plainDates: [] };
 
 /** Drafts of quick adds, each under the place it was typed in, so none turns up in another one. */
 const PLACES = "quick-add:";
@@ -29,11 +32,15 @@ const PLACES = "quick-add:";
 const placeKey = (scope: Pick<WorkspaceScope, "key">, place: string) =>
   draftKeyIn(scope, `${PLACES}${place}`);
 
+/** Stored as "5-13 20-23". */
+const readPlainDates = (stored = ""): PlainDate[] =>
+  [...stored.matchAll(/(\d+)-(\d+)/g)].map(([, start, end]) => ({ start: Number(start), end: Number(end) }));
+
 function readValues(key: string): QuickAddValues {
   const record = readDraftRecord(key);
   if (!record?.value.trim()) return EMPTY;
-  const { boardId = null, assigneeId = null, failedId = null } = record.picked ?? {};
-  return { text: record.value, boardId, assigneeId, failedId };
+  const { boardId = null, assigneeId = null, failedId = null, plainDates } = record.picked ?? {};
+  return { text: record.value, boardId, assigneeId, failedId, plainDates: readPlainDates(plainDates) };
 }
 
 /**
@@ -72,7 +79,7 @@ export class QuickAddField {
     const next = { ...this.values, ...patch };
     this.changed = next.text.trim() !== "";
     // Emptying the field ends an edit; what is typed next is something new.
-    this.show(this.changed ? next : { ...next, failedId: null });
+    this.show(this.changed ? next : { ...next, failedId: null, plainDates: [] });
     if (this.changed) this.store();
     else {
       if (this.stored !== null && readDraft(this.key) === this.stored) writeDraftRecord(this.key, null);
@@ -87,7 +94,7 @@ export class QuickAddField {
       if (this.changed) return;
       const next = readValues(this.key);
       this.stored = next.text || null;
-      this.show(next.text ? next : { ...this.values, text: "", failedId: null });
+      this.show(next.text ? next : { ...this.values, text: "", failedId: null, plainDates: [] });
     });
     return () => {
       stop();
@@ -103,7 +110,11 @@ export class QuickAddField {
   }
 
   private store(): void {
-    const { text, ...picked } = this.values;
+    const { text, plainDates, ...ids } = this.values;
+    const picked = {
+      ...ids,
+      plainDates: plainDates.map(({ start, end }) => `${start}-${end}`).join(" ") || null,
+    };
     this.stored = text;
     const chosen = Object.entries(picked).filter((entry): entry is [string, string] => entry[1] !== null);
     writeDraftRecord(this.key, { value: text, picked: Object.fromEntries(chosen) });

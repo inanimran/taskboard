@@ -176,7 +176,7 @@ export function QuickAdd({
           textClassName="h-7.5 text-sm pointer-coarse:h-10 pointer-coarse:text-[length:var(--tb-text-input)]"
           maxLength={500}
         />
-        <QuickAddHelp className="-mr-1 opacity-0 group-focus-within:opacity-100" />
+        <QuickAddHelp place="column" className="-mr-1 opacity-0 group-focus-within:opacity-100" />
       </div>
       <QuickAddSummary quick={quick} className="pb-1.5 pl-5" />
     </div>

@@ -60,6 +60,8 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
   // What went wrong needs the whole width, below the picker.
   const isTall = quick.problem !== null || quick.failedAdds.length > 0;
 
+  const timeExample = quick.timeFormat === "24h" ? "17:00" : "5pm";
+
   const boardPicker = (
     <Select
       aria-label="Board for new task"
@@ -84,12 +86,14 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
           ref={inputRef}
           aria-label="Quick add task"
           placeholder={
-            isMobile ? "Add a task, e.g. “Pay rent !high”" : "Add a task, for example “Pay rent !high”"
+            isMobile
+              ? "Add a task, e.g. “Pay rent fri”"
+              : `Add a task, for example “Pay rent tomorrow ${timeExample} !high”`
           }
           value={quick.text}
-          onValueChange={(next) => {
+          onValueChange={(next, isNew) => {
             if (!labelsActive && next.length > 0) setLabelsActive(true);
-            quick.setText(next);
+            quick.setText(next, isNew);
           }}
           onFocus={() => {
             setLabelsActive(true);
@@ -109,7 +113,7 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
           enterKeyHint="done"
           maxLength={500}
         />
-        {(focused || typing) && <QuickAddHelp className="pointer-coarse:hidden" />}
+        {(focused || typing) && <QuickAddHelp place="home" className="pointer-coarse:hidden" />}
         {!narrow && boards.length > 0 && <div className="max-w-44 shrink-0">{boardPicker}</div>}
         <span className="hidden shrink-0 pointer-coarse:inline-flex">
           <Button
@@ -145,9 +149,7 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
             <Receipt key={receipt.id} task={receipt} onGone={() => setReceipt(null)} />
           ) : focused ? (
             <span className="tb-fade-in truncate">
-              {multiUser
-                ? "Type tomorrow, !high, #label, +board, @person"
-                : "Type tomorrow, !high, #label, +board"}
+              End with a date like fri {timeExample}. Also !high, #label, +board{multiUser && ", @person"}
             </span>
           ) : null}
         </div>

@@ -23,7 +23,7 @@ let adding: "fails" | "hangs" | "is lost" | "works";
 /** The tasks of the server, and which request each key was used for. */
 let tasks: (Record<string, unknown> & { id: string; title: string })[];
 let usedKeys: Map<string, { request: string; id: string }>;
-let added: { title: string; key: string | null }[];
+let added: { title: string; dueAt?: string; key: string | null }[];
 let root: Root | undefined;
 let closeStreams: () => void;
 /** Requests the server has not answered yet. */
@@ -156,8 +156,8 @@ beforeEach(() => {
       return new Response(body, { headers: { "content-type": "text/event-stream" } });
     }
     if (method === "POST" && path.endsWith("/tasks")) {
-      const { title } = JSON.parse(String(init.body));
-      added.push({ title, key: new Headers(init.headers).get("Idempotency-Key") });
+      const { title, dueAt } = JSON.parse(String(init.body));
+      added.push({ title, dueAt, key: new Headers(init.headers).get("Idempotency-Key") });
       if (adding === "hangs") return await new Promise<Response>(() => {});
       if (adding === "fails") throw new TypeError("Failed to fetch");
       const answered = createTask(
@@ -431,6 +431,33 @@ test("keeps an edited one too, in place of the first and under the same key", as
   expect(added.map(({ title }) => title)).toEqual(["Alpha task", "Alpha task edited Beta"]);
   expect(added[0]?.key).toBeTruthy();
   expect(added[1]?.key).toBe(added[0]?.key);
+});
+
+test("turns a date back into words with Backspace, and keeps that when the add fails and is edited", async () => {
+  session = signedIn();
+  await open("/work");
+  await type(quickAdd, "Sing tomorrow");
+  await until(() => expect(text()).toContain("Due Tomorrow"));
+  await act(async () => {
+    const field = document.querySelector<HTMLInputElement>(quickAdd);
+    field?.setSelectionRange(field.value.length, field.value.length);
+    const key = { key: "Backspace", bubbles: true, cancelable: true };
+    // The browser deletes nothing.
+    expect(field?.dispatchEvent(new KeyboardEvent("keydown", key))).toBe(false);
+  });
+  expect(quickAddText()).toBe("Sing tomorrow");
+  expect(text()).toContain("“tomorrow” stays in the title");
+  await enter();
+  await click(/^Edit$/);
+  expect(text()).not.toContain("Due Tomorrow");
+  await enter();
+  expect(added.map(({ title, dueAt }) => [title, dueAt])).toEqual(
+    Array(2).fill(["Sing tomorrow", undefined]),
+  );
+  await click(/^Edit$/);
+  await type(quickAdd, "Sing tomorro");
+  await type(quickAdd, "Sing tomorrow");
+  await until(() => expect(text()).toContain("Due Tomorrow"));
 });
 
 test("goes on under a new address without closing the field somebody types in", async () => {

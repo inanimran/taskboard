@@ -101,7 +101,7 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
         <DialogHeader>
           <DialogTitle>New task</DialogTitle>
           <DialogDescription className="pointer-coarse:-mr-10 pointer-coarse:mt-2">
-            Add details inline, like “!high #bug”.
+            Add details inline, like “!high #bug tomorrow”.
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-3">
@@ -120,7 +120,7 @@ export function NewTaskDialog({ open, onOpenChange, defaultBoardId }: NewTaskDia
                 maxLength={500}
                 autoFocus
               />
-              <QuickAddHelp />
+              <QuickAddHelp place="dialog" />
             </div>
             <QuickAddSummary quick={quick} className="min-h-5 px-0.5" />
           </div>

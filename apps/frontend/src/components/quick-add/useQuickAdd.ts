@@ -18,7 +18,7 @@ import { randomId } from "../../api/ownEvents";
 import { apiOf } from "../../api/scope";
 import { isMultiUser } from "../../lib/assigning";
 import { safeTimezone, timeFormatOf } from "../../lib/date";
-import { parseQuickAdd } from "../../lib/quickAdd";
+import { duePhrases, movePlain, type PlainDate, parseQuickAdd } from "../../lib/quickAdd";
 import { useOpenTask } from "../../lib/useOpenTask";
 import { useToast } from "../../ui";
 import { type FailedAdd, retryVars, useFailedAddStore, useFailedAdds } from "./failedAdds";
@@ -90,8 +90,14 @@ export function useQuickAdd({
   );
   const ownPlace = lockedBoardId ? `${lockedBoardId}:${stageId ?? ""}` : place;
   const { field, values } = useQuickAddField(ownPlace);
-  const { text, failedId: editingFailedId } = values;
-  const setText = useCallback((next: string) => field.set({ text: next }), [field]);
+  const { text, failedId: editingFailedId, plainDates } = values;
+  const setText = useCallback(
+    (next: string, isNew = false) => {
+      const { text, plainDates } = field.get();
+      field.set({ text: next, plainDates: isNew ? [] : movePlain(text, next, plainDates) });
+    },
+    [field],
+  );
   const labels = useLabelsOfBoards(boardIds, { enabled: labelsEnabled || text !== "" });
   /** The text that Enter could not add for want of a board; an edit takes the reason away. */
   const [refusedText, setRefusedText] = useState<string | null>(null);
@@ -113,6 +119,9 @@ export function useQuickAdd({
     () =>
       parseQuickAdd(text, {
         tz,
+        dates: "end",
+        plainDates,
+        defaultDay: defaultDue,
         boards,
         archivedBoards,
         labels,
@@ -125,6 +134,8 @@ export function useQuickAdd({
     [
       text,
       tz,
+      plainDates,
+      defaultDue,
       boards,
       archivedBoards,
       labels,
@@ -137,7 +148,17 @@ export function useQuickAdd({
   );
   const board = boards.find((b) => b.id === (lockedBoardId ?? parsed.boardId ?? fallbackBoardId));
 
-  const send = (typed: string, vars: QuickCreateVars, sourceId: string | null = null): boolean => {
+  const phrases = duePhrases(text, parsed);
+  const wordsOf = (dates: readonly PlainDate[]) =>
+    dates.map(({ start, end }) => text.slice(start, end)).join(" ");
+  /** Turns the date that was read back into plain words of the title, until those words change. */
+  const keepDatePlain = () => field.set({ plainDates: [...plainDates, ...phrases] });
+
+  const send = (
+    { text: typed, plainDates }: Pick<FailedAdd, "text" | "plainDates">,
+    vars: QuickCreateVars,
+    sourceId: string | null = null,
+  ): boolean => {
     if (sourceId && !adds.beginSend(sourceId)) return false;
     const finish = () => {
       if (sourceId) adds.endSend(sourceId);
@@ -148,9 +169,10 @@ export function useQuickAdd({
     const isEdited =
       source && (source.text !== typed || JSON.stringify(source.vars.input) !== JSON.stringify(vars.input));
     if (sourceId && isEdited) {
-      adds.startSendingEdit(sourceId, { text: typed, vars: currentVars });
+      adds.startSendingEdit(sourceId, { text: typed, plainDates, vars: currentVars });
     }
-    const keptId = sourceId ?? adds.startSending({ place: ownPlace, text: typed, vars: currentVars });
+    const keptId =
+      sourceId ?? adds.startSending({ place: ownPlace, text: typed, plainDates, vars: currentVars });
     const kept = adds.find(keptId);
     const earlier = kept?.vars.idempotencyKey === currentVars.idempotencyKey ? (kept.earlier ?? []) : [];
     let change: AddedChange | undefined;
@@ -190,7 +212,7 @@ export function useQuickAdd({
         : result.gone
           ? IDEMPOTENCY_GONE_MESSAGE
           : errorMessage(result.error, "Something went wrong.");
-      const kept = { place: ownPlace, text: typed, message, vars: currentVars, existing };
+      const kept = { place: ownPlace, text: typed, plainDates, message, vars: currentVars, existing };
       const add = adds.keep({ ...kept, earlier: adds.find(keptId)?.earlier }, keptId);
       stopEditing(sourceId);
       if (quiet) return;
@@ -251,12 +273,12 @@ export function useQuickAdd({
 
   const retryAdd = (add: FailedAdd) => {
     if (!adds.find(add.id)) return;
-    send(add.text, retryVars(add), add.id);
+    send(add, retryVars(add), add.id);
   };
   /** Moves a failed text into an empty field; it stays in the failed list until it succeeds or is dropped. */
   const editAdd = (add: FailedAdd) => {
     if (text || !adds.find(add.id)) return;
-    field.set({ text: add.text, failedId: add.id });
+    field.set({ text: add.text, failedId: add.id, plainDates: add.plainDates ?? [] });
   };
 
   const submit = (): boolean => {
@@ -286,7 +308,11 @@ export function useQuickAdd({
     // sends this wants another one.
     const isAnother = source?.existing !== undefined;
     const idempotencyKey = (source && !isAnother && retryVars(source).idempotencyKey) || randomId();
-    const started = send(text, { input, board, labels: taskLabels, tz, idempotencyKey }, sourceId);
+    const started = send(
+      { text, plainDates },
+      { input, board, labels: taskLabels, tz, idempotencyKey },
+      sourceId,
+    );
     if (!started) return false;
     // It is among the adds from here on, until the server has taken it.
     field.set({ text: "", failedId: null });
@@ -335,7 +361,10 @@ export function useQuickAdd({
     );
   };
 
-  /** Enter creates, Shift/Cmd/Ctrl+Enter creates and keeps going, Tab creates an unknown label. */
+  /**
+   * Enter creates, Shift/Cmd/Ctrl+Enter creates and keeps going, Tab creates an unknown label. Backspace
+   * right behind a date first makes that plain, and only then deletes.
+   */
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === "Enter") {
       event.preventDefault();
@@ -343,6 +372,20 @@ export function useQuickAdd({
     } else if (event.key === "Tab" && !event.shiftKey && unknownLabel) {
       event.preventDefault();
       createUnknownLabel();
+    } else if (
+      event.key === "Backspace" &&
+      // Some browsers say so only by the code.
+      !event.nativeEvent.isComposing &&
+      event.keyCode !== 229 &&
+      !event.shiftKey &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey
+    ) {
+      const { selectionStart, selectionEnd } = event.currentTarget;
+      if (selectionStart !== selectionEnd || !phrases.some(({ end }) => end === selectionEnd)) return;
+      event.preventDefault();
+      keepDatePlain();
     }
   };
 
@@ -355,6 +398,11 @@ export function useQuickAdd({
     /** Drops the text and the choices, as closing a dialog does. */
     clear: field.clear,
     parsed,
+    /** The words that were read as the date, as typed; empty without one. */
+    dueText: wordsOf(phrases),
+    /** The words that were read as a date and are plain now. */
+    plainText: wordsOf(plainDates),
+    keepDatePlain,
     tz,
     timeFormat,
     board,

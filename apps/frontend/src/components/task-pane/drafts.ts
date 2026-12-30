@@ -70,7 +70,7 @@ export type DraftRecord = {
   idempotencyKey: string | null;
   /** The identifier of the task it was typed on, to name the text once the task is out of reach. */
   task?: string;
-  /** What was chosen next to the text, by name: ids only. */
+  /** What was chosen next to the text, by name: ids, and where its dates are plain words. */
   picked?: Record<string, string>;
   /** Comments at the top of the text that were sent and came back, each with the key it was sent under. */
   returned?: Message[];

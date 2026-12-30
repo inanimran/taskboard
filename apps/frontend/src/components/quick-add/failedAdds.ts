@@ -4,6 +4,7 @@ import { currentAccount, onAccountChange, onSignOut } from "../../api/client";
 import type { QuickCreateVars } from "../../api/hooks/quickAdd";
 import { randomId } from "../../api/ownEvents";
 import { onScopeLost, scopeOf } from "../../api/scope";
+import type { PlainDate } from "../../lib/quickAdd";
 import { settleFailedAddsOnFailure, settleFailedAddsOnSuccess } from "./failedAddsLogic";
 
 /**
@@ -15,6 +16,8 @@ export type FailedAdd = {
   id: string;
   place: string;
   text: string;
+  /** Dates in it that are plain words. */
+  plainDates?: readonly PlainDate[];
   message: string;
   vars: QuickCreateVars;
   savedAt: number;
@@ -84,14 +87,14 @@ class FailedAdds {
   }
 
   /** Keeps an add from the moment it leaves the field. Returns its id, to say how it went. */
-  startSending(add: Pick<FailedAdd, "place" | "text" | "vars">): string {
+  startSending(add: Pick<FailedAdd, "place" | "text" | "plainDates" | "vars">): string {
     const id = randomId();
     this.set([...this.list, { ...add, id, message: "", savedAt: Date.now(), sending: true }]);
     return id;
   }
 
   /** An edited add takes the place of the one it was made from, from the moment it leaves the field. */
-  startSendingEdit(id: string, edit: Pick<FailedAdd, "text" | "vars">): void {
+  startSendingEdit(id: string, edit: Pick<FailedAdd, "text" | "plainDates" | "vars">): void {
     this.set(
       this.list.map((add) => {
         if (add.id !== id) return add;

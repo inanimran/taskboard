@@ -2,6 +2,7 @@ import {
   forwardRef,
   type InputHTMLAttributes,
   type ReactNode,
+  useEffect,
   useImperativeHandle,
   useLayoutEffect,
   useRef,
@@ -12,7 +13,8 @@ import type { QuickAddToken, QuickAddTokenKind, UnknownLabel } from "../../lib/q
 export interface HighlightedInputProps
   extends Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange"> {
   value: string;
-  onValueChange: (value: string) => void;
+  /** `isNew`: the whole text was selected and replaced, so nothing of it is left. */
+  onValueChange: (value: string, isNew: boolean) => void;
   tokens: QuickAddToken[];
   unknownLabels: UnknownLabel[];
   /** Token kinds that were recognised but will not be applied, drawn struck through. */
@@ -84,6 +86,18 @@ export const HighlightedInput = forwardRef<HTMLInputElement, HighlightedInputPro
   const mirrorRef = useRef<HTMLDivElement>(null);
   useImperativeHandle(ref, () => inputRef.current as HTMLInputElement);
 
+  const replacesAllRef = useRef(false);
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    const onBeforeInput = () => {
+      const { value: text, selectionStart, selectionEnd } = input;
+      replacesAllRef.current = text !== "" && selectionStart === 0 && selectionEnd === text.length;
+    };
+    input.addEventListener("beforeinput", onBeforeInput);
+    return () => input.removeEventListener("beforeinput", onBeforeInput);
+  }, []);
+
   const syncScroll = () => {
     if (mirrorRef.current && inputRef.current) mirrorRef.current.scrollLeft = inputRef.current.scrollLeft;
   };
@@ -104,7 +118,10 @@ export const HighlightedInput = forwardRef<HTMLInputElement, HighlightedInputPro
       <input
         ref={inputRef}
         value={value}
-        onChange={(event) => onValueChange(event.target.value)}
+        onChange={(event) => {
+          onValueChange(event.target.value, replacesAllRef.current);
+          replacesAllRef.current = false;
+        }}
         onScroll={(event) => {
           syncScroll();
           onScroll?.(event);
