@@ -35,6 +35,18 @@ it("drops a page that arrives after the feed started over", () => {
   expect(appendPage(current, "old", feed(null, entry("a1", 1)))).toBe(current);
 });
 
+it("leaves out what a page repeats", () => {
+  const repeated = feed("next", entry("c1", 2), entry("b2 b1", 2), entry("a1", 2));
+  const { entries, nextCursor } = appendPage(feed("old", entry("c1", 2), entry("b2", 2)), "old", repeated);
+  expect(entries.map((e) => [e.id, e.events.map(({ id }) => id)])).toEqual([
+    ["c1", ["c1"]],
+    ["b2", ["b2"]],
+    ["b1", ["b1"]],
+    ["a1", ["a1"]],
+  ]);
+  expect(nextCursor).toBe("next");
+});
+
 it("holds new entries back and still appends older ones", () => {
   const held = [entry("b1", 2)];
   const { shown, waiting } = holdBack(held, [entry("c1", 4), entry("b2 b1", 3), entry("a1", 1)]);

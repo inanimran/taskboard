@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { type Db, dbErrorCode } from "@taskboard/database";
-import { lockUsers, type User, type UserRole } from "@taskboard/platform";
+import { assertMayWrite, lockUsers, sharedAccessLocks, type User, type UserRole } from "@taskboard/platform";
 import { sql } from "drizzle-orm";
 import { plainDbOf, type ServerDb, serverDb, type WorkspaceDb, workspaceDb } from "./workspaceDb";
 import { WRITE_WAIT_MS, withWriteSlot } from "./writeSlots";
@@ -57,6 +57,8 @@ export type Ctx = {
   userId: string | null;
   /** The signed-in session's role; null for API keys and system work. */
   role: UserRole | null;
+  /** The API key the request came with; it must still work when a write starts. */
+  keyId?: string;
   /** The scope that Idempotency-Keys belong to; defaults to actor. */
   idempotencyScope?: string;
   now(): Date;
@@ -208,6 +210,9 @@ async function runBound<T>(ctx: Ctx, txDb: Db, state: TxState, fn: (ctx: Ctx) =>
  * Runs `fn` in a transaction; the callback receives a context bound to that transaction. Nested
  * calls use savepoints, and change events are delivered only after the outermost commit succeeds.
  *
+ * It first makes sure that whoever `ctx` works for may still write here, however long ago the request
+ * was let in, and keeps it that way until the commit (see `accessLocks.ts` in @taskboard/platform).
+ *
  * Transactions run side by side, so `fn` locks what it decides on before it reads it (see
  * `services/locks.ts`). When two of them block each other the outermost one runs again from the
  * start, so `fn` must not keep anything outside itself. A lock that is not granted in time fails the
@@ -237,12 +242,15 @@ export async function tx<T>(ctx: Ctx, fn: (ctx: Ctx) => Promise<T>): Promise<T> 
       locks: { boards: false, tasks: false, known },
     };
     const run = async (txDb: Db): Promise<T> => {
-      await txDb.execute(sql.raw(`set local lock_timeout = ${WRITE_WAIT_MS}`));
+      const access = { workspaceId: ctx.workspace.id, userId: ctx.userId, keyId: ctx.keyId };
+      const setTimeout = sql.raw(`set local lock_timeout = ${WRITE_WAIT_MS}`);
+      await txDb.execute(sql`${setTimeout}; ${sharedAccessLocks(access)}`);
+      await assertMayWrite(txDb, access);
       return await runBound(ctx, txDb, state, fn);
     };
     let result: T;
     try {
-      result = await withWriteSlot(databaseOf(ctx), () =>
+      result = await withWriteSlot(databaseOf(ctx), ctx.workspace.id, () =>
         activeTx.run(state, () => databaseOf(ctx).transaction(run, { isolationLevel: "read committed" })),
       );
     } catch (err) {

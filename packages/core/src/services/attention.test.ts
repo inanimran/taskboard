@@ -1,3 +1,5 @@
+import * as schema from "@taskboard/database/schema";
+import { eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
 import {
   activityUnseenCounts,
@@ -405,20 +407,71 @@ describe("activity feed accounts", () => {
 });
 
 describe("activity feed cursor validation", () => {
-  it("rejects malformed cursors and treats a huge row id as an empty page", async () => {
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+
+  it("rejects malformed cursors", async () => {
     const ctx = await createTestCtx();
-    const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
-    await expect(getActivityFeed(ctx, { cursor: encode({ at: "garbage", rowId: 1 }) })).rejects.toMatchObject(
-      { code: "invalid" },
+    for (const cursor of [
+      { at: "garbage", id: "a" },
+      { at: "0000-01-01T00:00:00.000Z", id: "a" },
+      { at: "2026-12-27T10:00:00.000Z" },
+      { at: "2026-12-27T10:00:00.000Z", rowId: 1 },
+      { at: "2026-12-27T10:00:00.000Z", id: "a".repeat(101) },
+      null,
+      [],
+    ]) {
+      await expect(getActivityFeed(ctx, { cursor: encode(cursor) })).rejects.toMatchObject({
+        code: "invalid",
+      });
+    }
+    await expect(getActivityFeed(ctx, { cursor: "%%%" })).rejects.toMatchObject({ code: "invalid" });
+  });
+
+  it("names the last event by its id, and goes on by time when that is gone or somebody else's", async () => {
+    let now = new Date("2026-12-22T10:00:00.000Z");
+    const ctx = await createTestCtx({ actor: "alex", now: () => now });
+    const board = await createBoard(ctx, { name: "Feed" });
+    const tasks: string[] = [];
+    for (const title of ["Old", "Middle", "New"]) {
+      now = new Date(now.getTime() + 10 * 60_000);
+      tasks.unshift((await createTask(ctx, { boardId: board.id, title })).id);
+    }
+    const first = await getActivityFeed(ctx, { limit: 1 });
+    const cursor = JSON.parse(Buffer.from(first.nextCursor ?? "", "base64url").toString("utf8"));
+    expect(cursor).toEqual({ at: now.toISOString(), id: first.entries[0]?.events[0]?.id });
+    const unknown = await getActivityFeed(ctx, { cursor: encode({ ...cursor, id: "elsewhere" }) });
+    expect(unknown.entries.map((entry) => entry.task.id)).toEqual(tasks);
+  });
+
+  it.each([false, true])("skips nothing of one moment (event it goes on from gone: %s)", async (isGone) => {
+    const ctx = await createTestCtx({ actor: "alex", now: () => new Date("2026-12-22T10:00:00.000Z") });
+    const board = await createBoard(ctx, { name: "Feed" });
+    const tasks: string[] = [];
+    for (const title of ["A", "B", "C", "D", "E"]) {
+      tasks.unshift((await createTask(ctx, { boardId: board.id, title })).id);
+    }
+    const pages: string[][] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await getActivityFeed(ctx, { limit: 2, cursor });
+      pages.push(page.entries.map((entry) => entry.task.id));
+      cursor = page.nextCursor ?? undefined;
+      if (isGone && pages.length === 1) {
+        const last = page.entries.at(-1)?.events.at(-1)?.id ?? "";
+        await testDb(ctx).delete(schema.taskActivity).where(eq(schema.taskActivity.id, last));
+      }
+    } while (cursor && pages.length < 10);
+    const [a, b, c, d, e] = [...tasks].reverse();
+    // Without the event its whole moment comes again, but for the event itself.
+    expect(pages).toEqual(
+      isGone
+        ? [
+            [e, d],
+            [e, c],
+            [b, a],
+          ]
+        : [[e, d], [c, b], [a]],
     );
-    await expect(
-      getActivityFeed(ctx, { cursor: encode({ at: "0000-01-01T00:00:00.000Z", rowId: 1 }) }),
-    ).rejects.toMatchObject({ code: "invalid" });
-    const huge = await getActivityFeed(ctx, {
-      cursor: encode({ at: "2026-12-27T10:00:00.000Z", rowId: 1e20 }),
-    });
-    expect(huge.entries).toEqual([]);
-    expect(huge.hasMore).toBe(false);
   });
 });
 

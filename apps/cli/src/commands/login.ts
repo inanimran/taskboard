@@ -1,6 +1,7 @@
 import { createClient } from "@taskboard/client";
 import { commonFlags, commonOptions, flagString, parseCli, printHelp, readStdinText } from "../args";
 import { configPath, readConfig, serverOf, validateName, validateUrl, writeConfig } from "../config";
+import { confirm } from "../confirm";
 import { CliError, UsageError } from "../errors";
 import { writeJson } from "../format";
 import { readSecret } from "../secret";
@@ -18,6 +19,7 @@ Options:
   --url <url>       Server URL (required)
   --token <token>   The key ("-" reads it from standard input)
   --name <name>     What to call the workspace here (default: its address)
+  --replace         Replace another workspace saved under the same name, without asking
   --json            Output raw JSON
   -h, --help        Show help`;
 
@@ -32,7 +34,11 @@ async function readToken(flag: string | undefined): Promise<string> {
 }
 
 export async function run(args: string[]): Promise<void> {
-  const { values, positionals } = parseCli(args, { ...commonOptions, name: { type: "string" } });
+  const { values, positionals } = parseCli(args, {
+    ...commonOptions,
+    name: { type: "string" },
+    replace: { type: "boolean" },
+  });
   const flags = commonFlags(values);
   if (flags.help) return printHelp(help);
   if (positionals.length > 0) throw new UsageError("login takes no positional arguments");
@@ -49,12 +55,21 @@ export async function run(args: string[]): Promise<void> {
   if (!workspace) throw new CliError("The server did not say which workspace this key is for");
   const name = validateName(wantedName ?? workspace.slug);
   const before = Object.hasOwn(config.workspaces, name) ? config.workspaces[name] : undefined;
-  if (before && serverOf(before.url) !== serverOf(url)) {
-    throw new CliError(
-      `"${name}" is already saved for ${before.url}. Choose another name for this one: --name <name>`,
-    );
+  // A new key for the same workspace takes the place of the old one; that is what login is for.
+  const isSame =
+    before && serverOf(before.url) === serverOf(url) && (before.id ?? workspace.id) === workspace.id;
+  if (before && !isSame && values.replace !== true) {
+    const what = `"${name}" is already saved here for another workspace on ${before.url}.`;
+    if (!process.stdin.isTTY) {
+      throw new CliError(
+        `${what} Nothing was changed. Save this one under another name with --name <name>, or replace the old one with --replace.`,
+      );
+    }
+    if (!(await confirm(`${what} Replace it with ${workspace.name} on ${url}?`))) {
+      throw new CliError("Nothing was changed. To keep both, pass another name with --name <name>");
+    }
   }
-  config.workspaces[name] = { url, token };
+  config.workspaces[name] = { url, token, id: workspace.id };
   const isDefault = config.default === null || config.default === name;
   if (isDefault) config.default = name;
   writeConfig(config, path);

@@ -88,7 +88,8 @@ export function ChangeWorkspaceAddressDialog({
           <DialogHeader>
             <DialogTitle>Change workspace address</DialogTitle>
             <DialogDescription className="break-words">
-              Old links and bookmarks to /{workspace.slug} will stop working.
+              Old links to /{workspace.slug} lead its members to the new address. No other workspace can take
+              it.
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className={DIALOG_FORM} noValidate>

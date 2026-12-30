@@ -1,12 +1,14 @@
 import * as schema from "@taskboard/database/schema";
 import type { UserRole } from "@taskboard/platform";
-import { eq, inArray } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import type { Ctx } from "../ctx";
+import { namesOf } from "./names";
 import { openTaskCountsByAssignee } from "./queries";
 
 /** Somebody tasks here can be or are assigned to. */
 export type Person = {
   id: string;
+  /** For somebody who left, the name they had then. */
   username: string;
   /** Cannot be given tasks: turned off, or no longer in the workspace. */
   disabled: boolean;
@@ -31,9 +33,7 @@ export async function listPeople(ctx: Ctx): Promise<Person[]> {
   const counts = await openTaskCountsByAssignee(ctx);
   const known = new Set(members.map((member) => member.id));
   const formerIds = [...counts.keys()].filter((id) => !known.has(id));
-  const former = formerIds.length
-    ? await ctx.server.select({ id: U.id, username: U.username }).from(U).where(inArray(U.id, formerIds))
-    : [];
+  const former = [...(await namesOf(ctx, formerIds)).values()];
   const people: Person[] = [
     ...members.map(({ id, username, disabledAt, role }) => ({
       id,

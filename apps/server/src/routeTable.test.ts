@@ -300,9 +300,9 @@ async function call(
   const res = await target.request(`/api/v1/workspaces/${workspace}${batch}${query}`, { ...init, headers });
   if (res.headers.get("content-type")?.includes("event-stream")) {
     await res.body?.cancel();
-    return { status: res.status, text: "stream" };
+    return { status: res.status, text: "stream", headers: res.headers };
   }
-  return { status: res.status, text: await res.text() };
+  return { status: res.status, text: await res.text(), headers: res.headers };
 }
 
 /** The answer without what differs every time. */
@@ -462,6 +462,53 @@ describe("the addresses of the API", () => {
         });
       }
     }
+    expect(wrong).toEqual([]);
+  });
+
+  it("are kept by no cache, and show no count that all workspaces share", async () => {
+    const wrong: string[] = [];
+    /** The answer with everything in it that is only written in another way. */
+    const readable = (text: string) =>
+      text + (text.match(/[\w-]{16,}/g) ?? []).map((part) => Buffer.from(part, "base64url")).join(" ");
+    await takenBack(async (_, db) => {
+      // From here on every such count is a number that is easy to find.
+      for (const table of ["task_activity", "task_comments", "task_mentions"]) {
+        await db.execute(`alter table ${table} alter column seq restart with 77000000001`);
+      }
+      const { rows } = await db.execute("select sequencename from pg_sequences where schemaname = 'public'");
+      expect(rows).toHaveLength(3);
+      const inside = await createApp({ db, events: new EventHub() });
+      const owner = { cookie: cookies.robin };
+      for (const body of ["One @WEB-2", "Two"]) {
+        const comment = { id: "task", body: () => ({ body, needsAnswer: true }) } as const;
+        await call(inside, { key: keys.other }, "_self", "POST /tasks/:idOrKey/comments", other, comment);
+        await call(inside, owner, "other", "PATCH /tasks/:idOrKey", other, {
+          id: body === "Two" ? "task2" : "task",
+          body: () => ({ title: body, notes: `${body} @WEB-1` }),
+        });
+      }
+      const [{ seq } = { seq: "0" }] = (
+        await db.execute<{ seq: string }>("select max(seq) seq from task_activity")
+      ).rows;
+      expect(Number(seq)).toBeGreaterThan(77_000_000_000);
+
+      const more: [string, Case][] = [
+        ["GET /activity", { query: () => "limit=1" }],
+        ["GET /activity", { query: () => "limit=1&actor=agents" }],
+      ];
+      for (const [name, item] of [...Object.entries(CASES), ...more]) {
+        if (name === "POST /leave" || name === "POST /archive") continue;
+        for (const who of [owner, { key: keys.other }]) {
+          const { headers, text } = await call(inside, who, "other", name, other, item);
+          if (headers.get("cache-control") !== "no-store") wrong.push(`${name} may be kept`);
+          if (/770000000\d\d/.test(readable(text + JSON.stringify([...headers]))))
+            wrong.push(`${name}: ${text}`);
+        }
+      }
+      const first = await call(inside, owner, "other", "GET /activity", other, { query: () => "limit=1" });
+      const { nextCursor } = JSON.parse(first.text) as { nextCursor: string };
+      expect(readable(nextCursor)).toContain('"id":');
+    });
     expect(wrong).toEqual([]);
   });
 

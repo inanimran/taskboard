@@ -4,7 +4,10 @@ import { useTestDb } from "@taskboard/database/testing";
 import {
   addWorkspaceMember,
   createApiToken,
+  leaveWorkspace,
   removeWorkspaceMember,
+  revokeAnyApiToken,
+  setWorkspaceArchived,
   updateUserAdmin,
   verifyApiToken,
 } from "@taskboard/platform";
@@ -602,14 +605,117 @@ describe("removing somebody from the workspace", () => {
     expect((await rowOf(ctx, task.id))?.assigneeId).toBeNull();
   });
 
-  it("lets a comment they are just sending in, and none after that", async () => {
-    const { ctx, bob, bobId, remove, task } = await withBob();
-    const held = await hold(bob, (c) => createComment(c, task.id, "Last"));
-    // Neither waits for the other, so nobody can put off being removed.
-    await remove(waiterOf(ctx));
+  type Setup = Awaited<ReturnType<typeof withBob>> & { keyId: string };
+  const asOwner = ({ ctx }: Setup) => ({ actorId: String(ctx.userId) });
+  it.each<[string, string, string, (s: Setup, c: Ctx) => Promise<unknown>]>([
+    ["removed", "not_found", "unauthorized", ({ remove }, c) => remove(c)],
+    [
+      "gone by themselves",
+      "not_found",
+      "unauthorized",
+      ({ bobId }, c) => leaveWorkspace(testDb(c), c.workspace.id, { actorId: bobId }),
+    ],
+    [
+      "turned off",
+      "unauthorized",
+      "unauthorized",
+      (s, c) => updateUserAdmin(testDb(c), s.bobId, { disabled: true }, asOwner(s)),
+    ],
+    [
+      "in an archived workspace",
+      "workspace_archived",
+      "workspace_archived",
+      (s, c) => setWorkspaceArchived(testDb(c), c.workspace.id, true, asOwner(s)),
+    ],
+    [
+      "without their key",
+      "",
+      "unauthorized",
+      ({ ctx, keyId }, c) =>
+        revokeAnyApiToken(
+          testDb(c),
+          { actorId: String(ctx.userId), workspaceId: c.workspace.id, id: keyId },
+          new Date(),
+        ),
+    ],
+  ])("lets what somebody is just sending in, and nothing once they are %s", async (_, own, byKey, end) => {
+    const base = await withBob();
+    const { ctx, bob, member, task } = base;
+    const { record } = await createApiToken(testDb(ctx), member, "agent", new Date());
+    const agent: Ctx = { ...bob, actor: "token:agent", role: null, keyId: record.id };
+    const send = (c: Ctx, body: string) => createComment(c, task.id, body);
+
+    const held = await hold(agent, (c) => send(c, "In time"));
+    const ended = settle(end({ ...base, keyId: record.id }, waiterOf(ctx)));
+    await untilWaiting(ctx, held.pid);
+    // Asked for after the end of the access, so they get their turn after it.
+    const late = [settle(send(bob, "Late")), settle(send(agent, "Late"))];
     await held.commit();
-    const [comment] = await ctx.ws.select().from(schema.taskComments);
-    expect(comment).toMatchObject({ body: "Last", authorUserId: bobId });
+    expect((await ended).error).toBeUndefined();
+    expect((await Promise.all(late)).map((outcome) => (outcome.error ? codeOf(outcome) : ""))).toEqual([
+      own,
+      byKey,
+    ]);
+    const comments = await ctx.ws.select().from(schema.taskComments);
+    expect(comments.map(({ body }) => body).sort()).toEqual(own ? ["In time"] : ["In time", "Late"]);
+  });
+
+  it("lets an undo of theirs through whole or not at all", async () => {
+    const { ctx, bob, member, remove, task } = await withBob();
+    const other = await createTask(ctx, { boardId: task.boardId, title: "Other" });
+    const urgent = async () =>
+      (await ctx.ws.select().from(A)).filter((row) => row.priority === "high").length;
+    const change = () => bulkUpdateTasks(bob, [task.id, other.id], { priority: "high" });
+
+    const first = await change();
+    const asBob = createCtx({ ...bob, db: testDb(waiterOf(ctx)) });
+    expect(codeOf(await race(ctx, remove, () => undoBatch(asBob, String(first.batchId))))).toBe("not_found");
+    expect(await urgent()).toBe(2);
+
+    await addWorkspaceMember(testDb(ctx), { ...member, role: "member" }, new Date());
+    const held = await hold(bob, (c) => undoBatch(c, String(first.batchId)));
+    const removed = settle(remove(waiterOf(ctx)));
+    await untilWaiting(ctx, held.pid);
+    await held.commit();
+    expect((await removed).error).toBeUndefined();
+    expect(await urgent()).toBe(0);
+  });
+
+  it("never makes writes of one person wait for each other", async () => {
+    const { ctx, bob, task } = await withBob();
+    const other = await createTask(ctx, { boardId: task.boardId, title: "Other" });
+    await alongside(
+      bob,
+      (c) => updateTask(c, task.id, { title: "One" }),
+      (c) => updateTask(c, other.id, { title: "Two" }),
+    );
+  });
+
+  it("stops the server's own work when the workspace is archived", async () => {
+    const { ctx } = await withBob();
+    await setWorkspaceArchived(testDb(ctx), ctx.workspace.id, true, { actorId: String(ctx.userId) });
+    const system = { ...ctx, actor: "system", userId: null, role: null };
+    await expect(tx(system, async () => {})).rejects.toMatchObject({ code: "workspace_archived" });
+  });
+
+  it("cannot be put off by somebody who keeps writing", async () => {
+    const { ctx, bob, remove, task } = await withBob();
+    const outcomes: Outcome[] = [];
+    let writing = true;
+    const writers = Array.from({ length: 4 }, async () => {
+      while (writing) {
+        const outcome = await settle(createComment(bob, task.id, "Still here"));
+        outcomes.push(outcome);
+        if (outcome.error) return;
+      }
+    });
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const started = performance.now();
+    await remove(waiterOf(ctx));
+    expect(performance.now() - started).toBeLessThan(2_000);
+    await Promise.race([Promise.all(writers), new Promise((resolve) => setTimeout(resolve, 3_000))]);
+    writing = false;
+    expect(outcomes.filter((outcome) => outcome.error).map(codeOf)).toEqual(Array(4).fill("not_found"));
   });
 
   it("leaves no key that works, whichever comes first", async () => {

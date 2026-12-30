@@ -6,6 +6,7 @@ import { type Ctx, snapshot } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
 import type { NewRow } from "../workspaceDb";
 import { resolveBoardId } from "./boards";
+import { namesOf } from "./names";
 import { resolveTaskId } from "./taskRows";
 import { insertMany, isDict } from "./util";
 
@@ -69,13 +70,7 @@ async function boardRefOf(ctx: Ctx, raw: unknown): Promise<{ id: string; name: s
 
 async function userRefOf(ctx: Ctx, raw: unknown): Promise<{ id: string; username: string } | null> {
   if (typeof raw !== "string" || !raw) return null;
-  const [row] = await ctx.ws
-    .select({ username: schema.users.username })
-    .from(schema.workspaceMembers)
-    .innerJoin(schema.users, eq(schema.users.id, schema.workspaceMembers.userId))
-    .where(eq(schema.workspaceMembers.userId, raw))
-    .limit(1);
-  return { id: raw, username: row?.username ?? raw };
+  return { id: raw, username: (await namesOf(ctx, [raw])).get(raw)?.username ?? raw };
 }
 
 async function taskRefOf(ctx: Ctx, raw: unknown): Promise<ActivityTaskRef | null> {

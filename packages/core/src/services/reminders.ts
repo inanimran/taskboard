@@ -1,4 +1,5 @@
 import * as schema from "@taskboard/database/schema";
+import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { type Ctx, emitChange, tx } from "../ctx";
 import { reminderInstant } from "../recurrence";
@@ -85,6 +86,8 @@ export async function fireDueReminders(ctx: Ctx, at: Date): Promise<FiredReminde
         return updated ? { row: updated, recipient: recipientRow?.recipient ?? null } : null;
       });
     } catch (err) {
+      // Archived in the middle: the rest waits until it is brought back.
+      if (err instanceof ServiceError && err.code === "workspace_archived") break;
       try {
         if (ctx.onError) ctx.onError("reminder failed", err);
         else console.error("reminder failed", err);

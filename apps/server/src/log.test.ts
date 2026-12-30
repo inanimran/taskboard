@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { configureLogging, log, runWithRequest, setActor, withoutRequest } from "./log";
+import { configureLogging, log, loggedPath, runWithRequest, setActor, withoutRequest } from "./log";
 
 function capture(format: "text" | "json"): string[] {
   const lines: string[] = [];
@@ -161,6 +161,31 @@ describe("log", () => {
     expect(record.err.cause.message).toBe(`Failed query: ${query}`);
     expect(record.err.cause.stack).toContain("    at ");
     expect(record.err.cause.stack).not.toContain("secret note text");
+  });
+
+  it("leaves out the value that Postgres could not read", () => {
+    const lines = capture("json");
+    const cause = Object.assign(new Error('invalid input syntax for type bigint: "secret\ntitle: "x""'), {
+      code: "22P02",
+    });
+    log.error({ component: "server", err: new DrizzleQueryError("select $1", ["a"]), extra: 1 }, "failed");
+    log.error({ component: "server", err: new Error("outer", { cause }) }, "failed");
+    expect(lines.join("")).not.toMatch(/secret|title/);
+    expect(JSON.parse(lines[1] ?? "").err.cause).toMatchObject({
+      message: "invalid input syntax for type bigint",
+      code: "22P02",
+      stack: expect.stringContaining("    at "),
+    });
+  });
+
+  it("cuts long paths, and never shows the address of a workspace", () => {
+    expect(loggedPath(`/api/v1/workspaces/${"acme".repeat(200)}/tasks`)).toBe(
+      "/api/v1/workspaces/:workspace",
+    );
+    expect(loggedPath(`/api/v1/workspaces/acme/tasks/${"x".repeat(5_000)}`).length).toBeLessThan(320);
+    expect(loggedPath("/api/v1/workspaces/ac\nme/tasks/a\nb")).toBe(
+      "/api/v1/workspaces/:workspace/tasks/a\nb",
+    );
   });
 
   it("drops Drizzle query params in text output too", () => {

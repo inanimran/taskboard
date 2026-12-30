@@ -60,8 +60,8 @@ describe("comment restore permission", () => {
       .where(eq(schema.users.id, member.userId));
 
     // A disabled member can no longer delete even their own or their own agent's comment.
-    await expect(deleteComment(member, byMember.id)).rejects.toMatchObject({ code: "forbidden" });
-    await expect(deleteComment(member, byAgent.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(deleteComment(member, byMember.id)).rejects.toMatchObject({ code: "unauthorized" });
+    await expect(deleteComment(member, byAgent.id)).rejects.toMatchObject({ code: "unauthorized" });
 
     // Managers can still delete and restore them because the author's role still counts.
     expect(await deleteComment(owner, byMember.id)).toBe(true);
@@ -69,7 +69,7 @@ describe("comment restore permission", () => {
     expect((await restoreComment(owner, byMember.id)).restored.comment).toBe(1);
 
     expect(await deleteComment(owner, byAgent.id)).toBe(true);
-    await expect(restoreComment(member, byAgent.id)).rejects.toMatchObject({ code: "forbidden" });
+    await expect(restoreComment(member, byAgent.id)).rejects.toMatchObject({ code: "unauthorized" });
     expect((await restoreComment(owner, byAgent.id)).restored.comment).toBe(1);
   });
 

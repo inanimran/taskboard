@@ -1,5 +1,5 @@
-import { createInterface } from "node:readline/promises";
 import { type CliOptions, commonFlags, commonOptions, parseCli, printHelp } from "../args";
+import { confirm } from "../confirm";
 import { createContext } from "../context";
 import { CliError, UsageError } from "../errors";
 import { writeJson } from "../format";
@@ -22,16 +22,6 @@ const rmOptions = {
   yes: { type: "boolean", short: "y" },
 } as const satisfies CliOptions;
 
-async function confirm(prompt: string): Promise<boolean> {
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const answer = await rl.question(prompt);
-    return /^y(es)?$/i.test(answer.trim());
-  } finally {
-    rl.close();
-  }
-}
-
 export async function run(args: string[]): Promise<void> {
   const { values, positionals } = parseCli(args, rmOptions);
   const flags = commonFlags(values);
@@ -46,7 +36,7 @@ export async function run(args: string[]): Promise<void> {
       throw new CliError("Refusing to delete without --yes when stdin is not a TTY");
     }
     const title = task.title ? ` "${task.title}"` : "";
-    const ok = await confirm(`Delete ${task.identifier}${title}? [y/N] `);
+    const ok = await confirm(`Delete ${task.identifier}${title}?`);
     if (!ok) {
       process.stdout.write("Cancelled.\n");
       return;

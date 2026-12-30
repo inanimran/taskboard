@@ -1,8 +1,16 @@
 import { randomUUID } from "node:crypto";
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
-import { type UserRole, users, workspaceMembers, workspaces } from "@taskboard/database/schema";
-import { and, asc, eq, isNull, ne } from "drizzle-orm";
+import {
+  type UserRole,
+  users,
+  workspaceAddresses,
+  workspaceFormerMembers,
+  workspaceMembers,
+  workspaces,
+} from "@taskboard/database/schema";
+import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
+import { lockAccessChange } from "./accessLocks";
 import { initializePlatformAccount } from "./accountInit";
 import { ServiceError } from "./errors";
 import { revokeInvitesBeyond } from "./invites";
@@ -47,11 +55,24 @@ export function validateWorkspaceName(name: string): string {
   return value;
 }
 
+/** Says nothing about who has the address, or whether they use it still. */
+const addressTaken = () => new ServiceError("conflict", "That address is already taken");
+
 function mapSlugTaken(err: unknown): never {
-  if (dbErrorCode(err) === "23505" && dbErrorConstraint(err) === "workspaces_slug_unique") {
-    throw new ServiceError("conflict", "That address is already taken");
-  }
-  throw err;
+  const isTaken = dbErrorCode(err) === "23505" && /_slug_unique$/.test(dbErrorConstraint(err) ?? "");
+  throw isTaken ? addressTaken() : err;
+}
+
+/** Makes an address the workspace's for good, unless another one has it or once had it. */
+async function takeAddress(tx: Db, workspaceId: string, slug: string, nowIso: string): Promise<void> {
+  const row = { workspaceId, slug, createdAt: nowIso };
+  await tx.insert(workspaceAddresses).values(row).onConflictDoNothing();
+  const [taken] = await tx
+    .select({ workspaceId: workspaceAddresses.workspaceId })
+    .from(workspaceAddresses)
+    .where(eq(workspaceAddresses.slug, slug))
+    .limit(1);
+  if (taken?.workspaceId !== workspaceId) throw addressTaken();
 }
 
 async function insertWorkspace(
@@ -66,6 +87,7 @@ async function insertWorkspace(
     .values({ id: randomUUID(), slug, name, createdAt: nowIso, updatedAt: nowIso })
     .returning();
   if (!row) throw workspaceNotFound();
+  await takeAddress(db, row.id, slug, nowIso);
   await addWorkspaceMember(db, { workspaceId: row.id, userId: ownerId, role: "owner" }, now);
   return row;
 }
@@ -89,6 +111,12 @@ export async function addWorkspaceMember(
   now: Date,
 ): Promise<void> {
   await db.insert(workspaceMembers).values({ ...member, joinedAt: now.toISOString() });
+  const { workspaceId, userId } = member;
+  await db
+    .delete(workspaceFormerMembers)
+    .where(
+      and(eq(workspaceFormerMembers.workspaceId, workspaceId), eq(workspaceFormerMembers.userId, userId)),
+    );
 }
 
 /**
@@ -122,7 +150,7 @@ export async function createWorkspace(
 
 /**
  * Changes a workspace's address, which is up to the server's owner and admins: whether one is taken
- * says something about other workspaces. The old address stops working.
+ * says something about other workspaces. The old address stops working, and nobody else can have it.
  */
 export async function changeWorkspaceAddress(
   db: Db,
@@ -134,6 +162,10 @@ export async function changeWorkspaceAddress(
     return await platformTransaction(db, async (tx) => {
       assertServerManager(actorOf(await lockUsers(tx, [opts.actorId]), opts.actorId));
       const next = { slug: validateSlug(slug), updatedAt: (opts.now ?? new Date()).toISOString() };
+      const workspace = await lockWorkspace(tx, workspaceId, "change");
+      if (!workspace) throw workspaceNotFound();
+      await takeAddress(tx, workspaceId, workspace.slug, workspace.createdAt);
+      await takeAddress(tx, workspaceId, next.slug, next.updatedAt);
       const [row] = await tx.update(workspaces).set(next).where(eq(workspaces.id, workspaceId)).returning();
       if (!row) throw workspaceNotFound();
       return recordOf(row);
@@ -145,6 +177,8 @@ export async function changeWorkspaceAddress(
 
 export type WorkspaceOfPerson = WorkspaceRecord & {
   role: UserRole;
+  /** Addresses it had before; a link with one of them still finds it for its members. */
+  formerSlugs: string[];
   /** Whom to ask, for example to bring an archived one back. */
   owner: { id: string; username: string };
 };
@@ -156,6 +190,9 @@ export async function listWorkspacesOf(db: Db, userId: string): Promise<Workspac
     .select({
       workspace: workspaces,
       role: workspaceMembers.role,
+      formerSlugs: sql<string[]>`array(
+        select a.slug from workspace_addresses a
+        where a.workspace_id = ${workspaces.id} and a.slug <> ${workspaces.slug} order by a.slug)`,
       owner: { id: users.id, username: users.username },
     })
     .from(workspaceMembers)
@@ -164,7 +201,12 @@ export async function listWorkspacesOf(db: Db, userId: string): Promise<Workspac
     .innerJoin(users, eq(users.id, ownership.userId))
     .where(eq(workspaceMembers.userId, userId))
     .orderBy(asc(workspaceMembers.joinedAt), asc(workspaces.id));
-  return rows.map(({ workspace, role, owner }) => ({ ...recordOf(workspace), role, owner }));
+  return rows.map(({ workspace, role, formerSlugs, owner }) => ({
+    ...recordOf(workspace),
+    role,
+    formerSlugs,
+    owner,
+  }));
 }
 
 /** One of the account's workspaces, by id; null for every other one. */
@@ -236,7 +278,7 @@ export async function setWorkspaceArchived(
     const { actorRole, workspace } = await lockAccess(
       tx,
       { workspaceId, actorId: opts.actorId },
-      { mode: "change", archived: true },
+      { mode: "change", archived: true, ends: "workspace" },
     );
     if (actorRole !== "owner") {
       throw new ServiceError("forbidden", "Only the workspace's owner can do that");
@@ -333,6 +375,7 @@ export async function transferWorkspace(
     const seenOwnerId = await ownerIdOf(tx, workspaceId);
     const isMember = (await rolesIn(tx, workspaceId, [toUserId])).has(toUserId);
     const managesAccounts = canManageAccount((await getUser(tx, opts.actorId))?.role ?? null, "member");
+    if (seenOwnerId !== null) await lockAccessChange(tx, { userIds: [seenOwnerId] });
     const locked = await lockUsers(tx, [
       opts.actorId,
       ...(seenOwnerId === null ? [] : [seenOwnerId]),

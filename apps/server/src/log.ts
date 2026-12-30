@@ -94,13 +94,17 @@ function scrubMessage(text: string): string {
   return scrubSecrets(text.replace(PARAMS_TAIL_RE, ""));
 }
 
-/** Async drivers wrap failed queries with query and params; log only the query, never the params. */
+/**
+ * Async drivers wrap failed queries with query and params; log only the query, never the params. What
+ * Postgres says about a value it cannot read (class 22) ends with that value, which stays out too.
+ */
 function sanitizedError(err: Error): { message: string; stack?: string } {
-  const candidate = err as Error & { query?: unknown; params?: unknown };
-  if (typeof candidate.query === "string" && "params" in candidate) {
+  const { query, code, ...rest } = err as Error & { query?: unknown; params?: unknown; code?: unknown };
+  const isQuery = typeof query === "string" && "params" in rest;
+  if (isQuery || (typeof code === "string" && /^22[0-9A-Z]{3}$/.test(code))) {
     const atLines = (err.stack ?? "").split(/\r?\n/).filter((line) => line.startsWith("    at "));
     return {
-      message: scrubSecrets(`Failed query: ${candidate.query}`),
+      message: scrubSecrets(isQuery ? `Failed query: ${query}` : err.message.replace(/: ".*$/s, "")),
       ...(atLines.length > 0 ? { stack: scrubSecrets(atLines.join("\n")) } : {}),
     };
   }
@@ -245,8 +249,11 @@ export function setWorkspace(workspaceId: string): void {
   if (store) store.workspaceId = workspaceId;
 }
 
-/** A path for the log, without the address of the workspace in it. */
-export function loggedPath(path: string): string {
+const MAX_LOGGED_PATH = 300;
+
+/** A path for the log, without the address of the workspace in it, and no longer than one can read. */
+export function loggedPath(full: string): string {
+  const path = full.length > MAX_LOGGED_PATH ? `${full.slice(0, MAX_LOGGED_PATH)}…` : full;
   if (path.startsWith("/api/")) {
     return path.replace(/^(\/api\/v1\/workspaces\/)[^/]+/, "$1:workspace");
   }

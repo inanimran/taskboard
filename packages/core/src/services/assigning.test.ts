@@ -808,8 +808,8 @@ describe("assigning tasks", () => {
     expect((await homeTaskGroups(bob, now)).needsYou).toEqual([]);
 
     // Turned-off owner falls back to the installation owner.
-    await setDisabled(testDb(alice), uid(alice.userId), true);
     const q3 = await createComment(agent, onDisabled.id, "Anyone?", { needsAnswer: true });
+    await setDisabled(testDb(alice), uid(alice.userId), true);
     expect((await homeTaskGroups(owner, now)).needsYou.map((q) => q.comment.id)).toEqual([q3.id]);
     expect((await homeTaskGroups(alice, now)).needsYou).toEqual([]);
     await createComment(carol, onDisabled.id, "Answered by anyone");

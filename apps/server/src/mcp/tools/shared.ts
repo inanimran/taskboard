@@ -42,8 +42,12 @@ export function textResult(value: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(compact(value)) }] };
 }
 
+const MAX_ERROR_LENGTH = 1_000;
+
+/** Errors repeat what was asked for, so that the agent sees its mistake; a whole text would only fill its context. */
 export function toolError(message: string): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: message }] };
+  const text = message.length > MAX_ERROR_LENGTH ? `${message.slice(0, MAX_ERROR_LENGTH)}…` : message;
+  return { isError: true, content: [{ type: "text", text }] };
 }
 
 /** Runs a tool body, turning expected failures into MCP tool error results instead of throws. */

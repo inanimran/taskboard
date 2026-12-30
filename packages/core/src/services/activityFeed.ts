@@ -85,7 +85,9 @@ export type ActivityFeedResult = {
   unseen: ActivityUnseenCounts;
 };
 
-type Cursor = { at: string; rowId: number };
+/** What a page ends at. Its number is one counter for the whole server, so the outside never sees it. */
+type Position = { at: string; rowId: number };
+type Cursor = { at: string; id: string };
 
 function encodeCursor(cursor: Cursor): string {
   return Buffer.from(JSON.stringify(cursor), "utf8").toString("base64url");
@@ -93,24 +95,25 @@ function encodeCursor(cursor: Cursor): string {
 
 function decodeCursor(raw: string): Cursor {
   try {
-    const parsed = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as unknown;
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      typeof (parsed as { at?: unknown }).at === "string" &&
-      Number.isInteger((parsed as { rowId?: unknown }).rowId)
-    ) {
-      const at = (parsed as { at: string }).at;
-      const parsedAt = Date.parse(at);
-      const date = new Date(parsedAt);
-      if (!Number.isNaN(parsedAt) && date.getUTCFullYear() >= 1) {
-        return { at: date.toISOString(), rowId: (parsed as Cursor).rowId };
-      }
+    const { at, id } = JSON.parse(Buffer.from(raw, "base64url").toString("utf8")) as Partial<Cursor>;
+    if (typeof at === "string" && typeof id === "string" && id.length <= 100) {
+      const date = new Date(at);
+      if (date.getUTCFullYear() >= 1) return { at: date.toISOString(), id };
     }
   } catch {
     // fall through to the validation error
   }
   throw new ServiceError("invalid", "cursor: invalid page cursor");
+}
+
+/**
+ * Where a page goes on. An event that is gone, or was never here, leaves only its time to go by. Then
+ * everything of that moment comes again, since nobody can say which of it was shown; clients drop what
+ * they have by the ids of its events.
+ */
+async function positionOf(ctx: Ctx, { at, id }: Cursor): Promise<Position> {
+  const [row] = await ctx.ws.select({ at: A.at, rowId: A.seq }).from(A).where(eq(A.id, id)).limit(1);
+  return row ? { at: row.at, rowId: Number(row.rowId) } : { at, rowId: Number.MAX_SAFE_INTEGER };
 }
 
 type FeedRow = {
@@ -158,16 +161,7 @@ async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<Act
   const rawActor = query.actor ?? "all";
   const actorKind = rawActor === "everyone" ? "all" : rawActor;
   const boardId = query.boardId ? ((await resolveBoardId(ctx, query.boardId)) ?? query.boardId) : undefined;
-  let cursor: Cursor | null = query.cursor ? decodeCursor(query.cursor) : null;
-  if (cursor && !Number.isSafeInteger(cursor.rowId)) {
-    return {
-      entries: [],
-      nextCursor: null,
-      hasMore: false,
-      latestEventId: null,
-      unseen: await activityUnseenCounts(ctx),
-    };
-  }
+  let cursor = query.cursor ? await positionOf(ctx, decodeCursor(query.cursor)) : null;
 
   const where = [
     isNotNull(A.taskId),
@@ -326,7 +320,7 @@ async function readActivityFeed(ctx: Ctx, query: ActivityFeedQuery): Promise<Act
   const lastGroup = groups[groups.length - 1];
   const lastRow = lastGroup?.rows[lastGroup.rows.length - 1];
   const hasMore = stoppedAtNextGroup;
-  const nextCursor = hasMore && lastRow ? encodeCursor({ at: lastRow.at, rowId: lastRow.rowId }) : null;
+  const nextCursor = hasMore && lastRow ? encodeCursor({ at: lastRow.at, id: lastRow.id }) : null;
 
   return {
     entries,

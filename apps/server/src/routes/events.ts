@@ -108,6 +108,16 @@ export function eventRoutes({ hub, db, now }: { hub: EventHub; db: Db; now: () =
         send(event);
       });
 
+      // Somebody removed since the sign-in check got no invalidation here, so look once more. Events
+      // wait in the chain behind this.
+      chain = chain
+        .then(async () => {
+          if (!closed && !(await stillValid())) closeStream();
+        })
+        .catch(() => {
+          closeStream();
+        });
+
       const heartbeat = setInterval(() => {
         if (closed || checking) return;
         checking = true;

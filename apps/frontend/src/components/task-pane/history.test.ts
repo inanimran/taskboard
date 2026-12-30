@@ -348,7 +348,7 @@ it("describes assignment changes with snapshotted or looked-up names", () => {
     "token:Claude: unassigned bob",
     "token:Claude: reassigned this from alice to carol",
   ]);
-  // Of somebody who left the workspace only the id is known.
+  // An id that has no name.
   const gone = "d87c6d37-6d57-4143-9774-64b2bfd05ba7";
   expect(
     lines([

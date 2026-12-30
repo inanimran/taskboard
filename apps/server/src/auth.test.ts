@@ -204,25 +204,9 @@ describe("auth", () => {
     expect((await json<{ tasks: unknown[] }>(otherOwner)).tasks).toEqual([]);
   });
 
-  it("signs in by email and counts a username and email together in one account throttle", async () => {
-    const { login } = await setupApp({
-      trustProxy: 1,
-      throttle: new LoginThrottle({ maxAttempts: 50, windowMs: 60_000 }),
-      usernameThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
-    });
-    expect(
-      (await login("alex@example.com", "wrong password", { "X-Forwarded-For": "198.51.100.1" })).res.status,
-    ).toBe(401);
-    expect(
-      (await login(TEST_USER.username, "wrong password", { "X-Forwarded-For": "198.51.100.2" })).res.status,
-    ).toBe(401);
-    const locked = await login("alex@example.com", TEST_USER.password, {
-      "X-Forwarded-For": "198.51.100.3",
-    });
-    expect(locked.res.status).toBe(429);
-
-    const ok = await setupApp();
-    const byEmail = await ok.login("ALEX@example.com", TEST_USER.password);
+  it("signs in by username or email", async () => {
+    const { login } = await setupApp();
+    const byEmail = await login("ALEX@example.com", TEST_USER.password);
     expect(byEmail.res.status).toBe(200);
     expect((await json<{ user: { username: string; email: string } }>(byEmail.res)).user).toMatchObject({
       username: TEST_USER.username,
@@ -332,7 +316,7 @@ describe("auth", () => {
     const { login } = await setupApp({
       trustProxy: 1,
       throttle: new LoginThrottle({ maxAttempts: 3, windowMs: 60_000 }),
-      usernameThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+      nameThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
     });
 
     expect((await login("Alex", "wrong password", { "X-Forwarded-For": "198.51.100.1" })).res.status).toBe(
@@ -360,7 +344,7 @@ describe("auth", () => {
     expect(statuses.filter((status) => status === 429)).toHaveLength(7);
   });
 
-  it("limits bad passwords per address and account without locking other accounts or addresses", async () => {
+  it("limits bad passwords per address and name without locking other accounts or addresses", async () => {
     const { db, login } = await setupApp({ trustProxy: 1 });
     await addAccount(db, "bob", "bob password");
     const same = { "X-Forwarded-For": "198.51.100.10" };
@@ -375,17 +359,32 @@ describe("auth", () => {
     ).toBe(200);
   });
 
-  it("counts a username and its email together per address and account", async () => {
-    const { login } = await setupApp({ trustProxy: 1 });
-    const ip = { "X-Forwarded-For": "198.51.100.12" };
-    for (let i = 0; i < 3; i++) {
-      expect((await login(TEST_USER.username, "wrong password", ip)).res.status).toBe(401);
-    }
-    for (let i = 0; i < 2; i++) {
-      expect((await login(TEST_USER.email, "wrong password", ip)).res.status).toBe(401);
-    }
-    expect((await login(TEST_USER.email, TEST_USER.password, ip)).res.status).toBe(429);
-  });
+  it("answers wrong sign-ins the same whether names exist, belong together or not", async () => {
+    // Everything somebody can do who guesses that a username and an email are one person's.
+    const guesses = async (login: Awaited<ReturnType<typeof setupApp>>["login"], pair: [string, string]) => {
+      const answers: string[] = [];
+      const guess = async (name: string, ip: string) => {
+        const { res } = await login(name, "wrong password", { "X-Forwarded-For": ip });
+        answers.push(`${res.status} ${await res.text()}`);
+      };
+      for (const name of pair) for (let i = 0; i < 7; i++) await guess(name, "198.51.100.12");
+      // And from many addresses, up to the limit for all of them together and past it.
+      for (let i = 0; i < 24; i++) await guess(pair[i % 2] ?? "", `198.51.101.${i}`);
+      return answers.map((answer) => answer.replace(/\d+ seconds|"retryAfterSeconds":\d+/g, "soon"));
+    };
+    const opts = {
+      trustProxy: 1,
+      now: () => new Date("2026-01-01T00:00:00.000Z"),
+      nameThrottle: new LoginThrottle({ maxAttempts: 10, windowMs: 60_000 }),
+    };
+    const known = await setupApp(opts);
+    const one = await guesses(known.login, [TEST_USER.username, TEST_USER.email]);
+    const none = await guesses(known.login, ["nobody", "nobody@example.com"]);
+    expect(one).toEqual(none);
+    const statuses = one.map((answer) => answer.slice(0, 3));
+    expect(statuses.slice(0, 14).join(" ")).toBe("401 401 401 401 401 429 429 401 401 401 401 401 429 429");
+    expect(statuses.slice(14).filter((status) => status === "401")).toHaveLength(10);
+  }, 20_000);
 
   it("does not reset the address count after a successful sign-in to another account", async () => {
     const throttle = new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 });
@@ -412,13 +411,13 @@ describe("auth", () => {
     expect((await login("nobody-after", "wrong password", ip)).res.status).toBe(401);
   }, 30_000);
 
-  it("gives back address and address+account reservations when the username limiter refuses", async () => {
+  it("gives back address and address+name reservations when the name limiter refuses", async () => {
     const ipA = { "X-Forwarded-For": "198.51.100.60" };
     const ipB = { "X-Forwarded-For": "198.51.100.61" };
     const noAddress = await setupApp({
       trustProxy: 1,
       throttle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
-      usernameThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
+      nameThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
     });
     expect((await noAddress.login(TEST_USER.username, "wrong password", ipA)).res.status).toBe(401);
     expect((await noAddress.login(TEST_USER.username, "wrong password", ipB)).res.status).toBe(429);
@@ -429,8 +428,8 @@ describe("auth", () => {
     const noAccount = await setupApp({
       trustProxy: 1,
       now: () => now,
-      addressAccountThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
-      usernameThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 1_000 }),
+      addressNameThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+      nameThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 1_000 }),
     });
     expect((await noAccount.login(TEST_USER.username, "wrong password", ipA)).res.status).toBe(401);
     expect((await noAccount.login(TEST_USER.username, "wrong password", ipB)).res.status).toBe(429);
@@ -440,12 +439,12 @@ describe("auth", () => {
     expect((await noAccount.login(TEST_USER.username, "wrong password", ipB)).res.status).toBe(401);
   });
 
-  it("caps parallel guesses by the address+account and username limits", async () => {
+  it("caps parallel guesses by the address+name and name limits", async () => {
     const perAddress = await setupApp({
       trustProxy: 1,
       throttle: new LoginThrottle({ maxAttempts: 1000, windowMs: 60_000 }),
-      addressAccountThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
-      usernameThrottle: new LoginThrottle({ maxAttempts: 1000, windowMs: 60_000 }),
+      addressNameThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+      nameThrottle: new LoginThrottle({ maxAttempts: 1000, windowMs: 60_000 }),
     });
     const oneAddress = await Promise.all(
       Array.from({ length: 10 }, () =>
@@ -461,8 +460,8 @@ describe("auth", () => {
     const perAccount = await setupApp({
       trustProxy: 1,
       throttle: new LoginThrottle({ maxAttempts: 1000, windowMs: 60_000 }),
-      addressAccountThrottle: new LoginThrottle({ maxAttempts: 1000, windowMs: 60_000 }),
-      usernameThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
+      addressNameThrottle: new LoginThrottle({ maxAttempts: 1000, windowMs: 60_000 }),
+      nameThrottle: new LoginThrottle({ maxAttempts: 2, windowMs: 60_000 }),
     });
     const manyAddresses = await Promise.all(
       Array.from({ length: 10 }, (_, index) =>
@@ -630,8 +629,8 @@ describe("auth", () => {
     const throttle = new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 });
     const { app, login, db } = await setupApp({
       throttle,
-      addressAccountThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
-      usernameThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
+      addressNameThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
+      nameThrottle: new LoginThrottle({ maxAttempts: 1, windowMs: 60_000 }),
     });
     const target = db as unknown as { select: (...args: unknown[]) => unknown };
     const realSelect = target.select.bind(db);

@@ -642,7 +642,7 @@ export async function updateProperty(ctx: Ctx, id: string, patch: PropertyPatch)
       }
       for (const chunk of chunks(updates, 1000)) {
         if (!chunk.length) continue;
-        const payload = JSON.stringify(chunk.map((item) => ({ task_id: item.taskId, value: item.value })));
+        const payload = schema.jsonText(chunk.map((item) => ({ task_id: item.taskId, value: item.value })));
         await ctx.ws.execute(
           (workspaceId) => sql`
           update task_property_values as tpv

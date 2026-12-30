@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import { type TwoWorkspaces, twoWorkspaces } from "./test-two-workspaces";
+import { sessionInit } from "./test-util";
 
 const CLI = resolve(dirname(fileURLToPath(import.meta.url)), "../../cli");
 
@@ -59,7 +60,7 @@ async function taskboard(args: string[], opts: { input?: string; env?: Record<st
 }
 
 it("keeps two workspaces apart, and switches between them", async () => {
-  const { keys } = world;
+  const { keys, ids } = world;
   // The keys come from standard input, so they are in no command line.
   const first = await taskboard(["login", "--url", url], { input: `${keys.main}\n` });
   expect([first.code, first.err]).toEqual([0, ""]);
@@ -69,7 +70,10 @@ it("keeps two workspaces apart, and switches between them", async () => {
   );
   expect(JSON.parse(readFileSync(join(home, "taskboard/config.json"), "utf8"))).toEqual({
     default: "main",
-    workspaces: { main: { url, token: keys.main }, other: { url, token: keys.other } },
+    workspaces: {
+      main: { url, token: keys.main, id: ids.main },
+      other: { url, token: keys.other, id: ids.other },
+    },
   });
 
   const [here, there, byEnv, before] = await Promise.all([
@@ -89,6 +93,43 @@ it("keeps two workspaces apart, and switches between them", async () => {
   expect((await taskboard(["add", "From the terminal", "--board", "WEB"])).out).toMatch(/^WEB-\d+\n$/);
   expect((await taskboard(["ls", "--q", "terminal", "-w", "main"])).out).toContain("No tasks");
   expect((await taskboard(["ls", "--q", "terminal"])).out).toContain("From the terminal");
+}, 40_000);
+
+it("never replaces a saved workspace by another one unasked", async () => {
+  const { app, cookies, keys, ids } = world;
+  const env = { XDG_CONFIG_HOME: join(home, "replace") };
+  const file = join(env.XDG_CONFIG_HOME, "taskboard/config.json");
+  const saved = () => JSON.parse(readFileSync(file, "utf8")).workspaces;
+  const login = (key: string, ...args: string[]) =>
+    taskboard(["login", "--url", url, "--name", "work", ...args], { input: key, env });
+  expect((await login(keys.main)).code).toBe(0);
+
+  const refused = await login(keys.other);
+  expect(refused.code).toBe(1);
+  expect(refused.err).toContain("Nothing was changed");
+  expect(refused.err).toMatch(/--name <name>.*--replace/);
+  expect(refused.err + refused.out).not.toContain(keys.main);
+  expect(saved()).toEqual({ work: { url, token: keys.main, id: ids.main } });
+
+  // Another key for the same workspace is what login is for.
+  const made = await app.request(
+    "/api/v1/workspaces/main/tokens",
+    sessionInit(cookies.alex, "POST", { name: "second" }),
+  );
+  const { token } = (await made.json()) as { token: string };
+  expect((await login(token)).code).toBe(0);
+  expect(saved().work.token).toBe(token);
+
+  // The same workspace on what is written as another server.
+  const elsewhere = url.replace("127.0.0.1", "localhost");
+  writeFileSync(
+    file,
+    JSON.stringify({ default: "work", workspaces: { work: { url: elsewhere, token, id: ids.main } } }),
+  );
+  expect((await login(keys.main)).err).toContain(elsewhere);
+
+  expect((await login(keys.other, "--replace")).code).toBe(0);
+  expect(saved()).toEqual({ work: { url, token: keys.other, id: ids.other } });
 }, 40_000);
 
 it("needs one request with a key from the environment, and the server checks a workspace named with it", async () => {

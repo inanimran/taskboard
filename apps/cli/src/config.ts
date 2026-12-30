@@ -15,7 +15,12 @@ import { createClient, OWN_WORKSPACE, type TaskboardClient, type WorkspaceClient
 import { CliError } from "./errors";
 
 /** One workspace this computer can use: the server it is on, and a key for it. */
-export type StoredWorkspace = { url: string; token: string };
+export type StoredWorkspace = {
+  url: string;
+  token: string;
+  /** Which workspace the key is for, so that another one does not take its place unnoticed. */
+  id?: string;
+};
 /** `workspaces` by the name to pass to `-w`, which starts out as the workspace's address. */
 export type StoredConfig = { default: string | null; workspaces: Record<string, StoredWorkspace> };
 
@@ -214,7 +219,11 @@ export function readConfig(path: string = configPath()): StoredConfig {
         `In the config file ${path}, "${name}" needs a url and a token. Correct it. ${START_AGAIN}`,
       );
     }
-    workspaces[name] = { url: entry.url, token: entry.token };
+    workspaces[name] = {
+      url: entry.url,
+      token: entry.token,
+      ...(typeof entry.id === "string" ? { id: entry.id } : {}),
+    };
   }
   const chosen = typeof parsed.default === "string" ? parsed.default : null;
   return { default: chosen, workspaces };

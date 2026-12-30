@@ -32,7 +32,8 @@ taskboard -w personal home            # use another one just this once
 ```
 
 `TASKBOARD_WORKSPACE=personal` does the same as `-w` for a whole shell. When two servers have a workspace with the same
-address, give one another name: `taskboard login --url … --name home`.
+address, give one another name: `taskboard login --url … --name home`. If a name is already saved for another workspace,
+`taskboard login` asks before it replaces that. In a script it stops instead; pass `--replace` to go ahead.
 
 ## Examples
 

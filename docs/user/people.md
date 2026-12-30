@@ -31,7 +31,8 @@ A server owner or admin sees which workspaces exist and who owns them, but never
 - **Rename** it, **hand it over** or **archive** it in Settings → General. In an archived workspace nobody can work and no
   agent key works, but nothing is lost. Only its owner can bring it back, from the workspace menu or Settings → Account.
 - The **address** is the part after the server's name, as in `tasks.example.com/northstar`. When a server owner or admin
-  changes it, old links stop working.
+  changes it, old links lead its members to the new address. No other workspace can take the old one. Scripts that use the
+  address need the new one; agent keys keep working.
 
 Your time zone, time format and theme are the same everywhere. Your default board and agent keys belong to one workspace.
 
@@ -47,7 +48,7 @@ Settings → Members is for the workspace's owner and admins.
 - **Add person** types in an account for somebody new. It needs a role on the server as well.
 - **Remove from workspace** in a person's **…** menu ends their access and their agent keys there. Their account, tasks
   and comments stay. Whoever still has open tasks is listed under **Former members**, where you can give these to
-  somebody else.
+  somebody else. The workspace keeps the name they had when they left.
 
 [Assigning tasks](assigning.md) covers giving tasks to people.
 

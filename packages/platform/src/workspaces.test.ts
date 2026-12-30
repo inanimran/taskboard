@@ -177,8 +177,43 @@ describe("a workspace's address", () => {
     await expect(change("free", serverAdmin, "nowhere")).rejects.toMatchObject(notFound);
     expect(await change("Fresh")).toMatchObject({ id: a, slug: "fresh", name: "a" });
     expect(await change("fresh")).toMatchObject({ slug: "fresh" });
-    // The old one is free again at once.
-    expect(await createWorkspace(db, { name: "A", slug: "a" }, as(serverAdmin))).toMatchObject({ slug: "a" });
+  });
+
+  it("keeps an address it once had for itself", async () => {
+    const { db, a, serverAdmin, owner } = await setup();
+    const b = await createWorkspace(db, { name: "B", slug: "b", ownerId: owner.id }, as(serverAdmin));
+    const change = (id: string, slug: string) => changeWorkspaceAddress(db, id, slug, as(serverAdmin));
+    await change(b.id, "b2");
+    await change(b.id, "b3");
+
+    // Like one that is in use, without a word about whose it is or was.
+    const taken = { code: "conflict", message: "That address is already taken", details: undefined };
+    for (const slug of ["b", "b2", "b3", "B"]) {
+      await expect(change(a, slug)).rejects.toMatchObject(taken);
+      await expect(createWorkspace(db, { name: "New", slug }, as(serverAdmin))).rejects.toMatchObject(taken);
+    }
+    const mine = async () =>
+      (await listWorkspacesOf(db, owner.id)).map(({ slug, formerSlugs }) => [slug, ...formerSlugs]);
+    expect(await mine()).toEqual([["b3", "b", "b2"], ["a"]]);
+    expect(await change(b.id, "b")).toMatchObject({ slug: "b" });
+    expect(await mine()).toEqual([["b", "b2", "b3"], ["a"]]);
+    // Whoever manages the server sees where it is now, and no more.
+    for (const listed of await listServerWorkspaces(db, serverAdmin.id)) {
+      expect(listed).not.toHaveProperty("formerSlugs");
+    }
+  });
+
+  it("gives an address that is just being given up to nobody else", async () => {
+    const { db, a, serverAdmin, owner } = await setup();
+    const { id: b } = await createWorkspace(db, { name: "B", slug: "b", ownerId: owner.id }, as(serverAdmin));
+    for (let round = 0; round < 10; round++) {
+      const outcomes = await Promise.allSettled([
+        changeWorkspaceAddress(db, b, round % 2 ? "b" : "moved", as(serverAdmin)),
+        changeWorkspaceAddress(db, a, round % 2 ? "moved" : "b", as(serverAdmin)),
+        createWorkspace(db, { name: "C", slug: round % 2 ? "moved" : "b" }, as(serverAdmin)),
+      ]);
+      expect(outcomes.map((outcome) => outcome.status)).toEqual(["fulfilled", "rejected", "rejected"]);
+    }
   });
 });
 

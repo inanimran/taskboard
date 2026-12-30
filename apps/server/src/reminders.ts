@@ -6,6 +6,7 @@ import {
   fireDueReminders,
   listAllWorkspaces,
   purgeTrash,
+  ServiceError,
 } from "@taskboard/core";
 import { purgeExpiredSessions, purgeOldLinks, purgeServerIdempotencyKeys } from "@taskboard/platform";
 import type { EventHub } from "./events";
@@ -77,6 +78,8 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
       try {
         await fn(systemCtx(db, workspace, now, events));
       } catch (err) {
+        // Archived since the list was read.
+        if (err instanceof ServiceError && err.code === "workspace_archived") continue;
         log.error({ component, workspaceId: workspace.id, err }, "failed");
       }
     }

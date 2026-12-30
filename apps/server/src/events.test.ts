@@ -38,7 +38,7 @@ describe("SSE", () => {
     expect(streamRes.status).toBe(200);
     expect(streamRes.headers.get("content-type")).toContain("text/event-stream");
     expect(streamRes.headers.get("content-encoding")).toBeNull();
-    expect(streamRes.headers.get("cache-control")).toBe("no-cache");
+    expect(streamRes.headers.get("cache-control")).toBe("no-store");
     const reader = streamRes.body?.getReader();
     if (!reader) throw new Error("expected an SSE stream body");
 
@@ -571,6 +571,14 @@ describe("SSE", () => {
       if (!reader) throw new Error("expected an SSE stream body");
       await reader.read();
       readers.push(reader);
+    }
+    // Each stream has looked once more whether it may be open before anything else goes through it.
+    events.publish(
+      { entity: "board", id: "first", boardId: null, action: "updated" },
+      { workspaceIds: [await workspaceIdOf(db)] },
+    );
+    for (const reader of readers) {
+      expect(new TextDecoder().decode((await reader.read()).value)).toContain('"id":"first"');
     }
     const select = vi.spyOn(db, "select");
     const event = { entity: "setting", id: "personal", boardId: null, action: "updated" } as const;

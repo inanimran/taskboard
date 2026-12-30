@@ -1,12 +1,14 @@
 import type { Db } from "@taskboard/database";
 import { apiTokens, type UserRole, users, workspaceMembers, workspaces } from "@taskboard/database/schema";
 import { and, eq, inArray, isNull } from "drizzle-orm";
+import { lockAccessChange } from "./accessLocks";
 import { ServiceError } from "./errors";
 import { canManageAccount } from "./roles";
 import { actorOf, lockUsers, type User } from "./users";
 
 /**
- * Everything that decides who may do what in a workspace locks in one order: accounts by id, then
+ * Everything that decides who may do what in a workspace locks in one order: the access locks of
+ * `accessLocks.ts` when access ends, accounts by id, then
  * the workspace row, then links and keys. Turning an account off starts with the same account locks,
  * so a removal, a new link, a new key and a role change never see each other half done.
  */
@@ -78,16 +80,22 @@ export type LockedAccess = {
   target: { user: User; role: UserRole } | null;
 };
 
-/** Locks a workspace for a change by one of its members, and reads the roles as they are now. */
+/**
+ * Locks a workspace for a change by one of its members, and reads the roles as they are now. `ends`
+ * names whose access the change ends or lowers; it then waits for the writes they already started.
+ */
 export async function lockAccess(
   db: Db,
   input: { workspaceId: string; actorId: string; targetId?: string },
-  opts: { mode?: "share" | "change"; archived?: boolean } = {},
+  opts: { mode?: "share" | "change"; archived?: boolean; ends?: "actor" | "target" | "workspace" } = {},
 ): Promise<LockedAccess> {
   const { workspaceId, actorId, targetId } = input;
   // Somebody else's account is not even locked, so its existence cannot be told from the time it takes.
   const known =
     targetId !== undefined && (await rolesIn(db, workspaceId, [targetId])).has(targetId) ? targetId : null;
+  if (opts.ends === "workspace") await lockAccessChange(db, { workspaceId });
+  else if (opts.ends === "actor") await lockAccessChange(db, { userIds: [actorId] });
+  else if (opts.ends && known !== null) await lockAccessChange(db, { userIds: [known] });
   const locked = await lockUsers(db, known === null ? [actorId] : [actorId, known]);
   const actor = actorOf(locked, actorId);
   const workspace = await lockWorkspace(db, workspaceId, opts.mode ?? "share");

@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, scrypt as scryptCallback, timingSa
 import { type Db, dbErrorCode, dbErrorConstraint } from "@taskboard/database";
 import { sessions, type UserRole, users } from "@taskboard/database/schema";
 import { asc, eq, or, sql } from "drizzle-orm";
+import { lockAccessChange } from "./accessLocks";
 import { initializePlatformAccount } from "./accountInit";
 import { ServiceError } from "./errors";
 import { revokeInvitesOf } from "./invites";
@@ -576,6 +577,7 @@ export async function updateUserAdmin(
   try {
     await platformTransaction(db, async (tx) => {
       const txDb = tx as unknown as Db;
+      if (patch.disabled === true) await lockAccessChange(txDb, { userIds: [userId] });
       const locked = await lockUsers(txDb, [opts.actorId, userId]);
       const actor = opts.local ? null : actorOf(locked, opts.actorId);
       // First, so that nobody without the right learns whether an account exists.
@@ -630,13 +632,13 @@ function loginWhere(identifier: string) {
   return or(sql`lower(${users.username}) = ${identifier}`, sql`lower(${users.email}) = ${identifier}`);
 }
 
-/** The throttle bucket key for an account, shared by its username and email. */
-export async function loginThrottleKey(db: Db, identifier: string): Promise<string> {
-  const normalized = identifier.trim().toLowerCase();
-  const [row] = await db.select({ id: users.id }).from(users).where(loginWhere(normalized)).limit(1);
-  if (row) return `user:${row.id}`;
-  const digest = createHash("sha256").update(normalized).digest("hex");
-  return `unknown:${digest}`;
+/**
+ * The throttle key for what somebody typed to sign in. It does not look the account up: a limit that a
+ * username shared with an email would tell a stranger that the two are the same person, and one that
+ * only accounts had would tell which of them exist.
+ */
+export function loginThrottleKey(identifier: string): string {
+  return createHash("sha256").update(identifier.trim().toLowerCase()).digest("hex");
 }
 
 export type VerifiedLogin = { user: User; passwordHash: string };

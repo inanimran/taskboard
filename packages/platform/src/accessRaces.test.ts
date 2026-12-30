@@ -1,7 +1,7 @@
 import { closeDb, type Db, openDb } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
-import { and, isNull } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { describe, expect, it, onTestFinished } from "vitest";
 import { createInvite, revokeInvite } from "./invites";
 import { acceptLink, joinWithInvite } from "./links";
@@ -11,7 +11,7 @@ import { TEST_COST as cost, insertPerson, insertWorkspace, memberRoles } from ".
 import { createApiToken, verifyApiToken } from "./tokens";
 import { updateUserAdmin } from "./users";
 import { ownerIdOf } from "./workspaceAccess";
-import { setWorkspaceArchived, transferWorkspace } from "./workspaces";
+import { addWorkspaceMember, setWorkspaceArchived, transferWorkspace } from "./workspaces";
 
 const T0 = new Date("2026-01-02T03:04:05.000Z");
 const ROUNDS = 12;
@@ -226,6 +226,30 @@ describe("two changes at once", () => {
       code: "forbidden",
     });
     expect(await checkWorkspace(db, a)).toEqual({ owner1: "admin", admin: "owner" });
+  });
+
+  it("leave somebody alone who joins while their removal waits for its locks", async () => {
+    const { db, a, owner, outsider } = await setup();
+    const target = { workspaceId: a, userId: outsider.id };
+    // The removal has looked them up and found nobody, and waits for the row of whoever asked for it.
+    const holdOwner = (tx: Db) =>
+      tx.select().from(schema.users).where(eq(schema.users.id, owner.id)).for("no key update");
+    const removed = await race(
+      db,
+      async (tx) => {
+        await holdOwner(tx);
+      },
+      async (db) => {
+        const removal = Promise.allSettled([removeWorkspaceMember(db, target, as(owner))]);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const joined = Promise.allSettled([addWorkspaceMember(db, { ...target, role: "member" }, T0)]);
+        const [[join], [result]] = await Promise.all([joined, removal]);
+        expect(join?.status).toBe("fulfilled");
+        if (result?.status === "rejected") throw result.reason;
+      },
+    );
+    expect(removed).toMatchObject({ code: "not_found" });
+    expect(await checkWorkspace(db, a)).toHaveProperty("outsider", "member");
   });
 
   it("pause a key made just before the workspace is archived, until it is brought back", async () => {

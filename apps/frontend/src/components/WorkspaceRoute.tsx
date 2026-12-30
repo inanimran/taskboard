@@ -147,8 +147,8 @@ function OpenWorkspace({
   );
 
   useEffect(() => {
-    if (place.kind === "open" && userId) rememberWorkspace(userId, workspace.slug);
-  }, [place.kind, userId, workspace.slug]);
+    if (place.kind === "open" && userId) rememberWorkspace(userId, workspace.id);
+  }, [place.kind, userId, workspace.id]);
 
   useEffect(() => {
     if (place.kind !== "moved") return;

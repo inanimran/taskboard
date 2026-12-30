@@ -24,6 +24,7 @@ export function workspaceOf(id: string, fields: Partial<Workspace> = {}): Worksp
   return {
     id,
     slug: id,
+    formerSlugs: [],
     name: `Workspace ${id}`,
     archivedAt: null,
     createdAt: "2026-01-01T00:00:00.000Z",

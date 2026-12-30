@@ -1,3 +1,4 @@
+export { assertMayWrite, sharedAccessLocks, type WriteAccess } from "./accessLocks";
 export * from "./accountInit";
 export * from "./hash";
 export * from "./idempotency";

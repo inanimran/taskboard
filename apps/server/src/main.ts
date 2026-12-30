@@ -325,6 +325,8 @@ const server = serve(
     },
     port: config.port,
     hostname: config.host,
+    // The routes give a body less time than this; it covers what never gets to one.
+    serverOptions: { headersTimeout: 20_000, requestTimeout: 60_000 },
   },
   (info) => {
     log.info({ component: "server" }, `taskboard listening on http://${config.host}:${info.port}`);

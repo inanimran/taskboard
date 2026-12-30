@@ -10,6 +10,7 @@ import { createResetLink, listOpenResetLinks, revokeResetLink } from "./resetLin
 import { createSession, validateSession } from "./sessions";
 import { addWithBothRoles, onlyWorkspaceId, setBothRoles, TEST_COST } from "./testing";
 import { bootstrapUser, setUserCredentials, type User, updateUserAdmin, verifyLoginWithHash } from "./users";
+import { createWorkspace } from "./workspaces";
 
 const TAKEN = "That username or email can't be used. If you already have an account, sign in instead.";
 const T0 = new Date("2026-01-01T00:00:00.000Z");
@@ -514,9 +515,14 @@ describe("links", () => {
       actor,
     );
 
-    expect(await purgeOldLinks(db, new Date(T0.getTime() + 20 * DAY_MS))).toBe(3);
+    // Another workspace is cleaned up by the same rule, and keeps its own.
+    const { id: workspaceId } = await createWorkspace(db, { name: "Other", slug: "other" }, actor);
+    await createInvite(db, { workspaceId, role: "member" }, old, actor);
+    const theirs = await createInvite(db, { workspaceId, role: "member" }, T0, actor);
+
+    expect(await purgeOldLinks(db, new Date(T0.getTime() + 20 * DAY_MS))).toBe(4);
     const remaining = await db.select({ id: schema.workspaceInvites.id }).from(schema.workspaceInvites);
-    expect(remaining.map((row) => row.id)).toEqual([recent.record.id]);
+    expect(remaining.map((row) => row.id).sort()).toEqual([recent.record.id, theirs.record.id].sort());
     expect(expired.token).toBeTruthy();
   });
 

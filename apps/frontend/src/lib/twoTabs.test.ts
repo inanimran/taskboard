@@ -74,7 +74,7 @@ beforeAll(async () => {
 }, 120_000);
 
 /** One tab with its own memory, showing one of the two workspaces. */
-async function openTab(id: string, slug: string) {
+async function openTab(id: string) {
   step();
   vi.resetModules();
   vi.stubGlobal("sessionStorage", new FakeStorage());
@@ -84,15 +84,15 @@ async function openTab(id: string, slug: string) {
   const home = modules.workspaceOf("w2", { slug: "home", name: "Personal" });
   const tab = { ...modules, work, home };
   tab.hearMe(tab.meOf("alex", [work, home]));
-  tab.rememberWorkspace("alex", slug);
+  tab.rememberWorkspace("alex", id);
   return { ...tab, scope: tab.openScope("user:alex", id) };
 }
 
-const both = async () => [await openTab("w1", "work"), await openTab("w2", "home")] as const;
+const both = async () => [await openTab("w1"), await openTab("w2")] as const;
 
 test("each stay in their own workspace, whichever was opened last", async () => {
   const [one, two] = await both();
-  expect(one.readLastWorkspace("alex")).toBe("home");
+  expect(one.readLastWorkspace("alex")).toBe("w2");
   const workspaces = [one.work, one.home];
   expect(one.resolvePlace(workspaces, "work", one.work)).toMatchObject({ kind: "open", workspace: one.work });
   expect(two.resolvePlace(workspaces, "home", two.home)).toMatchObject({ kind: "open", workspace: two.home });
@@ -185,7 +185,7 @@ test("show nothing of it any more once somebody else signs in, in whichever tab"
 });
 
 test("keep nothing after signing out on purpose in the tab itself", async () => {
-  const { scope, signOutLocally, QuickAddField, sessionEnded } = await openTab("w1", "work");
+  const { scope, signOutLocally, QuickAddField, sessionEnded } = await openTab("w1");
   new QuickAddField(scope, "home").set({ text: "Buy stamps" });
   signOutLocally(true);
   expect(shown()).toEqual([]);
@@ -201,9 +201,9 @@ function signOutIn(one: Awaited<ReturnType<typeof openTab>>) {
 }
 
 test("give back only what was typed in the tab, not the drafts the other one cleared", async () => {
-  const one = await openTab("w1", "work");
+  const one = await openTab("w1");
   one.writeDraft("user:alex:w2:t1:comment", "Typed long ago");
-  const two = await openTab("w2", "home");
+  const two = await openTab("w2");
   new two.QuickAddField(two.scope, "home").set({ text: "Buy stamps" });
   // The server ends the session of this tab before it has heard from the other one.
   localStorage.setItem("taskboard-signed-out", "user:alex");

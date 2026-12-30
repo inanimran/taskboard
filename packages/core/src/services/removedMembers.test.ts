@@ -11,18 +11,23 @@ import { eq } from "drizzle-orm";
 import { expect, it } from "vitest";
 import { createCtx } from "../ctx";
 import {
+  buildAgentPrompt,
   bulkUpdateTasks,
   createBoard,
   createComment,
   createTask,
   deleteComment,
   fireDueReminders,
+  getActivityFeed,
+  getAgentChanges,
   getTask,
   homeTaskGroups,
   listActivity,
   listComments,
   listPeople,
   listTasks,
+  listTrash,
+  logActivity,
   markAssignmentsSeen,
   undoBatch,
   updateSettings,
@@ -101,6 +106,40 @@ it("hands reminders and questions on to the next person", async () => {
   expect(fired.map((item) => item.recipientId)).toEqual([owner.userId]);
 });
 
+it("reminds everybody of their own, and nobody who left", async () => {
+  const { db, owner, samId, board, remove } = await setup();
+  const kim = await createTestCtx({ db, actor: "kim", now: () => NOW });
+  const due = { dueAt: "2026-01-10T10:00:00.000Z", remindOffset: 0 };
+  const give = async (title: string, assigneeId: string | null) =>
+    await createTask(owner, { boardId: board.id, title, assigneeId, ...due });
+  await give("Kim's", String(kim.userId));
+  await give("Sam's", samId);
+  await give("Nobody's", null);
+  await createTask(kim, { boardId: board.id, title: "Made by Kim", assigneeId: samId, ...due });
+  await remove();
+  const told: Record<string, unknown> = {};
+  const system = createCtx({
+    ...owner,
+    db,
+    actor: "system",
+    userId: null,
+    role: null,
+    onChange: ({ id, audience }) => {
+      told[id] = audience?.userIds;
+    },
+  });
+  const fired = await fireDueReminders(system, LATER);
+  expect(Object.fromEntries(fired.map(({ task, recipientId }) => [task.title, recipientId]))).toEqual({
+    "Kim's": kim.userId,
+    "Sam's": owner.userId,
+    "Nobody's": owner.userId,
+    "Made by Kim": kim.userId,
+  });
+  expect(JSON.stringify(told)).not.toContain(samId);
+  expect(Object.keys(told)).toHaveLength(4);
+  expect(await fireDueReminders(system, LATER)).toEqual([]);
+});
+
 it("gives somebody who comes back their tasks and history", async () => {
   const { db, owner, sam, samId, board, opts, remove } = await setup();
   const task = await createTask(sam, { boardId: board.id, title: "Mine", assigneeId: samId });
@@ -164,4 +203,72 @@ it("knows nothing about people of another workspace", async () => {
     disabled: false,
     openTasks: 1,
   });
+});
+
+it("keeps calling somebody what they were called when they left, and names nobody from outside", async () => {
+  const { db, owner, samId, board, opts, remove } = await setup();
+  const carol = await createTestCtx({ db, actor: "carol", now: () => NOW });
+  const task = await createTask(owner, { boardId: board.id, title: "Theirs", assigneeId: samId });
+  const open = await createTask(owner, { boardId: board.id, title: "Open", assigneeId: samId });
+  await remove();
+  const rename = (username: string) =>
+    db.update(schema.users).set({ username }).where(eq(schema.users.id, samId));
+  await rename("new-life");
+
+  await updateTask(owner, task.id, { assigneeId: String(carol.userId) });
+  const [entry] = await listActivity(owner, { taskId: task.id, limit: 1 });
+  expect(entry?.details).toMatchObject({
+    changes: { assigneeId: { fromUser: { id: samId, username: "sam" }, toUser: { username: "carol" } } },
+  });
+  // An entry from before names were stored with it.
+  await db
+    .update(schema.taskActivity)
+    .set({ details: { changes: { assigneeId: { from: samId, to: String(carol.userId) } } } })
+    .where(eq(schema.taskActivity.id, String(entry?.id)));
+  const everything = async () =>
+    JSON.stringify([
+      await listActivity(owner, { taskId: task.id, limit: 10 }),
+      await listActivity(owner, { boardId: board.id, limit: 50 }),
+      await getActivityFeed(owner),
+      await listPeople(owner),
+      await getTask(owner, open.id),
+      await listTasks(owner, {}),
+      await homeTaskGroups(owner),
+      await buildAgentPrompt(owner, open.id),
+      await getAgentChanges(owner),
+      await listTrash(owner),
+    ]);
+  const seen = await everything();
+  expect(seen).toContain(`"fromUser":{"id":"${samId}","username":"sam"}`);
+  expect(seen).not.toContain("new-life");
+  expect((await listPeople(owner)).find((person) => person.id === samId)).toMatchObject({ username: "sam" });
+
+  // Somebody who was never here has no name, even when an entry has their id.
+  const stranger = await createTestCtx({
+    db,
+    actor: "stranger",
+    workspace: { id: "elsewhere", slug: "elsewhere", name: "Elsewhere", timezone: "UTC" },
+  });
+  const strangerId = String(stranger.userId);
+  await logActivity(owner, {
+    taskId: task.id,
+    boardId: board.id,
+    action: "task.updated",
+    details: { changes: { assigneeId: { from: strangerId, to: samId } } },
+  });
+  const [odd] = await listActivity(owner, { taskId: task.id, limit: 1 });
+  expect(odd?.details).toMatchObject({
+    changes: { assigneeId: { fromUser: { username: strangerId }, toUser: { username: "sam" } } },
+  });
+
+  // Back in the workspace they are called what they call themselves, and later what that was then.
+  await addWorkspaceMember(db, { workspaceId: owner.workspace.id, userId: samId, role: "member" }, NOW);
+  expect((await getTask(owner, open.id))?.assignee).toEqual({
+    id: samId,
+    username: "new-life",
+    disabled: false,
+  });
+  await removeWorkspaceMember(db, { workspaceId: owner.workspace.id, userId: samId }, opts);
+  await rename("yet-another");
+  expect((await getTask(owner, open.id))?.assignee).toMatchObject({ username: "new-life", removed: true });
 });

@@ -79,6 +79,8 @@ function rowsOf(workspace_id: string, user_id: string, suffix: string): Rows {
   const ws = { workspace_id };
   return {
     workspace_members: { ...ws, user_id, role: "owner" },
+    workspace_addresses: { ...ws, slug: `old-${workspace_id}` },
+    workspace_former_members: { ...ws, user_id, username: "then" },
     api_tokens: {
       ...ws,
       id: `k${suffix}`,
@@ -220,6 +222,7 @@ describe("workspace tables", () => {
     expect(others).toEqual([
       "api_tokens_token_hash_unique",
       "idempotency_keys_created_at_idx",
+      "workspace_addresses_slug_unique",
       "workspace_invites_token_hash_unique",
       "workspace_members_user_idx",
     ]);
@@ -248,7 +251,11 @@ describe("workspace tables", () => {
     const { db } = await useTestDb();
     const one = await addWorkspace(db, "one");
     for (const [table, row] of Object.entries(one)) {
-      const unique = ["api_tokens", "workspace_invites"].includes(table) ? { token_hash: randomUUID() } : {};
+      const unique = ["api_tokens", "workspace_invites"].includes(table)
+        ? { token_hash: randomUUID() }
+        : table === "workspace_addresses"
+          ? { slug: "free" }
+          : {};
       const err = await caught(insert(db, table, { ...row, ...unique, workspace_id: "missing" }));
       expect(dbErrorCode(err), table).toBe("23503");
     }

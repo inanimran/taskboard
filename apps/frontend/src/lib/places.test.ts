@@ -44,12 +44,27 @@ describe("the workspace an address means", () => {
   });
 });
 
+describe("an old link", () => {
+  const moved = workspaceOf("w1", { slug: "office", formerSlugs: ["team", "work"] });
+
+  it("leads its members to the new address, and anybody else nowhere", () => {
+    expect(resolvePlace([home, moved], "Work", null)).toEqual({ kind: "moved", workspace: moved });
+    expect(resolvePlace([home, moved], "team", home)).toEqual({ kind: "moved", workspace: moved });
+    expect(resolvePlace([home], "work", null)).toEqual({ kind: "unknown" });
+  });
+
+  it("says so when the workspace is archived", () => {
+    const archived = { ...moved, archivedAt };
+    expect(resolvePlace([archived], "work", null)).toEqual({ kind: "archived", workspace: archived });
+  });
+});
+
 describe("where to start", () => {
   it("is the workspace used last, else the first one that is not archived", () => {
-    expect(startWorkspace([work, home], "home")).toBe(home);
+    expect(startWorkspace([work, home], "w2")).toBe(home);
     expect(startWorkspace([work, home], "gone")).toBe(work);
-    expect(startWorkspace([{ ...work, archivedAt }, home], "work")).toBe(home);
-    expect(startWorkspace([{ ...work, archivedAt }], "work")).toBeNull();
+    expect(startWorkspace([{ ...work, archivedAt }, home], "w1")).toBe(home);
+    expect(startWorkspace([{ ...work, archivedAt }], "w1")).toBeNull();
   });
 
   it("goes on after signing in to a page of the app only", () => {

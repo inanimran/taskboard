@@ -517,3 +517,23 @@ describe("agent changes feed", () => {
     });
   });
 });
+
+it("still reads the history after a text with half an emoji in it", async () => {
+  const owner = await createTestCtx({ actor: "owner", role: "owner" });
+  const agent = { ...owner, actor: "token:agent", role: null };
+  const board = await createBoard(owner, { name: "Emoji" });
+  const task = await createTask(agent, { boardId: board.id, title: "Whole 👍", notes: "x" });
+  const half = "Half \ud83d, whole 👍 and the letters \\ud83d";
+  await updateTask(agent, task.id, { title: half, notes: `${half} below` });
+  await updateTask(owner, task.id, { notes: `${half} again` });
+  const property = await createProperty(owner, board.id, { name: "Mood", type: "text" });
+  await updateTask(owner, task.id, { properties: { [property.id]: half } });
+
+  const shown = half.replace("\ud83d,", "\ufffd,");
+  const saved = await getTask(owner, task.id);
+  expect([saved?.title, saved?.properties?.[property.id]]).toEqual([shown, shown]);
+  expect((await getAgentChanges(owner)).total).toBe(1);
+  const history = JSON.stringify(await listActivity(owner, { taskId: task.id, limit: 10 }));
+  expect(history).toContain(JSON.stringify(`${shown} again`));
+  expect(history).not.toMatch(/[^\\]\\ud83d/);
+});

@@ -5,8 +5,9 @@ import { ErrorCode } from "@modelcontextprotocol/sdk/types.js";
 import { type CtxWorkspace, type Db, requestScopeOf, requestScopeSql } from "@taskboard/core";
 import { verifyApiToken } from "@taskboard/platform";
 import { bearerToken, createRequestCtx, requestOrigin } from "../auth";
+import { endsConnection, MCP_BODY, readBody, withBody } from "../body";
 import type { EventHub } from "../events";
-import { databaseErrorInfo } from "../http";
+import { ApiError, databaseErrorInfo } from "../http";
 import { log, setActor, setWorkspace, withRequestId } from "../log";
 import { registerTools } from "./tools";
 
@@ -50,8 +51,6 @@ const instructionsFor = ({ name, slug }: CtxWorkspace): string =>
   "restore_trash restores a batch and restore_task restores a task with its subtree. Tool results leave " +
   "out null, empty strings and empty arrays; false and 0 are kept.";
 
-const MAX_BODY_BYTES = 1_048_576;
-
 export type McpDeps = {
   db: Db;
   now: () => Date;
@@ -84,16 +83,27 @@ function setupFailure(err: unknown): Response {
 }
 
 export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Response> {
-  const raw = bearerToken(req.headers.get("authorization"));
-  let token: Awaited<ReturnType<typeof verifyApiToken>>;
+  const signIn = async () => {
+    const raw = bearerToken(req.headers.get("authorization"));
+    if (!raw) return null;
+    const scope = { scopeSql: requestScopeSql(null), parseScope: requestScopeOf };
+    return await verifyApiToken(deps.db, raw, deps.now(), scope);
+  };
+  let token: Awaited<ReturnType<typeof signIn>>;
+  let body: Uint8Array<ArrayBuffer> | null = null;
   try {
-    token = raw
-      ? await verifyApiToken(deps.db, raw, deps.now(), {
-          scopeSql: requestScopeSql(null),
-          parseScope: requestScopeOf,
-        })
-      : null;
+    token = await signIn();
+    if (token && req.method === "POST") {
+      body = await readBody(req, MCP_BODY);
+      // The key may have been stopped, or its owner removed, while the body was on its way.
+      if (body) token = await signIn();
+    }
   } catch (err) {
+    if (err instanceof ApiError) {
+      return rpcError(err.status, ErrorCode.InvalidRequest, err.message, {
+        ...(endsConnection(err.status) ? { connection: "close" } : {}),
+      });
+    }
     return setupFailure(err);
   }
   if (!token) {
@@ -123,7 +133,7 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
       { tz: token.tz, workspace: token.workspace, role: null, archived: token.archived },
       undefined,
       requestOrigin(req.url, req.headers, deps.trustProxy),
-      `token:${token.id}`,
+      token.id,
     );
   } catch (err) {
     return setupFailure(err);
@@ -136,13 +146,13 @@ export async function handleMcpRequest(req: Request, deps: McpDeps): Promise<Res
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
-    maxRequestBodySize: MAX_BODY_BYTES,
+    maxRequestBodySize: MCP_BODY.maxBytes,
     keepAliveMs: 0,
   });
 
   try {
     await server.connect(transport);
-    const response = await transport.handleRequest(req);
+    const response = await transport.handleRequest(body ? withBody(req, body) : req);
     const headers = new Headers(response.headers);
     headers.set("cache-control", "no-store");
     return new Response(response.body, { status: response.status, headers });

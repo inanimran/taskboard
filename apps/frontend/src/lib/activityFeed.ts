@@ -50,10 +50,20 @@ export function mergeNewest(loaded: Feed | undefined, page: Feed): Feed | undefi
 
 export const toFeed = ({ entries, nextCursor }: ActivityFeedResult): Feed => ({ entries, nextCursor });
 
-/** Adds the page after `cursor`, unless the feed was replaced while that page was loading. */
+/**
+ * Adds the page after `cursor`, unless the feed was replaced while that page was loading. A page may
+ * repeat events when the one it goes on from was deleted; those are left out.
+ */
 export function appendPage(feed: Feed, cursor: string, page: Feed): Feed {
   if (feed.nextCursor !== cursor) return feed;
-  return { entries: [...feed.entries, ...page.entries], nextCursor: page.nextCursor };
+  const known = new Set(feed.entries.flatMap((entry) => entry.events.map((event) => event.id)));
+  const added = page.entries.flatMap((entry) => {
+    const events = entry.events.filter((event) => !known.has(event.id));
+    if (events.length === entry.events.length) return [entry];
+    const [newest] = events;
+    return newest ? [{ ...entry, id: newest.id, at: newest.at, events }] : [];
+  });
+  return { entries: [...feed.entries, ...added], nextCursor: page.nextCursor };
 }
 
 /**

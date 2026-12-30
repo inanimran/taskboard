@@ -3734,6 +3734,154 @@
       },
       "isRLSEnabled": false
     },
+    "public.workspace_addresses": {
+      "name": "workspace_addresses",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "slug": {
+          "name": "slug",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamptz(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "workspace_addresses_slug_unique": {
+          "name": "workspace_addresses_slug_unique",
+          "columns": [
+            {
+              "expression": "slug",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "workspace_addresses_workspace_id_workspaces_id_fk": {
+          "name": "workspace_addresses_workspace_id_workspaces_id_fk",
+          "tableFrom": "workspace_addresses",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "workspace_addresses_workspace_id_slug_pk": {
+          "name": "workspace_addresses_workspace_id_slug_pk",
+          "columns": [
+            "workspace_id",
+            "slug"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "workspace_addresses_slug_check": {
+          "name": "workspace_addresses_slug_check",
+          "value": "\"workspace_addresses\".\"slug\" = lower(\"workspace_addresses\".\"slug\")"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.workspace_former_members": {
+      "name": "workspace_former_members",
+      "schema": "",
+      "columns": {
+        "workspace_id": {
+          "name": "workspace_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "username": {
+          "name": "username",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "left_at": {
+          "name": "left_at",
+          "type": "timestamptz(3)",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "workspace_former_members_workspace_id_workspaces_id_fk": {
+          "name": "workspace_former_members_workspace_id_workspaces_id_fk",
+          "tableFrom": "workspace_former_members",
+          "tableTo": "workspaces",
+          "columnsFrom": [
+            "workspace_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "workspace_former_members_user_id_users_id_fk": {
+          "name": "workspace_former_members_user_id_users_id_fk",
+          "tableFrom": "workspace_former_members",
+          "tableTo": "users",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "workspace_former_members_workspace_id_user_id_pk": {
+          "name": "workspace_former_members_workspace_id_user_id_pk",
+          "columns": [
+            "workspace_id",
+            "user_id"
+          ]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
     "public.workspace_invites": {
       "name": "workspace_invites",
       "schema": "",

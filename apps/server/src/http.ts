@@ -41,6 +41,7 @@ const USER_INPUT_DATABASE_ERRORS: Record<string, string> = {
   "22003": "Number is out of range",
   "22007": "Invalid date or time",
   "22008": "Invalid date or time",
+  "22009": "Invalid date or time",
 };
 
 /** Failures that pass: the connection is gone, or `tx` gave up on a change others kept blocking. */
@@ -105,7 +106,7 @@ export function mapError(err: unknown): ErrorMapping {
     const status: ContentfulStatusCode =
       err.code === "not_found"
         ? 404
-        : err.code === "invalid_credentials"
+        : err.code === "invalid_credentials" || err.code === "unauthorized"
           ? 401
           : err.code === "conflict" ||
               err.code === "workspace_archived" ||

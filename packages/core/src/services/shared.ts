@@ -9,6 +9,7 @@ import { isDateOnly } from "../time";
 import { loadAgentChangedTaskIds } from "./agentActivity";
 import { memberRole } from "./memberRole";
 import { loadTaskMentions, type TaskMentionRef } from "./mentions";
+import { namesOf } from "./names";
 import { openQuestionTaskIds } from "./questions";
 import { withBoardKeys } from "./taskIdentifiers";
 import { chunks } from "./util";
@@ -233,18 +234,8 @@ export type TaskReadContext = {
 /** Assignees by id. Somebody who is no longer in the workspace shows like a turned-off account. */
 async function loadAssignees(ctx: Ctx, userIds: string[]): Promise<Map<string, TaskAssigneeRef>> {
   const out = new Map<string, TaskAssigneeRef>();
-  for (const chunk of chunks([...new Set(userIds)])) {
-    if (!chunk.length) continue;
-    const rows = await ctx.server
-      .select({ id: schema.users.id, username: schema.users.username, disabledAt: schema.users.disabledAt })
-      .from(schema.users)
-      .where(inArray(schema.users.id, chunk));
-    const members = await memberRole(ctx, chunk, { includeDisabled: true });
-    for (const row of rows) {
-      const removed = !members.has(row.id);
-      const disabled = row.disabledAt !== null || removed;
-      out.set(row.id, { id: row.id, username: row.username, disabled, ...(removed ? { removed } : {}) });
-    }
+  for (const { id, username, disabled, role } of (await namesOf(ctx, userIds)).values()) {
+    out.set(id, { id, username, disabled, ...(role === null ? { removed: true } : {}) });
   }
   return out;
 }

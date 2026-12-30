@@ -38,7 +38,7 @@ export const feedQuery = (qc: QueryClient, filter: ActivityFilter) => {
         if (merged) return { ...merged, filter };
         if (extra === CATCH_UP_PAGES || page.nextCursor === null) return { ...first, filter };
         const next = await fetchPage(qc, filter, 100, page.nextCursor);
-        page = { entries: [...page.entries, ...next.entries], nextCursor: next.nextCursor };
+        page = appendPage(page, page.nextCursor, next);
       }
     },
     // Comparing thousands of entries costs more than it saves; the merge keeps what didn't change.

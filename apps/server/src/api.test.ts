@@ -431,19 +431,19 @@ describe("api", () => {
     expect(ready.tasks.map((task) => task.id)).toEqual([a.id]);
   });
 
-  it("sets private no-cache on API responses while keeping ETag 304 and SSE headers", async () => {
+  it("lets no cache keep an answer, and still says 304 to whoever kept the ETag themselves", async () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
     const res = await app.request("/api/v1/workspaces/main/boards", { headers: { Cookie: cookie } });
     expect(res.status).toBe(200);
-    expect(res.headers.get("cache-control")).toBe("private, no-cache");
+    expect(res.headers.get("cache-control")).toBe("no-store");
     const tag = res.headers.get("etag");
     expect(tag).toBeTruthy();
     const cached = await app.request("/api/v1/workspaces/main/boards", {
       headers: { Cookie: cookie, "If-None-Match": tag ?? "" },
     });
     expect(cached.status).toBe(304);
-    expect(cached.headers.get("cache-control")).toBe("private, no-cache");
+    expect(cached.headers.get("cache-control")).toBe("no-store");
     expect(cached.headers.get("etag")).toBe(tag);
   });
 

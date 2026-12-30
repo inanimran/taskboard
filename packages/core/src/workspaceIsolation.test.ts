@@ -30,6 +30,7 @@ import * as labels from "./services/labels";
 import * as locks from "./services/locks";
 import * as memberRole from "./services/memberRole";
 import * as mentions from "./services/mentions";
+import * as names from "./services/names";
 import * as people from "./services/people";
 import * as properties from "./services/properties";
 import * as queries from "./services/queries";
@@ -102,6 +103,7 @@ const MODULES = {
   labels,
   locks,
   memberRole,
+  names,
   people,
   properties,
   recipients,
@@ -861,6 +863,7 @@ const WITH_REFS: Record<string, Case> = {
   },
   "settings.updateSettings": (ctx, r) =>
     settings.updateSettings(ctx, { personal: { defaultBoardId: r.other } }),
+  "names.namesOf": async (ctx, r) => [...(await names.namesOf(ctx, [r.user])).values()],
   "shared.activeUserIds": async (ctx, r) => [...(await shared.activeUserIds(ctx, [r.user]))],
   "shared.activeUsers": async (ctx, r) => [...(await shared.activeUsers(ctx, [r.user])).values()],
   "shared.descendantProgress": async (ctx, r) => [...(await shared.descendantProgress(ctx, [r.task]))],

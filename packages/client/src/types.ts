@@ -110,6 +110,8 @@ export type Workspace = {
   id: string;
   /** Its address: `/<slug>` in the web app. */
   slug: string;
+  /** Addresses it had before, which stay its own. */
+  formerSlugs: string[];
   name: string;
   /** When it was archived; nobody can work in it until its owner brings it back. */
   archivedAt: string | null;

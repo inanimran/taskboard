@@ -3,11 +3,11 @@ import type { Db } from "@taskboard/core";
 import "./accountState";
 import { LoginThrottle } from "@taskboard/platform";
 import { Hono, type MiddlewareHandler } from "hono";
-import { bodyLimit } from "hono/body-limit";
 import { compress } from "hono/compress";
 import { cors } from "hono/cors";
 import { etag, RETAINED_304_HEADERS } from "hono/etag";
 import { createAuthMiddleware } from "./auth";
+import { endsConnection } from "./body";
 import type { EventHub } from "./events";
 import { type AppEnv, errorBody, mapError } from "./http";
 import { log, loggedPath, runWithRequest, withRequestId } from "./log";
@@ -31,21 +31,14 @@ import { trashRoutes } from "./routes/trash";
 import { ownWorkspaceRoutes, workspaceRoutes } from "./routes/workspaces";
 import { webUiMiddlewares } from "./static";
 
-const AUTH_BODY_LIMIT_BYTES = 1_048_576;
-/** Answers about accounts, keys and links, which no cache may keep. */
-const NO_STORE = /^\/api\/v1\/(auth|server|workspaces\/[^/]+\/(tokens|invites))(\/|$)/;
-const isNoStorePath = (path: string): boolean => NO_STORE.test(path);
 const isEventStream = (path: string): boolean => /^\/api\/v1\/workspaces\/[^/]+\/events$/.test(path);
-// A save sends the old and new text together. Each text may be 200,000 characters and each
-// character may take up to 6 bytes in JSON, so two texts need 2.4 MB plus room for the rest.
-const BODY_LIMIT_BYTES = 3 * 1024 * 1024;
-
 export type CreateAppDeps = {
   db: Db;
   now?: () => Date;
   throttle?: LoginThrottle;
-  addressAccountThrottle?: LoginThrottle;
-  usernameThrottle?: LoginThrottle;
+  /** Wrong passwords for one typed name, per address and from all addresses together. */
+  addressNameThrottle?: LoginThrottle;
+  nameThrottle?: LoginThrottle;
   accountThrottle?: LoginThrottle;
   events: EventHub;
   /** Cookie Secure flag; set when served over HTTPS. */
@@ -73,11 +66,11 @@ export type CreateAppDeps = {
 export async function createApp(deps: CreateAppDeps) {
   const { db, events } = deps;
   const now = deps.now ?? (() => new Date());
-  // Generous because many people can share one address; the per-account limit does the real work.
+  // Generous because many people can share one address; the limits by name do the real work. An account
+  // has two names, its username and email, each with limits of its own that say nothing about the other.
   const throttle = deps.throttle ?? new LoginThrottle({ maxAttempts: 100, windowMs: 15 * 60_000 });
-  const addressAccountThrottle = deps.addressAccountThrottle ?? new LoginThrottle();
-  const usernameThrottle =
-    deps.usernameThrottle ?? new LoginThrottle({ maxAttempts: 20, windowMs: 15 * 60_000 });
+  const addressNameThrottle = deps.addressNameThrottle ?? new LoginThrottle();
+  const nameThrottle = deps.nameThrottle ?? new LoginThrottle({ maxAttempts: 20, windowMs: 15 * 60_000 });
   const accountThrottle = deps.accountThrottle ?? new LoginThrottle();
   const setupThrottle = deps.setupThrottle ?? new LoginThrottle();
   // All addresses together: generous, so a stranger's wrong guesses can't keep the owner out.
@@ -127,13 +120,11 @@ export async function createApp(deps: CreateAppDeps) {
     });
   });
 
-  // API responses are private to the browser and must be revalidated; auth and token responses
-  // carry credentials and are never stored. The SSE stream sets its own headers.
+  // No cache keeps an answer, the browser's own included: signing out could not empty that one, and the
+  // next person there could read it. Whoever keeps an ETag themselves still gets a 304.
   app.use("/api/v1/*", async (c, next) => {
     await next();
-    if (isEventStream(c.req.path)) return;
-    if (isNoStorePath(c.req.path)) c.res.headers.set("Cache-Control", "no-store");
-    else if (!c.res.headers.has("Cache-Control")) c.res.headers.set("Cache-Control", "private, no-cache");
+    c.res.headers.set("Cache-Control", "no-store");
   });
 
   if (deps.corsOrigin) {
@@ -154,20 +145,6 @@ export async function createApp(deps: CreateAppDeps) {
       }),
     );
   }
-
-  const payloadTooLarge: Parameters<typeof bodyLimit>[0]["onError"] = (c) => {
-    const res = c.json(
-      errorBody({ status: 413, code: "payload_too_large", message: "Request body too large" }),
-      413,
-    );
-    res.headers.set("Connection", "close");
-    return res;
-  };
-  const authBodyLimit = bodyLimit({ maxSize: AUTH_BODY_LIMIT_BYTES, onError: payloadTooLarge });
-  const apiBodyLimit = bodyLimit({ maxSize: BODY_LIMIT_BYTES, onError: payloadTooLarge });
-  app.use("/api/v1/*", (c, next) =>
-    (c.req.path.startsWith("/api/v1/auth/") ? authBodyLimit : apiBodyLimit)(c, next),
-  );
 
   app.use("/api/v1/*", createAuthMiddleware({ db, now, events, secureCookies, trustProxy }));
 
@@ -198,8 +175,8 @@ export async function createApp(deps: CreateAppDeps) {
       db,
       now,
       throttle,
-      addressAccountThrottle,
-      usernameThrottle,
+      addressNameThrottle,
+      nameThrottle,
       accountThrottle,
       setupThrottle,
       setupCodeThrottle,
@@ -244,9 +221,7 @@ export async function createApp(deps: CreateAppDeps) {
   }
 
   app.notFound((c) => {
-    const res = c.json(errorBody({ status: 404, code: "not_found", message: "Not found" }), 404);
-    if (isNoStorePath(c.req.path)) res.headers.set("Cache-Control", "no-store");
-    return res;
+    return c.json(errorBody({ status: 404, code: "not_found", message: "Not found" }), 404);
   });
 
   app.onError((err, c) => {
@@ -257,8 +232,8 @@ export async function createApp(deps: CreateAppDeps) {
       res = c.json(errorBody({ ...mapping, message: withRequestId(mapping.message) }), mapping.status);
     } else {
       res = c.json(errorBody(mapping), mapping.status);
+      if (endsConnection(mapping.status)) res.headers.set("Connection", "close");
     }
-    if (isNoStorePath(c.req.path)) res.headers.set("Cache-Control", "no-store");
     return res;
   });
 

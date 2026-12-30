@@ -1,5 +1,11 @@
 import type { Db } from "@taskboard/database";
-import { apiTokens, type UserRole, users, workspaceMembers } from "@taskboard/database/schema";
+import {
+  apiTokens,
+  type UserRole,
+  users,
+  workspaceFormerMembers,
+  workspaceMembers,
+} from "@taskboard/database/schema";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { ServiceError } from "./errors";
 import { revokeInvitesBeyond } from "./invites";
@@ -99,11 +105,11 @@ export async function changeMemberRole(
 ): Promise<{ role: UserRole; changed: boolean }> {
   const next = validateRole(role);
   return await platformTransaction(db, async (tx) => {
-    const { actorRole, target } = await lockAccess(tx, {
-      workspaceId,
-      actorId: opts.actorId,
-      targetId: userId,
-    });
+    const { actorRole, target } = await lockAccess(
+      tx,
+      { workspaceId, actorId: opts.actorId, targetId: userId },
+      { ends: "target" },
+    );
     assertCanManageMember(actorRole, "member");
     if (!target) throw personNotFound();
     assertCanManageMember(actorRole, target.role);
@@ -120,7 +126,8 @@ export async function changeMemberRole(
 
 /**
  * Ends a membership: the keys in the workspace stop for good, open links the person made stop, and
- * with the membership go their stars and default board there. Tasks, comments and history stay.
+ * with the membership go their stars and default board there. Tasks, comments and history stay, and
+ * keep the name the person has now.
  */
 async function endMembership(
   tx: Db,
@@ -134,6 +141,17 @@ async function endMembership(
       and(eq(apiTokens.workspaceId, workspaceId), eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)),
     );
   await revokeInvitesBeyond(tx, { workspaceId, userId, role: null }, now);
+  const [user] = await tx.select({ username: users.username }).from(users).where(eq(users.id, userId));
+  if (user) {
+    const left = { username: user.username, leftAt: now.toISOString() };
+    await tx
+      .insert(workspaceFormerMembers)
+      .values({ workspaceId, userId, ...left })
+      .onConflictDoUpdate({
+        target: [workspaceFormerMembers.workspaceId, workspaceFormerMembers.userId],
+        set: left,
+      });
+  }
   await tx
     .delete(workspaceMembers)
     .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)));
@@ -146,11 +164,11 @@ export async function removeWorkspaceMember(
   opts: WorkspaceActor,
 ): Promise<{ role: UserRole }> {
   return await platformTransaction(db, async (tx) => {
-    const { actorRole, target } = await lockAccess(tx, {
-      workspaceId,
-      actorId: opts.actorId,
-      targetId: userId,
-    });
+    const { actorRole, target } = await lockAccess(
+      tx,
+      { workspaceId, actorId: opts.actorId, targetId: userId },
+      { ends: "target" },
+    );
     assertCanManageMember(actorRole, "member");
     if (!target) throw personNotFound();
     assertCanManageMember(actorRole, target.role);
@@ -169,7 +187,7 @@ export async function leaveWorkspace(
     const { actorRole, actor } = await lockAccess(
       tx,
       { workspaceId, actorId: opts.actorId },
-      { archived: true },
+      { archived: true, ends: "actor" },
     );
     if (actorRole === "owner") {
       throw new ServiceError("forbidden", "Make somebody else the owner before you leave");

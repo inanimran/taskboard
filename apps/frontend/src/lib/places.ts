@@ -12,7 +12,7 @@ export const ownArchivedWorkspaces = (workspaces: readonly Workspace[] | undefin
 
 export type Place =
   | { kind: "open"; workspace: Workspace }
-  /** It got a new address while it was on screen. */
+  /** It got a new address while it was on screen, or this is an old link. */
   | { kind: "moved"; workspace: Workspace }
   /** Its members see that it is archived; nobody else learns that it exists. */
   | { kind: "archived"; workspace: Workspace }
@@ -31,21 +31,26 @@ export function resolvePlace(workspaces: readonly Workspace[], slug: string, sho
     return now.slug === wanted ? { kind: "open", workspace: now } : { kind: "moved", workspace: now };
   }
   const found = workspaces.find((workspace) => workspace.slug === wanted);
-  if (!found) return { kind: "unknown" };
+  if (!found) {
+    const before = workspaces.find((workspace) => workspace.formerSlugs.includes(wanted));
+    if (!before) return { kind: "unknown" };
+    return { kind: before.archivedAt === null ? "moved" : "archived", workspace: before };
+  }
   return { kind: found.archivedAt === null ? "open" : "archived", workspace: found };
 }
 
 /** The workspace to open for somebody who named none: the one they used last here, else their first. */
 export function startWorkspace(
   workspaces: readonly Workspace[] | undefined,
-  lastSlug: string | null,
+  lastId: string | null,
 ): Workspace | null {
   const active = activeWorkspaces(workspaces);
-  return active.find((workspace) => workspace.slug === lastSlug) ?? active[0] ?? null;
+  return active.find((workspace) => workspace.id === lastId) ?? active[0] ?? null;
 }
 
 const LAST_WORKSPACE = "taskboard-last-workspace:";
 
+/** The id of the workspace used last; an address may change, and then no longer finds it. */
 export function readLastWorkspace(userId: string | undefined): string | null {
   try {
     return userId ? localStorage.getItem(`${LAST_WORKSPACE}${userId}`) : null;
@@ -54,15 +59,15 @@ export function readLastWorkspace(userId: string | undefined): string | null {
   }
 }
 
-export function rememberWorkspace(userId: string, slug: string): void {
+export function rememberWorkspace(userId: string, workspaceId: string): void {
   try {
-    localStorage.setItem(`${LAST_WORKSPACE}${userId}`, slug);
+    localStorage.setItem(`${LAST_WORKSPACE}${userId}`, workspaceId);
   } catch {
     // Without storage the first workspace opens next time.
   }
 }
 
-/** The addresses say what workspaces are called, so they do not stay for the next person here. */
+/** Where somebody works is not for the next person here. */
 function forgetWorkspaces(keep: string | null): void {
   try {
     for (const key of Object.keys(localStorage)) {

@@ -26,15 +26,36 @@ the sign-in, in one query, and makes the `ctx` for it.
 | a member without the right | 403 |
 
 `GET /auth/me` and `GET /workspaces` list archived ones too, with `archivedAt` and `owner`, so the web app can say whom to
-ask.
+ask. `formerSlugs` are addresses the workspace had before. The API answers 404 for them; the web app leads members on to
+the new address. No other workspace can take one, and the refusal does not say whose it is or was.
 
 `GET /workspaces/:workspace/members` lists people who left with open tasks too, marked `former`, and a task's `assignee`
-is then marked `removed`. A link into an archived workspace is still found by `/auth/link`, marked `archived`, but cannot
+is then marked `removed`. Everything in the workspace, the history too, names them as they were called when they left. An id
+of somebody who was never in it has no name (`services/names.ts`). A link into an archived workspace is still found by `/auth/link`, marked `archived`, but cannot
 be used until the workspace is back.
 
 A workspace whose owner is turned off gets a new one through `/server/workspaces/:id/owner`. `owner-candidates` lists
 its enabled members. When there is no other one left, the server's owner gets every enabled account (`member: false`)
 and an admin gets nothing: giving a workspace to somebody who is not in it is up to the server's owner.
+
+## When access ends during a request
+
+A request can arrive slowly, so being let in at its start says little about its end.
+
+- `apps/server/src/body.ts` reads the whole body before the routes run, and then the sign-in is checked again. A body has
+  30 seconds, or 10 without a sign-in, where it may also be 64 KB at most. After that the answer is 408 or 413 and the
+  connection ends. Without a valid session or key the answer is 401 before anything is read.
+- Every write checks in its transaction that the account, the membership, the key and the workspace still allow it
+  (`accessLocks.ts` in `packages/platform`). Writes hold a shared lock for that and never wait for each other. A removal, a
+  lower role, turning an account off, stopping a key and archiving take it alone: writes that already run finish first, and
+  later ones are refused. A new way to end access has to call `lockAccessChange` before any other lock.
+- A read that had started may finish.
+
+## Caching
+
+Every answer is `no-store`: signing out cannot empty the browser's own cache, and the next person there could read it.
+Answers still have an `ETag`, for a client that keeps them itself. Page cursors, ids and ETags never hold a number that
+all workspaces count together, such as `seq`; that would show how busy the others are.
 
 ## Live events
 
@@ -67,7 +88,9 @@ it is. It works for the title, notes, priority, dates, board, stage, assignee an
 
 ## Whether an account exists
 
-Nobody may find out from outside who has an account here. Unknown and foreign ids get the same answer, and a taken
+Nobody may find out from outside who has an account here. Sign-in limits count by what was typed: 5 wrong passwords for one
+name from one address and 20 from all addresses, in 15 minutes, whether or not there is such an account. A username and an
+email are counted apart, since a shared limit would show that they belong together. Unknown and foreign ids get the same answer, and a taken
 username or email is refused without saying which. Each link and each account has 10 such refusals an hour of its own, so
 nobody's tries count against somebody else. There is no limit for all of them together: every account made through a link
 has its own 10 an hour from then on, so somebody who makes many accounts can try more. What slows that down is the number

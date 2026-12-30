@@ -456,3 +456,37 @@ describe("reserved addresses", () => {
     expect([...used].filter((name) => !RESERVED_SLUGS.has(String(name)))).toEqual([]);
   });
 });
+
+it("ends a stream whose reader was removed while it opened", async () => {
+  const { app, db, events, cookies, ids } = world;
+  const pool = (db as unknown as { $client: { query: (...args: unknown[]) => Promise<unknown> } }).$client;
+  const query = pool.query.bind(pool);
+  const subscribe = events.subscribe.bind(events);
+  // The sign-in check is over and nobody listens yet: the removal cannot tell this stream.
+  events.subscribe = (listener) => {
+    const removed = removeWorkspaceMember(
+      db,
+      { workspaceId: ids.other, userId: ids.sky },
+      { actorId: ids.robin },
+    );
+    pool.query = async (...args) => {
+      await removed;
+      return await query(...args);
+    };
+    return subscribe(listener);
+  };
+  const res = await app.request("/api/v1/workspaces/other/events", { headers: { Cookie: cookies.sky } });
+  expect(res.status).toBe(200);
+  events.publish(
+    { entity: "task", id: "secret", boardId: null, action: "updated" },
+    { workspaceIds: [ids.other] },
+  );
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error("no stream");
+  let heard = "";
+  for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+    heard += new TextDecoder().decode(chunk.value);
+  }
+  expect(heard).toBe(": connected\n\n");
+  await streamsClosed(events);
+});

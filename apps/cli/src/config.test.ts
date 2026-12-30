@@ -291,7 +291,7 @@ describe("login", () => {
           ? {
               user: null,
               token: { id: "t1", name: "laptop", prefix: "x" },
-              workspaces: [{ id: "w1", slug, name: `The ${slug} team` }],
+              workspaces: [{ id: `id-${slug}`, slug, name: `The ${slug} team` }],
             }
           : { error: { code: "unauthorized", message: "Invalid or revoked API token" } },
         { status },
@@ -308,12 +308,15 @@ describe("login", () => {
     answer("home");
     await login.run(["--url", HOME.url, "--token", HOME.token]);
     expect(out).toContain("taskboard workspaces use home");
-    expect(readConfig()).toEqual({ default: "acme", workspaces: { acme: ACME, home: HOME } });
+    expect(readConfig()).toEqual({
+      default: "acme",
+      workspaces: { acme: { ...ACME, id: "id-acme" }, home: { ...HOME, id: "id-home" } },
+    });
     expect(statSync(configPath()).mode & 0o777).toBe(0o600);
     expect(out).not.toContain("tb_");
 
     await login.run(["--url", HOME.url, "--token", "tb_new"]);
-    expect(readConfig().workspaces.home).toEqual({ ...HOME, token: "tb_new" });
+    expect(readConfig().workspaces.home).toEqual({ ...HOME, token: "tb_new", id: "id-home" });
   });
 
   it("asks for another name when two servers have a workspace at the same address", async () => {
@@ -322,7 +325,7 @@ describe("login", () => {
     await expect(login.run(["--url", HOME.url, "--token", HOME.token])).rejects.toThrow(/--name <name>/);
     expect(readConfig().workspaces).toEqual({ main: ACME });
     await login.run(["--url", HOME.url, "--token", HOME.token, "--name", "home"]);
-    expect(readConfig().workspaces).toEqual({ main: ACME, home: HOME });
+    expect(readConfig().workspaces).toEqual({ main: ACME, home: { ...HOME, id: "id-main" } });
   });
 
   it("saves nothing when the server refuses the key, and leaves an old file alone", async () => {
@@ -338,7 +341,7 @@ describe("login", () => {
     expect(readFileSync(configPath(), "utf8")).toBe(old);
   });
 
-  it("never replaces a saved key by one for another server, whatever it is called", async () => {
+  it("never replaces a saved key by one for another server unasked, whatever it is called", async () => {
     for (const [name, slug] of [
       [undefined, "acme"],
       ["acme", "home"],
@@ -347,7 +350,7 @@ describe("login", () => {
       save();
       answer(slug);
       const args = ["--url", HOME.url, "--token", "tb_other", ...(name ? ["--name", name] : [])];
-      await expect(login.run(args)).rejects.toThrow(/already saved for/);
+      await expect(login.run(args)).rejects.toThrow(/already saved here for another workspace.*--replace/);
       expect(readConfig().workspaces).toEqual({ acme: ACME, home: HOME });
     }
   });

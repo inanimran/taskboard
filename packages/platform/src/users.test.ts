@@ -103,16 +103,11 @@ describe("users", () => {
     expect(await getUser(db, "missing")).toBeNull();
   });
 
-  it("keys sign-in throttle buckets briefly for unknown names and by account id for real ones", async () => {
-    const { db, owner } = await setup();
-    const longKey = await loginThrottleKey(db, "x".repeat(10_000));
-    expect(longKey.length).toBeLessThan(100);
-    expect(longKey.startsWith("user:")).toBe(false);
-    expect(await loginThrottleKey(db, "  ALICE ")).toBe(await loginThrottleKey(db, "alice"));
-    expect(await loginThrottleKey(db, "alice")).not.toBe(await loginThrottleKey(db, "bob"));
-    const byUsername = await loginThrottleKey(db, "root");
-    expect(byUsername).toBe(`user:${owner.id}`);
-    expect(await loginThrottleKey(db, " OWNER@example.com ")).toBe(byUsername);
+  it("keys sign-in limits by what was typed, briefly and without the name in it", () => {
+    expect(loginThrottleKey("x".repeat(10_000)).length).toBeLessThan(100);
+    expect(loginThrottleKey("  ALICE ")).toBe(loginThrottleKey("alice"));
+    expect(loginThrottleKey("alice")).not.toBe(loginThrottleKey("bob"));
+    expect(loginThrottleKey("alice")).not.toContain("alice");
   });
 
   it("creates only one owner when two bootstraps run in parallel", async () => {

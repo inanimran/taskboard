@@ -47,6 +47,13 @@ the address into a workspace, a new address, an archived one, a lost one or "The
   `lib/unsavedTexts.ts` collects what was not saved. A field whose text is stored nowhere else calls `useTypedText`.
 - `useWorkspaceRole` is the role in the workspace, `useServerRole` the one on the server.
 
+## Many writes at once
+
+Writes take turns for a limited number of database connections (`packages/core/src/writeSlots.ts`). A workspace
+that writes alone may use all of them. Once others write too, and for 10 seconds after, each leaves two for them, and when
+several wait they are served one after the other. So a busy workspace holds up a quiet one for one write at most, not for
+its whole queue. Reads have no such limit.
+
 ## Checks
 
 ```bash
@@ -61,7 +68,7 @@ own `tb_test_` database and removes it afterwards.
 The server logs with `log` from `apps/server/src/log.ts`; that is the only file that imports pino. Use the
 fixed fields (`requestId`, `actor`, `userId`, `method`, `path`, `status`, `ms`, `tool`, `ok`, `ip`, `reason`, `err`,
 `component`, `workspaceId`). Messages are fixed words and values go in fields; settings paths at startup are the exception.
-Never log passwords, tokens, cookies, search text, task titles or notes, or a workspace's name or address. Set `LOG_FORMAT=json` to see JSON
+Never log passwords, tokens, cookies, search text, task titles or notes, or a workspace's name or address. Paths are cut after 300 characters. Set `LOG_FORMAT=json` to see JSON
 lines.
 
 ## Docker image

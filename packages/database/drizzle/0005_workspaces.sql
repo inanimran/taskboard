@@ -273,4 +273,24 @@ CREATE TABLE "server_idempotency_keys" (
 	CONSTRAINT "server_idempotency_keys_actor_key_pk" PRIMARY KEY("actor","key")
 );
 --> statement-breakpoint
-CREATE INDEX "server_idempotency_keys_created_at_idx" ON "server_idempotency_keys" USING btree ("created_at");
+CREATE INDEX "server_idempotency_keys_created_at_idx" ON "server_idempotency_keys" USING btree ("created_at");--> statement-breakpoint
+CREATE TABLE "workspace_addresses" (
+	"workspace_id" text NOT NULL,
+	"slug" text NOT NULL,
+	"created_at" timestamptz(3) DEFAULT now() NOT NULL,
+	CONSTRAINT "workspace_addresses_workspace_id_slug_pk" PRIMARY KEY("workspace_id","slug"),
+	CONSTRAINT "workspace_addresses_slug_check" CHECK ("workspace_addresses"."slug" = lower("workspace_addresses"."slug"))
+);
+--> statement-breakpoint
+CREATE TABLE "workspace_former_members" (
+	"workspace_id" text NOT NULL,
+	"user_id" text NOT NULL,
+	"username" text NOT NULL,
+	"left_at" timestamptz(3) DEFAULT now() NOT NULL,
+	CONSTRAINT "workspace_former_members_workspace_id_user_id_pk" PRIMARY KEY("workspace_id","user_id")
+);
+--> statement-breakpoint
+ALTER TABLE "workspace_addresses" ADD CONSTRAINT "workspace_addresses_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "workspace_former_members" ADD CONSTRAINT "workspace_former_members_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+ALTER TABLE "workspace_former_members" ADD CONSTRAINT "workspace_former_members_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "workspace_addresses_slug_unique" ON "workspace_addresses" USING btree ("slug");

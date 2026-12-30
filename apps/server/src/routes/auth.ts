@@ -93,8 +93,8 @@ type AuthRouteDeps = {
   db: Db;
   now: () => Date;
   throttle: LoginThrottle;
-  addressAccountThrottle: LoginThrottle;
-  usernameThrottle: LoginThrottle;
+  addressNameThrottle: LoginThrottle;
+  nameThrottle: LoginThrottle;
   accountThrottle: LoginThrottle;
   setupThrottle: LoginThrottle;
   setupCodeThrottle: LoginThrottle;
@@ -113,8 +113,8 @@ export function authRoutes({
   db,
   now,
   throttle,
-  addressAccountThrottle,
-  usernameThrottle,
+  addressNameThrottle,
+  nameThrottle,
   accountThrottle,
   setupThrottle,
   setupCodeThrottle,
@@ -246,7 +246,6 @@ export function authRoutes({
   }
 
   app.get("/auth/setup", async (c) => {
-    c.header("Cache-Control", "no-store");
     return c.json({ needed: !(await hasUser(db)) });
   });
 
@@ -329,27 +328,27 @@ export function authRoutes({
     const ip = clientIp(c, trustProxy);
     const ipKey = throttleIp(ip);
     const at = now();
-    // Check the IP before reading the body so a throttled caller cannot force parsing.
+    // Checked before the body is parsed and the name counted; the body itself has already arrived.
     const ipStatus = throttle.check(ipKey, at);
     if (!ipStatus.allowed) return throttleReply(c, ipStatus);
 
     const { username, password } = await parseBody(c, loginSchema);
-    const userKey = await loginThrottleKey(db, username);
-    const addressAccountKey = `${ipKey}|${userKey}`;
+    const nameKey = loginThrottleKey(username);
+    const addressNameKey = `${ipKey}|${nameKey}`;
     // Reserve all attempts before the async password check so parallel guesses cannot exceed the
     // limits: the attempt is counted now and released on success.
     const ipNow = throttle.reserve(ipKey, at);
     if (!ipNow.allowed) return throttleReply(c, ipNow);
-    const addressAccountNow = addressAccountThrottle.reserve(addressAccountKey, at);
-    if (!addressAccountNow.allowed) {
+    const addressNameNow = addressNameThrottle.reserve(addressNameKey, at);
+    if (!addressNameNow.allowed) {
       throttle.release(ipKey, at);
-      return throttleReply(c, addressAccountNow);
+      return throttleReply(c, addressNameNow);
     }
-    const userNow = usernameThrottle.reserve(userKey, at);
-    if (!userNow.allowed) {
+    const nameNow = nameThrottle.reserve(nameKey, at);
+    if (!nameNow.allowed) {
       throttle.release(ipKey, at);
-      addressAccountThrottle.release(addressAccountKey, at);
-      return throttleReply(c, userNow);
+      addressNameThrottle.release(addressNameKey, at);
+      return throttleReply(c, nameNow);
     }
 
     let login: Awaited<ReturnType<typeof loginWithSession>>;
@@ -357,8 +356,8 @@ export function authRoutes({
       login = await loginWithSession(db, username, password, at);
     } catch (err) {
       throttle.release(ipKey, at);
-      addressAccountThrottle.release(addressAccountKey, at);
-      usernameThrottle.release(userKey, at);
+      addressNameThrottle.release(addressNameKey, at);
+      nameThrottle.release(nameKey, at);
       throw err;
     }
     if (!login) {
@@ -368,8 +367,8 @@ export function authRoutes({
         401,
       );
     }
-    addressAccountThrottle.succeed(addressAccountKey);
-    usernameThrottle.succeed(userKey);
+    addressNameThrottle.succeed(addressNameKey);
+    nameThrottle.succeed(nameKey);
     throttle.release(ipKey, at);
 
     await endExistingSession(c, login.user.id);

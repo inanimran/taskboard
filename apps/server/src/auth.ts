@@ -7,6 +7,7 @@ import {
 } from "@taskboard/platform";
 import type { Context, MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { ACCOUNT_BODY, API_BODY, PUBLIC_BODY, receiveBody } from "./body";
 import type { EventHub } from "./events";
 import { ApiError, type AppEnv, type AuthInfo } from "./http";
 import { log, setActor, setWorkspace } from "./log";
@@ -99,7 +100,8 @@ export type RequestCtxDeps = {
 
 export type AuthMiddlewareDeps = RequestCtxDeps & CookieSecurity;
 
-const WORKSPACE_PATH = /^\/api\/v1\/workspaces\/([^/]+)(\/.*)?$/;
+/** With `s`, since a line break may be part of a path; one that did not match would name no workspace. */
+const WORKSPACE_PATH = /^\/api\/v1\/workspaces\/([^/]+)(\/.*)?$/s;
 /** An address or an id; nothing else can name a workspace. */
 const WORKSPACE_REF = /^[A-Za-z0-9_-]{1,64}$/;
 
@@ -122,7 +124,7 @@ export function createRequestCtx(
   { tz, workspace, role }: RequestScope,
   origin?: string,
   baseUrl?: string,
-  idempotencyScope?: string,
+  keyId?: string,
 ): Ctx {
   if (!workspace) throw new ApiError(404, "not_found", "Workspace not found");
   return createCtx({
@@ -135,7 +137,8 @@ export function createRequestCtx(
     workspace,
     ...(origin ? { origin } : {}),
     ...(baseUrl ? { baseUrl } : {}),
-    ...(idempotencyScope ? { idempotencyScope } : {}),
+    ...(keyId ? { keyId } : {}),
+    ...(keyId || userId ? { idempotencyScope: keyId ? `token:${keyId}` : `user:${userId}` } : {}),
     onChange: (event) => {
       const { audience, ...rest } = event;
       deps.events.publish(rest, { ...audience, workspaceIds: [workspace.id] });
@@ -144,6 +147,16 @@ export function createRequestCtx(
   });
 }
 
+const isPublicRoute = (method: string, path: string): boolean =>
+  (method === "POST" &&
+    (path === "/api/v1/auth/login" || path === "/api/v1/auth/link" || path === "/api/v1/auth/link/accept")) ||
+  (path === "/api/v1/auth/setup" && (method === "GET" || method === "POST"));
+
+/**
+ * Finds out who asks and what they may reach. The answer holds for the moment it is given, so it is
+ * asked for again once the body is here: somebody may have been removed while it was on its way. The
+ * first time keeps a stranger from sending us anything large or slow.
+ */
 export function createAuthMiddleware({
   db,
   now,
@@ -151,25 +164,13 @@ export function createAuthMiddleware({
   secureCookies,
   trustProxy,
 }: AuthMiddlewareDeps): MiddlewareHandler<AppEnv> {
-  return async (c, next) => {
+  const signIn = async (c: Context<AppEnv>): Promise<void> => {
     const method = c.req.method;
-    const publicRoute =
-      (method === "POST" &&
-        (c.req.path === "/api/v1/auth/login" ||
-          c.req.path === "/api/v1/auth/link" ||
-          c.req.path === "/api/v1/auth/link/accept")) ||
-      (c.req.path === "/api/v1/auth/setup" && (method === "GET" || method === "POST"));
-    if (method === "OPTIONS" || publicRoute) {
-      await next();
-      return;
-    }
-
     const named = workspacePathOf(c.req.path);
     const authorization = c.req.header("authorization");
     let auth: AuthInfo;
     let actor: string;
     let userId: string | null;
-    let idempotencyScope: string;
     let scope: RequestScope;
 
     const scopeOptions = { scopeSql: requestScopeSql(named?.ref ?? null), parseScope: requestScopeOf };
@@ -180,7 +181,6 @@ export function createAuthMiddleware({
       auth = { kind: "token", token };
       actor = `token:${token.name}`;
       userId = token.userId;
-      idempotencyScope = `token:${token.id}`;
       scope = { tz: token.tz, workspace: token.workspace, role: null, archived: token.archived };
     } else {
       const sessionToken = getCookie(c, SESSION_COOKIE);
@@ -198,17 +198,13 @@ export function createAuthMiddleware({
       auth = { kind: "session", user: state.user, sessionToken };
       actor = state.user.username;
       userId = state.user.id;
-      idempotencyScope = `user:${state.user.id}`;
       scope = { tz: state.tz, workspace: state.workspace, role: state.role, archived: state.archived };
     }
     setActor(actor);
 
     c.set("auth", auth);
     // Accounts, sign-in, own settings and the server itself are in no workspace.
-    if (!named) {
-      await next();
-      return;
-    }
+    if (!named) return;
     if (!scope.workspace || named.ref === null) throw new ApiError(404, "not_found", "Workspace not found");
     setWorkspace(scope.workspace.id);
     if (scope.archived && !IN_ARCHIVED.has(`${method} ${named.rest.replace(/\/$/, "")}`)) {
@@ -223,9 +219,21 @@ export function createAuthMiddleware({
         scope,
         parseClientId(c.req.header("x-taskboard-client")),
         requestOrigin(c.req.url, c.req.raw.headers, trustProxy),
-        idempotencyScope,
+        auth.kind === "token" ? auth.token.id : undefined,
       ),
     );
+  };
+
+  return async (c, next) => {
+    const { method, path } = c.req;
+    if (method === "OPTIONS") return await next();
+    if (isPublicRoute(method, path)) {
+      await receiveBody(c, PUBLIC_BODY);
+      return await next();
+    }
+    await signIn(c);
+    const limit = path.startsWith("/api/v1/auth/") ? ACCOUNT_BODY : API_BODY;
+    if (await receiveBody(c, limit)) await signIn(c);
     await next();
   };
 }

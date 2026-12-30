@@ -180,7 +180,7 @@ export async function revokeAnyApiToken(
     const which = and(eq(apiTokens.workspaceId, workspaceId), eq(apiTokens.id, id));
     const [peek] = await tx.select({ userId: apiTokens.userId }).from(apiTokens).where(which).limit(1);
     const access = { workspaceId, actorId, ...(peek ? { targetId: peek.userId } : {}) };
-    const { actorRole, target } = await lockAccess(tx, access);
+    const { actorRole, target } = await lockAccess(tx, access, { ends: "target" });
     // A key of somebody who left is gone for good, the same as one that never was.
     if (!peek || !target) return { revoked: false, ownerId: null, ownerRole: null };
     if (actorId !== peek.userId) assertCanManageMember(actorRole, target.role);
