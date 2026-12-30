@@ -1,6 +1,6 @@
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { and, asc, eq, inArray, isNull, type SQL, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, type SQL, sql } from "drizzle-orm";
 import { type Ctx, emitChange } from "../ctx";
 import { parseTaskIdentifier } from "../identifiers";
 import { lockFound } from "./locks";
@@ -288,8 +288,11 @@ function isCopiedCreation(details: Record<string, unknown> | null): boolean {
 /**
  * True when anything changed the occurrence or its subtree after the spawn created it: an edit or
  * comment on a descendant, a task added or moved in, an outside dependency pointing into the
- * subtree, or a board change (including one inherited from a moved parent). The copied subtasks'
- * own creation and dependencies inside the subtree are part of the spawn, not edits.
+ * subtree, or a board change (including one inherited from a moved parent). A task that was moved in or
+ * waited for it and no longer does counts as well, since its history names the occurrence, and so does a
+ * copied subtask that has left, wherever it is now and even when it is gone for good. The copied
+ * subtasks' own creation and dependencies inside the subtree are part of the spawn, not edits. An
+ * occurrence from before its copies were counted cannot be told, so it counts as edited.
  */
 export async function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): Promise<boolean> {
   const subtree = [id, ...(await taskDescendantIds(ctx, id))];
@@ -301,17 +304,22 @@ export async function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): Promise<
       action: schema.taskActivity.action,
       boardId: schema.taskActivity.boardId,
       details: schema.taskActivity.details,
+      at: schema.taskActivity.at,
     })
     .from(schema.taskActivity)
     .where(inArray(schema.taskActivity.taskId, subtree));
+  let spawn: { at: string; copies: unknown } | null = null;
   for (const row of activity) {
     if (!row.taskId) continue;
     const isSpawn =
       (row.taskId === id && row.action === "task.spawned") ||
       (row.action === "task.created" && isCopiedCreation(row.details));
     if (!isSpawn) return true;
+    if (row.taskId === id) spawn = { at: row.at, copies: row.details?.copies };
     if (!createdOn.has(row.taskId)) createdOn.set(row.taskId, row.boardId);
   }
+  // Everything found so far came with the spawn: the occurrence itself, and the copies still below it.
+  if (!spawn || spawn.copies !== createdOn.size - 1) return true;
   const rows = await ctx.ws.select({ id: A.id, boardId: A.boardId }).from(A).where(inArray(A.id, subtree));
   for (const row of rows) {
     if (createdOn.has(row.id) && createdOn.get(row.id) !== row.boardId) return true;
@@ -326,7 +334,29 @@ export async function occurrenceEditedSinceSpawn(ctx: Ctx, id: string): Promise<
   for (const edge of incoming) {
     if (!subtreeSet.has(edge.taskId)) return true;
   }
-  return false;
+  const boardId = createdOn.get(id);
+  return Boolean(boardId && (await isNamedInHistory(ctx, subtree, boardId, spawn.at)));
+}
+
+/**
+ * Whether the history of a task names one of `ids` as its parent or as something it waits for. Both
+ * need the two on one board, so only what happened there since `since` is read, by index.
+ */
+async function isNamedInHistory(ctx: Ctx, ids: string[], boardId: string, since: string): Promise<boolean> {
+  const H = schema.taskActivity;
+  const [found] = await ctx.ws
+    .select({ id: H.id })
+    .from(H)
+    .where(
+      and(
+        eq(H.boardId, boardId),
+        gte(H.at, since),
+        inArray(H.action, ["task.moved", "task.depends_on_set"]),
+        sql`${H.details}::text like any(${sql.param(ids.map((id) => `%"${id}"%`))}::text[])`,
+      ),
+    )
+    .limit(1);
+  return found !== undefined;
 }
 
 /** Whether `number` has never been handed out on a board (trashed tasks still count). */

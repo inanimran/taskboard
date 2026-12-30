@@ -490,3 +490,19 @@ it("ends a stream whose reader was removed while it opened", async () => {
   expect(heard).toBe(": connected\n\n");
   await streamsClosed(events);
 });
+
+it("names only places of the workspace in its trash", async () => {
+  const { cookies, other } = world;
+  await request(cookies.robin, `/workspaces/other/boards/${other.board2}`, "DELETE");
+  await request(cookies.robin, `/workspaces/other/tasks/${other.task}`, "DELETE");
+  type Trash = { items: { type: string; identifier: string | null; boardName: string | null }[] };
+  const trash = await read<Trash>(cookies.sky, "/workspaces/other/trash?limit=100");
+  expect(new Set(trash.items.map((item) => item.type))).toEqual(
+    new Set(["board", "stage", "task", "comment"]),
+  );
+  for (const item of trash.items) {
+    expect(item.boardName, item.type).toBe(item.type === "board" ? null : "Web other");
+    expect(Boolean(item.identifier), item.type).toBe(item.type === "task" || item.type === "comment");
+  }
+  expect(JSON.stringify(trash)).not.toMatch(/of main|Web main/);
+});

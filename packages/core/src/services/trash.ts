@@ -4,6 +4,7 @@ import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { TRASH_TYPES, type TrashType } from "../constants";
 import { type Ctx, emitChange, StartOver, snapshot, tx } from "../ctx";
+import { taskIdentifierOf } from "../identifiers";
 import type { NewRow } from "../workspaceDb";
 import { restorableComments } from "./commentAccess";
 import { emitDependencyNeighborUpdates, pruneRestoredDependencyCycles } from "./dependencies";
@@ -677,6 +678,12 @@ export type TrashItem = {
   deletedBy: string;
   batchId: string;
   canRestore: boolean;
+  /** Of a task, or of the task a comment is on. */
+  identifier: string | null;
+  /** The title of the task a comment is on. */
+  taskTitle: string | null;
+  /** The board of a stage, a task or a comment. It may be in the trash itself. */
+  boardName: string | null;
 };
 
 export async function listTrash(
@@ -692,6 +699,7 @@ async function readTrash(
 ): Promise<{ items: TrashItem[]; total: number }> {
   const types = opts.type ? [opts.type] : [...TRASH_TYPES];
   const items: TrashItem[] = [];
+  const nowhere = { identifier: null, taskTitle: null, boardName: null };
 
   const boardsRows = types.includes("board")
     ? ((await ctx.ws
@@ -713,6 +721,7 @@ async function readTrash(
       deletedBy: row.deletedBy ?? "",
       batchId: batchIdOf("board", row.id),
       canRestore: true,
+      ...nowhere,
     });
   }
 
@@ -736,6 +745,7 @@ async function readTrash(
       deletedBy: row.deletedBy ?? "",
       batchId: batchIdOf("stage", row.id),
       canRestore: true,
+      ...nowhere,
     });
   }
 
@@ -759,6 +769,7 @@ async function readTrash(
       deletedBy: row.deletedBy ?? "",
       batchId: batchIdOf("task", row.id),
       canRestore: true,
+      ...nowhere,
     });
   }
 
@@ -782,6 +793,7 @@ async function readTrash(
       deletedBy: row.deletedBy ?? "",
       batchId: batchIdOf("comment", row.id),
       canRestore: false,
+      ...nowhere,
     });
   }
 
@@ -795,7 +807,62 @@ async function readTrash(
   const comments = commentRows.filter((row) => shown.has(row.id)).map(commentOwnership);
   const restorable = new Set([...(await restorableComments(ctx, comments))].map(({ id }) => id));
   for (const item of page) if (restorable.has(item.id)) item.canRestore = true;
+  await addPlaces(ctx, page, { stage: stageRows, task: taskRows, comment: commentRows });
   return { items: page, total };
+}
+
+/** Says where the items of one page belong; what they belong to may be in the trash as well. */
+async function addPlaces(
+  ctx: Ctx,
+  page: TrashItem[],
+  rows: Record<"stage" | "task" | "comment", AnyRow[]>,
+): Promise<void> {
+  const shownOf = (type: "stage" | "task" | "comment") => {
+    const byId = new Map(page.filter((item) => item.type === type).map((item) => [item.id, item]));
+    return rows[type].flatMap((row) => {
+      const item = byId.get(row.id);
+      return item ? [{ item, row }] : [];
+    });
+  };
+  const comments = shownOf("comment");
+  const { tasks, boards } = schema;
+  const taskIds = [...new Set(comments.map(({ row }) => row.taskId as string))];
+  const commented = new Map<string, Pick<typeof tasks.$inferSelect, "title" | "number" | "boardId">>();
+  for (const chunk of chunks(taskIds)) {
+    const found = await ctx.ws
+      .select({ id: tasks.id, title: tasks.title, number: tasks.number, boardId: tasks.boardId })
+      .from(tasks)
+      .where(inArray(tasks.id, chunk));
+    for (const { id, ...task } of found) commented.set(id, task);
+  }
+  const placed = [
+    ...shownOf("stage").map(({ item, row }) => ({ item, boardId: row.boardId as string, number: null })),
+    ...shownOf("task").map(({ item, row }) => ({
+      item,
+      boardId: row.boardId as string,
+      number: row.number as number,
+    })),
+    ...comments.flatMap(({ item, row }) => {
+      const task = commented.get(row.taskId as string);
+      if (!task) return [];
+      item.taskTitle = taskLabel(task.title);
+      return [{ item, boardId: task.boardId, number: task.number }];
+    }),
+  ];
+  const boardById = new Map<string, { key: string; name: string }>();
+  for (const chunk of chunks([...new Set(placed.map(({ boardId }) => boardId))])) {
+    const found = await ctx.ws
+      .select({ id: boards.id, key: boards.key, name: boards.name })
+      .from(boards)
+      .where(inArray(boards.id, chunk));
+    for (const { id, ...board } of found) boardById.set(id, board);
+  }
+  for (const { item, boardId, number } of placed) {
+    const board = boardById.get(boardId);
+    if (!board) continue;
+    item.boardName = board.name;
+    if (number !== null) item.identifier = taskIdentifierOf(board.key, number);
+  }
 }
 
 /** Trash batches with a row deleted before `cutoff`, and the boards they are on. */
@@ -836,6 +903,17 @@ async function expiredBatches(ctx: Ctx, cutoff: string): Promise<{ batchIds: str
       .where(and(isNotNull(taskComments.deletedAt), sql`${taskComments.deletedAt} < ${cutoff}`)),
   );
   return { batchIds: [...batchIds], boardIds: [...boardIds] };
+}
+
+/**
+ * Deletes tasks for good with all that belongs to them. Their history goes too, which has no reference
+ * to them that would do it.
+ */
+export async function deleteTasksForGood(ctx: Ctx, ids: string[]): Promise<void> {
+  for (const chunk of chunks(ids)) {
+    await ctx.ws.delete(schema.tasks).where(inArray(schema.tasks.id, chunk));
+    await ctx.ws.delete(schema.taskActivity).where(inArray(schema.taskActivity.taskId, chunk));
+  }
 }
 
 /** Hard-deletes every trash batch whose rows were deleted more than `olderThanDays` ago. */
@@ -894,22 +972,15 @@ export async function purgeTrash(ctx: Ctx, olderThanDays = DEFAULT_TRASH_DAYS): 
     if (commentRows.length) {
       await ctx.ws.delete(schema.taskComments).where(inArray(schema.taskComments.deleteBatchId, batchIds));
     }
-    if (taskRows.length) {
-      await ctx.ws.delete(schema.tasks).where(inArray(schema.tasks.deleteBatchId, batchIds));
-    }
+    await deleteTasksForGood(
+      ctx,
+      taskRows.map((row) => row.id),
+    );
     if (stageRows.length) {
       await ctx.ws.delete(schema.boardStages).where(inArray(schema.boardStages.deleteBatchId, batchIds));
     }
     if (boardsRows.length) {
       await ctx.ws.delete(schema.boards).where(inArray(schema.boards.deleteBatchId, batchIds));
-    }
-    if (taskRows.length) {
-      await ctx.ws.delete(schema.taskActivity).where(
-        inArray(
-          schema.taskActivity.taskId,
-          taskRows.map((row) => row.id),
-        ),
-      );
     }
     if (boardsRows.length) {
       await ctx.ws.delete(schema.taskActivity).where(

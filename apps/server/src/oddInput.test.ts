@@ -59,7 +59,8 @@ async function each<T>(items: T[], run: (item: T) => Promise<void>): Promise<voi
   await Promise.all(Array.from({ length: 4 }, worker));
 }
 
-it("is refused by every field of every MCP tool", async () => {
+// It sends thousands of requests, which can take long next to other tests.
+it("is refused by every field of every MCP tool", { timeout: 180_000 }, async () => {
   const { app, keys, other } = world;
   const rpc = async (method: string, params: object) => {
     const res = await app.request("/mcp", {

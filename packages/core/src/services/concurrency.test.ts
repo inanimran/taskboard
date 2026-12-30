@@ -945,6 +945,44 @@ it("does not undo a completion whose next occurrence somebody just edited", asyn
   expect((await rowOf(ctx, spawned?.id ?? ""))?.deletedAt).toBeNull();
 });
 
+it("lets nobody edit a next occurrence that is just taken back, and takes it back once", async () => {
+  const ctx = await setup();
+  const { a } = await boardWithTasks(ctx, 1);
+  await updateTask(ctx, a.id, { dueAt: "2030-01-01", recurrence: "daily" });
+  const { spawned } = await completeTask(ctx, a.id);
+  const id = spawned?.id ?? "";
+  const undo = (ctx: Ctx) => reopenTask(ctx, a.id, undefined, { undoCompletion: true });
+  const held = await hold(ctx, undo);
+  const waiter = waiterOf(ctx);
+  const others = [
+    settle(updateTask(waiter, id, { title: "Mine" })),
+    settle(createTask(waiter, { title: "Below", parentTaskId: id })),
+    settle(undo(waiter)),
+  ];
+  await untilWaiting(ctx, held.pid);
+  await held.commit();
+  const [edit, child, second] = await Promise.all(others);
+  expect([edit, child].map((outcome) => outcome && codeOf(outcome))).toEqual(["not_found", "not_found"]);
+  expect(second?.value).toEqual([]);
+  expect(await rowOf(ctx, id)).toBeUndefined();
+  expect((await liveTasks(ctx)).map((task) => [task.id, task.status])).toEqual([[a.id, "open"]]);
+});
+
+it("sees a mention of the next occurrence that is written at the same time", async () => {
+  const ctx = await setup();
+  const { a, b } = await boardWithTasks(ctx, 2);
+  await updateTask(ctx, a.id, { dueAt: "2030-01-01", recurrence: "daily" });
+  const { spawned } = await completeTask(ctx, a.id);
+  // A mention locks only the task it is written in.
+  const held = await hold(ctx, (ctx) => updateTask(ctx, b.id, { notes: `After @${spawned?.identifier}` }));
+  const undone = settle(reopenTask(waiterOf(ctx), a.id, undefined, { undoCompletion: true }));
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  await held.commit();
+  expect(codeOf(await undone)).toBe("conflict");
+  expect(await rowOf(ctx, spawned?.id ?? "")).toBeDefined();
+  expect((await rowOf(ctx, a.id))?.status).toBe("done");
+});
+
 it("creates one item for two requests with the same Idempotency-Key", async () => {
   const ctx = await setup();
   const { board } = await boardWithTasks(ctx, 0);

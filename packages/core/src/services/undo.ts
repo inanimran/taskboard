@@ -5,6 +5,7 @@ import { type Ctx, emitChange, tx } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
 import { logActivity } from "./activity";
 import { firstStage } from "./boards";
+import { removeOccurrence, spawnedByLastCompletion } from "./completion";
 import { MAX_DEPENDENCIES, removeCrossBoardDependencies } from "./dependencies";
 import { lockFound } from "./locks";
 import { memberRole } from "./memberRole";
@@ -13,8 +14,8 @@ import { reminderStateFor } from "./reminders";
 import { activeUserIds, type BatchOp, dueColumns, dueFieldsOf, type TaskRow } from "./shared";
 import { type DependencyEdge, type TaskChange, TaskEdits } from "./taskEdits";
 import { allocateTaskNumbers, boardKeysFor } from "./taskIdentifiers";
-import { getTaskRow, occurrenceEditedSinceSpawn, taskDescendantIds } from "./taskRows";
-import { boardMoveReach, deleteTask } from "./tasks";
+import { getTaskRow, taskDescendantIds } from "./taskRows";
+import { boardMoveReach } from "./tasks";
 import { restoreBatch, trashedTaskIds } from "./trash";
 import { chunks, isDict } from "./util";
 
@@ -664,16 +665,17 @@ export async function undoBatch(ctx: Ctx, batchId: string): Promise<BatchUndoRes
           continue;
         }
         const occurrence = isId(op.to) ? await getTaskRow(ctx, op.to) : null;
-        if (occurrence) {
-          await edits.write();
-          if (await occurrenceEditedSinceSpawn(ctx, occurrence.id)) {
-            skipped.push("nextTaskId");
-            continue;
-          }
-          await deleteTask(ctx, occurrence.id);
+        const isTakenBack =
+          !occurrence ||
+          ((await spawnedByLastCompletion(ctx, op.taskId, occurrence.id)) &&
+            (await removeOccurrence(ctx, occurrence.id)));
+        if (!isTakenBack) {
+          skipped.push("nextTaskId");
+          continue;
         }
+        // Without a line in the history: there is nothing left that it could name.
         edits.change(op.taskId, { nextTaskId: null });
-        undone(current, { nextTaskId: { from: current.nextTaskId, to: null } });
+        emitChange(ctx, { entity: "task", id: op.taskId, boardId: current.boardId, action: "updated" });
         continue;
       }
 

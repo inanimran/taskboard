@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import { type Ctx, emitChange, StartOver, tx } from "../ctx";
 import { nextDue, shiftDue } from "../recurrence";
 import { daysBetweenDays, splitDue } from "../time";
 import type { NewRow } from "../workspaceDb";
 import { firstStage } from "./boards";
 import { emitDependencyNeighborUpdates } from "./dependencies";
-import { lockFound, lockSubtree, lockTask } from "./locks";
+import { lockForRemoval, lockFound, lockSubtree, lockTask } from "./locks";
 import { reminderStateFor } from "./reminders";
 import {
   activeUserIds,
@@ -29,7 +29,7 @@ import {
   subtreeRepeats,
   taskDescendantIds,
 } from "./taskRows";
-import { softDelete } from "./trash";
+import { deleteTasksForGood } from "./trash";
 import { chunks, insertMany } from "./util";
 
 const A = schema.tasks;
@@ -172,9 +172,10 @@ export async function completeTask(
 }
 
 /**
- * Reopens a task and the extra ids a completion cascaded to. With `undoCompletion` it also trashes
+ * Reopens a task and the extra ids a completion cascaded to. With `undoCompletion` it also takes back
  * the occurrence the completion spawned, but only when that occurrence is untouched since it was
- * created; otherwise the undo is refused with a conflict instead of discarding later work.
+ * created; otherwise the undo is refused with a conflict instead of discarding later work. One that an
+ * earlier completion spawned stays, and stays the next occurrence of the task.
  */
 export async function reopenTask(
   ctx: Ctx,
@@ -208,46 +209,22 @@ export async function reopenTask(
       .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
     const at = ctx.now().toISOString();
     if (!rows.length) return [];
-    const undoDeleteIds: string[] = [];
-    const undoOccurrenceActivities: NewRow<typeof schema.taskActivity>[] = [];
+    const takenBack: string[] = [];
     if (opts.undoCompletion) {
       for (const row of rows) {
-        if (!(await hasLiveOccurrence(ctx, row))) continue;
-        const nextId = row.nextTaskId;
-        if (!nextId) continue;
-        const [occurrence] = await ctx.ws
-          .select()
-          .from(A)
-          .where(and(eq(A.id, nextId), liveTask))
-          .limit(1);
-        if (occurrence && (await occurrenceEditedSinceSpawn(ctx, occurrence.id))) {
+        if (!row.nextTaskId || !(await hasLiveOccurrence(ctx, row))) continue;
+        if (!(await spawnedByLastCompletion(ctx, row.id, row.nextTaskId))) continue;
+        if (!(await removeOccurrence(ctx, row.nextTaskId))) {
           throw new ServiceError(
             "conflict",
             "undo: the next occurrence has been edited since it was created. Reopen it instead.",
           );
         }
-        if (occurrence) {
-          await softDelete(ctx, "task", occurrence.id);
-          undoOccurrenceActivities.push({
-            id: randomUUID(),
-            taskId: occurrence.id,
-            boardId: occurrence.boardId,
-            action: "task.deleted",
-            actor: ctx.actor,
-            userId: ctx.userId,
-            details: { byUndo: true },
-            batchId: null,
-            at: ctx.now().toISOString(),
-          });
-        }
-        undoDeleteIds.push(row.id);
+        takenBack.push(row.id);
       }
     }
-    if (undoOccurrenceActivities.length) {
-      await insertMany(ctx, schema.taskActivity, undoOccurrenceActivities);
-    }
-    if (undoDeleteIds.length) {
-      await ctx.ws.update(A).set({ nextTaskId: null, updatedAt: at }).where(inArray(A.id, undoDeleteIds));
+    if (takenBack.length) {
+      await ctx.ws.update(A).set({ nextTaskId: null, updatedAt: at }).where(inArray(A.id, takenBack));
     }
     if (opts.undoCompletion) {
       const clearReminderSeen = rows
@@ -291,6 +268,49 @@ export async function reopenTask(
       .orderBy(asc(A.createdAt), sql`${A.id} collate "C" asc`);
     return await tasksDto(ctx, result);
   });
+}
+
+/**
+ * Whether the last completion of a task made this occurrence. A task that was reopened and completed
+ * again keeps the one it had, which then has nothing to do with undoing the later completion.
+ */
+export async function spawnedByLastCompletion(
+  ctx: Ctx,
+  taskId: string,
+  occurrenceId: string,
+): Promise<boolean> {
+  const H = schema.taskActivity;
+  const [spawn] = await ctx.ws
+    .select({ seq: H.seq, details: H.details })
+    .from(H)
+    .where(and(eq(H.taskId, occurrenceId), eq(H.action, "task.spawned")))
+    .limit(1);
+  if (spawn?.details?.from !== taskId) return false;
+  // A completion writes its own line first and then that of the occurrence.
+  const [later] = await ctx.ws
+    .select({ id: H.id })
+    .from(H)
+    .where(and(eq(H.taskId, taskId), eq(H.action, "task.completed"), gt(H.seq, spawn.seq)))
+    .limit(1);
+  return later === undefined;
+}
+
+/**
+ * Takes back a next occurrence with everything below it, as if it had never been made: not in the
+ * trash, and with no history. Returns false, and changes nothing, when somebody touched it since. The
+ * caller has locked it with its subtree.
+ */
+export async function removeOccurrence(ctx: Ctx, id: string): Promise<boolean> {
+  const subtree = async () => [id, ...(await taskDescendantIds(ctx, id))];
+  await lockForRemoval(ctx, await subtree());
+  if (await occurrenceEditedSinceSpawn(ctx, id)) return false;
+  const ids = await subtree();
+  const rows = await ctx.ws.select({ id: A.id, boardId: A.boardId }).from(A).where(inArray(A.id, ids));
+  await deleteTasksForGood(ctx, ids);
+  for (const row of rows) {
+    emitChange(ctx, { entity: "task", id: row.id, boardId: row.boardId, action: "deleted" });
+  }
+  return true;
 }
 
 /** Reopens the questions these completions auto-answered, matching each task's completion time. */
@@ -648,7 +668,8 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
     action: "task.spawned",
     actor: ctx.actor,
     userId: ctx.userId,
-    details: { from: taskId, dueAt: newDue },
+    // How many subtasks came with it tells later whether one has left; see occurrenceEditedSinceSpawn.
+    details: { from: taskId, dueAt: newDue, copies: changes.length },
     batchId: null,
     at: ctx.now().toISOString(),
   });

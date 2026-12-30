@@ -421,6 +421,13 @@ const rowOf = async (ctx: Ctx, refs: Refs): Promise<shared.TaskRow> => {
 const taskChange = { before: [], after: [], added: [], removed: [], changed: true };
 
 /** Calls with something from outside: an id, a key, a name. */
+/** Makes "due-a" an untouched next occurrence of "task-a". */
+async function markAsOccurrence(ctx: Ctx): Promise<void> {
+  const details = { from: "task-a", copies: 0 };
+  const spawn = { taskId: "due-a", boardId: "board-a", action: "task.spawned", details };
+  await ctx.ws.insert(schema.taskActivity).values({ id: "spawn", ...spawn });
+}
+
 const WITH_REFS: Record<string, Case> = {
   "activityFeed.getActivityFeed": async (ctx, r) => [
     await activityFeed.getActivityFeed(ctx, { boardId: r.board }),
@@ -503,6 +510,17 @@ const WITH_REFS: Record<string, Case> = {
     await ctx.ws.update(C).set({ answeredAt: AT }).where(eq(C.id, "comment-a"));
     await completion.reopenQuestionsAnsweredByCompletion(ctx, [{ id: r.task, completedAt: AT }]);
     return await comments.getComment(ctx, "comment-a");
+  },
+  "completion.spawnedByLastCompletion": async (ctx, r) => {
+    await markAsOccurrence(ctx);
+    return await completion.spawnedByLastCompletion(ctx, "task-a", r.dueTask);
+  },
+  "completion.removeOccurrence": async (ctx, r) => {
+    await markAsOccurrence(ctx);
+    return [
+      await completion.removeOccurrence(ctx, r.dueTask),
+      (await ctx.ws.select().from(schema.tasks)).length,
+    ];
   },
   "completion.reopenTask": async (ctx, r) => [
     await settled(ctx, (ctx) => completion.reopenTask(ctx, r.doneTask)),
@@ -800,6 +818,10 @@ const WITH_REFS: Record<string, Case> = {
     return await locked(schema.boards, r.board);
   },
   "locks.lockFound": async (ctx, r) => [...(await locks.lockFound(ctx, async () => [r.task])).keys()],
+  "locks.lockForRemoval": async (ctx, r) => {
+    await locks.lockForRemoval(ctx, [r.task]);
+    return await locked(schema.tasks, r.task);
+  },
   "locks.lockSubtree": (ctx, r) => locks.lockSubtree(ctx, r.task),
   "locks.lockTask": (ctx, r) => locks.lockTask(ctx, r.task),
   "locks.lockTasks": async (ctx, r) => [
@@ -925,7 +947,10 @@ const WITH_REFS: Record<string, Case> = {
   ],
   "taskRows.lockSiblingRows": (ctx, r) =>
     taskRows.lockSiblingRows(ctx, { boardId: r.board, stageId: r.stage, parentTaskId: null }),
-  "taskRows.occurrenceEditedSinceSpawn": (ctx, r) => taskRows.occurrenceEditedSinceSpawn(ctx, r.task),
+  "taskRows.occurrenceEditedSinceSpawn": async (ctx, r) => {
+    await markAsOccurrence(ctx);
+    return await taskRows.occurrenceEditedSinceSpawn(ctx, r.dueTask);
+  },
   "taskRows.positionAfterRow": (ctx, r) =>
     taskRows.positionAfterRow(ctx, { boardId: r.board, stageId: r.stage, parentTaskId: null }, r.task),
   "taskRows.relativePosition": (ctx, r) =>
@@ -944,6 +969,10 @@ const WITH_REFS: Record<string, Case> = {
   "taskRows.updateTaskPositions": async (ctx, r) => {
     await taskRows.updateTaskPositions(ctx, [{ id: r.task, position: 777 }], AT);
     return (await accountsDb(ctx).execute(sql`select 1 from tasks where position = 777`)).rows;
+  },
+  "trash.deleteTasksForGood": async (ctx, r) => {
+    await trash.deleteTasksForGood(ctx, [r.task]);
+    return (await ctx.ws.select().from(schema.tasks)).map((row) => row.id).sort();
   },
   "trash.restoreBatch": async (ctx, r) => trash.restoreBatch(ctx, `task:${r.trashedTask}`),
   "trash.softDelete": (ctx, r) => trash.softDelete(ctx, "task", r.task),

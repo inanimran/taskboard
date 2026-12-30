@@ -652,7 +652,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
             "Additional task ids or identifiers to reopen (tasks a completion cascaded to).",
           ),
           undo_completion: taskReopenSchema.shape.undoCompletion.describe(
-            "Also trash the next occurrence a recurring completion spawned, when untouched.",
+            "Also take back the next occurrence a recurring completion spawned; refused when somebody changed it since.",
           ),
         })
         .strict(),

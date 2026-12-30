@@ -86,6 +86,22 @@ once, it replaces the first link.
 else by now, and not what the change wants either, nothing is changed and the answer is 409 `stale_write` with the task as
 it is. It works for the title, notes, priority, dates, board, stage, assignee and labels.
 
+## Undoing a completion
+
+`POST /tasks/:id/reopen` with `undoCompletion` takes back the next repeat that the completion made, with its subtasks. They
+are gone for good: not in the trash, with no history, and pages hear of it as `deleted`. When somebody changed the repeat
+since, a subtask left it, or another task's history names it, the answer is 409 and nothing happens. A repeat that an earlier completion made
+stays where it is. Undoing a bulk completion does the same, but keeps a changed repeat and
+reports `nextTaskId` as skipped. Completing the task again makes a new repeat with a new number.
+
+`POST /tasks/:id/complete` takes no `Idempotency-Key` and needs none: a task that is done stays as it is.
+
+## The trash
+
+`GET /trash` says where each item belongs: `boardName` for stages, tasks and comments, `identifier` for a task or for the task a
+comment is on, and `taskTitle` for a comment. They are `null` where they do not apply. The names are there also when the
+board or task is in the trash itself.
+
 ## Whether an account exists
 
 Nobody may find out from outside who has an account here. Sign-in limits count by what was typed: 5 wrong passwords for one

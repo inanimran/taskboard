@@ -4,7 +4,6 @@ import {
   boards as boardsTable,
   labels as labelsTable,
   taskActivity as taskActivityTable,
-  taskBatches as taskBatchesTable,
   taskDependencies as taskDependenciesTable,
   taskLabels as taskLabelsTable,
   taskPropertyValues as taskPropertyValuesTable,
@@ -23,6 +22,7 @@ import {
   createProperty,
   createTask,
   deleteBoard,
+  deleteComment,
   deleteProperty,
   deleteStage,
   deleteTask,
@@ -503,15 +503,16 @@ describe("bulk updates and undo", () => {
     expect(undone).toEqual({ undone: true, tasks: 2, skipped: [], status: "undone" });
     expect((await getTask(ctx, source.id))?.nextTaskId).toBeNull();
     expect(await getTask(ctx, occurrenceId)).toBeNull();
-    expect((await listTrash(ctx)).items).toContainEqual(
-      expect.objectContaining({ type: "task", id: occurrenceId }),
-    );
-    const trashedCopy = (await ctx.ws.select().from(tasksTable)).find((row) => row.id === copiedId);
-    expect(trashedCopy?.deletedAt).not.toBeNull();
-    expect(trashedCopy?.deleteBatchId).toBe(`task:${occurrenceId}`);
-    await restoreTask(ctx, occurrenceId);
-    expect((await getTask(ctx, occurrenceId))?.title).toBe("Daily");
-    expect((await getTask(ctx, copiedId))?.title).toBe("Copied step");
+    // Both are gone for good, and nothing in the history speaks of them.
+    expect((await listTrash(ctx)).total).toBe(0);
+    const rows = (await ctx.ws.select().from(tasksTable)).filter((row) => row.boardId === board.id);
+    expect(rows.map((row) => row.title).sort()).toEqual(["Copied step", "Daily"]);
+    const history = JSON.stringify(await listActivity(ctx, { boardId: board.id, limit: 100 }));
+    for (const id of [occurrenceId, copiedId]) expect(history).not.toContain(id);
+
+    const again = await completeTask(ctx, source.id);
+    expect(must(again.spawned).id).not.toBe(occurrenceId);
+    expect(await listSubtasks(ctx, must(again.spawned).id)).toHaveLength(1);
   });
 
   it("skips operations whose field changed since the batch and reports them", async () => {
@@ -1225,6 +1226,53 @@ describe("trash and stage deletion", () => {
     expect((await listTrash(ctx)).total).toBe(0);
   });
 
+  it("says where each item in the trash belongs, also when that is in the trash itself", async () => {
+    const ctx = await createTestCtx({ actor: "alex" });
+    await createBoard(ctx, { name: "Default" });
+    const web = await createBoard(ctx, { name: "Website", key: "WEB" });
+    const place = { identifier: null, taskTitle: null, boardName: null };
+    const [stage] = web.stages;
+    const task = await createTask(ctx, { boardId: web.id, title: "Fix login", stageId: web.stages[1]?.id });
+    const child = await createTask(ctx, { title: "Step", parentTaskId: task.id });
+    const comments = [];
+    for (const [id, body] of [
+      [task.id, "On a task"],
+      [child.id, "On a subtask"],
+    ] as const) {
+      const comment = await createComment(ctx, id, body);
+      await deleteComment(ctx, comment.id);
+      comments.push(comment);
+    }
+    await deleteStage(ctx, must(stage).id);
+    await deleteTask(ctx, child.id);
+    const placesOf = async () =>
+      Object.fromEntries(
+        (await listTrash(ctx)).items.map(({ label, identifier, taskTitle, boardName }) => [
+          label,
+          { identifier, taskTitle, boardName },
+        ]),
+      );
+    const expected = {
+      [must(stage).name]: { ...place, boardName: "Website" },
+      Step: { ...place, identifier: "WEB-2", boardName: "Website" },
+      "On a task": { identifier: "WEB-1", taskTitle: "Fix login", boardName: "Website" },
+      "On a subtask": { identifier: "WEB-2", taskTitle: "Step", boardName: "Website" },
+    };
+    expect(await placesOf()).toEqual(expected);
+
+    await deleteTask(ctx, task.id);
+    await deleteBoard(ctx, web.id);
+    expect(await placesOf()).toEqual({
+      ...expected,
+      "Fix login": { ...place, identifier: "WEB-1", boardName: "Website" },
+      Website: place,
+    });
+    // Looked up for the page that is asked for, whichever that is.
+    const { items, total } = await listTrash(ctx, { type: "comment", limit: 1, offset: 1 });
+    expect(total).toBe(2);
+    expect(items).toMatchObject([{ boardName: "Website", taskTitle: expect.any(String) }]);
+  });
+
   it("moves tasks when a stage is deleted and undo restores the column and cards", async () => {
     const ctx = await createTestCtx();
     const board = await createBoard(ctx, { name: "Columns" });
@@ -1311,37 +1359,6 @@ async function stateSnapshot(
     ["taskId", "dependsOnId"],
   );
   return JSON.stringify({ tasks, labels, values, dependencies });
-}
-
-async function spawnedOccurrenceTreeIds(
-  ctx: Awaited<ReturnType<typeof createTestCtx>>,
-  batchId: string,
-): Promise<Set<string>> {
-  const batch = (await ctx.ws.select().from(taskBatchesTable)).find((row) => row.id === batchId);
-  const roots = new Set(
-    (batch?.ops ?? [])
-      .filter((op) => op.field === "__spawned" && typeof op.to === "string")
-      .map((op) => op.to as string),
-  );
-  const rows = await ctx.ws
-    .select({ id: tasksTable.id, parentTaskId: tasksTable.parentTaskId, deletedAt: tasksTable.deletedAt })
-    .from(tasksTable);
-  const deleted = new Map(rows.map((row) => [row.id, row.deletedAt !== null]));
-  const out = new Set<string>();
-  for (const root of roots) {
-    if (deleted.get(root)) out.add(root);
-  }
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const row of rows) {
-      if (row.parentTaskId && out.has(row.parentTaskId) && deleted.get(row.id) && !out.has(row.id)) {
-        out.add(row.id);
-        changed = true;
-      }
-    }
-  }
-  return out;
 }
 
 const PUBLIC_TASK_FIELDS = new Set([
@@ -1885,9 +1902,7 @@ async function runRandomSeed(seed: number, withEdits: boolean): Promise<void> {
   } else {
     expect(undone.skipped).toEqual([]);
     expect(undone.status).toBe("undone");
-    // Untouched spawned occurrences live in the trash after undo, so leave only that batch's
-    // trashed occurrence subtrees out of the before/after comparison.
-    const actual = await stateSnapshot(ctx, await spawnedOccurrenceTreeIds(ctx, batch.batchId));
+    const actual = await stateSnapshot(ctx);
     if (actual !== before) {
       const left = JSON.parse(before) as Record<string, Record<string, unknown>[]>;
       const right = JSON.parse(actual) as Record<string, Record<string, unknown>[]>;

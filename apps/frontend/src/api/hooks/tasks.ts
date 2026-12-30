@@ -340,7 +340,7 @@ export function useReopenTask() {
           "move",
         );
       const task = tasks?.length === 1 ? tasks[0] : undefined;
-      // Undoing a recurring completion also trashes the next occurrence.
+      // Undoing a recurring completion also takes back the next occurrence it made.
       const simple = task && write && !(opts?.undoCompletion && task.recurrence);
       const covered =
         simple &&

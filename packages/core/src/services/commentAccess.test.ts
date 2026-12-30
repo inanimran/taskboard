@@ -177,8 +177,8 @@ describe("comment restore permission", () => {
       const select = vi.spyOn(testDb(ctx), "select");
       const page = await listTrash(ctx, { limit: 4, offset: 1 });
       expect(page).toEqual({ items: all.items.slice(1, 5), total: 6 });
-      // One for each of the four kinds of trash, my role and the writers' roles.
-      expect(select).toHaveBeenCalledTimes(6);
+      // One for each of the four kinds of trash, my role, the writers' roles, their tasks and the boards.
+      expect(select).toHaveBeenCalledTimes(8);
     });
   });
 });

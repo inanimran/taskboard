@@ -142,6 +142,16 @@ export async function lockFound(
   }
 }
 
+/**
+ * Locks tasks this transaction already holds once more, against everything: nobody can put anything
+ * below them or point at them any more, which needs no lock on them otherwise. For deleting them for good.
+ */
+export async function lockForRemoval(ctx: Ctx, ids: string[]): Promise<void> {
+  txLocks(ctx, "lockForRemoval");
+  const query = ctx.ws.select({ id: A.id }).from(A).where(isOneOf(A.id, ids));
+  await orStartOver(query.orderBy(sql`${A.id} collate "C" asc`).for("update", { noWait: true }), ids);
+}
+
 function requireLive(row: TaskRow | undefined): TaskRow {
   if (!row || row.deletedAt) throw new ServiceError("not_found", "Task not found");
   return row;

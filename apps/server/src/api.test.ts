@@ -447,6 +447,40 @@ describe("api", () => {
     expect(cached.headers.get("etag")).toBe(tag);
   });
 
+  it("completes a repeating task again after an undo, however often the same request is sent", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const at = "/api/v1/workspaces/main";
+    const send = async <T>(method: string, path: string, body?: unknown, key?: string): Promise<T> => {
+      const init = sessionInit(cookie, method, body);
+      const headers = {
+        ...(init.headers as Record<string, string>),
+        ...(key ? { "Idempotency-Key": key } : {}),
+      };
+      const res = await app.request(`${at}${path}`, { ...init, headers });
+      expect(res.status, `${method} ${path}`).toBeLessThan(300);
+      return await json<T>(res);
+    };
+    const board = await send<{ id: string }>("POST", "/boards", { name: "Repeat" });
+    const input = { title: "Daily", boardId: board.id, dueAt: "2030-01-01", recurrence: "daily" };
+    const task = await send<{ id: string }>("POST", "/tasks", input, "create");
+    type Completed = { completedIds: string[]; spawned: { id: string } | null };
+    const complete = () => send<Completed>("POST", `/tasks/${task.id}/complete`, {}, "complete");
+
+    const first = await complete();
+    expect(await complete()).toMatchObject({ completedIds: [], spawned: null });
+    await send("POST", `/tasks/${task.id}/reopen`, { undoCompletion: true });
+    // The key of the task itself still leads to it.
+    expect((await send<{ id: string }>("POST", "/tasks", input, "create")).id).toBe(task.id);
+    const second = await complete();
+    expect(second.completedIds).toEqual([task.id]);
+    expect(second.spawned?.id).not.toBe(first.spawned?.id);
+    expect(await complete()).toMatchObject({ completedIds: [], spawned: null });
+    const { tasks } = await send<{ tasks: { id: string }[] }>("GET", "/tasks?status=open");
+    expect(tasks.map((item) => item.id)).toEqual([second.spawned?.id]);
+    expect(await send("GET", "/trash")).toEqual({ items: [], total: 0 });
+  });
+
   it("makes REST creates idempotent per actor and key", async () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();
