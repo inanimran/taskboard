@@ -29,48 +29,73 @@ type Dict = Record<string, unknown>;
 type ActivityTaskRef = { id: string; identifier: string; title: string | null };
 type ActivityLabelRef = { id: string; name: string };
 
-async function stageNameOf(ctx: Ctx, raw: unknown): Promise<string | null> {
+/** Names already looked up, so that many entries about the same stage or person ask for it once. */
+type Known = Map<string, unknown>;
+
+async function once<T>(known: Known, key: string, find: () => Promise<T>): Promise<T> {
+  if (!known.has(key)) known.set(key, await find());
+  return known.get(key) as T;
+}
+
+async function stageNameOf(ctx: Ctx, known: Known, raw: unknown): Promise<string | null> {
   if (raw === null || raw === undefined) return null;
   if (typeof raw !== "string") return String(raw);
-  const [row] = await ctx.ws
-    .select({ name: schema.boardStages.name })
-    .from(schema.boardStages)
-    .where(eq(schema.boardStages.id, raw))
-    .limit(1);
-  return row?.name ?? raw;
+  return await once(known, `stage:${raw}`, async () => {
+    const [row] = await ctx.ws
+      .select({ name: schema.boardStages.name })
+      .from(schema.boardStages)
+      .where(eq(schema.boardStages.id, raw))
+      .limit(1);
+    return row?.name ?? raw;
+  });
 }
 
-async function labelRefOf(ctx: Ctx, id: string): Promise<ActivityLabelRef> {
-  const [row] = await ctx.ws
-    .select({ name: schema.labels.name })
-    .from(schema.labels)
-    .where(eq(schema.labels.id, id))
-    .limit(1);
-  return { id, name: row?.name ?? id };
+async function labelRefOf(ctx: Ctx, known: Known, id: string): Promise<ActivityLabelRef> {
+  return await once(known, `label:${id}`, async () => {
+    const [row] = await ctx.ws
+      .select({ name: schema.labels.name })
+      .from(schema.labels)
+      .where(eq(schema.labels.id, id))
+      .limit(1);
+    return { id, name: row?.name ?? id };
+  });
 }
 
-async function labelRefsOf(ctx: Ctx, raw: unknown): Promise<ActivityLabelRef[]> {
+async function labelRefsOf(ctx: Ctx, known: Known, raw: unknown): Promise<ActivityLabelRef[]> {
   if (!Array.isArray(raw)) return [];
   const out: ActivityLabelRef[] = [];
   for (const id of raw) {
-    if (typeof id === "string") out.push(await labelRefOf(ctx, id));
+    if (typeof id === "string") out.push(await labelRefOf(ctx, known, id));
   }
   return out;
 }
 
-async function boardRefOf(ctx: Ctx, raw: unknown): Promise<{ id: string; name: string } | null> {
+async function boardRefOf(
+  ctx: Ctx,
+  known: Known,
+  raw: unknown,
+): Promise<{ id: string; name: string } | null> {
   if (typeof raw !== "string" || !raw) return null;
-  const [row] = await ctx.ws
-    .select({ name: schema.boards.name })
-    .from(schema.boards)
-    .where(eq(schema.boards.id, raw))
-    .limit(1);
-  return { id: raw, name: row?.name ?? raw };
+  return await once(known, `board:${raw}`, async () => {
+    const [row] = await ctx.ws
+      .select({ name: schema.boards.name })
+      .from(schema.boards)
+      .where(eq(schema.boards.id, raw))
+      .limit(1);
+    return { id: raw, name: row?.name ?? raw };
+  });
 }
 
-async function userRefOf(ctx: Ctx, raw: unknown): Promise<{ id: string; username: string } | null> {
+async function userRefOf(
+  ctx: Ctx,
+  known: Known,
+  raw: unknown,
+): Promise<{ id: string; username: string } | null> {
   if (typeof raw !== "string" || !raw) return null;
-  return { id: raw, username: (await namesOf(ctx, [raw])).get(raw)?.username ?? raw };
+  return await once(known, `user:${raw}`, async () => ({
+    id: raw,
+    username: (await namesOf(ctx, [raw])).get(raw)?.username ?? raw,
+  }));
 }
 
 async function taskRefOf(ctx: Ctx, raw: unknown): Promise<ActivityTaskRef | null> {
@@ -98,22 +123,24 @@ async function taskRefOf(ctx: Ctx, raw: unknown): Promise<ActivityTaskRef | null
   };
 }
 
-async function enrichChanges(ctx: Ctx, changes: Dict): Promise<Dict> {
+async function enrichChanges(ctx: Ctx, known: Known, changes: Dict): Promise<Dict> {
   const next: Dict = { ...changes };
   const stage = changes.stageId;
   if (isDict(stage) && (!Object.hasOwn(stage, "fromName") || !Object.hasOwn(stage, "toName"))) {
     next.stageId = {
       ...stage,
-      fromName: Object.hasOwn(stage, "fromName") ? stage.fromName : await stageNameOf(ctx, stage.from),
-      toName: Object.hasOwn(stage, "toName") ? stage.toName : await stageNameOf(ctx, stage.to),
+      fromName: Object.hasOwn(stage, "fromName") ? stage.fromName : await stageNameOf(ctx, known, stage.from),
+      toName: Object.hasOwn(stage, "toName") ? stage.toName : await stageNameOf(ctx, known, stage.to),
     };
   }
   const board = changes.boardId;
   if (isDict(board) && (!Object.hasOwn(board, "fromBoard") || !Object.hasOwn(board, "toBoard"))) {
     next.boardId = {
       ...board,
-      fromBoard: Object.hasOwn(board, "fromBoard") ? board.fromBoard : await boardRefOf(ctx, board.from),
-      toBoard: Object.hasOwn(board, "toBoard") ? board.toBoard : await boardRefOf(ctx, board.to),
+      fromBoard: Object.hasOwn(board, "fromBoard")
+        ? board.fromBoard
+        : await boardRefOf(ctx, known, board.from),
+      toBoard: Object.hasOwn(board, "toBoard") ? board.toBoard : await boardRefOf(ctx, known, board.to),
     };
   }
   const parent = changes.parentTaskId;
@@ -130,16 +157,20 @@ async function enrichChanges(ctx: Ctx, changes: Dict): Promise<Dict> {
       ...labels,
       fromLabels: Object.hasOwn(labels, "fromLabels")
         ? labels.fromLabels
-        : await labelRefsOf(ctx, labels.from),
-      toLabels: Object.hasOwn(labels, "toLabels") ? labels.toLabels : await labelRefsOf(ctx, labels.to),
+        : await labelRefsOf(ctx, known, labels.from),
+      toLabels: Object.hasOwn(labels, "toLabels")
+        ? labels.toLabels
+        : await labelRefsOf(ctx, known, labels.to),
     };
   }
   const assignee = changes.assigneeId;
   if (isDict(assignee) && (!Object.hasOwn(assignee, "fromUser") || !Object.hasOwn(assignee, "toUser"))) {
     next.assigneeId = {
       ...assignee,
-      fromUser: Object.hasOwn(assignee, "fromUser") ? assignee.fromUser : await userRefOf(ctx, assignee.from),
-      toUser: Object.hasOwn(assignee, "toUser") ? assignee.toUser : await userRefOf(ctx, assignee.to),
+      fromUser: Object.hasOwn(assignee, "fromUser")
+        ? assignee.fromUser
+        : await userRefOf(ctx, known, assignee.from),
+      toUser: Object.hasOwn(assignee, "toUser") ? assignee.toUser : await userRefOf(ctx, known, assignee.to),
     };
   }
   return next;
@@ -153,16 +184,19 @@ export async function enrichActivityDetails(
   ctx: Ctx,
   action: string,
   details: Record<string, unknown> | null | undefined,
+  known: Known = new Map(),
 ): Promise<Record<string, unknown> | null> {
   if (!details) return null;
   const out: Record<string, unknown> = { ...details };
-  if (isDict(details.changes)) out.changes = await enrichChanges(ctx, details.changes);
+  if (isDict(details.changes)) out.changes = await enrichChanges(ctx, known, details.changes);
   if (
     action === "task.labels_set" &&
     (!Object.hasOwn(out, "fromLabels") || !Object.hasOwn(out, "toLabels"))
   ) {
-    out.fromLabels = Object.hasOwn(out, "fromLabels") ? out.fromLabels : await labelRefsOf(ctx, out.from);
-    out.toLabels = Object.hasOwn(out, "toLabels") ? out.toLabels : await labelRefsOf(ctx, out.to);
+    out.fromLabels = Object.hasOwn(out, "fromLabels")
+      ? out.fromLabels
+      : await labelRefsOf(ctx, known, out.from);
+    out.toLabels = Object.hasOwn(out, "toLabels") ? out.toLabels : await labelRefsOf(ctx, known, out.to);
   }
   if (
     action === "task.depends_on_set" &&
@@ -182,14 +216,14 @@ export async function enrichActivityDetails(
     out.toTasks = Object.hasOwn(out, "toTasks") ? out.toTasks : await refs(out.to);
   }
   if (Array.isArray(details.droppedLabelIds) && !Object.hasOwn(out, "droppedLabels")) {
-    out.droppedLabels = await labelRefsOf(ctx, details.droppedLabelIds);
+    out.droppedLabels = await labelRefsOf(ctx, known, details.droppedLabelIds);
   }
   if (
     action === "task.created" &&
     typeof details.assigneeId === "string" &&
     !Object.hasOwn(out, "assignee")
   ) {
-    out.assignee = await userRefOf(ctx, details.assigneeId);
+    out.assignee = await userRefOf(ctx, known, details.assigneeId);
   }
   if (
     action.startsWith("task_comment.") &&
@@ -272,6 +306,7 @@ export async function logActivity(ctx: Ctx, entry: ActivityInput): Promise<strin
 export async function logActivities(ctx: Ctx, entries: PendingActivity[]): Promise<string[]> {
   const rows: NewRow<typeof schema.taskActivity>[] = [];
   const ids: string[] = [];
+  const known: Known = new Map();
   for (const entry of entries) {
     const id = entry.id ?? randomUUID();
     ids.push(id);
@@ -282,7 +317,7 @@ export async function logActivities(ctx: Ctx, entries: PendingActivity[]): Promi
       action: entry.action,
       actor: entry.actor ?? ctx.actor,
       userId: entry.userId !== undefined ? entry.userId : ctx.userId,
-      details: await enrichActivityDetails(ctx, entry.action, entry.details),
+      details: await enrichActivityDetails(ctx, entry.action, entry.details, known),
       batchId: entry.batchId ?? null,
       at: ctx.now().toISOString(),
     });

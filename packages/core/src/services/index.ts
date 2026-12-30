@@ -36,3 +36,4 @@ export * from "./taskIdentifiers";
 export { resolveTaskId, taskDescendantIds } from "./taskRows";
 export * from "./tasks";
 export * from "./trash";
+export * from "./undo";

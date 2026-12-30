@@ -233,54 +233,6 @@ export async function writeDependencyChange(
   }
 }
 
-/** Filters stored ids to those still valid for `task`; reports dropped ids. */
-export async function restoreDependencyIds(
-  ctx: Ctx,
-  task: TaskRow,
-  ids: string[],
-): Promise<DependencyChange & { dropped: string[] }> {
-  const before = await dependencyIds(ctx, task.id);
-  const target: string[] = [];
-  const dropped: string[] = [];
-  for (const id of [...new Set(ids)]) {
-    if (target.length >= MAX_DEPENDENCIES) {
-      dropped.push(id);
-      continue;
-    }
-    if (id === task.id) {
-      dropped.push(id);
-      continue;
-    }
-    const [targetRow] = await ctx.ws.select().from(A).where(eq(A.id, id)).limit(1);
-    if (!targetRow || targetRow.boardId !== task.boardId) {
-      dropped.push(id);
-      continue;
-    }
-    if ((await inSubtree(ctx, task.id, id)) || (await inSubtree(ctx, id, task.id))) {
-      dropped.push(id);
-      continue;
-    }
-    if (await findCirclePath(ctx, id, task.id)) {
-      dropped.push(id);
-      continue;
-    }
-    target.push(id);
-  }
-  target.sort();
-  const beforeSet = new Set(before);
-  const targetSet = new Set(target);
-  const added = target.filter((id) => !beforeSet.has(id));
-  const removed = before.filter((id) => !targetSet.has(id));
-  return {
-    before,
-    after: target,
-    added,
-    removed,
-    changed: added.length > 0 || removed.length > 0,
-    dropped,
-  };
-}
-
 /** Owners (task_id) of every dependency edge touching any of `taskIds` in either direction. */
 export async function dependencyOwnerIdsTouching(ctx: Ctx, taskIds: string[]): Promise<string[]> {
   const owners = new Set<string>();

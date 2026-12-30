@@ -50,6 +50,7 @@ import {
   validateTitle,
 } from "./shared";
 import { getStage } from "./stages";
+import type { TaskChange } from "./taskEdits";
 import { allocateTaskNumber, allocateTaskNumbers, boardKeysFor } from "./taskIdentifiers";
 import {
   endPosition,
@@ -500,16 +501,39 @@ export async function boardMoveReach(ctx: Ctx, ids: string[]): Promise<string[]>
   return [...moving, ...(await dependencyOwnerIdsTouching(ctx, moving))];
 }
 
+/** Fields whose change reads the task again, so that everything else has to be written by then. */
+const READS_AGAIN = [
+  "boardId",
+  "stageId",
+  "parentTaskId",
+  "position",
+  "dependsOn",
+  "addDependsOn",
+  "removeDependsOn",
+  "properties",
+  "notes",
+] as const satisfies readonly (keyof TaskPatch)[];
+
 /**
  * The update itself, returning the stored row; callers inside a transaction avoid building the DTO.
- * A caller that passes `before` has locked the task and what the patch reaches.
+ * A caller that passes `before` has locked the task and what the patch reaches. One that passes
+ * `collectUpdates` writes them itself, which works for a patch with none of `READS_AGAIN`.
  */
 export async function updateTaskInTx(
   ctx: Ctx,
   idOrIdentifier: string,
   patch: TaskPatch,
-  opts: { before?: TaskRow; collectActivity?: PendingActivity[]; assigneeChecked?: boolean } = {},
+  opts: {
+    before?: TaskRow;
+    collectActivity?: PendingActivity[];
+    collectUpdates?: Map<string, TaskChange>;
+    assigneeChecked?: boolean;
+  } = {},
 ): Promise<typeof A.$inferSelect> {
+  if (opts.collectUpdates) {
+    const field = READS_AGAIN.find((name) => patch[name] !== undefined);
+    if (field) throw new Error(`An update with ${field} cannot be collected: it reads the task again`);
+  }
   const before = opts.before ?? (await lockForChange(ctx, idOrIdentifier, patch));
   const id = before.id;
   const nowIso = ctx.now().toISOString();
@@ -711,7 +735,8 @@ export async function updateTaskInTx(
 
   if (Object.keys(values).length) {
     values.updatedAt = nowIso;
-    await ctx.ws.update(A).set(values).where(eq(A.id, id));
+    if (opts.collectUpdates) opts.collectUpdates.set(id, values);
+    else await ctx.ws.update(A).set(values).where(eq(A.id, id));
   }
 
   let normalizedParent = patch.parentTaskId;
@@ -851,7 +876,6 @@ async function reassignBoardSubtree(
   rootId: string,
   nextBoardId: string,
   nowIso: string,
-  opts: { preferredNumbers?: Map<string, number> } = {},
 ): Promise<{ ids: string[]; moved: BoardMoveRow[] }> {
   const ids = [rootId, ...(await taskDescendantIds(ctx, rootId))];
   const uniqueIds = [...new Set(ids)];
@@ -861,31 +885,11 @@ async function reassignBoardSubtree(
     .where(inArray(A.id, uniqueIds));
   const byId = new Map(rows.map((row) => [row.id, row]));
   const orderedIds = uniqueIds.filter((taskId) => byId.has(taskId));
-  const used = new Set<number>();
-  const preferredValues = new Set<number>();
-  for (const taskId of orderedIds) {
-    const preferred = opts.preferredNumbers?.get(taskId);
-    if (preferred !== undefined) preferredValues.add(preferred);
-  }
-  if (preferredValues.size) {
-    const existing = await ctx.ws
-      .select({ number: A.number })
-      .from(A)
-      .where(and(eq(A.boardId, nextBoardId), inArray(A.number, [...preferredValues])));
-    for (const row of existing) used.add(row.number);
-  }
-  const kept = new Map<string, number>();
-  for (const taskId of orderedIds) {
-    const preferred = opts.preferredNumbers?.get(taskId);
-    if (preferred === undefined || used.has(preferred)) continue;
-    used.add(preferred);
-    kept.set(taskId, preferred);
-  }
-  const fresh = await allocateTaskNumbers(ctx, nextBoardId, orderedIds.length - kept.size);
+  const fresh = await allocateTaskNumbers(ctx, nextBoardId, orderedIds.length);
   const assignments: Array<{ taskId: string; row: (typeof rows)[number]; nextNumber: number }> = [];
   for (const taskId of orderedIds) {
     const row = byId.get(taskId);
-    const assigned = kept.get(taskId) ?? fresh.shift();
+    const assigned = fresh.shift();
     if (row && assigned !== undefined) assignments.push({ taskId, row, nextNumber: assigned });
   }
   const oldIdentifierRows = assignments.map(({ taskId, row }) => ({
@@ -920,43 +924,6 @@ async function reassignBoardSubtree(
     toNumber: assigned,
   }));
   return { ids: uniqueIds, moved };
-}
-
-/**
- * Restores a subtree moved by a bulk batch back to the old board. Tasks recorded in the batch keep
- * their original numbers where free; descendants added or trashed since get fresh numbers and the
- * normal move's label, property and dependency cleanup.
- */
-export async function undoBoardMoveInTx(
-  ctx: Ctx,
-  rootId: string,
-  targetBoardId: string,
-  opts: {
-    /** Numbers the tasks had on the target board; one from another board may be ahead of its counter. */
-    originalNumbers: Map<string, number>;
-    recordedIds: Set<string>;
-    nowIso: string;
-  },
-): Promise<BoardMoveRow[]> {
-  const allIds = [rootId, ...(await taskDescendantIds(ctx, rootId))];
-  const unrecorded = [...new Set(allIds)].filter((taskId) => !opts.recordedIds.has(taskId));
-  if (unrecorded.length) {
-    await ctx.ws.delete(schema.taskLabels).where(inArray(schema.taskLabels.taskId, unrecorded));
-  }
-  const preferredNumbers = new Map<string, number>();
-  for (const taskId of [...new Set(allIds)]) {
-    if (!opts.recordedIds.has(taskId)) continue;
-    const original = opts.originalNumbers.get(taskId);
-    if (original !== undefined) preferredNumbers.set(taskId, original);
-  }
-  const { moved } = await reassignBoardSubtree(ctx, rootId, targetBoardId, opts.nowIso, {
-    preferredNumbers,
-  });
-  if (unrecorded.length) {
-    await migrateTaskPropertyValues(ctx, unrecorded, targetBoardId);
-  }
-  await removeCrossBoardDependencies(ctx, [...new Set(allIds)]);
-  return moved;
 }
 
 async function moveTaskInTx(

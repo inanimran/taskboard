@@ -372,6 +372,16 @@ export async function describeTaskPropertyChanges(
   const defs = new Map(
     (await ctx.ws.select(shownColumns(P)).from(P).where(inArray(P.id, ids))).map((def) => [def.id, def]),
   );
+  return propertyChangesOf(defs, before, after);
+}
+
+/** The same with the definitions at hand; an id without one is left out. */
+export function propertyChangesOf(
+  defs: ReadonlyMap<string, BoardProperty>,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): PropertyChangeMap {
+  const ids = [...new Set([...Object.keys(before), ...Object.keys(after)])];
   const changes: PropertyChangeMap = {};
   const names = new Set<string>();
   for (const id of ids) {

@@ -39,10 +39,12 @@ import * as recipients from "./services/recipients";
 import * as reminders from "./services/reminders";
 import * as shared from "./services/shared";
 import * as stages from "./services/stages";
+import * as taskEdits from "./services/taskEdits";
 import * as taskIdentifiers from "./services/taskIdentifiers";
 import * as taskRows from "./services/taskRows";
 import * as tasks from "./services/tasks";
 import * as trash from "./services/trash";
+import * as undo from "./services/undo";
 import * as util from "./services/util";
 import * as settings from "./settings";
 import * as sharedSettings from "./sharedSettings";
@@ -111,9 +113,11 @@ const MODULES = {
   shared,
   sharedSettings,
   stages,
+  taskEdits,
   taskIdentifiers,
   taskRows,
   trash,
+  undo,
   util,
 };
 
@@ -130,6 +134,7 @@ const PURE = new Set([
   "boards.firstStage",
   "idempotency.idempotencyHash",
   "properties.normalizePropertyValue",
+  "properties.propertyChangesOf",
   "properties.parsePropertyFilterValue",
   "properties.readablePropertyValue",
   "shared.assignmentColumnsFor",
@@ -461,7 +466,7 @@ const WITH_REFS: Record<string, Case> = {
     }
     return out;
   },
-  "bulk.undoBatch": (ctx, r) => bulk.undoBatch(ctx, r.batch),
+  "undo.undoBatch": (ctx, r) => undo.undoBatch(ctx, r.batch),
   "calendar.moveTaskToDay": (ctx, r) => calendar.moveTaskToDay(ctx, r.dueTask, "2026-01-20"),
   // Both are given a comment of this workspace; whoever wrote it and is no longer here was a member.
   "commentAccess.canManageComment": {
@@ -535,8 +540,6 @@ const WITH_REFS: Record<string, Case> = {
     await ctx.ws.update(T).set(elsewhere).where(eq(T.id, "due-a"));
     return await dependencies.removeCrossBoardDependencies(ctx, [r.dueTask]);
   },
-  "dependencies.restoreDependencyIds": async (ctx, r) =>
-    dependencies.restoreDependencyIds(ctx, await rowOf(ctx, refsOf("a")), [r.doneTask]),
   "dependencies.writeDependencyChange": async (ctx, r) => {
     const change = { ...taskChange, after: [r.doneTask], added: [r.doneTask] };
     await dependencies.writeDependencyChange(ctx, await rowOf(ctx, refsOf("a")), change);
@@ -681,12 +684,6 @@ const WITH_REFS: Record<string, Case> = {
   ],
   "tasks.taskBreadcrumb": (ctx, r) => tasks.taskBreadcrumb(ctx, r.child),
   "tasks.taskTree": (ctx, r) => tasks.taskTree(ctx, r.task),
-  "tasks.undoBoardMoveInTx": (ctx, r) =>
-    tasks.undoBoardMoveInTx(ctx, r.task, "other-a", {
-      originalNumbers: new Map([[r.task, 7]]),
-      recordedIds: new Set([r.task]),
-      nowIso: AT,
-    }),
   "tasks.updateTask": async (ctx, r) => {
     const patches: tasks.TaskPatch[] = [
       { assigneeId: r.user },
@@ -863,6 +860,20 @@ const WITH_REFS: Record<string, Case> = {
   },
   "settings.updateSettings": (ctx, r) =>
     settings.updateSettings(ctx, { personal: { defaultBoardId: r.other } }),
+  "taskEdits.updateTaskRows": async (ctx, r) => {
+    await taskEdits.updateTaskRows(ctx, new Map([[r.task, { title: "Changed" }]]));
+    const rows = await ctx.ws.select().from(schema.tasks).where(eq(schema.tasks.id, r.task));
+    return rows.map(({ title }) => title);
+  },
+  "taskEdits.TaskEdits": async (ctx, r) => {
+    const edits = new taskEdits.TaskEdits(ctx, AT);
+    await edits.loadWithParents([r.child, r.task]);
+    if (edits.row(r.task)) edits.change(r.task, { priority: "high" });
+    edits.changeDependencies(r.task, { added: [], removed: [r.doneTask, r.dueTask] });
+    edits.reopenQuestions(r.task, AT);
+    await edits.write();
+    return [...edits.loaded().values()].flatMap((row) => (row ? [row.id, row.title, row.priority] : []));
+  },
   "names.namesOf": async (ctx, r) => [...(await names.namesOf(ctx, [r.user])).values()],
   "shared.activeUserIds": async (ctx, r) => [...(await shared.activeUserIds(ctx, [r.user]))],
   "shared.activeUsers": async (ctx, r) => [...(await shared.activeUsers(ctx, [r.user])).values()],
@@ -1154,7 +1165,7 @@ const LOOSE_IDS: Record<string, Call> = {
         ops[0]?.field,
         await settled(ctx, async (ctx) => {
           await ctx.ws.insert(schema.taskBatches).values({ id: "loose", ops });
-          return [await bulk.undoBatch(ctx, "loose"), await tasks.getTask(ctx, "task-a")];
+          return [await undo.undoBatch(ctx, "loose"), await tasks.getTask(ctx, "task-a")];
         }),
       );
     }
