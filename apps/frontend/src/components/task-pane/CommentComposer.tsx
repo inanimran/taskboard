@@ -1,18 +1,17 @@
 import type { Task } from "@taskboard/client";
 import { CircleQuestionMark } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { errorMessage } from "../../api/client";
-import { isOpenQuestion, useCreateComment, useLatestComments } from "../../api/hooks";
-import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
+import { isOpenQuestion, useLatestComments } from "../../api/hooks";
 import { plainText } from "../../lib/plainText";
 import { formatKeys } from "../../lib/platform";
 import { Button, Kbd, useToast } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
 import { SuggestedAnswers, useSendSuggestedAnswer } from "../home/AnswerField";
 import { useTextareaMentions } from "../mentions/useTextareaMentions";
-import { useDraftSender } from "./drafts";
+import { useCommentField } from "./commentSends";
 import { useTaskGone } from "./taskGone";
 import { useAutosize } from "./useAutosize";
+import { commentFailure, useSendComments } from "./useSendComments";
 
 /** The comment field at the bottom of the pane, in reach however long the task is. */
 export function CommentComposer({
@@ -24,12 +23,12 @@ export function CommentComposer({
   boardArchived?: boolean;
   onPosted: () => void;
 }) {
-  const createComment = useCreateComment();
+  const { sendField } = useSendComments();
   const gone = useTaskGone();
   const { toast } = useToast();
-  const draft = useDraftSender(`${task.id}:comment`);
-  const composerDraft = draft.value;
-  const setComposerDraft = draft.setValue;
+  const field = useCommentField(task.id);
+  const isSending = field.sending.length > 0;
+  const [wasSent, setWasSent] = useState(false);
   const { comments } = useLatestComments(task.id);
   const questions = boardArchived ? [] : (comments ?? []).filter(isOpenQuestion);
   const latestQuestion = questions.at(-1);
@@ -41,7 +40,7 @@ export function CommentComposer({
   const formRef = useRef<HTMLFormElement | null>(null);
   const [questionInView, setQuestionInView] = useState(false);
   const latestQuestionId = latestQuestion?.id;
-  useAutosize(fieldRef, composerDraft ?? "");
+  useAutosize(fieldRef, field.text);
   // The question itself is in History with "Waits for your answer", so do not repeat it above the field
   // while it is on screen. It comes back when it scrolls away.
   useEffect(() => {
@@ -88,43 +87,22 @@ export function CommentComposer({
   }, [latestQuestionId]);
   const mentions = useTextareaMentions({
     ref: fieldRef,
-    value: composerDraft ?? "",
-    onChangeValue: (next) => setComposerDraft(next || null),
+    value: field.text,
+    onChangeValue: field.setText,
     currentBoardId: task.boardId,
     currentTaskId: task.id,
   });
 
   const submitNew = async (e?: FormEvent) => {
     e?.preventDefault();
-    const body = (composerDraft ?? "").trim();
-    if (!body || gone || createComment.isPending || draft.sending || suggestion.sending) return;
-    const idempotencyKey = draft.beginSend(body);
-    if (!idempotencyKey) return;
-    const result = await sendIdempotent(idempotencyKey, draft.changeSendKey, (key) =>
-      createComment.mutateAsync({ taskIdOrKey: task.id, body, idempotencyKey: key }),
-    );
-    if (result.ok) {
-      draft.succeedSend(body);
-      requestAnimationFrame(onPosted);
-      return;
-    }
-    // Whatever was typed since then stays, below the comment that failed.
-    draft.failSend(body);
-    toast({
-      title: "Could not post comment",
-      description: result.gone
-        ? IDEMPOTENCY_GONE_MESSAGE
-        : errorMessage(result.error, "Failed to save comment."),
-      variant: "danger",
-      ...(result.gone
-        ? {}
-        : {
-            group: {
-              key: "failed:comment",
-              title: (count: number) => `Could not post ${count} comments`,
-            },
-          }),
-    });
+    if (gone || suggestion.sending) return;
+    const sends = sendField(field.key, task.id);
+    if (sends.length === 0) return;
+    setWasSent(false);
+    requestAnimationFrame(onPosted);
+    const results = await Promise.all(sends);
+    for (const result of results) if (!result.ok && result.failure) toast(commentFailure(result.failure));
+    setWasSent(results.every(({ ok }) => ok));
   };
 
   const handleComposerKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -158,10 +136,11 @@ export function CommentComposer({
       )}
       <SuggestedAnswers
         suggestions={latestQuestion?.suggestedAnswers}
-        disabled={gone || suggestion.sending || draft.sending || createComment.isPending}
+        disabled={gone || suggestion.sending || isSending}
         onPick={(text) => {
-          if (suggestion.sending || draft.sending || createComment.isPending) return;
-          void suggestion.send(text, { onSent: () => requestAnimationFrame(onPosted) });
+          if (suggestion.sending || isSending) return;
+          void suggestion.send(text);
+          requestAnimationFrame(onPosted);
         }}
         className="mb-2"
       />
@@ -172,21 +151,20 @@ export function CommentComposer({
           aria-label={label}
           rows={1}
           placeholder={label}
-          value={composerDraft ?? ""}
-          onChange={(e) => setComposerDraft(e.target.value || null)}
+          value={field.text}
+          onChange={(e) => field.setText(e.target.value)}
           onKeyDown={handleComposerKeyDown}
           {...mentions.textareaProps}
           className="block max-h-[158px] min-h-[34px] min-w-0 flex-1 resize-none bg-transparent px-3 py-[7px] text-sm text-ink outline-none [field-sizing:content] placeholder:text-ink-muted pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:py-2.5 pointer-coarse:text-[length:var(--tb-text-input)] pointer-coarse:leading-6"
         />
         <span className="flex h-[34px] shrink-0 items-center gap-1 pr-1.5 pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:pr-0">
-          {(composerDraft ?? "").trim() || createComment.isPending ? (
+          {field.text.trim() ? (
             <Button
               type="submit"
               size="sm"
               variant="primary"
-              disabled={gone}
+              disabled={gone || suggestion.sending}
               title={formatKeys("mod+enter")}
-              loading={createComment.isPending}
               className="pointer-coarse:rounded-l-none"
             >
               {asker ? "Answer" : "Comment"}
@@ -199,6 +177,9 @@ export function CommentComposer({
         </span>
       </div>
       {mentions.menu}
+      <p role="status" className="sr-only">
+        {isSending || suggestion.sending ? "Sending…" : wasSent ? "Comment sent" : ""}
+      </p>
     </form>
   );
 }

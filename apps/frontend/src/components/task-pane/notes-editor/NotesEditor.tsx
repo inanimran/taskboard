@@ -47,7 +47,7 @@ import {
   setNoteMentions,
 } from "./noteState";
 import { noteTheme } from "./noteTheme";
-import { tablePosition } from "./noteWidgets";
+import { codePosition, tablePosition } from "./noteWidgets";
 
 const setMentionAria = StateEffect.define<Record<string, string>>();
 const mentionAria = StateField.define<Record<string, string>>({
@@ -596,11 +596,15 @@ export default function NotesEditor(props: NotesEditorProps) {
     }
     let anchor = view.state.doc.length;
     if (editing !== "end") {
-      const table = document.elementFromPoint(editing.x, editing.y)?.closest<HTMLElement>(".tb-note-grid");
+      const hit = document.elementFromPoint(editing.x, editing.y);
+      const table = hit?.closest<HTMLElement>(".tb-note-grid");
+      const codeBlock = hit?.closest<HTMLElement>(".tb-note-code-block");
       anchor =
         table && view.contentDOM.contains(table)
           ? tablePosition(view, table, editing.x, editing.y)
-          : view.posAtCoords(editing, false);
+          : codeBlock && view.contentDOM.contains(codeBlock)
+            ? codePosition(view, codeBlock, editing.x, editing.y)
+            : view.posAtCoords(editing, false);
     }
     view.dispatch({
       effects: setEditing.of(true),

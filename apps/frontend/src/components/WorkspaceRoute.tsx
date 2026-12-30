@@ -30,6 +30,7 @@ import { AppShell } from "./AppShell";
 import { LeftBehindTexts, ReturnedTexts } from "./LeftBehindTexts";
 import { SessionWait } from "./MinimalShell";
 import { useBringBack } from "./settings/workspaces/useBringBack";
+import { ResumeComments } from "./task-pane/useSendComments";
 
 type Shown = { workspace: Workspace; scope: WorkspaceScope };
 
@@ -165,6 +166,7 @@ function OpenWorkspace({
           <LostWorkspace scope={scope} workspace={workspace} reason={place.reason} me={me} />
         ) : (
           <>
+            <ResumeComments />
             <ReturnedTexts scope={scope.key} name={workspace.name} />
             <LeftBehindTexts account={account} me={me} />
           </>

@@ -7,7 +7,15 @@ import { PILL_CLASS } from "../../ui/Badge";
  * Neutral pill on cards and list rows while a task waits for open dependencies. "WEB-3" for one,
  * "2 tasks" for more, with the titles on hover. Nothing when nothing is open.
  */
-export function DependencyPill({ task, className }: { task: Task; className?: string }) {
+export function DependencyPill({
+  task,
+  className,
+  labelClassName,
+}: {
+  task: Task;
+  className?: string;
+  labelClassName?: string;
+}) {
   const open = task.dependsOn.filter((dep) => dep.status === "open");
   const count = task.openDependencies;
   if (count <= 0) return null;
@@ -17,11 +25,11 @@ export function DependencyPill({ task, className }: { task: Task; className?: st
   return (
     <span
       title={titles.length > 0 ? titles.join("\n") : label}
-      className={cn(PILL_CLASS, "shrink-0 border-border bg-surface-subtle text-ink-secondary", className)}
+      className={cn(PILL_CLASS, "min-w-0 border-border bg-surface-subtle text-ink-secondary", className)}
     >
       <Link2 className="h-3 w-3 shrink-0" aria-hidden="true" />
       <span className="sr-only">Waiting for </span>
-      <span className="tabular-nums">{label}</span>
+      <span className={cn("truncate tabular-nums", labelClassName)}>{label}</span>
     </span>
   );
 }

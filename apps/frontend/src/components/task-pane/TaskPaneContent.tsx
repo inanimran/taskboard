@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useBulkTasks } from "../../api/board-hooks";
 import { errorMessage } from "../../api/client";
 import {
@@ -48,6 +48,8 @@ export interface TaskPaneContentProps {
   isPlaceholderData?: boolean;
   /** The task was deleted elsewhere while it was open. */
   gone?: boolean;
+  /** A line under the header. */
+  notice?: ReactNode;
   onClose: () => void;
 }
 
@@ -56,6 +58,7 @@ export function TaskPaneContent({
   commentId,
   isPlaceholderData = false,
   gone = false,
+  notice,
   onClose,
 }: TaskPaneContentProps) {
   const qc = useQueryClient();
@@ -237,6 +240,7 @@ export function TaskPaneContent({
         onClose={onClose}
       />
 
+      {notice}
       <DeletedNotice task={task} parents={breadcrumb} />
 
       <div

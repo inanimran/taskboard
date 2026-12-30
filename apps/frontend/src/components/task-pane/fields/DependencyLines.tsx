@@ -248,7 +248,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
         label="Depends on"
         labelSlot={
           dependsOn.length > 0 ? (
-            <div className={`${FIELD_LABEL_CLS} gap-1`}>
+            <div className={`${FIELD_LABEL_CLS} gap-1 pointer-coarse:gap-0`}>
               <span className="truncate">Depends on</span>
               <PopoverTrigger asChild>
                 <button
@@ -257,7 +257,7 @@ export function DependsOnLine({ task, open, onOpenChange: setOpen }: ChipMenuPro
                   aria-label="Add dependency"
                   disabled={gone || (atLimit && !open)}
                   title={atLimit ? `At most ${MAX_DEPENDENCIES} dependencies` : "Add dependency"}
-                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted transition-colors duration-100 hover:bg-surface-hover hover:text-ink data-[state=open]:bg-surface-hover data-[state=open]:text-ink disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
+                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted transition-colors duration-100 hover:bg-surface-hover hover:text-ink data-[state=open]:bg-surface-hover data-[state=open]:text-ink disabled:cursor-not-allowed disabled:opacity-50 pointer-coarse:-mx-3 pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
                 >
                   <Plus
                     className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon-sm)] pointer-coarse:w-[var(--tb-icon-sm)]"

@@ -144,11 +144,11 @@ describe("calendar", () => {
     });
 
     const items = await calendarTasks(ctx, "2026-11-01", "2026-11-02");
-    expect(items.map((t) => t.id)).toEqual([allDay.id, lateTimed.id, morning.id]);
+    expect(items.map((t) => t.id)).toEqual([lateTimed.id, allDay.id, morning.id]);
     expect(items.map((t) => t.day)).toEqual(["2026-11-01", "2026-11-01", "2026-11-02"]);
-    expect(items[0]?.at).toBeNull();
-    expect(items[0]).not.toHaveProperty("notes");
-    expect(items[0]?.hasNotes).toBe(true);
+    expect(items[1]?.at).toBeNull();
+    expect(items[1]).not.toHaveProperty("notes");
+    expect(items[1]?.hasNotes).toBe(true);
     expect(items[2]?.at).toBe("2026-11-02T14:00:00.000Z");
 
     await expectError(async () => await calendarTasks(ctx, "2026-11-02", "2026-11-01"), "invalid");

@@ -6,6 +6,7 @@ import { useHotkey } from "../lib/hotkeys";
 import { currentSurface, isInPane } from "../lib/taskFocus";
 import { useIsMobile } from "../lib/useMediaQuery";
 import { Button, EmptyState, Spinner } from "../ui";
+import { OfflineBanner } from "./OfflineIndicator";
 import { preloadMarkdown } from "./task-pane/MarkdownView";
 import { preloadNotesEditor } from "./task-pane/TaskNotes";
 import { TaskPaneContent } from "./task-pane/TaskPaneContent";
@@ -35,10 +36,11 @@ function readPaneWidth(): number | null {
 export interface TaskPaneSlotProps {
   taskIdOrKey: string | undefined;
   commentId?: string;
+  isOffline?: boolean;
   onClose: () => void;
 }
 
-export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotProps) {
+export function TaskPaneSlot({ taskIdOrKey, commentId, isOffline = false, onClose }: TaskPaneSlotProps) {
   const isOpen = Boolean(taskIdOrKey);
   const [mounted, setMounted] = useState(isOpen);
   const lastKeyRef = useRef<string | undefined>(taskIdOrKey);
@@ -170,6 +172,9 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
   const paneStyle = { "--pane-width": `${width}px` } as React.CSSProperties;
   const paneLabel = task ? `Task ${task.identifier}` : "Task details";
 
+  // On a phone the pane covers the page and what it says about the connection.
+  const notice = isMobile && isOffline ? <OfflineBanner inPane /> : null;
+
   const paneChildren = (
     <>
       <div
@@ -203,6 +208,7 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           </div>
+          {notice}
           <DelayedReveal className="flex items-center gap-2 p-4 text-sm text-ink-secondary">
             <Spinner size="sm" />
             <span>Loading {displayKey}…</span>
@@ -218,6 +224,7 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
               <X className="h-3.5 w-3.5" aria-hidden="true" />
             </Button>
           </div>
+          {notice}
           <div className="p-4">
             <EmptyState
               title="Could not load task"
@@ -237,6 +244,7 @@ export function TaskPaneSlot({ taskIdOrKey, commentId, onClose }: TaskPaneSlotPr
           commentId={commentId}
           isPlaceholderData={isPlaceholderData}
           gone={isGone}
+          notice={notice}
           onClose={onClose}
         />
       )}

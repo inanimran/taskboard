@@ -64,6 +64,8 @@ export function releaseRequests(): void {
   setRefusals(0);
 }
 
+export const isHeld = (): boolean => held !== null;
+
 /** Waits until requests go out again. */
 export async function whenReleased(): Promise<void> {
   while (held) await held.released;

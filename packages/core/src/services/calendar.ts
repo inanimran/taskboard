@@ -1,6 +1,7 @@
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
 import { and, asc, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { compareCalendarTasks } from "../calendarOrder";
 import { type Ctx, snapshot, tx } from "../ctx";
 import { addDays, dueDay, isDateOnly, isDateString, zonedParts, zonedTimeToUtc } from "../time";
 import { onActiveBoard } from "./boardAccess";
@@ -29,7 +30,7 @@ function validateRange(fromDay: string, toDay: string): void {
   }
 }
 
-/** Tasks (all-day and timed) due on any day in the inclusive range, ordered by day then time. */
+/** Tasks (all-day and timed) due on any day in the inclusive range, ordered as `compareCalendarTasks` says. */
 export async function calendarTasks(
   ctx: Ctx,
   fromDay: string,
@@ -91,12 +92,7 @@ async function readCalendar(
       at: due.dueAt && !isDateOnly(due.dueAt) ? due.dueAt : null,
     });
   }
-  items.sort(
-    (a, b) =>
-      a.day.localeCompare(b.day) ||
-      (a.at ?? "").localeCompare(b.at ?? "") ||
-      (a.title ?? "").localeCompare(b.title ?? ""),
-  );
+  items.sort(compareCalendarTasks);
   return items;
 }
 

@@ -7,13 +7,14 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
-import type { SyntaxNodeRef } from "@lezer/common";
+import type { SyntaxNode, SyntaxNodeRef, Tree } from "@lezer/common";
 import { LIST_INDENT, type LineLook, QUOTE_INDENT } from "./noteLayout";
 import { decodeEntity, readLink, safeLinkUrl } from "./noteLinks";
 import { notePreview } from "./noteState";
 import { codeTop } from "./noteTheme";
 import {
   CheckboxWidget,
+  CodeBlockWidget,
   ImageWidget,
   ListMarkWidget,
   linkAttributes,
@@ -26,6 +27,7 @@ const HIDDEN = Decoration.replace({});
 const mark = (className: string) => Decoration.mark({ class: className });
 const SYNTAX = mark("tb-note-syntax");
 const RAW_LINK = mark("tb-note-link-raw");
+const RAW_MENTION = mark("tb-note-mention-raw");
 const LIST_BOX = mark("tb-note-syntax tb-note-list-box");
 const NUMBER_BOX = mark("tb-note-syntax tb-note-number-box");
 const QUOTE_BOX = mark("tb-note-syntax tb-note-quote-box");
@@ -37,51 +39,105 @@ const INLINE: Record<string, Decoration> = {
 const CODE = mark("tb-note-inline-code");
 const BULLET = new ListMarkWidget(null);
 
-/* Tables, whose rendered form replaces whole lines. Those decorations can't come from a view plugin. */
+/* Tables and code blocks, whose rendered form replaces whole lines. Those decorations can't come from a view
+ * plugin. The one with the cursor is text of the editor, whose long lines wrap. */
 
-function buildTables(state: EditorState): DecorationSet {
+/** Where the code starts on the lines of a block that lists or quotes set in, by line number. */
+function codeStartsIn(state: EditorState, block: SyntaxNode): Map<number, number> {
+  const starts = new Map<number, number>();
+  for (let child = block.firstChild; child; child = child.nextSibling) {
+    const line = state.doc.lineAt(child.from).number;
+    if (child.name !== "QuoteMark" && !starts.has(line)) starts.set(line, child.from);
+  }
+  return starts;
+}
+
+/** A longer code block, such as a pasted log, stays lines of the editor, which wrap. */
+const DRAWN_CODE_LINES = 500;
+
+/** The lines of a code block without its fences, and where each starts, counted from the block's first line. */
+function readCode(state: EditorState, tree: Tree, looks: readonly LineLook[], first: number, last: number) {
+  const { doc } = state;
+  const { from, text } = doc.line(first);
+  const inset = /^\s*/.exec(text)?.[0].length ?? 0;
+  let node = tree.resolveInner(from + inset, 1);
+  while (node.name !== "FencedCode" && node.name !== "CodeBlock" && node.parent) node = node.parent;
+  // Behind a list mark there is no room for a block; it stays as written.
+  if (!node.parent || doc.lineAt(node.from).number !== first || node.from > from + inset) return null;
+  const written = codeStartsIn(state, node);
+  const lines: string[] = [];
+  const starts: number[] = [];
+  for (let number = first; number <= last; number += 1) {
+    if (looks[number - 1]?.kind === "fence") continue;
+    const line = doc.line(number);
+    const start = Math.min(written.get(number) ?? line.from, line.to);
+    lines.push(state.sliceDoc(start, line.to));
+    starts.push(start - from);
+  }
+  return { lines, starts };
+}
+
+function buildBlocks(state: EditorState): DecorationSet {
   const { tree, looks, raw, references, newLines, mentions } = state.field(notePreview);
   const ranges: Range<Decoration>[] = [];
   for (let number = 1; number <= looks.length; number += 1) {
     const look = looks[number - 1];
-    if (look?.kind !== "table" || !look.block) continue;
+    if (!look?.block) continue;
     const { first, last } = look.block;
-    number = last;
-    if (raw?.first === first) continue;
-    const start = state.doc.line(first);
-    const end = state.doc.line(last);
-    // Behind a list mark there is no room for one; it stays as written.
-    const inset = /^[\s>]*/.exec(start.text)?.[0].length ?? 0;
-    let node = tree.resolveInner(start.from + inset, 1);
-    while (node.name !== "Table" && node.parent) node = node.parent;
-    if (node.name !== "Table" || node.from !== start.from + inset) continue;
-    const source = state.sliceDoc(start.from, end.to);
-    let isNew = false;
-    for (let line = first; line <= last; line += 1) {
-      if (newLines.has(line)) {
-        isNew = true;
-        break;
+    if (look.kind === "table") {
+      number = last;
+      if (raw?.first === first) continue;
+      const start = state.doc.line(first);
+      const end = state.doc.line(last);
+      // Behind a list mark there is no room for one; it stays as written.
+      const inset = /^[\s>]*/.exec(start.text)?.[0].length ?? 0;
+      let node = tree.resolveInner(start.from + inset, 1);
+      while (node.name !== "Table" && node.parent) node = node.parent;
+      if (node.name !== "Table" || node.from !== start.from + inset) continue;
+      const source = state.sliceDoc(start.from, end.to);
+      let isNew = false;
+      for (let line = first; line <= last; line += 1) {
+        if (newLines.has(line)) {
+          isNew = true;
+          break;
+        }
       }
+      const widget = new TableWidget(
+        source,
+        start.from,
+        node,
+        references,
+        mentions,
+        look.gap,
+        look.indent,
+        isNew,
+      );
+      ranges.push(Decoration.replace({ widget, block: true }).range(start.from, end.to));
+    } else if (!look.quotes) {
+      number = last;
+      // The editor draws only the lines in sight, a block all of them.
+      if (raw?.first === first || last - first >= DRAWN_CODE_LINES) continue;
+      const block = readCode(state, tree, looks, first, last);
+      if (!block) continue;
+      const isNew = Array.from({ length: last - first + 1 }, (_, at) => first + at).some((line) =>
+        newLines.has(line),
+      );
+      const widget = new CodeBlockWidget(block.lines, block.starts, look.gap, look.indent, isNew);
+      ranges.push(
+        Decoration.replace({ widget, block: true }).range(
+          state.doc.line(first).from,
+          state.doc.line(last).to,
+        ),
+      );
     }
-    const widget = new TableWidget(
-      source,
-      start.from,
-      node,
-      references,
-      mentions,
-      look.gap,
-      look.indent,
-      isNew,
-    );
-    ranges.push(Decoration.replace({ widget, block: true }).range(start.from, end.to));
   }
   return Decoration.set(ranges);
 }
 
-const tables = StateField.define<DecorationSet>({
-  create: buildTables,
+const blocks = StateField.define<DecorationSet>({
+  create: buildBlocks,
   update: (value, tr) =>
-    tr.startState.field(notePreview) === tr.state.field(notePreview) ? value : buildTables(tr.state),
+    tr.startState.field(notePreview) === tr.state.field(notePreview) ? value : buildBlocks(tr.state),
   provide: (field) => EditorView.decorations.from(field),
 });
 
@@ -143,9 +199,9 @@ function buildLines(view: EditorView): DecorationSet {
       at = line.to + 1;
     }
   };
-  const isDrawnAsTable = (position: number) => {
+  const isDrawnAsBlock = (position: number) => {
     let found = false;
-    state.field(tables).between(position, position, () => {
+    state.field(blocks).between(position, position, () => {
       found = true;
     });
     return found;
@@ -179,13 +235,12 @@ function buildLines(view: EditorView): DecorationSet {
       return true;
     }
     if (name === "FencedCode" || name === "CodeBlock") {
+      for (const [line, start] of codeStartsIn(state, node.node)) codeStarts.set(line, start);
       for (let child = node.node.firstChild; child; child = child.nextSibling) {
         if (child.name === "QuoteMark") {
           enter(child);
           continue;
         }
-        const line = doc.lineAt(child.from).number;
-        if (!codeStarts.has(line)) codeStarts.set(line, child.from);
         if (name === "FencedCode" && child.name !== "CodeText") hide(child.from, child.to);
       }
       return false;
@@ -337,7 +392,7 @@ function buildLines(view: EditorView): DecorationSet {
   for (let number = doc.lineAt(from).number; number <= doc.lineAt(to).number; number += 1) {
     const look = looks[number - 1];
     const line = doc.line(number);
-    if (!look || (look.kind === "table" && isDrawnAsTable(line.from))) continue;
+    if (!look || (look.block && isDrawnAsBlock(line.from))) continue;
     const hanging = drawPrefix(number, look);
     const isNew = newLines.has(number);
     let edges = "";
@@ -347,12 +402,17 @@ function buildLines(view: EditorView): DecorationSet {
     }
     ranges.push(lineDecoration(look, isRaw(number), isNew, hanging, edges).range(line.from));
   }
-  if (mentionMatches.length > 0 && mentions.size > 0) {
+  if (mentionMatches.length > 0) {
     for (const match of mentionMatches) {
       if (match.end < from || match.start > to) continue;
       if (match.end > doc.length) continue;
       const line = doc.lineAt(match.start);
-      if (isRaw(line.number) || isDrawnAsTable(match.start)) continue;
+      if (isDrawnAsBlock(match.start)) continue;
+      if (isRaw(line.number)) {
+        ranges.push(RAW_MENTION.range(match.start, match.end));
+        continue;
+      }
+      if (mentions.size === 0) continue;
       const resolved = mentions.get(match.text.toUpperCase()) ?? mentions.get(match.identifier.toUpperCase());
       if (!resolved) continue;
       const overlaps = replacedSpans.some((span) => span.from < match.end && span.to > match.start);
@@ -446,7 +506,7 @@ const heights = StateField.define<DecorationSet>({
 
 export const livePreview: Extension = [
   notePreview,
-  tables,
+  blocks,
   heights,
   lines,
   EditorView.editable.compute([notePreview], (state) => state.field(notePreview).editing),

@@ -4,7 +4,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { onAccountChange, onSignOut } from "../../api/client";
 import { useBoards, useMe, useMultiUser, useStages } from "../../api/hooks";
 import { cn } from "../../lib/cn";
-import { useIsMobile } from "../../lib/useMediaQuery";
+import { useContainerBelow, useIsMobile } from "../../lib/useMediaQuery";
 import { useOpenTask } from "../../lib/useOpenTask";
 import { useScope } from "../../lib/workspace";
 import { Button, Select } from "../../ui";
@@ -32,8 +32,12 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
   const [labelsActive, setLabelsActive] = useState(false);
   const [focused, setFocused] = useState(false);
   const [receipt, setReceipt] = useState<Task | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const isMobile = useIsMobile();
+  // The width at which Home's own rows stack.
+  const narrow = useContainerBelow(rootRef, 28);
+  const hasPickerBelow = narrow && boards.length > 1;
   const quick = useQuickAdd({
     place: "home",
     defaultBoardId: boards.some((b) => b.id === lastBoardId) ? lastBoardId : undefined,
@@ -53,8 +57,25 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
     inputRef.current?.focus();
   };
 
+  // What went wrong needs the whole width, below the picker.
+  const isTall = quick.problem !== null || quick.failedAdds.length > 0;
+
+  const boardPicker = (
+    <Select
+      aria-label="Board for new task"
+      value={quick.board?.id ?? ""}
+      onValueChange={(id) => {
+        lastBoards.set(scope, id);
+        quick.pick({ boardId: id });
+      }}
+      disabled={Boolean(quick.parsed.boardId)}
+      options={boards.map((b) => ({ value: b.id, label: b.name }))}
+      className="h-7 gap-1.5 border-transparent bg-transparent px-2 text-xs text-ink-secondary hover:border-transparent hover:bg-surface-hover hover:text-ink disabled:opacity-100 dark:bg-transparent dark:hover:bg-surface-hover [&>span:first-child]:truncate"
+    />
+  );
+
   return (
-    <div>
+    <div ref={rootRef}>
       <form
         onSubmit={handleSubmit}
         className="flex min-h-9 items-center gap-1 rounded-[var(--radius-lg)] border border-border-strong bg-surface pr-1 pl-1 transition-colors duration-100 focus-within:border-accent pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:pr-0 pointer-coarse:pl-0"
@@ -89,47 +110,47 @@ export function HomeQuickAdd({ onCreated }: { onCreated?: (task: Task) => void }
           maxLength={500}
         />
         {(focused || typing) && <QuickAddHelp className="pointer-coarse:hidden" />}
-        {boards.length > 0 && (
-          <div className="max-w-44 shrink-0 @max-md/home:hidden">
-            <Select
-              aria-label="Board for new task"
-              value={quick.board?.id ?? ""}
-              onValueChange={(id) => {
-                lastBoards.set(scope, id);
-                quick.pick({ boardId: id });
-              }}
-              disabled={Boolean(quick.parsed.boardId)}
-              options={boards.map((b) => ({ value: b.id, label: b.name }))}
-              className="h-7 gap-1.5 border-transparent bg-transparent px-2 text-xs text-ink-secondary hover:border-transparent hover:bg-surface-hover hover:text-ink disabled:opacity-100 dark:bg-transparent dark:hover:bg-surface-hover [&>span:first-child]:truncate"
-            />
-          </div>
-        )}
-        {typing && (
-          <span className="hidden pointer-coarse:inline-flex">
-            <Button
-              type="submit"
-              variant="primary"
-              iconOnly
-              aria-label="Add task"
-              disabled={!quick.parsed.title}
-            >
-              <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-          </span>
-        )}
+        {!narrow && boards.length > 0 && <div className="max-w-44 shrink-0">{boardPicker}</div>}
+        <span className="hidden shrink-0 pointer-coarse:inline-flex">
+          <Button
+            type="submit"
+            variant={quick.parsed.title ? "primary" : "ghost"}
+            iconOnly
+            aria-label="Add task"
+            disabled={!quick.parsed.title}
+            className="pointer-coarse:rounded-l-none"
+          >
+            <ArrowUp className="h-3.5 w-3.5" aria-hidden="true" />
+          </Button>
+        </span>
       </form>
-      <div className="flex min-h-7 items-start px-3 pt-1 text-xs leading-6 text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
-        {typing || quick.failedAdds.length > 0 ? (
-          <QuickAddSummary quick={quick} className="leading-6" />
-        ) : receipt ? (
-          <Receipt key={receipt.id} task={receipt} onGone={() => setReceipt(null)} />
-        ) : focused ? (
-          <span className="tb-fade-in truncate">
-            {multiUser
-              ? "Type tomorrow, !high, #label, +board, @person"
-              : "Type tomorrow, !high, #label, +board"}
-          </span>
-        ) : null}
+      <div
+        className={cn(
+          "flex min-h-7 items-center gap-x-2 pt-1 text-xs leading-6 text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]",
+          hasPickerBelow ? "pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:pt-0" : "px-3",
+          isTall && "flex-wrap",
+        )}
+      >
+        {/* Its name gives way first: what was typed can be read nowhere else. */}
+        {hasPickerBelow && <div className="max-w-1/2 min-w-24 shrink-[9999]">{boardPicker}</div>}
+        <div
+          className={cn(
+            "flex min-w-0 items-start",
+            hasPickerBelow ? (isTall ? "basis-full px-3" : "flex-auto") : "flex-1",
+          )}
+        >
+          {typing || quick.failedAdds.length > 0 ? (
+            <QuickAddSummary quick={quick} oneLine={hasPickerBelow && !isTall} className="leading-6" />
+          ) : receipt ? (
+            <Receipt key={receipt.id} task={receipt} onGone={() => setReceipt(null)} />
+          ) : focused ? (
+            <span className="tb-fade-in truncate">
+              {multiUser
+                ? "Type tomorrow, !high, #label, +board, @person"
+                : "Type tomorrow, !high, #label, +board"}
+            </span>
+          ) : null}
+        </div>
       </div>
     </div>
   );

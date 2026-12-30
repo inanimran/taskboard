@@ -54,7 +54,16 @@ function FailedAdds({ quick }: { quick: QuickAdd }) {
 }
 
 /** Under a quick-add field: why nothing was added, what the typed tokens will set, label and board hints, and failed adds. */
-export function QuickAddSummary({ quick, className }: { quick: QuickAdd; className?: string }) {
+export function QuickAddSummary({
+  quick,
+  oneLine = false,
+  className,
+}: {
+  quick: QuickAdd;
+  /** Scrolls sideways instead of taking another line, so nothing below moves while typing. */
+  oneLine?: boolean;
+  className?: string;
+}) {
   const { parsed, tz, timeFormat, board, defaultDue, unknownLabel, problem } = quick;
   const ignoredBoard = parsed.boardIgnored ? parsed.tokens.find((t) => t.kind === "board") : undefined;
   const parts: Array<{ key: string; text: string; tone?: string }> = [];
@@ -83,7 +92,8 @@ export function QuickAddSummary({ quick, className }: { quick: QuickAdd; classNa
   return (
     <div
       className={cn(
-        "tb-fade-in flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-secondary",
+        "tb-fade-in flex min-w-0 items-center gap-x-2 gap-y-1 text-xs text-ink-secondary pointer-coarse:text-[length:var(--tb-text-secondary)]",
+        oneLine ? "overflow-x-auto whitespace-nowrap [scrollbar-width:none] *:shrink-0" : "flex-wrap",
         className,
       )}
     >
@@ -115,7 +125,7 @@ export function QuickAddSummary({ quick, className }: { quick: QuickAdd; classNa
           <span>
             Create label <span className="text-ink">#{unknownLabel.name}</span>
           </span>
-          <Kbd variant="plain" className="ml-0.5">
+          <Kbd variant="plain" className="ml-0.5 pointer-coarse:hidden">
             Tab
           </Kbd>
         </button>

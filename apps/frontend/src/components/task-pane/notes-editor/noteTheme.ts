@@ -44,7 +44,21 @@ export const noteTheme = EditorView.theme({
     borderBottomLeftRadius: "var(--radius-md)",
     borderBottomRightRadius: "var(--radius-md)",
   },
+  ".tb-note-code-block": { position: "relative", borderTop: "0 solid transparent" },
+  ".tb-note-code-scroll": {
+    margin: "0",
+    maxWidth: "100%",
+    overflowX: "auto",
+    whiteSpace: "pre",
+    borderRadius: "var(--radius-md)",
+    backgroundColor: "var(--tb-surface-subtle)",
+    padding: "8px 12px",
+    fontFamily: "var(--tb-font-mono)",
+    fontSize: "12px",
+    lineHeight: "20px",
+  },
   ".tb-note-table": { fontFamily: "var(--tb-font-mono)", fontSize: "12px" },
+  ".tb-note-mention-raw": { whiteSpace: "nowrap" },
   ".tb-note-rule:not(:has(.tb-note-syntax))::after": {
     content: '""',
     position: "absolute",
@@ -127,9 +141,10 @@ export const noteTheme = EditorView.theme({
 
   ".tb-note-grid": { position: "relative", borderTop: "0 solid transparent" },
   ".tb-note-grid-scroll": { maxWidth: "100%", overflowX: "auto" },
-  ".tb-note-grid table": { borderCollapse: "collapse" },
+  ".tb-note-grid table": { borderCollapse: "collapse", width: "max-content", minWidth: "100%" },
   ".tb-note-grid th, .tb-note-grid td": { border: "1px solid var(--tb-border)", padding: "4px 8px" },
   ".tb-note-grid th": { fontWeight: "600" },
+  ".tb-note-grid td": { wordBreak: "normal", overflowWrap: "normal" },
 
   // In the gutter, so nothing moves when the marks arrive after the text.
   ".tb-note-new::before": {

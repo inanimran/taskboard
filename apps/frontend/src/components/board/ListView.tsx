@@ -82,12 +82,47 @@ const COLUMN = {
   chevron: "hidden w-4 shrink-0 sm:flex pointer-coarse:w-10 pointer-coarse:justify-center",
   stage: "w-6 shrink-0 pointer-coarse:w-10 pointer-coarse:justify-center",
   id: "hidden min-w-[var(--id-column,64px)] shrink-0 whitespace-nowrap sm:block",
-  title: "flex min-w-0 flex-1 items-center gap-2",
-  marks: "flex shrink-0 items-center justify-end sm:w-10 pointer-coarse:min-w-10",
+  title: "@container/title flex min-w-0 flex-1 items-center gap-2",
+  marks: "flex w-10 shrink-0 items-center justify-end gap-2 pointer-coarse:w-18",
   assignee: "flex w-6 shrink-0 items-center justify-center pointer-coarse:w-10",
   due: "flex shrink-0 items-center",
   labels: "hidden min-w-0 shrink-0 items-center gap-1.5 overflow-hidden @min-[720px]/list:flex",
 };
+/** Up to this many letters a title is shorter than the width that longer ones always keep. */
+const SHORT_TITLE = 12;
+
+/**
+ * What gives way when the title's column gets narrow, so the title keeps its 96px: first the pills lose
+ * their words, then the one for dependencies goes. The more a row has, the sooner. Property columns never
+ * take from the title; the page scrolls sideways for them.
+ */
+function foldMarks({ progress, needsYou, openDependencies }: Task): {
+  needsYou?: string;
+  dependency?: string;
+  dependencyName?: string;
+} {
+  const hasSubtasks = progress.total > 0;
+  if (openDependencies === 0) {
+    return { needsYou: hasSubtasks ? "@max-[240px]/title:sr-only" : "@max-[192px]/title:sr-only" };
+  }
+  if (!needsYou) {
+    return hasSubtasks
+      ? { dependencyName: "@max-[240px]/title:sr-only", dependency: "@max-[184px]/title:sr-only" }
+      : { dependencyName: "@max-[192px]/title:sr-only", dependency: "@max-[136px]/title:sr-only" };
+  }
+  return hasSubtasks
+    ? {
+        needsYou: "@max-[320px]/title:sr-only",
+        dependencyName: "@max-[272px]/title:sr-only",
+        dependency: "@max-[216px]/title:sr-only",
+      }
+    : {
+        needsYou: "@max-[272px]/title:sr-only",
+        dependencyName: "@max-[216px]/title:sr-only",
+        dependency: "@max-[168px]/title:sr-only",
+      };
+}
+
 const ROW_LINE = "flex items-center gap-1.5 px-2 sm:gap-2 pointer-coarse:gap-0 pointer-coarse:px-1";
 
 /** Scrolls the page up or down until the row is clear of the sticky header; never sideways. */
@@ -1491,7 +1526,7 @@ function ListLabels({ labels, width }: { labels: Task["labels"]; width: number }
 }
 
 const LIST_CELL_TRIGGER =
-  "flex h-8 w-full min-w-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/30 pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-body)]";
+  "flex h-8 min-w-0 cursor-pointer items-center gap-1 rounded-[var(--radius-sm)] text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent/30 pointer-coarse:h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-body)]";
 
 function ListCellEmpty() {
   return (
@@ -1711,6 +1746,7 @@ const ListRow = memo(function ListRow({
     }
   }
 
+  const fold = foldMarks(task);
   return (
     <div
       inert={state === "held" || state === "closing"}
@@ -1841,7 +1877,7 @@ const ListRow = memo(function ListRow({
                 task.progress.total > 0 ||
                 Boolean(task.needsYou) ||
                 Boolean(task.agentChanged)) && (
-                <div className="mt-0.5 flex min-h-5 min-w-0 items-center gap-2 text-xs text-ink-muted pointer-coarse:gap-2.5 pointer-coarse:text-[length:var(--tb-text-secondary)]">
+                <div className="@container/title mt-0.5 flex min-h-5 min-w-0 items-center gap-2 text-xs text-ink-muted pointer-coarse:gap-2.5 pointer-coarse:text-[length:var(--tb-text-secondary)]">
                   {task.agentChanged && <AgentChangedMark changed />}
                   {task.priority !== "none" && (
                     <button
@@ -1879,7 +1915,11 @@ const ListRow = memo(function ListRow({
                     identifier={task.identifier}
                     onToggle={() => onToggleOpen(task)}
                   />
-                  <NeedsYouPill needsYou={task.needsYou} />
+                  <NeedsYouPill
+                    needsYou={task.needsYou}
+                    // Beside a date the line has no room for its words.
+                    labelClassName={task.dueAt ? "@max-[320px]/title:sr-only" : undefined}
+                  />
                 </div>
               )}
             </div>
@@ -1960,7 +2000,9 @@ const ListRow = memo(function ListRow({
                 <span
                   title={task.title ?? undefined}
                   className={cn(
-                    "min-w-0 truncate text-ink transition-colors duration-[140ms]",
+                    "shrink-[9999] truncate text-ink transition-colors duration-[140ms]",
+                    // A short title takes no more than its own width.
+                    (task.title?.length ?? 0) > SHORT_TITLE ? "min-w-24" : "min-w-0",
                     done && "text-ink-muted line-through decoration-ink-muted/60",
                     !task.title && "italic text-ink-muted",
                   )}
@@ -1973,9 +2015,13 @@ const ListRow = memo(function ListRow({
                   identifier={task.identifier}
                   onToggle={() => onToggleOpen(task)}
                 />
-                <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                  <NeedsYouPill needsYou={task.needsYou} compact />
-                  <DependencyPill task={task} className="max-sm:hidden" />
+                <span className="ml-auto flex min-w-0 items-center gap-1.5">
+                  <NeedsYouPill needsYou={task.needsYou} labelClassName={fold.needsYou} />
+                  <DependencyPill
+                    task={task}
+                    className={fold.dependency}
+                    labelClassName={fold.dependencyName}
+                  />
                 </span>
               </div>
             </div>
@@ -2037,7 +2083,7 @@ const ListRow = memo(function ListRow({
                   event.stopPropagation();
                   onOpenMenu("date", task, event.currentTarget);
                 }}
-                className={cn(LIST_CELL_TRIGGER, "group/cell")}
+                className={cn(LIST_CELL_TRIGGER, "group/cell w-full")}
               >
                 {task.dueAt ? <DueChip task={task} dueOpts={dueOpts} /> : <ListCellEmpty />}
               </button>
@@ -2063,7 +2109,7 @@ const ListRow = memo(function ListRow({
                     event.stopPropagation();
                     onOpenMenu("labels", task, event.currentTarget);
                   }}
-                  className={cn(LIST_CELL_TRIGGER, "group/cell gap-1.5 overflow-hidden")}
+                  className={cn(LIST_CELL_TRIGGER, "group/cell w-full gap-1.5 overflow-hidden")}
                 >
                   {task.labels.length ? (
                     <ListLabels labels={task.labels} width={labelsWidth} />

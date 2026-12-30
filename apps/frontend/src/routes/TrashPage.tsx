@@ -172,20 +172,31 @@ export function TrashPage() {
               return (
                 <li
                   key={item.batchId}
-                  className="flex items-center justify-between gap-2 px-2 py-1 text-sm pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:px-3 pointer-coarse:py-2 pointer-coarse:text-[length:var(--tb-text-body)]"
+                  className="flex items-start justify-between gap-3 px-3 py-2 text-sm sm:items-center pointer-coarse:min-h-[var(--tb-row-h)] pointer-coarse:text-[length:var(--tb-text-body)]"
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <Icon className="h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
+                  <div className="flex min-w-0 flex-1 items-start gap-2">
+                    <Icon className="mt-0.5 h-4 w-4 shrink-0 text-ink-muted" aria-hidden="true" />
                     <div className="min-w-0 flex-1">
-                      <span className="block truncate font-medium text-ink">{item.label}</span>
+                      <span className="block truncate font-medium text-ink" title={item.label}>
+                        {item.label}
+                      </span>
+                      <TrashItemContext item={item} />
                       <span
-                        className="block text-xs text-ink-muted sm:hidden pointer-coarse:text-[length:var(--tb-text-secondary)]"
+                        className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-ink-muted sm:hidden pointer-coarse:text-[length:var(--tb-text-secondary)]"
                         title={formatDateTime(item.deletedAt, tz, timeFormat)}
                       >
-                        Deleted {formatRelativeTime(item.deletedAt)}
+                        {item.type === "comment" && item.boardName && (
+                          <>
+                            <span className="min-w-0 truncate">{item.boardName}</span>
+                            <span className="shrink-0" aria-hidden="true">
+                              ·
+                            </span>
+                          </>
+                        )}
+                        <span className="shrink-0">Deleted {formatRelativeTime(item.deletedAt)}</span>
                       </span>
                     </div>
-                    <span className="hidden shrink-0 sm:inline-flex">
+                    <span className="mt-0.5 hidden shrink-0 sm:inline-flex">
                       <Badge variant="neutral">{meta.label}</Badge>
                     </span>
                   </div>
@@ -254,5 +265,37 @@ export function TrashPage() {
         </div>
       )}
     </div>
+  );
+}
+
+/** The board a deleted item belongs to, and for a comment its task. A deleted board belongs nowhere. */
+function TrashItemContext({ item: { type, identifier, taskTitle, boardName } }: { item: TrashItem }) {
+  const isComment = type === "comment";
+  const onTask = isComment ? [identifier, taskTitle].filter(Boolean).join(" ") : "";
+  const full = [onTask ? `on ${onTask}` : identifier, boardName].filter(Boolean).join(" · ");
+  if (!full) return null;
+  return (
+    <span
+      className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]"
+      title={full}
+    >
+      {isComment && onTask && <span className="shrink-0">on</span>}
+      {identifier && (
+        <span className={cn("shrink-0 tabular-nums", isComment && "text-ink-secondary")}>{identifier}</span>
+      )}
+      {isComment && taskTitle && <span className="min-w-0 truncate">{taskTitle}</span>}
+      {boardName && (
+        // On a phone the board of a comment has the next line, beside the time, so its task keeps this one.
+        <span
+          className={cn(
+            "min-w-0 items-center gap-1.5",
+            isComment ? "hidden max-w-44 shrink-0 sm:flex" : "flex",
+          )}
+        >
+          {(identifier || onTask) && <span aria-hidden="true">·</span>}
+          <span className="min-w-0 truncate">{boardName}</span>
+        </span>
+      )}
+    </span>
   );
 }

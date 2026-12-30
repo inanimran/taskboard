@@ -21,6 +21,7 @@ import { describeActor } from "../board/TaskMeta";
 import { useNow } from "../board/useNow";
 import { ActorIcon, ChangeSummary } from "../history/ChangeSummary";
 import { CommentItem } from "./CommentItem";
+import { useNotArrived } from "./commentSends";
 import {
   buildHistory,
   type ChangeGroup,
@@ -30,6 +31,7 @@ import {
   mentionPreposition,
 } from "./history";
 import { LostCommentEdits } from "./LostCommentEdits";
+import { SendingComment } from "./SendingComment";
 
 /** Entries of the change log to start with, and to add with each "Show earlier". */
 export const HISTORY_PAGE = 50;
@@ -232,6 +234,11 @@ export function HistorySection({
     activity.isPlaceholderData,
   ]);
 
+  const sending = useNotArrived(task.id, comments, me?.user?.id);
+  const onTheirWay = sending.map((message) => (
+    <SendingComment key={message.id} taskId={task.id} message={message} />
+  ));
+
   if (!items && (activity.isError || commentsFailed)) {
     return (
       <section aria-label="History" className="space-y-2">
@@ -249,10 +256,11 @@ export function HistorySection({
             Retry
           </Button>
         </div>
+        {sending.length > 0 && <ul className="space-y-2">{onTheirWay}</ul>}
       </section>
     );
   }
-  if (!items) return null;
+  if (!items && sending.length === 0) return null;
 
   return (
     <section ref={sectionRef} aria-label="History" className="space-y-2">
@@ -288,7 +296,7 @@ export function HistorySection({
         </div>
       )}
       <ul ref={listRef} className="space-y-2">
-        {items.map((item) =>
+        {items?.map((item) =>
           item.kind === "comment" ? (
             <CommentItem
               key={item.id}
@@ -335,6 +343,7 @@ export function HistorySection({
             />
           ),
         )}
+        {onTheirWay}
       </ul>
       {comments && isComplete && <LostCommentEdits taskId={task.id} comments={comments} />}
     </section>

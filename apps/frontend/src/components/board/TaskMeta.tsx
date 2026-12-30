@@ -323,12 +323,12 @@ export function AgentChangedMark({ changed, className }: { changed?: boolean; cl
 }
 
 /** An agent asked a question on this task and waits for the owner's answer. */
-export function NeedsYouPill({ needsYou, compact = false }: { needsYou?: boolean; compact?: boolean }) {
+export function NeedsYouPill({ needsYou, labelClassName }: { needsYou?: boolean; labelClassName?: string }) {
   if (!needsYou) return null;
   return (
     <MetaPill tone="warning" title="An agent asked you a question" className="shrink-0">
       <CircleQuestionMark className="h-3 w-3 shrink-0" aria-hidden="true" />
-      <span className={compact ? "max-sm:sr-only" : undefined}>Needs you</span>
+      <span className={labelClassName}>Needs you</span>
     </MetaPill>
   );
 }

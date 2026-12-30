@@ -724,6 +724,33 @@
   outline-offset: 1px;
 }
 
+/* A cell is as wide as its text up to 20rem, and wider only for a word that is longer. */
+.tb-table-cell {
+  display: grid;
+  grid-template-columns: fit-content(20rem);
+}
+
+[style*="center"] > .tb-table-cell {
+  justify-content: center;
+}
+
+[style*="right"] > .tb-table-cell {
+  justify-content: end;
+}
+
+/* What is being selected in a drawn code block, until the mouse button is up and its lines show it. */
+::highlight(tb-note-drag) {
+  background: color-mix(in oklab, var(--tb-accent) 25%, transparent);
+}
+
+.tb-mention-lead {
+  white-space: nowrap;
+}
+
+.tb-mention-lead:not(:last-child) {
+  margin-right: 4px;
+}
+
 .tb-mention-icon {
   display: inline-block;
   width: 12px;
@@ -742,10 +769,7 @@
 .tb-mention-id {
   color: var(--tb-ink-muted);
   font-variant-numeric: tabular-nums;
-}
-
-.tb-mention-id:not(:last-child) {
-  margin-right: 4px;
+  white-space: nowrap;
 }
 
 .tb-mention-title {
@@ -760,6 +784,7 @@
   font: inherit;
   line-height: inherit;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
   vertical-align: baseline;
   cursor: default;
 }
@@ -814,6 +839,7 @@
     line-height: 26px;
   }
   .tb-notes-box .tb-note-code,
+  .tb-notes-box .tb-note-code-scroll,
   .tb-notes-box .tb-note-fence,
   .tb-notes-box .tb-note-table,
   .tb-notes-box .tb-note-inline-code {

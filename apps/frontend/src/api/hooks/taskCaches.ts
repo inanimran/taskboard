@@ -14,6 +14,7 @@ import type {
   TaskQuery,
   UserListItem,
 } from "@taskboard/client";
+import { compareCalendarTasks } from "@taskboard/core/browser";
 import { type PersonRef, questionRecipient, reminderRecipient } from "../../lib/assigning";
 import { addDays, compareDueAt, dayKey, dueDay, dueState, isDateOnly, safeTimezone } from "../../lib/date";
 import { noteMotion } from "../../lib/motion";
@@ -312,8 +313,7 @@ function compareTasks(view: TaskView, list: string, tz?: string): (a: CachedTask
   }
   if (view === "calendar") {
     type Row = CachedTask & Partial<ViewFields>;
-    return (a: Row, b: Row) =>
-      textOrder(a.day, b.day) || textOrder(a.at, b.at) || textOrder(a.title, b.title) || created(a, b);
+    return (a: Row, b: Row) => compareCalendarTasks(a, b) || created(a, b);
   }
   return (a, b) => a.position - b.position || textOrder(a.createdAt, b.createdAt) || textOrder(a.id, b.id);
 }

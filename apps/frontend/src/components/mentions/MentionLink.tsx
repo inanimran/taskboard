@@ -50,17 +50,19 @@ export function MentionLink({ mention, onOpen }: MentionLinkProps) {
       }}
       className="tb-mention"
     >
-      <span className="tb-mention-icon">
-        <StageIcon
-          index={Math.max(stageIndex, 0)}
-          count={stages.length}
-          color={stage?.color}
-          empty={!stage}
-          done={done}
-          className="h-3 w-3"
-        />
+      <span className="tb-mention-lead">
+        <span className="tb-mention-icon">
+          <StageIcon
+            index={Math.max(stageIndex, 0)}
+            count={stages.length}
+            color={stage?.color}
+            empty={!stage}
+            done={done}
+            className="h-3 w-3"
+          />
+        </span>
+        <span className="tb-mention-id">{mention.identifier}</span>
       </span>
-      <span className="tb-mention-id">{mention.identifier}</span>
       {shortTitle && <span className="tb-mention-title">{shortTitle}</span>}
     </a>
   );

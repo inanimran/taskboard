@@ -27,7 +27,7 @@ import {
 } from "../components/calendar/calendarWeeks";
 import { usePlacesWithText } from "../components/quick-add/quickAddField";
 import { PageState } from "../components/states/PageState";
-import { useTopBar } from "../components/TopBar";
+import { TopBarRow, useTopBar } from "../components/TopBar";
 import { calendarAssigneeQuery } from "../lib/calendarFilter";
 import { cn } from "../lib/cn";
 import { addDays, dayKey, formatCalendarDay, formatMonthDay, safeTimezone, timeFormatOf } from "../lib/date";
@@ -170,7 +170,11 @@ export function CalendarPage() {
     const behavior = smooth && !reduced ? "smooth" : "auto";
     const main = el.closest("main");
     if (main) {
-      const top = el.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
+      const pad = parseFloat(getComputedStyle(main).paddingTop) || 0;
+      const top = Math.max(
+        0,
+        el.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop - pad,
+      );
       main.scrollTo({ top, behavior });
     } else {
       el.scrollIntoView({ block: "start", behavior });
@@ -269,6 +273,18 @@ export function CalendarPage() {
     } else {
       todayScrollRef.current = true;
     }
+  };
+
+  /** The field goes, so the focus goes back to where it was opened from. */
+  const closeQuickAdd = (day: string) => {
+    setQuickAddDay(null);
+    requestAnimationFrame(() => {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      const opener = isNarrow
+        ? agendaRefs.current.get(day)?.querySelector<HTMLElement>("[data-quick-add-open]")
+        : cellRefs.current.get(day);
+      opener?.focus({ preventScroll: true });
+    });
   };
 
   const openQuickAdd = (day: string) => {
@@ -604,7 +620,7 @@ export function CalendarPage() {
               day={day}
               isPicked={quickAddDay === day}
               onFocus={() => setQuickAddDay(day)}
-              onDone={() => setQuickAddDay(null)}
+              onDone={() => closeQuickAdd(day)}
             />
           </div>
         )}
@@ -689,63 +705,78 @@ export function CalendarPage() {
     );
   };
 
-  return (
-    <div ref={pageRef} className="flex h-full min-h-[600px] flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <h1 className="text-xl font-semibold tracking-tight text-ink pointer-coarse:text-[length:var(--tb-text-title)] pointer-coarse:leading-7">
-            {rangeLabel}
-          </h1>
-          {data && !isPlaceholderData && (
-            <span className="text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
-              {tasks.length} scheduled
-            </span>
+  const headerControls = (
+    <div
+      className={cn(
+        "flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5",
+        isNarrow &&
+          "border-b border-border bg-bg px-5 py-2 pointer-coarse:pr-[max(20px,env(safe-area-inset-right))] pointer-coarse:pl-[max(20px,env(safe-area-inset-left))]",
+      )}
+    >
+      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+        <h1
+          className={cn(
+            "min-w-0 truncate font-semibold tracking-tight text-ink",
+            isNarrow
+              ? "text-base pointer-coarse:text-[length:var(--tb-text-heading)] pointer-coarse:leading-6"
+              : "text-xl pointer-coarse:text-[length:var(--tb-text-title)] pointer-coarse:leading-7",
           )}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {multiUser && (
-            <div className="min-w-0 max-sm:w-full">
-              <CalendarAssigneeFilter
-                value={assigneeFilter}
-                onChange={setAssigneeFilter}
-                onClosedFocus={() =>
-                  isNarrow ? null : (cellRefs.current.get(focusedDayRef.current) ?? null)
-                }
-              />
-            </div>
-          )}
-          <Button
-            size="sm"
-            variant="secondary"
-            iconOnly
-            aria-label="Previous week"
-            title="Previous week (Shift: previous month)"
-            onClick={(event) => moveView(event.shiftKey ? "month" : "week", -1)}
-          >
-            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            disabled={!isNarrow && viewStart === currentWeekStart && focusedDay === today}
-            onClick={returnToToday}
-            title="Today (T)"
-          >
-            Today
-          </Button>
-          <Button
-            size="sm"
-            variant="secondary"
-            iconOnly
-            aria-label="Next week"
-            title="Next week (Shift: next month)"
-            onClick={(event) => moveView(event.shiftKey ? "month" : "week", 1)}
-          >
-            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </div>
+        >
+          {rangeLabel}
+        </h1>
+        {data && !isPlaceholderData && (
+          <span className="shrink-0 text-xs tabular-nums text-ink-muted pointer-coarse:text-[length:var(--tb-text-secondary)]">
+            {tasks.length} scheduled
+          </span>
+        )}
       </div>
+
+      <div className="flex max-w-full shrink-0 items-center gap-1.5 max-sm:w-full pointer-coarse:gap-2">
+        {multiUser && (
+          <div className="min-w-0 max-sm:flex-1">
+            <CalendarAssigneeFilter
+              value={assigneeFilter}
+              onChange={setAssigneeFilter}
+              onClosedFocus={() => (isNarrow ? null : (cellRefs.current.get(focusedDayRef.current) ?? null))}
+            />
+          </div>
+        )}
+        <Button
+          size="sm"
+          variant="secondary"
+          iconOnly
+          aria-label="Previous week"
+          title="Previous week (Shift: previous month)"
+          onClick={(event) => moveView(event.shiftKey ? "month" : "week", -1)}
+        >
+          <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={!isNarrow && viewStart === currentWeekStart && focusedDay === today}
+          onClick={returnToToday}
+          title="Today (T)"
+        >
+          Today
+        </Button>
+        <Button
+          size="sm"
+          variant="secondary"
+          iconOnly
+          aria-label="Next week"
+          title="Next week (Shift: next month)"
+          onClick={(event) => moveView(event.shiftKey ? "month" : "week", 1)}
+        >
+          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  );
+
+  return (
+    <div ref={pageRef} className={cn("flex flex-col gap-3", !isNarrow && "h-full min-h-[600px]")}>
+      {isNarrow ? <TopBarRow>{headerControls}</TopBarRow> : headerControls}
 
       {error && !data ? (
         <PageState
@@ -792,6 +823,7 @@ export function CalendarPage() {
                       </span>
                       <button
                         type="button"
+                        data-quick-add-open
                         aria-label={`Add task on ${day}`}
                         onClick={() => openQuickAdd(day)}
                         className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-[var(--radius-md)] text-ink-muted hover:bg-surface-hover hover:text-ink pointer-coarse:h-[var(--tb-hit-sm)] pointer-coarse:w-[var(--tb-hit-sm)]"
@@ -809,7 +841,7 @@ export function CalendarPage() {
                         day={day}
                         isPicked={quickAddDay === day}
                         onFocus={() => setQuickAddDay(day)}
-                        onDone={() => setQuickAddDay(null)}
+                        onDone={() => closeQuickAdd(day)}
                       />
                     </div>
                   )}

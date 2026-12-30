@@ -107,6 +107,8 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
   task and Search on the right, all 28px high. There is no title block and no filter row; the first card starts at 100px.
 - When the bar gets narrow, things fold in this order: the `F` hint, the Board/List words, the Filter and New task words,
   the open count, then star and help. The name is cut last. The task pane sits under the bar and never squeezes it.
+- While the connection is gone, the bar has an "Offline" label in `warning` on `warning-soft`. Below 480px a line under
+  the bar says it instead, and one under the header of the task pane where that covers the page.
 - Filter (`F` or `/`) opens one popover: text on top, the filters below. Filters that cannot match anything are left
   out. Active filters are 24px chips in a 32px row under the bar, which opens and closes in 120 ms and stays while the page scrolls.
 - Board columns are 320px (`20rem`), and never wider than the screen less 48px on a phone. The column, its drag preview
@@ -119,6 +121,8 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - List has one sticky 28px line of column names: Title, Due, properties, Labels. Header and rows share the widths in
   `COLUMN` (`ListView.tsx`). Due and Labels are as wide as their content; the title gets the rest. A list wider than the
   page scrolls the page itself sideways, or the names could not stick.
+- A long title always keeps 96px. When its column gets narrow, "Needs you" shrinks to its icon first, then the dependency
+  pill to its icon, then that pill goes (`foldMarks`). Property columns never take from the title.
 - Nothing is locked in the interface; the owner and agents edit freely.
 
 ## States and motion
@@ -153,7 +157,8 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
   (`useKeptFocus`). A task moved by `S` or `Shift` with an arrow keeps it.
 - New pages with tasks mark rows with `data-task-id` and lists with `data-task-list`, and call `useTaskSurface`.
 - One line at the bottom left teaches four keys, `text-2xs` in `ink-muted`, 600 ms after a task got the keyboard focus.
-  It goes for good once each was used five times, and sits above a sideways board scrollbar while there is one.
+  It has a 24px strip of its own under the page, so it covers nothing. The strip goes for good once each was used five
+  times.
 
 ## Home
 
@@ -169,6 +174,9 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - Rows are 32px (40px on touch): stage circle, priority, id (64px, wider when an id needs it), title, subtask ring, date (80px), with
   16px between the circle, priority and id, and 12px before the title. The priority column stays when empty, so
   titles line up. The board name is the id's tooltip.
+- Below 448px the board picker of the quick add sits under the field, beside the line that says what will be set. That
+  line scrolls sideways, so nothing below moves while typing. The board's name gives way first. With one board there is
+  no picker.
 - Below 448px the row stacks: stage circle and menu sit on the first line beside a title of up to two lines; a muted
   second line holds priority, due (overdue as "5 days late" in danger), board name (truncated first), subtask ring
   and "in parent", 10px apart and never wrapping. 11px top and bottom, 44px minimum on touch. Wide rows keep
@@ -185,6 +193,16 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - The day ring (`DayRing`) is 16px, 2.5px stroke: done today of done plus still due today. Overdue tasks don't count.
   It grows over 240 ms and turns `success` once for 600 ms when it closes. With nothing due it is full, in `ink-muted`.
 - It is the app's mark: in the sidebar with today's value, on the login page and favicon at a fixed three quarters.
+
+## Calendar
+
+- A day lists tasks with a time first, in the order they come, then the others by priority and title.
+  `compareCalendarTasks` in `packages/core` is the only place that says so.
+- Below 768px it is a list of days. The range and the previous, Today and next buttons stay in a row under the bar.
+
+## Trash
+
+- A second line says where an item belongs: a task its id and board, a stage its board, a comment its task and board.
 
 ## Toasts
 
@@ -217,11 +235,17 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
 - Showing a line's Markdown moves nothing below it, unless the line then needs another row. The ``` lines of a code block get full rows while the cursor is in it. Blank lines share the normal
   space between two blocks (12px, 16px above a heading, 4px below it, 4px inside a list), however many there are. Only
   a blank line being written on gets a full row.
+- Tables never break words and code never breaks lines; each scrolls sideways by itself. The text of a cell wraps at
+  20rem, and the keyboard reaches what scrolls. The one with the cursor in it wraps its long lines instead, so the rest
+  of the description never moves sideways; so does code of more than 500 lines. The id of a linked task never breaks at its hyphen.
 - List text starts at 20px per level, after a dot, number or 14px checkbox. A checkbox fills green, and a click ticks it
   without editing.
 - Lines an agent wrote since the last visit have a 2px `success` line in the gutter. It never moves the text.
 - History is one list, oldest first: comments in 13px, changes in 12px sentences ("Claude changed Effort from 5 to
   8"). Agents have the robot icon, the owner a dot. Changes by one actor within 5 minutes are one sentence.
+- A comment shows in History as soon as it leaves the field, in `ink-secondary` with "Sending…" where its time will be.
+  Several can be on their way; they arrive in the order they were written. One that fails goes back into the field, above
+  what was typed since.
 - Save states ("Saving…", "Saved", "Unsaved") are in the pane header, so nothing in the text moves.
 
 ## Mentions

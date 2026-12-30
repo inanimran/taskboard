@@ -3,7 +3,7 @@ import type { Task } from "@taskboard/client";
 export const LIST_SM_BREAKPOINT = 640;
 export const LIST_LABELS_CONTAINER = 720;
 export const LIST_TITLE_MIN = 200;
-export const LIST_TITLE_MIN_COMPACT = 140;
+export const LIST_TITLE_MIN_COMPACT = 180;
 export const LIST_INDENT = 16;
 
 export type ListLayoutInput = {
@@ -60,7 +60,7 @@ export function listLayout({
   if (showChevron) columns.push(coarse ? 40 : 16);
   columns.push(coarse ? 40 : 24); // stage circle
   columns.push((viewportWidth >= 1024 ? LIST_TITLE_MIN : LIST_TITLE_MIN_COMPACT) + maxDepth * LIST_INDENT);
-  columns.push(coarse ? 40 : 32); // robot and priority
+  columns.push(coarse ? 72 : 40); // robot and priority
   if (multiUser) columns.push(coarse ? 40 : 24); // assignee
   columns.push(dueWidth);
   columns.push(...propertyWidths);

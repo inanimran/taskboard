@@ -93,14 +93,13 @@ export const HighlightedInput = forwardRef<HTMLInputElement, HighlightedInputPro
   return (
     <div className={cn("relative min-w-0 flex-1", containerClassName)}>
       <div
-        ref={mirrorRef}
         aria-hidden="true"
-        className={cn(
-          "pointer-events-none absolute inset-0 flex items-center overflow-hidden whitespace-pre text-ink",
-          textClassName,
-        )}
+        className={cn("pointer-events-none absolute inset-0 flex items-center text-ink", textClassName)}
       >
-        <span className="pr-4">{highlight(value, tokens, unknownLabels, ignoredKinds)}</span>
+        {/* Inside the padding, where the input cuts its own text off too. */}
+        <div ref={mirrorRef} className="min-w-0 flex-1 overflow-hidden whitespace-pre">
+          <span className="pr-4">{highlight(value, tokens, unknownLabels, ignoredKinds)}</span>
+        </div>
       </div>
       <input
         ref={inputRef}

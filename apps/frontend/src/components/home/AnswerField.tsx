@@ -6,13 +6,14 @@ import { errorMessage, isApiError, onAccountChange, onSignOut } from "../../api/
 import { useCreateComment, useDeleteComment } from "../../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { randomId } from "../../api/ownEvents";
-import { apiOf } from "../../api/scope";
+import { apiOf, scopeOf } from "../../api/scope";
 import { cn } from "../../lib/cn";
 import { Button, Kbd, useToast } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
 import { useTextareaMentions } from "../mentions/useTextareaMentions";
-import { useDraftSender } from "../task-pane/drafts";
+import { commentKey, showPicked, useCommentField } from "../task-pane/commentSends";
 import { useAutosize } from "../task-pane/useAutosize";
+import { useSendComments } from "../task-pane/useSendComments";
 
 /** The draft is the one of the task pane's comment field, so an answer begun here can be finished there. */
 export const draftKey = (taskId: string) => `${taskId}:comment`;
@@ -34,6 +35,9 @@ async function freshComments(qc: QueryClient, taskId: string): Promise<TaskComme
   });
   return latest.comments;
 }
+
+/** Messages of the server may end without a full stop. */
+const asSentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
 /** Buttons that send one suggested answer at a tap, above a field. */
 export function SuggestedAnswers({
@@ -121,6 +125,8 @@ export function useSendSuggestedAnswer(taskId: string, questionId?: string) {
     busyRef.current = true;
     setSending(true);
     const goBack = opts.onSend?.();
+    const settle = showPicked(commentKey(scopeOf(qc).key, taskId), text);
+    let created: TaskComment | null = null;
     const key = questionId ? suggestionKey(questionId, text) : "";
     const initialKey = (key && suggestionKeys.get(key)) || randomId();
     if (key) suggestionKeys.set(key, initialKey);
@@ -139,7 +145,7 @@ export function useSendSuggestedAnswer(taskId: string, questionId?: string) {
           title: "Could not send your answer",
           description: result.gone
             ? IDEMPOTENCY_GONE_MESSAGE
-            : `${errorMessage(result.error, "The server did not take it.")} Tap it again to retry.`,
+            : `${asSentence(errorMessage(result.error, "The server did not take it."))} Tap it again to retry.`,
           variant: "danger",
           ...(result.gone
             ? {}
@@ -153,17 +159,19 @@ export function useSendSuggestedAnswer(taskId: string, questionId?: string) {
         return;
       }
       if (key) suggestionKeys.delete(key);
-      const created = result.value;
+      const answer = result.value;
+      created = answer;
       opts.onSent?.();
       toast({
         title: `Answered "${text}"`,
         undoMessage: "Answer removed",
         action: {
           label: "Undo",
-          onClick: () => undoAnswer(created),
+          onClick: () => undoAnswer(answer),
         },
       });
     } finally {
+      settle(created?.id ?? null);
       busyRef.current = false;
       setSending(false);
     }
@@ -205,64 +213,65 @@ export function AnswerField({
   className?: string;
 }) {
   const qc = useQueryClient();
-  const createComment = useCreateComment();
+  const { sendField } = useSendComments();
   const { toast } = useToast();
-  const draft = useDraftSender(draftKey(taskId));
+  const field = useCommentField(taskId);
+  const isSending = field.sending.length > 0;
   const suggestion = useSendSuggestedAnswer(taskId, questionId);
   const ownRef = useRef<HTMLTextAreaElement | null>(null);
   const ref = fieldRef ?? ownRef;
-  const text = draft.value ?? "";
+  const text = field.text;
   useAutosize(ref, text);
   const mentions = useTextareaMentions({
     ref,
     value: text,
-    onChangeValue: (next) => draft.setValue(next || null),
+    onChangeValue: field.setText,
     currentBoardId: boardId,
     currentTaskId: taskId,
   });
 
   const send = async () => {
-    const body = text.trim();
-    if (!body || draft.sending || suggestion.sending) return;
-    const idempotencyKey = draft.beginSend(body);
-    if (!idempotencyKey) return;
+    if (suggestion.sending) return;
+    const sends = sendField(field.key, taskId);
+    if (sends.length === 0) return;
     const goBack = onSend?.();
-    const result = await sendIdempotent(idempotencyKey, draft.changeSendKey, (key) =>
-      createComment.mutateAsync({ taskIdOrKey: taskId, body, idempotencyKey: key }),
-    );
-    if (result.ok) {
-      draft.succeedSend(body);
+    const results = await Promise.all(sends);
+    // The card stays away while another tab is still sending.
+    const others = results.flatMap((result) => (!result.ok && result.elsewhere ? [result.elsewhere] : []));
+    const hasFailed = results.some((result) => !result.ok && !result.elsewhere);
+    if (!hasFailed && (await Promise.all(others)).every(Boolean)) {
       onSent?.();
       return;
     }
-    // Whatever was typed since then stays, below the answer that failed.
-    draft.failSend(body);
+    // The answer is back in the field, above whatever was typed since then.
     goBack?.();
     void qc.invalidateQueries({ queryKey: ["home"] });
-    toast({
-      title: "Could not send your answer",
-      description: result.gone
-        ? IDEMPOTENCY_GONE_MESSAGE
-        : `${errorMessage(result.error, "The server did not take it.")} The text is kept.`,
-      variant: "danger",
-      ...(result.gone
-        ? {}
-        : {
-            group: {
-              key: "failed:answer",
-              title: (count: number) => `Could not send ${count} answers`,
-            },
-          }),
-    });
+    for (const result of results) {
+      if (result.ok || !result.failure) continue;
+      const { description, isGone } = result.failure;
+      toast({
+        title: "Could not send your answer",
+        description: isGone ? description : `${asSentence(description)} The text is kept.`,
+        variant: "danger",
+        ...(isGone
+          ? {}
+          : {
+              group: {
+                key: "failed:answer",
+                title: (count: number) => `Could not send ${count} answers`,
+              },
+            }),
+      });
+    }
   };
 
   return (
     <div className={cn("min-w-0", className)}>
       <SuggestedAnswers
         suggestions={suggestions}
-        disabled={suggestion.sending || draft.sending}
+        disabled={suggestion.sending || isSending}
         onPick={(text) => {
-          if (draft.sending || suggestion.sending) return;
+          if (isSending || suggestion.sending) return;
           void suggestion.send(text, { onSend, onSent });
         }}
         className="mb-2"
@@ -280,13 +289,13 @@ export function AnswerField({
             placeholder={placeholder}
             value={text}
             onFocus={onFocus}
-            onChange={(event) => draft.setValue(event.target.value || null)}
+            onChange={(event) => field.setText(event.target.value)}
             onKeyDown={(event) => {
               if (mentions.handleKeyDown(event)) return;
               if (event.nativeEvent.isComposing) return;
               if (event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
-                if (!draft.sending && !suggestion.sending) void send();
+                void send();
               } else if (event.key === "Escape") {
                 event.stopPropagation();
                 event.currentTarget.blur();

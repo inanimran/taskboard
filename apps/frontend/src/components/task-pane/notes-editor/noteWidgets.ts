@@ -3,9 +3,13 @@ import { type EditorView, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { findMentions } from "@taskboard/core/browser";
 import { shortenMentionTitle } from "../../../lib/mentions";
+import { focusWhileScrollable } from "../../../lib/scrollFocus";
 import { stageFraction } from "../../../lib/stageFraction";
 import { decodeEntity, type References, readLink, safeImageUrl, safeLinkUrl } from "./noteLinks";
 import { isEditing, type ResolvedNoteMention, toggleCheckbox } from "./noteState";
+
+/** How to stop watching the size of a drawn block. */
+const stops = new WeakMap<HTMLElement, () => void>();
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const PIE_RADIUS = 1.875;
@@ -128,10 +132,12 @@ export function createMentionElement(mention: ResolvedNoteMention): HTMLElement 
     fullTitle ? `Open ${mention.identifier} ${fullTitle}` : `Open ${mention.identifier}`,
   );
 
+  const lead = element("span", "tb-mention-lead");
   const iconWrap = element("span", "tb-mention-icon");
   iconWrap.append(buildStageSvg(mention));
-  link.append(iconWrap);
-  link.append(element("span", "tb-mention-id", mention.identifier));
+  lead.append(iconWrap);
+  lead.append(element("span", "tb-mention-id", mention.identifier));
+  link.append(lead);
   if (shortTitle) link.append(element("span", "tb-mention-title", shortTitle));
   return link;
 }
@@ -464,7 +470,8 @@ export class TableWidget extends WidgetType {
     const holder = element("div", this.isNew ? "tb-note-grid tb-note-new" : "tb-note-grid");
     holder.style.borderTopWidth = `${this.gap}px`;
     holder.style.marginLeft = `${this.indent}px`;
-    const scroller = holder.appendChild(element("div", "tb-note-grid-scroll"));
+    const scroller = holder.appendChild(element("div", "tb-note-grid-scroll tb-scroll-thin"));
+    stops.set(holder, focusWhileScrollable(scroller, "Table"));
     const table = scroller.appendChild(document.createElement("table"));
     const rows = [...this.node.getChildren("TableHeader"), ...this.node.getChildren("TableRow")];
     const ruler = this.node.getChild("TableDelimiter") ?? this.node;
@@ -492,7 +499,16 @@ export class TableWidget extends WidgetType {
         el.dataset.at = String((cell?.to ?? row.to) - this.start);
         if (!cell?.node) continue;
         el.dataset.from = String(cell.from - this.start);
-        renderInline(view, el, cell.node, cell.from, cell.to, this.references, this.mentions);
+        const box = el.appendChild(element("div", "tb-table-cell"));
+        renderInline(
+          view,
+          box.appendChild(document.createElement("div")),
+          cell.node,
+          cell.from,
+          cell.to,
+          this.references,
+          this.mentions,
+        );
       }
     });
     holder.addEventListener("mousedown", (event) => {
@@ -509,9 +525,116 @@ export class TableWidget extends WidgetType {
     });
     return holder;
   }
+  destroy(dom: HTMLElement) {
+    stops.get(dom)?.();
+  }
   ignoreEvent() {
     return true;
   }
+}
+
+/** A code block without the cursor in it, which scrolls sideways by itself. */
+export class CodeBlockWidget extends WidgetType {
+  constructor(
+    readonly lines: readonly string[],
+    /** Where each line starts in the notes, counted from the start of the block. */
+    readonly starts: readonly number[],
+    readonly gap: number,
+    readonly indent: number,
+    readonly isNew: boolean,
+  ) {
+    super();
+  }
+  eq(other: CodeBlockWidget) {
+    return (
+      other.gap === this.gap &&
+      other.indent === this.indent &&
+      other.isNew === this.isNew &&
+      other.lines.join("\n") === this.lines.join("\n") &&
+      other.starts.join() === this.starts.join()
+    );
+  }
+  get estimatedHeight() {
+    return this.gap + 16 + this.lines.length * 20;
+  }
+  toDOM(view: EditorView) {
+    const holder = element("div", this.isNew ? "tb-note-code-block tb-note-new" : "tb-note-code-block");
+    holder.style.borderTopWidth = `${this.gap}px`;
+    holder.dataset.starts = this.starts.join();
+    if (this.indent) {
+      holder.style.marginLeft = `${this.indent}px`;
+      holder.style.setProperty("--shift", `${this.indent}px`);
+    }
+    const pre = holder.appendChild(element("pre", "tb-note-code-scroll tb-scroll-thin"));
+    pre.appendChild(document.createElement("code")).textContent = this.lines.join("\n");
+    stops.set(holder, focusWhileScrollable(pre, "Code"));
+    holder.addEventListener("mousedown", (event) => {
+      if (!isEditing(view.state) || event.button !== 0) return;
+      event.preventDefault();
+      selectInCode(view, holder, event);
+    });
+    return holder;
+  }
+  destroy(dom: HTMLElement) {
+    stops.get(dom)?.();
+    if (drag?.holder === dom) drag.end();
+  }
+  ignoreEvent() {
+    return true;
+  }
+}
+
+/** The selecting under way in a code block. It also ends when that block goes away. */
+let drag: { holder: HTMLElement; end: () => void } | undefined;
+
+/**
+ * Puts the cursor where a drawn code block is pressed, and selects while the mouse moves. Its lines open up
+ * when the button is up, so nothing moves under the pointer before that.
+ */
+function selectInCode(view: EditorView, holder: HTMLElement, { clientX, clientY, shiftKey }: MouseEvent) {
+  const at = codePosition(view, holder, clientX, clientY);
+  const anchor = shiftKey ? view.state.selection.main.anchor : at;
+  const started = document.caretPositionFromPoint?.(clientX, clientY);
+  const select = (head: number) => view.dispatch({ selection: { anchor, head } });
+  select(at);
+  view.focus();
+  const move = (event: MouseEvent) => {
+    const { clientX: x, clientY: y } = event;
+    const isInside = document.elementFromPoint(x, y)?.closest(".tb-note-code-block") === holder;
+    select(isInside ? codePosition(view, holder, x, y) : view.posAtCoords({ x, y }, false));
+    const now = document.caretPositionFromPoint?.(x, y);
+    if (!isInside || !started || !now || !("highlights" in CSS)) return;
+    // The cursor of the editor cannot stand in here, so its selection is drawn.
+    const range = document.createRange();
+    range.setStart(started.offsetNode, started.offset);
+    range.setEnd(now.offsetNode, now.offset);
+    if (range.collapsed) {
+      range.setStart(now.offsetNode, now.offset);
+      range.setEnd(started.offsetNode, started.offset);
+    }
+    CSS.highlights.set("tb-note-drag", new Highlight(range));
+  };
+  const end = () => {
+    drag = undefined;
+    window.removeEventListener("mousemove", move);
+    window.removeEventListener("mouseup", end);
+    if ("highlights" in CSS) CSS.highlights.delete("tb-note-drag");
+  };
+  drag?.end();
+  drag = { holder, end };
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", end);
+}
+
+/** The place in the notes that a point on a code block stands for. */
+export function codePosition(view: EditorView, holder: HTMLElement, x: number, y: number): number {
+  const block = view.posAtDOM(holder);
+  const starts = (holder.dataset.starts ?? "").split(",").map(Number);
+  const text = holder.querySelector("code")?.firstChild;
+  const caret = document.caretPositionFromPoint?.(x, y);
+  if (!text || caret?.offsetNode !== text) return block + (starts.at(-1) ?? 0);
+  const before = (text.textContent ?? "").slice(0, caret.offset).split("\n");
+  return block + (starts[before.length - 1] ?? 0) + (before.at(-1)?.length ?? 0);
 }
 
 /** The place in the notes that a point on a rendered table stands for. */
@@ -525,5 +648,7 @@ export function tablePosition(view: EditorView, holder: HTMLElement, x: number, 
   const caret = document.caretPositionFromPoint?.(x, y);
   // Only a cell without formatting has the same characters on screen and in the text.
   const isPlain = cell.textContent === view.state.sliceDoc(from, end);
-  return isPlain && caret && cell.firstChild === caret.offsetNode ? from + caret.offset : end;
+  return isPlain && caret && cell.contains(caret.offsetNode) && caret.offsetNode.nodeType === Node.TEXT_NODE
+    ? from + caret.offset
+    : end;
 }

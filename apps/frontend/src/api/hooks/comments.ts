@@ -107,6 +107,8 @@ export function useCreateComment() {
       updateComments(
         qc,
         (page, loaded) => {
+          // The live event or a refetch may have brought it before the answer.
+          if (page.comments.some(({ id }) => id === comment.id)) return page;
           // Comments run oldest first, so the new one only belongs on a page that reaches the end.
           const reachesEnd = loaded === page.total;
           complete &&= reachesEnd;

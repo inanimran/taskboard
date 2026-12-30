@@ -2,6 +2,7 @@
 
 export { canManageAccount, canManageMember } from "@taskboard/platform/roles";
 export { slugFor, validateSlug } from "@taskboard/platform/slugs";
+export * from "./calendarOrder";
 export * from "./constants";
 export * from "./identifiers";
 export * from "./mentions";

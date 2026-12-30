@@ -4,6 +4,7 @@ import {
   createContext,
   memo,
   type ReactElement,
+  type ReactNode,
   useContext,
   useMemo,
   useState,
@@ -14,6 +15,7 @@ import remarkGfm from "remark-gfm";
 import { cn } from "../../lib/cn";
 import { getPickedMentions, lookupCachedMentionRef, subscribePickedMentions } from "../../lib/mentionStore";
 import { resolveMentionRef } from "../../lib/mentions";
+import { focusWhileScrollable } from "../../lib/scrollFocus";
 import { MentionLink } from "../mentions/MentionLink";
 import { sanitizeMarkdownUrl } from "./markdownUrl";
 import { createRemarkMentions } from "./remarkMentions";
@@ -86,6 +88,16 @@ function DeferredMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   );
 }
 
+const codeBox = (box: HTMLElement | null) => (box ? focusWhileScrollable(box, "Code") : undefined);
+const tableBox = (box: HTMLElement | null) => (box ? focusWhileScrollable(box, "Table") : undefined);
+
+/** Text wraps between words in a cell of a sensible width; a long word makes it wider. */
+const Cell = ({ children }: { children?: ReactNode }) => (
+  <div className="tb-table-cell">
+    <div>{children}</div>
+  </div>
+);
+
 const COMPONENTS: Components = {
   a: ({ href, children, node: _node, ...props }) =>
     href ? (
@@ -96,6 +108,24 @@ const COMPONENTS: Components = {
       children
     ),
   img: ({ src, alt }) => <DeferredMarkdownImage src={typeof src === "string" ? src : undefined} alt={alt} />,
+  pre: ({ node: _node, className, ...props }) => (
+    <pre ref={codeBox} className={cn("tb-scroll-thin", className)} {...props} />
+  ),
+  table: ({ node: _node, ...props }) => (
+    <div ref={tableBox} className="tb-scroll-thin my-3 max-w-full overflow-x-auto">
+      <table {...props} />
+    </div>
+  ),
+  th: ({ node: _node, children, ...props }) => (
+    <th {...props}>
+      <Cell>{children}</Cell>
+    </th>
+  ),
+  td: ({ node: _node, children, ...props }) => (
+    <td {...props}>
+      <Cell>{children}</Cell>
+    </td>
+  ),
   span: ({ node: _node, ...props }) => {
     const data = props as Record<string, unknown>;
     const text = data["data-tb-mention-text"];
@@ -117,10 +147,10 @@ const PROSE = cn(
   "[&_:is(h1,h2,h3,h4,h5,h6)+*]:mt-1!",
   "[&_ul]:list-disc [&_ol]:list-decimal [&_:is(ul,ol)]:pl-5 [&_.contains-task-list]:list-none [&_.contains-task-list]:pl-0 [&_li>input]:mr-1.5",
   "[&_code]:rounded-[var(--radius-sm)] [&_code]:bg-surface-subtle [&_code]:px-1 [&_code]:py-0.5 [&_code]:font-mono [&_code]:text-xs",
-  "[&_pre]:whitespace-pre-wrap [&_pre]:rounded-[var(--radius-md)] [&_pre]:bg-surface-subtle [&_pre]:px-3 [&_pre]:py-2 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre_code]:bg-transparent [&_pre_code]:p-0",
+  "[&_pre]:overflow-x-auto [&_pre]:whitespace-pre [&_pre]:rounded-[var(--radius-md)] [&_pre]:bg-surface-subtle [&_pre]:px-3 [&_pre]:py-2 [&_pre]:font-mono [&_pre]:text-xs [&_pre]:leading-5 [&_pre_code]:bg-transparent [&_pre_code]:p-0",
   "[&_blockquote]:border-l-2 [&_blockquote]:border-border-strong [&_blockquote]:pl-3 [&_blockquote]:text-ink-secondary",
   "[&_hr]:my-4 [&_hr]:border-border",
-  "[&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_:is(th,td)]:border [&_:is(th,td)]:border-border [&_:is(th,td)]:px-2 [&_:is(th,td)]:py-1 [&_th]:text-left [&_th]:font-semibold",
+  "[&_table]:my-0 [&_table]:w-max [&_table]:min-w-full [&_table]:border-collapse [&_:is(th,td)]:border [&_:is(th,td)]:border-border [&_:is(th,td)]:px-2 [&_:is(th,td)]:py-1 [&_th]:text-left [&_th]:font-semibold [&_td]:break-normal",
 );
 
 export interface MarkdownContentProps {

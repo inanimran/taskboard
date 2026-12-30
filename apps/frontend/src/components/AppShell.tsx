@@ -17,7 +17,7 @@ import { Button, Tooltip, useToast } from "../ui";
 import { NewBoardDialog } from "./NewBoardDialog";
 import { NewTaskDialog } from "./NewTaskDialog";
 import { NewWorkspaceDialog } from "./NewWorkspaceDialog";
-import { OfflineIndicator } from "./OfflineIndicator";
+import { OfflineBanner, OfflineIndicator, useOffline } from "./OfflineIndicator";
 import { SearchButton } from "./SearchButton";
 import { ShortcutsDialog } from "./ShortcutsDialog";
 import { Sidebar } from "./Sidebar";
@@ -133,6 +133,7 @@ export function AppShell({ lost }: { lost: boolean }) {
   }, [meta, openTaskData, taskParam, workspace.name, several]);
 
   const streamStatus = useEventStream(isAuthed && !lost);
+  const isOffline = useOffline(streamStatus) && isAuthed;
 
   const openNewBoard = useCallback(() => setNewBoardOpen(true), []);
   const openNewWorkspace = useCallback(() => setNewWorkspaceOpen(true), []);
@@ -406,7 +407,7 @@ export function AppShell({ lost }: { lost: boolean }) {
           onArchivedWorkspaces={openArchivedWorkspaces}
         />
 
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <div className="@container/shell flex min-w-0 flex-1 flex-col overflow-hidden">
           <header
             inert={restInert}
             className="@container/bar flex h-11 shrink-0 items-center justify-between gap-1 bg-rail px-3 shadow-[inset_0_-1px_0_0_var(--tb-border)] @min-[480px]/bar:gap-3 md:px-4 pointer-coarse:h-[calc(var(--tb-bar-h)+env(safe-area-inset-top))] pointer-coarse:gap-0 pointer-coarse:pt-[env(safe-area-inset-top)] pointer-coarse:pr-[env(safe-area-inset-right)] pointer-coarse:pl-[env(safe-area-inset-left)]"
@@ -438,7 +439,7 @@ export function AppShell({ lost }: { lost: boolean }) {
               </div>
             </div>
 
-            {isAuthed && <OfflineIndicator streamStatus={streamStatus} />}
+            {isOffline && !restInert && <OfflineIndicator />}
 
             {isAuthed && (
               <div className="flex shrink-0 items-center gap-1 @min-[480px]/bar:gap-2 pointer-coarse:gap-0">
@@ -467,6 +468,8 @@ export function AppShell({ lost }: { lost: boolean }) {
             )}
           </header>
 
+          {isOffline && !restInert && <OfflineBanner />}
+
           <div className="flex min-h-0 flex-1 overflow-hidden">
             <div className="relative flex min-w-0 flex-1 flex-col">
               <div ref={setRowContainer} inert={restInert} />
@@ -483,7 +486,12 @@ export function AppShell({ lost }: { lost: boolean }) {
             </div>
 
             {isAuthed && (
-              <TaskPaneSlot taskIdOrKey={taskParam} commentId={commentParam} onClose={closeTask} />
+              <TaskPaneSlot
+                taskIdOrKey={taskParam}
+                commentId={commentParam}
+                isOffline={isOffline}
+                onClose={closeTask}
+              />
             )}
           </div>
         </div>

@@ -14,7 +14,7 @@ import type { Me } from "../../api/me";
 import { randomId } from "../../api/ownEvents";
 import { findScope, onScopeLost, scopeOf, type WorkspaceScope } from "../../api/scope";
 
-const ROOT = "taskboard-draft:";
+export const ROOT = "taskboard-draft:";
 
 /**
  * Every draft belongs to one person in one workspace, and its key says which: the scope's key, then what
@@ -28,6 +28,8 @@ export function useDraftKey(name: string): string {
   return draftKeyIn(scopeOf(useQueryClient()), name);
 }
 
+/** In the name of a comment on its way, between its field and its id. */
+export const SENDING = ":comment:sending:";
 export const DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const listeners = new Set<() => void>();
 const storageListeners = new Map<string, Set<() => void>>();
@@ -70,8 +72,13 @@ export type DraftRecord = {
   task?: string;
   /** What was chosen next to the text, by name: ids only. */
   picked?: Record<string, string>;
+  /** Comments at the top of the text that were sent and came back, each with the key it was sent under. */
+  returned?: Message[];
   savedAt: number;
 };
+
+/** A text on its way as a whole. `id` sorts by when it was sent; the key makes sending it twice harmless. */
+export type Message = { id: string; text: string; key: string };
 
 function emit() {
   for (const listener of listeners) listener();
@@ -106,14 +113,17 @@ function isExpired(savedAt: number, now = Date.now()): boolean {
 const textsOf = (values: object): Record<string, string> =>
   Object.fromEntries(Object.entries(values).filter(([, value]) => typeof value === "string"));
 
-export function parseDraftRecord(raw: string | null): DraftRecord | null {
+const isMessage = (value: Partial<Message> | null): value is Message =>
+  [value?.id, value?.text, value?.key].every((part) => typeof part === "string");
+
+export function parseDraftRecord(raw: string | null, anyAge = false): DraftRecord | null {
   if (raw === null) return null;
   try {
     const parsed = JSON.parse(raw) as Partial<DraftRecord> | null;
     if (!parsed || typeof parsed !== "object" || typeof parsed.value !== "string") {
       return null;
     }
-    if (typeof parsed.savedAt !== "number" || isExpired(parsed.savedAt)) {
+    if (typeof parsed.savedAt !== "number" || (!anyAge && isExpired(parsed.savedAt))) {
       return null;
     }
     return {
@@ -123,6 +133,7 @@ export function parseDraftRecord(raw: string | null): DraftRecord | null {
       idempotencyKey: typeof parsed.idempotencyKey === "string" ? parsed.idempotencyKey : null,
       ...(typeof parsed.task === "string" ? { task: parsed.task } : {}),
       ...(parsed.picked && typeof parsed.picked === "object" ? { picked: textsOf(parsed.picked) } : {}),
+      ...(Array.isArray(parsed.returned) ? { returned: parsed.returned.filter(isMessage) } : {}),
       savedAt: parsed.savedAt,
     };
   } catch {
@@ -141,7 +152,10 @@ export function readDraftRecord(key: string): DraftRecord | null {
 function pruneExpired(name: string): void {
   try {
     const raw = localStorage.getItem(name);
-    if (raw !== null && parseDraftRecord(raw) === null) localStorage.removeItem(name);
+    if (raw === null || parseDraftRecord(raw) !== null) return;
+    // A comment that was never sent goes back into its field instead, see `keepUnsent`.
+    if (name.includes(SENDING) && parseDraftRecord(raw, true) !== null) return;
+    localStorage.removeItem(name);
   } catch {
     try {
       localStorage.removeItem(name);
@@ -204,6 +218,8 @@ export function writeDraftRecord(
     sent?: string | null;
     idempotencyKey?: string | null;
     picked?: Record<string, string>;
+    returned?: Message[];
+    task?: string;
   } | null,
 ): void {
   if (!draftBlock.blocked) {
@@ -212,7 +228,7 @@ export function writeDraftRecord(
         typedHere.delete(key);
         localStorage.removeItem(`${ROOT}${key}`);
       } else {
-        const task = taskNameOf(key);
+        const task = taskNameOf(key) ?? record.task;
         const payload: DraftRecord = {
           value: record.value,
           base: record.base ?? null,
@@ -220,6 +236,7 @@ export function writeDraftRecord(
           idempotencyKey: record.idempotencyKey ?? null,
           ...(task ? { task } : {}),
           ...(record.picked ? { picked: record.picked } : {}),
+          ...(record.returned?.length ? { returned: record.returned } : {}),
           savedAt: Date.now(),
         };
         typedHere.set(key, payload);
@@ -244,9 +261,20 @@ function removeStoredDrafts(owner: string | null): void {
   }
 }
 
+const clearedListeners = new Set<(owner: string) => void>();
+
+/** Runs when the drafts of an account or of one scope are cleared, with its key. */
+export function onDraftsCleared(listener: (owner: string) => void): () => void {
+  clearedListeners.add(listener);
+  return () => {
+    clearedListeners.delete(listener);
+  };
+}
+
 /** Removes the drafts of an account or of one scope, and forgets their sends. */
 export function clearDrafts(owner: string | null): void {
   removeStoredDrafts(owner);
+  for (const listener of clearedListeners) listener(owner ?? "nobody");
   for (const known of [senderStates, typedHere]) {
     for (const key of known.keys()) if (key.startsWith(`${owner ?? "nobody"}:`)) known.delete(key);
   }
@@ -313,15 +341,15 @@ export function useStoredDraft(name: string): [string | null, (value: string | n
 
 /**
  * The stored drafts whose key starts with `prefix`, the one saved longest ago first. The map's keys are
- * what follows the prefix.
+ * what follows the prefix. `anyAge` also finds those that count as expired.
  */
-export function readDraftRecords(prefix: string): Map<string, DraftRecord> {
+export function readDraftRecords(prefix: string, anyAge = false): Map<string, DraftRecord> {
   try {
     const start = `${ROOT}${prefix}`;
     const found = Object.keys(localStorage)
       .filter((key) => key.startsWith(start))
       .flatMap((key) => {
-        const record = readDraftRecord(key.slice(ROOT.length));
+        const record = parseDraftRecord(localStorage.getItem(key), anyAge);
         return record ? [[key.slice(start.length), record] as const] : [];
       });
     return new Map(found.sort(([, a], [, b]) => a.savedAt - b.savedAt));
