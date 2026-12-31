@@ -42,6 +42,15 @@ export function textResult(value: unknown): CallToolResult {
   return { content: [{ type: "text", text: JSON.stringify(compact(value)) }] };
 }
 
+/** What an answer carries besides its JSON: the text of a file, or a picture. */
+class ContentResult {
+  constructor(readonly result: CallToolResult) {}
+}
+
+export function contentResult(about: unknown, ...blocks: CallToolResult["content"]): ContentResult {
+  return new ContentResult({ content: [...textResult(about).content, ...blocks] });
+}
+
 const MAX_ERROR_LENGTH = 1_000;
 
 /** Errors repeat what was asked for, so that the agent sees its mistake; a whole text would only fill its context. */
@@ -55,9 +64,15 @@ export function runTool(fn: () => unknown | Promise<unknown>): Promise<CallToolR
   return Promise.resolve()
     .then(fn)
     .then(
-      (value) => textResult(value),
+      (value) => (value instanceof ContentResult ? value.result : textResult(value)),
       (err: unknown) => {
-        if (err instanceof ServiceError) return toolError(err.message);
+        if (err instanceof ServiceError) {
+          // The agent only hears that it does not work; whoever runs the server needs to know why.
+          if (err.code === "unavailable" || err.code === "storage_full") {
+            log.warn({ component: "mcp", err }, "tool failed");
+          }
+          return toolError(err.message);
+        }
         if (err instanceof z.ZodError) {
           const issue = err.issues[0];
           const path = issue?.path.length ? `${issue.path.join(".")}: ` : "";

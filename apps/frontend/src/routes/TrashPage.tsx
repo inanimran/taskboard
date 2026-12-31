@@ -6,6 +6,7 @@ import {
   Columns3,
   FolderKanban,
   MessageSquare,
+  Paperclip,
   RotateCcw,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -25,6 +26,7 @@ const TYPE_META: Record<TrashItem["type"], { label: string; icon: typeof FolderK
   stage: { label: "Stage", icon: Columns3 },
   task: { label: "Task", icon: CheckSquare },
   comment: { label: "Comment", icon: MessageSquare },
+  attachment: { label: "Attachment", icon: Paperclip },
 };
 
 export function TrashPage() {

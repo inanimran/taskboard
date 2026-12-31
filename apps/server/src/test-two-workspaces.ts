@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Db } from "@taskboard/core";
+import { createTestFiles } from "@taskboard/core/testing";
 import { createInvite, createResetLink, createWorkspace } from "@taskboard/platform";
 import { expect } from "vitest";
 import { createApp } from "./app";
@@ -33,6 +34,9 @@ export type Refs = Record<
   | "goneBoard"
   | "archivedBoard"
   | "batch"
+  | "file"
+  | "attachment"
+  | "goneAttachment"
   | "member"
   | "invite"
   | "token",
@@ -139,6 +143,18 @@ async function fill(
   const goneComment = await comment("Gone");
   await send(owner, "DELETE", `/comments/${goneComment}`);
   const ownComment = await post(`/tasks/${task.id}/comments`, { body: "Mine" });
+  const upload = async (path: string, name: string) => {
+    const res = await app.request(`${at}/tasks/${path}/files`, {
+      ...sessionInit(owner, "POST"),
+      headers: { Cookie: owner, "X-Taskboard": "1", "X-Filename": name },
+      body: `Contents of ${slug}`,
+    });
+    expect(res.status).toBe(201);
+    return await json<{ file: { id: string }; attachment: { id: string } }>(res);
+  };
+  const { file, attachment } = await upload(task.id, "plan.txt");
+  const { attachment: goneAttachment } = await upload(task.id, "gone.txt");
+  await send(owner, "DELETE", `/attachments/${goneAttachment.id}`);
   const invite = await post<{ link: { id: string } }>("/invites", { role: "member" });
   const refs: Refs = {
     board: board.id,
@@ -161,6 +177,9 @@ async function fill(
     goneBoard: goneBoard.id,
     archivedBoard: archivedBoard.id,
     batch: bulk.batchId,
+    file: file.id,
+    attachment: attachment.id,
+    goneAttachment: goneAttachment.id,
     member: member.id,
     invite: invite.link.id,
     token: token.record.id,
@@ -192,7 +211,8 @@ export async function contents(of: Db, workspaceId: string): Promise<string> {
  * is in both.
  */
 export async function twoWorkspaces() {
-  const setup = await setupApp();
+  const { store: files } = createTestFiles();
+  const setup = await setupApp({ files });
   const { db, app } = setup;
   const kim = await addAccount(db, "kim", PASSWORD);
   const [robin, sky] = [await addAccount(db, "robin", PASSWORD), await addAccount(db, "sky", PASSWORD)];
@@ -239,7 +259,7 @@ export async function twoWorkspaces() {
     await db
       .transaction(async (tx) => {
         const inside = asDb(tx);
-        await run(await createApp({ db: inside, events: new EventHub() }), inside);
+        await run(await createApp({ db: inside, events: new EventHub(), files }), inside);
         throw undo;
       })
       .catch((err) => {
@@ -251,6 +271,7 @@ export async function twoWorkspaces() {
     app,
     db,
     events: setup.events,
+    files,
     login: setup.login,
     user: setup.user,
     cookies,

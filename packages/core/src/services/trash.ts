@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as schema from "@taskboard/database/schema";
 import { ServiceError } from "@taskboard/platform/errors";
-import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { TRASH_TYPES, type TrashType } from "../constants";
 import { type Ctx, emitChange, StartOver, snapshot, tx } from "../ctx";
 import { taskIdentifierOf } from "../identifiers";
@@ -56,6 +56,15 @@ async function getAny(ctx: Ctx, type: TrashType, id: string): Promise<AnyRow | n
         .limit(1);
       return (row as AnyRow | undefined) ?? null;
     }
+    case "attachment": {
+      const R = schema.fileRefs;
+      const [row] = await ctx.ws
+        .select()
+        .from(R)
+        .where(and(eq(R.id, id), eq(R.place, "task")))
+        .limit(1);
+      return (row as AnyRow | undefined) ?? null;
+    }
   }
 }
 
@@ -81,6 +90,7 @@ function labelOf(type: TrashType, row: AnyRow): string {
   switch (type) {
     case "board":
     case "stage":
+    case "attachment":
       return String(row.name ?? "");
     case "task":
       return taskLabel(row.title);
@@ -179,7 +189,7 @@ async function cascadeTasks(
  * Moves a record into the trash. Cascades share one batch id (`<type>:<id>`): a board brings its
  * stages, tasks and comments; a task brings its live subtree and their comments. Returns false when
  * the record is gone or already trashed. The caller has locked it: a task with its subtree, a comment
- * with its task, a board or a stage's board as `exclusive`.
+ * or an attachment with its task, a board or a stage's board as `exclusive`.
  */
 export async function softDelete(ctx: Ctx, type: TrashType, id: string): Promise<boolean> {
   return await tx(ctx, async (ctx) => {
@@ -268,17 +278,24 @@ export async function softDelete(ctx: Ctx, type: TrashType, id: string): Promise
       return true;
     }
 
-    // comment
-    await ctx.ws
-      .update(schema.taskComments)
-      .set({ ...mark, answeredAt: stamp })
-      .where(eq(schema.taskComments.id, id));
     const [task] = await ctx.ws
       .select({ boardId: schema.tasks.boardId })
       .from(schema.tasks)
       .where(eq(schema.tasks.id, row.taskId as string))
       .limit(1);
-    emitChange(ctx, { entity: "comment", id, boardId: task?.boardId ?? null, action: "deleted" });
+    const boardId = task?.boardId ?? null;
+    if (type === "attachment") {
+      await ctx.ws.update(schema.fileRefs).set(mark).where(eq(schema.fileRefs.id, id));
+      emitChange(ctx, { entity: "task", id: row.taskId as string, boardId, action: "updated" });
+      return true;
+    }
+
+    // comment
+    await ctx.ws
+      .update(schema.taskComments)
+      .set({ ...mark, answeredAt: stamp })
+      .where(eq(schema.taskComments.id, id));
+    emitChange(ctx, { entity: "comment", id, boardId, action: "deleted" });
     return true;
   });
 }
@@ -291,10 +308,12 @@ function parseBatchId(batchId: string): { type: TrashType; id: string } {
   return { type, id };
 }
 
-type MemberRows = { board: AnyRow[]; stage: AnyRow[]; task: AnyRow[]; comment: AnyRow[] };
+type MemberRows = Record<TrashType, AnyRow[]>;
 
 async function batchMembers(ctx: Ctx, batchId: string): Promise<MemberRows> {
-  const rows = async (table: "boards" | "stages" | "tasks" | "comments"): Promise<AnyRow[]> => {
+  const rows = async (
+    table: "boards" | "stages" | "tasks" | "comments" | "attachments",
+  ): Promise<AnyRow[]> => {
     switch (table) {
       case "boards":
         return (await ctx.ws
@@ -322,6 +341,14 @@ async function batchMembers(ctx: Ctx, batchId: string): Promise<MemberRows> {
             and(eq(schema.taskComments.deleteBatchId, batchId), isNotNull(schema.taskComments.deletedAt)),
           )
           .orderBy(asc(schema.taskComments.seq))) as unknown as AnyRow[];
+      case "attachments":
+        return (await ctx.ws
+          .select({ ...getTableColumns(schema.fileRefs), name: schema.files.name, size: schema.files.size })
+          .from(schema.fileRefs)
+          .innerJoin(schema.files, eq(schema.files.id, schema.fileRefs.fileId))
+          .where(
+            and(eq(schema.fileRefs.deleteBatchId, batchId), isNotNull(schema.fileRefs.deletedAt)),
+          )) as unknown as AnyRow[];
     }
   };
   return {
@@ -329,6 +356,7 @@ async function batchMembers(ctx: Ctx, batchId: string): Promise<MemberRows> {
     stage: await rows("stages"),
     task: await rows("tasks"),
     comment: await rows("comments"),
+    attachment: await rows("attachments"),
   };
 }
 
@@ -400,7 +428,7 @@ async function lockTrashBatch(ctx: Ctx, batchId: string, root: { type: TrashType
   const row = await getAny(ctx, root.type, root.id);
   if (!row) return;
   if (root.type === "stage") await lockBoards(ctx, [row.boardId as string], "change");
-  if (root.type === "comment") await lockTasks(ctx, [row.taskId as string]);
+  if (root.type === "comment" || root.type === "attachment") await lockTasks(ctx, [row.taskId as string]);
   if (root.type === "task") {
     await lockFound(ctx, async () => [root.id, ...(await trashedTaskIds(ctx, [batchId]))], {
       board: "change",
@@ -484,7 +512,7 @@ export async function restoreBatch(
   return await tx(ctx, async (ctx) => {
     await lockTrashBatch(ctx, batchId, root);
     const members = await batchMembers(ctx, batchId);
-    const total = members.board.length + members.stage.length + members.task.length + members.comment.length;
+    const total = Object.values(members).reduce((sum, rows) => sum + rows.length, 0);
     const rootRow = await getAny(ctx, root.type, root.id);
     if (!total || !rootRow?.deletedAt || rootRow.deleteBatchId !== batchId) {
       if (root.type === "task" && rootRow?.deletedAt && rootRow.deleteBatchId !== batchId) {
@@ -533,7 +561,27 @@ export async function restoreBatch(
       }
     }
 
+    if (root.type === "attachment") {
+      await assertParentLive(ctx, "task", rootRow.taskId as string, batchId);
+      const R = schema.fileRefs;
+      const same = and(eq(R.taskId, rootRow.taskId as string), eq(R.fileId, rootRow.fileId as string));
+      const [again] = await ctx.ws
+        .select({ id: R.id })
+        .from(R)
+        .where(and(same, eq(R.place, "task"), isNull(R.deletedAt)))
+        .limit(1);
+      if (again) throw new ServiceError("conflict", "This file is attached to the task again already");
+    }
+
     const restored: Record<string, number> = {};
+    if (members.attachment.length) {
+      const ids = members.attachment.map((r) => r.id);
+      await ctx.ws
+        .update(schema.fileRefs)
+        .set({ deletedAt: null, deletedBy: null, deletedByUserId: null, deleteBatchId: null })
+        .where(inArray(schema.fileRefs.id, ids));
+      restored.attachment = ids.length;
+    }
     if (members.comment.length) {
       const ids = members.comment.map((r) => r.id);
       await ctx.ws
@@ -639,7 +687,9 @@ export async function restoreBatch(
         action: "task.restored",
       });
     }
-    const commentTaskIds = [...new Set(members.comment.map((row) => row.taskId as string))];
+    const commentTaskIds = [
+      ...new Set([...members.comment, ...members.attachment].map((row) => row.taskId as string)),
+    ];
     const taskBoardById = new Map<string, string>();
     for (const chunk of chunks(commentTaskIds)) {
       const tasks = await ctx.ws
@@ -657,6 +707,13 @@ export async function restoreBatch(
         action: "task_comment.restored",
         details: { commentId: row.id, body: row.body },
       });
+    }
+    for (const row of members.attachment) {
+      const taskId = row.taskId as string;
+      const boardId = taskBoardById.get(taskId) ?? null;
+      emitChange(ctx, { entity: "task", id: taskId, boardId, action: "updated" });
+      const details = { attachmentId: row.id, fileId: row.fileId, name: row.name, size: row.size };
+      addActivity({ taskId, boardId, action: "task.attachment_restored", details });
     }
     await insertMany(ctx, schema.taskActivity, activityRows);
     return { restored };
@@ -678,11 +735,11 @@ export type TrashItem = {
   deletedBy: string;
   batchId: string;
   canRestore: boolean;
-  /** Of a task, or of the task a comment is on. */
+  /** Of a task, or of the task a comment or an attachment is on. */
   identifier: string | null;
-  /** The title of the task a comment is on. */
+  /** The title of the task a comment or an attachment is on. */
   taskTitle: string | null;
-  /** The board of a stage, a task or a comment. It may be in the trash itself. */
+  /** The board of all but a board. It may be in the trash itself. */
   boardName: string | null;
 };
 
@@ -797,6 +854,26 @@ async function readTrash(
     });
   }
 
+  const attachmentRows = types.includes("attachment")
+    ? ((await ctx.ws
+        .select({ ...getTableColumns(schema.fileRefs), name: schema.files.name })
+        .from(schema.fileRefs)
+        .innerJoin(schema.files, eq(schema.files.id, schema.fileRefs.fileId))
+        .where(isNotNull(schema.fileRefs.deletedAt))) as unknown as TrashRootRow[])
+    : [];
+  for (const row of attachmentRows) {
+    items.push({
+      type: "attachment",
+      id: row.id,
+      label: labelOf("attachment", row),
+      deletedAt: row.deletedAt,
+      deletedBy: row.deletedBy ?? "",
+      batchId: batchIdOf("attachment", row.id),
+      canRestore: true,
+      ...nowhere,
+    });
+  }
+
   items.sort((a, b) => b.deletedAt.localeCompare(a.deletedAt) || a.id.localeCompare(b.id));
   const total = items.length;
   const offset = Math.max(0, Math.floor(opts.offset ?? 0));
@@ -807,7 +884,12 @@ async function readTrash(
   const comments = commentRows.filter((row) => shown.has(row.id)).map(commentOwnership);
   const restorable = new Set([...(await restorableComments(ctx, comments))].map(({ id }) => id));
   for (const item of page) if (restorable.has(item.id)) item.canRestore = true;
-  await addPlaces(ctx, page, { stage: stageRows, task: taskRows, comment: commentRows });
+  await addPlaces(ctx, page, {
+    stage: stageRows,
+    task: taskRows,
+    comment: commentRows,
+    attachment: attachmentRows,
+  });
   return { items: page, total };
 }
 
@@ -815,25 +897,25 @@ async function readTrash(
 async function addPlaces(
   ctx: Ctx,
   page: TrashItem[],
-  rows: Record<"stage" | "task" | "comment", AnyRow[]>,
+  rows: Record<Exclude<TrashType, "board">, AnyRow[]>,
 ): Promise<void> {
-  const shownOf = (type: "stage" | "task" | "comment") => {
+  const shownOf = (type: Exclude<TrashType, "board">) => {
     const byId = new Map(page.filter((item) => item.type === type).map((item) => [item.id, item]));
     return rows[type].flatMap((row) => {
       const item = byId.get(row.id);
       return item ? [{ item, row }] : [];
     });
   };
-  const comments = shownOf("comment");
+  const onTasks = [...shownOf("comment"), ...shownOf("attachment")];
   const { tasks, boards } = schema;
-  const taskIds = [...new Set(comments.map(({ row }) => row.taskId as string))];
-  const commented = new Map<string, Pick<typeof tasks.$inferSelect, "title" | "number" | "boardId">>();
+  const taskIds = [...new Set(onTasks.map(({ row }) => row.taskId as string))];
+  const taskById = new Map<string, Pick<typeof tasks.$inferSelect, "title" | "number" | "boardId">>();
   for (const chunk of chunks(taskIds)) {
     const found = await ctx.ws
       .select({ id: tasks.id, title: tasks.title, number: tasks.number, boardId: tasks.boardId })
       .from(tasks)
       .where(inArray(tasks.id, chunk));
-    for (const { id, ...task } of found) commented.set(id, task);
+    for (const { id, ...task } of found) taskById.set(id, task);
   }
   const placed = [
     ...shownOf("stage").map(({ item, row }) => ({ item, boardId: row.boardId as string, number: null })),
@@ -842,8 +924,8 @@ async function addPlaces(
       boardId: row.boardId as string,
       number: row.number as number,
     })),
-    ...comments.flatMap(({ item, row }) => {
-      const task = commented.get(row.taskId as string);
+    ...onTasks.flatMap(({ item, row }) => {
+      const task = taskById.get(row.taskId as string);
       if (!task) return [];
       item.taskTitle = taskLabel(task.title);
       return [{ item, boardId: task.boardId, number: task.number }];
@@ -876,7 +958,7 @@ async function expiredBatches(ctx: Ctx, cutoff: string): Promise<{ batchIds: str
       boardIds.add(row.boardId);
     }
   };
-  const { boards, boardStages, tasks, taskComments } = schema;
+  const { boards, boardStages, tasks, taskComments, fileRefs } = schema;
   collect(
     await ctx.ws
       .select({ batchId: boards.deleteBatchId, boardId: boards.id })
@@ -901,6 +983,13 @@ async function expiredBatches(ctx: Ctx, cutoff: string): Promise<{ batchIds: str
       .from(taskComments)
       .innerJoin(tasks, eq(tasks.id, taskComments.taskId))
       .where(and(isNotNull(taskComments.deletedAt), sql`${taskComments.deletedAt} < ${cutoff}`)),
+  );
+  collect(
+    await ctx.ws
+      .select({ batchId: fileRefs.deleteBatchId, boardId: tasks.boardId })
+      .from(fileRefs)
+      .innerJoin(tasks, eq(tasks.id, fileRefs.taskId))
+      .where(and(isNotNull(fileRefs.deletedAt), sql`${fileRefs.deletedAt} < ${cutoff}`)),
   );
   return { batchIds: [...batchIds], boardIds: [...boardIds] };
 }
@@ -969,6 +1058,10 @@ export async function purgeTrash(ctx: Ctx, olderThanDays = DEFAULT_TRASH_DAYS): 
         .onConflictDoNothing();
     }
 
+    // Only the attachments: the clean-up removes their files once nothing else uses them.
+    const attachments = await ctx.ws
+      .delete(schema.fileRefs)
+      .where(inArray(schema.fileRefs.deleteBatchId, batchIds));
     if (commentRows.length) {
       await ctx.ws.delete(schema.taskComments).where(inArray(schema.taskComments.deleteBatchId, batchIds));
     }
@@ -1008,6 +1101,7 @@ export async function purgeTrash(ctx: Ctx, olderThanDays = DEFAULT_TRASH_DAYS): 
         action: "purged",
       });
     }
-    return boardsRows.length + stageRows.length + taskRows.length + commentRows.length;
+    const others = boardsRows.length + stageRows.length + taskRows.length + commentRows.length;
+    return others + (attachments.rowCount ?? 0);
   });
 }

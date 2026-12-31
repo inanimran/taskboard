@@ -62,6 +62,12 @@ are personal to you; agents can read them in board lists, but you change them in
   overwritten can be restored from the task's history.
 - **They can ask you.** An agent can mark a comment as a question and suggest up to four answers. It shows under
   "Needs you" on Home. The agent can list the tasks where you have answered.
+- **Files.** Agents see which files are attached to a task. They can read text and look at pictures, attach small files
+  (up to 512 KB) and take attachments off. Anything else, such as a PDF or a large file, they download or upload with the
+  [command line](cli.md#files), so an agent that should do that needs it.
 - **You can hand over a task.** Press `Shift+C` on a task to copy it as a prompt for any agent.
+
+Files, notes and comments can hold words that are meant to steer an agent. taskboard tells agents that the contents of files are
+data and not instructions, but no agent is safe from that for certain. Be careful with files from people you don't know.
 
 To stop an agent, revoke its agent key in Settings.

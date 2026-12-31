@@ -13,7 +13,9 @@ import {
   deleteTask,
   duplicateTask,
   fireDueReminders,
+  removeAttachment,
   reopenTask,
+  restoreAttachment,
   restoreBoard,
   restoreComment,
   restoreStage,
@@ -21,7 +23,7 @@ import {
   undoBatch,
   updateTask,
 } from "../index";
-import { createTestCtx, testDb } from "../testing";
+import { createTestCtx, createTestFiles, testDb } from "../testing";
 
 describe("user id invariant", () => {
   it("writes the owner id beside every label across all tables and contexts", async () => {
@@ -156,6 +158,16 @@ describe("user id invariant", () => {
     await deleteComment(blair, comment.id);
     tick();
     await restoreComment(blair, comment.id);
+
+    const files = createTestFiles();
+    const { attachment } = await files.upload(agentBlair, target.id);
+    if (!attachment) throw new Error("missing attachment");
+    tick();
+    await removeAttachment(alex, attachment.id);
+    tick();
+    await restoreAttachment(agentAlex, attachment.id);
+    tick();
+    await removeAttachment(blair, attachment.id);
 
     const tempBoard = await createBoard(alex, { name: "Temp board", key: "TMP" });
     tick();

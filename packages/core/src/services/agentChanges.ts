@@ -39,7 +39,7 @@ export type AgentSubtaskRef = { id: string; title: string | null };
 /**
  * One net field change. Entity-valued fields use refs so names are already resolved:
  * stage/board are `{ id, name }`, labels are arrays of those, dependencies are task refs,
- * parent is a task ref or null, and a property uses `field: "property"` with `label` set to
+ * parent is a task ref or null, an attachment is `{ id, name }` or null, and a property uses `field: "property"` with `label` set to
  * the property name and readable `from`/`to` values.
  */
 export type AgentFieldChange = {
@@ -360,6 +360,14 @@ async function readAgentChanges(ctx: Ctx): Promise<AgentChangesResult> {
           taskRefs(details.to, details.toTasks),
           scope,
         );
+        continue;
+      }
+      if (event.action.startsWith("task.attachment_")) {
+        const file = { id: String(details.attachmentId ?? ""), name: String(details.name ?? "") };
+        const isGone = event.action === "task.attachment_removed";
+        // One change for each file, so that one that was added and removed again is none.
+        const [from, to] = isGone ? [file, null] : [null, file];
+        applyField(key(`attachment:${file.id}`), "attachment", "Attachment", from, to, scope);
         continue;
       }
       if (event.action !== "task.updated" && event.action !== "task.moved") continue;

@@ -54,11 +54,27 @@ that writes alone may use all of them. Once others write too, and for 10 seconds
 several wait they are served one after the other. So a busy workspace holds up a quiet one for one write at most, not for
 its whole queue. Reads have no such limit.
 
+## Files
+
+`FileStore` in `packages/core` stores and removes contents, in a folder or a bucket (`src/storage`). An upload writes a
+`pending` row, stores the contents without holding a lock or a database connection, and makes the row `ready` in a second
+transaction. Whatever goes wrong in between leaves a row that the clean-up finds, never contents that no row knows of.
+
+Each use of a file is a row in `file_refs`: an attachment, or a link in notes or in a comment. The hourly clean-up locks a file
+first and then looks for uses, and whoever adds a use locks the file too, so one of them always sees the other. A text may
+name a file that is still arriving: the use is written at once, and goes again if the upload fails.
+An archived workspace keeps all its files and rows; only the contents that a broken upload left there are removed.
+
+To try it, start the server with `FILE_STORAGE=local` and `FILES_DIR` set to an empty folder.
+
 ## Checks
 
 ```bash
 pnpm typecheck && pnpm lint && pnpm test
 ```
+
+A test for two writes at the same moment uses `packages/core/src/raceTesting.ts`: it holds one open until Postgres says that
+the other waits for it. Take the lock out once to see that the test fails.
 
 Tests use the Postgres from `compose.dev.yaml`, or `TEST_DATABASE_URL` if set. Start it first. Each test creates its
 own `tb_test_` database and removes it afterwards.

@@ -16,6 +16,8 @@ export const ACCOUNT_BODY: BodyLimit = { maxBytes: 1024 * 1024, timeoutMs: 30_00
 export const API_BODY: BodyLimit = { maxBytes: 3 * 1024 * 1024, timeoutMs: 30_000 };
 
 const tooLarge = () => new ApiError(413, "payload_too_large", "Request body too large");
+// Whoever sent it went away in the middle; nobody reads this answer.
+export const incomplete = () => new ApiError(400, "invalid", "The request did not arrive completely");
 const tooSlow = () => new ApiError(408, "request_timeout", "The request took too long to arrive");
 
 /** After these the rest of the body is still on its way, so the connection cannot be used again. */
@@ -47,8 +49,7 @@ export async function readBody(
   } catch (err) {
     void reader.cancel().catch(() => {});
     if (err instanceof ApiError) throw err;
-    // Whoever sent it went away in the middle; nobody reads this answer.
-    throw new ApiError(400, "invalid", "The request did not arrive completely");
+    throw incomplete();
   } finally {
     clearTimeout(timer);
   }
@@ -59,6 +60,73 @@ export async function readBody(
     at += chunk.byteLength;
   }
   return body;
+}
+
+/** A file may take as long as it needs, as long as something arrives now and then. */
+const FILE_STALL_MS = 60_000;
+
+/**
+ * The body as it arrives, for one that is too large to hold. Only the wait for the next part counts:
+ * while a part is being stored, nobody expects the sender to go on.
+ */
+export async function* streamBody(req: Request, stallMs = FILE_STALL_MS): AsyncGenerator<Uint8Array> {
+  const reader = req.body?.getReader();
+  if (!reader) return;
+  try {
+    for (;;) {
+      const part = await new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+        const timer = setTimeout(() => reject(tooSlow()), stallMs);
+        reader
+          .read()
+          .then(resolve, () => reject(incomplete()))
+          .finally(() => clearTimeout(timer));
+      });
+      if (part.done) break;
+      yield part.value;
+    }
+  } finally {
+    // Not cancelled, which would cut the connection before the answer is through; see `answerEarly`.
+    reader.releaseLock();
+  }
+}
+
+/** For the rest of a body nobody wants, once the answer is out. */
+const LINGER_MS = 5_000;
+
+/**
+ * An answer to an upload that is still being sent. Closing the connection on somebody who sends makes
+ * them lose what they were just told, so the answer goes out whole and what still comes is thrown away for
+ * a moment, until they have read it and stop.
+ */
+export async function answerEarly(res: Response, req: Request): Promise<Response> {
+  const answer = new Uint8Array(await res.arrayBuffer());
+  const headers = new Headers(res.headers);
+  headers.set("Content-Length", String(answer.byteLength));
+  headers.set("Connection", "close");
+  const body = new ReadableStream<Uint8Array>(
+    {
+      start: (controller) => controller.enqueue(answer),
+      async pull(controller) {
+        await discard(req, LINGER_MS);
+        controller.close();
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return new Response(body, { status: res.status, headers });
+}
+
+async function discard(req: Request, forMs: number): Promise<void> {
+  if (!req.body || req.body.locked) return;
+  const reader = req.body.getReader();
+  const timer = setTimeout(() => void reader.cancel().catch(() => {}), forMs);
+  try {
+    while (!(await reader.read()).done);
+  } catch {
+    // They have hung up, which is what this waits for.
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** The same request with a body that has already arrived. */

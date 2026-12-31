@@ -121,6 +121,38 @@ const appNameEnv = z.preprocess(
     .default(DEFAULT_APP_NAME),
 );
 
+const optionalText = z.preprocess(
+  (value) => (typeof value === "string" ? value.trim() || undefined : value),
+  z.string().optional(),
+);
+
+const MB = 1024 * 1024;
+/** Whole megabytes as bytes; not set means that there is no limit. */
+const MEGABYTES = "a whole number of megabytes, 1 or more. Leave it empty for no limit";
+const megabytesEnv = z.preprocess(
+  blankToUndefined,
+  z.coerce
+    .number(MEGABYTES)
+    .int(MEGABYTES)
+    .min(1, MEGABYTES)
+    .max(Number.MAX_SAFE_INTEGER / MB, MEGABYTES)
+    .transform((value) => value * MB)
+    .optional(),
+);
+
+function isEndpoint(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const { protocol, username, password, search, hash, pathname } = new URL(value);
+  return (
+    (protocol === "http:" || protocol === "https:") &&
+    !username &&
+    !password &&
+    !search &&
+    !hash &&
+    pathname === "/"
+  );
+}
+
 const envSchema = z.object({
   PORT: z.preprocess(blankToUndefined, z.coerce.number().int().min(1).max(65_535).default(4820)),
   HOST: z.string().min(1).default("0.0.0.0"),
@@ -141,7 +173,93 @@ const envSchema = z.object({
   LOG_LEVEL: z.preprocess(blankToUndefined, z.enum(["debug", "info", "warn", "error"]).default("info")),
   /** Log format: text for people or json for log collectors (default text). */
   LOG_FORMAT: z.preprocess(blankToUndefined, z.enum(["text", "json"]).default("text")),
+  /** Where new files go; not set turns files off. */
+  FILE_STORAGE: z.preprocess(blankToUndefined, z.enum(["local", "s3"]).optional()),
+  FILES_DIR: optionalDirectoryString,
+  S3_BUCKET: optionalText,
+  S3_REGION: optionalText,
+  S3_ENDPOINT: z.preprocess(
+    blankToUndefined,
+    z
+      .string()
+      .trim()
+      .refine(
+        isEndpoint,
+        "must be an http or https address without a path, for example https://s3.example.com",
+      )
+      .transform((value) => new URL(value).origin)
+      .optional(),
+  ),
+  S3_ACCESS_KEY_ID: optionalText,
+  S3_SECRET_ACCESS_KEY: optionalText,
+  /** Set it for buckets that are named in the path; that is the default with an S3_ENDPOINT. */
+  S3_FORCE_PATH_STYLE: z.preprocess(blankToUndefined, booleanEnv(false).optional()),
+  S3_PREFIX: z.preprocess(
+    (value) => (typeof value === "string" ? value.trim().replace(/^\/+|\/+$/g, "") : value),
+    z
+      .string()
+      .regex(/^[\w./-]*$/, "use only letters, numbers, dots, dashes, underscores and slashes")
+      .refine((value) => !value.split("/").includes(".."), "must not contain ..")
+      .default(""),
+  ),
+  MAX_FILE_SIZE_MB: megabytesEnv,
+  WORKSPACE_STORAGE_MB: megabytesEnv,
 });
+
+export type FileStorageKind = "local" | "s3";
+export type S3Config = {
+  bucket: string;
+  region: string;
+  endpoint: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  forcePathStyle: boolean;
+  /** Empty, or ends with a slash. */
+  prefix: string;
+};
+export type FilesConfig = {
+  /** Where new files go; null when files are off. */
+  storage: FileStorageKind | null;
+  /** Both places can be set, so that files from before a change of `storage` are still found. */
+  local: { dir: string } | null;
+  s3: S3Config | null;
+  /** Null means no limit. */
+  maxFileBytes: number | null;
+  workspaceBytes: number | null;
+};
+
+/** Says what is missing for the chosen storage; a place that is not the chosen one may be left out. */
+function filesConfigOf(data: z.infer<typeof envSchema>): FilesConfig {
+  if (data.FILE_STORAGE === "local" && !data.FILES_DIR) {
+    throw new Error(
+      "FILES_DIR: FILE_STORAGE=local needs the folder to keep files in, for example /data/files",
+    );
+  }
+  const needed = ["S3_BUCKET", "S3_ACCESS_KEY_ID", "S3_SECRET_ACCESS_KEY"] as const;
+  const absent = needed.filter((name) => !data[name]);
+  if (absent.length && (data.FILE_STORAGE === "s3" || data.S3_BUCKET)) {
+    throw new Error(`${absent.join(", ")}: needed to keep files in S3`);
+  }
+  const region = data.S3_REGION ?? "us-east-1";
+  return {
+    storage: data.FILE_STORAGE ?? null,
+    local: data.FILES_DIR ? { dir: data.FILES_DIR } : null,
+    s3:
+      data.S3_BUCKET && data.S3_ACCESS_KEY_ID && data.S3_SECRET_ACCESS_KEY
+        ? {
+            bucket: data.S3_BUCKET,
+            region,
+            endpoint: data.S3_ENDPOINT ?? `https://s3.${region}.amazonaws.com`,
+            accessKeyId: data.S3_ACCESS_KEY_ID,
+            secretAccessKey: data.S3_SECRET_ACCESS_KEY,
+            forcePathStyle: data.S3_FORCE_PATH_STYLE ?? data.S3_ENDPOINT !== undefined,
+            prefix: data.S3_PREFIX ? `${data.S3_PREFIX}/` : "",
+          }
+        : null,
+    maxFileBytes: data.MAX_FILE_SIZE_MB ?? null,
+    workspaceBytes: data.WORKSPACE_STORAGE_MB ?? null,
+  };
+}
 
 export type Config = {
   port: number;
@@ -159,6 +277,7 @@ export type Config = {
   migrationsDir?: string;
   logLevel: LogLevel;
   logFormat: LogFormat;
+  files: FilesConfig;
 };
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): Config {
@@ -170,6 +289,12 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     throw new Error(`Invalid environment configuration: ${issues}`);
   }
   const data = parsed.data;
+  let files: FilesConfig;
+  try {
+    files = filesConfigOf(data);
+  } catch (err) {
+    throw new Error(`Invalid environment configuration: ${err instanceof Error ? err.message : String(err)}`);
+  }
   return {
     port: data.PORT,
     host: data.HOST,
@@ -186,6 +311,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     migrationsDir: data.MIGRATIONS_DIR,
     logLevel: data.LOG_LEVEL,
     logFormat: data.LOG_FORMAT,
+    files,
   };
 }
 

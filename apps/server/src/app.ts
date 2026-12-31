@@ -1,13 +1,13 @@
 import { randomBytes } from "node:crypto";
-import type { Db } from "@taskboard/core";
+import { type Db, FileStore, Storages } from "@taskboard/core";
 import "./accountState";
 import { LoginThrottle } from "@taskboard/platform";
 import { Hono, type MiddlewareHandler } from "hono";
 import { compress } from "hono/compress";
 import { cors } from "hono/cors";
 import { etag, RETAINED_304_HEADERS } from "hono/etag";
-import { createAuthMiddleware } from "./auth";
-import { endsConnection } from "./body";
+import { createAuthMiddleware, isFileAddress } from "./auth";
+import { answerEarly, endsConnection } from "./body";
 import type { EventHub } from "./events";
 import { type AppEnv, errorBody, mapError } from "./http";
 import { log, loggedPath, runWithRequest, withRequestId } from "./log";
@@ -19,6 +19,7 @@ import { authRoutes } from "./routes/auth";
 import { boardRoutes } from "./routes/boards";
 import { commentRoutes } from "./routes/comments";
 import { eventRoutes } from "./routes/events";
+import { attachmentRoutes, fileRoutes } from "./routes/files";
 import { labelRoutes } from "./routes/labels";
 import { memberRoutes } from "./routes/members";
 import { propertyRoutes } from "./routes/properties";
@@ -41,6 +42,8 @@ export type CreateAppDeps = {
   nameThrottle?: LoginThrottle;
   accountThrottle?: LoginThrottle;
   events: EventHub;
+  /** Where uploaded files go; without it files are off. */
+  files?: FileStore;
   /** Cookie Secure flag; set when served over HTTPS. */
   secureCookies?: boolean;
   /** Number of reverse-proxy hops to trust for client IP, cookies and request origin (0 = none). */
@@ -87,6 +90,14 @@ export async function createApp(deps: CreateAppDeps) {
   const secureCookies = deps.secureCookies ?? false;
   const trustProxy = deps.trustProxy ?? 0;
 
+  const files =
+    deps.files ??
+    new FileStore({
+      storages: new Storages({ storage: null, local: null, s3: null }),
+      maxFileBytes: null,
+      workspaceBytes: null,
+    });
+
   const publish = createPublisher({ db, events });
 
   const app = new Hono<AppEnv>();
@@ -124,6 +135,8 @@ export async function createApp(deps: CreateAppDeps) {
   // next person there could read it. Whoever keeps an ETag themselves still gets a 304.
   app.use("/api/v1/*", async (c, next) => {
     await next();
+    // A file says itself that it must be asked for each time; it is too large to send again for that.
+    if (isFileAddress(c.req.path) && (c.res.ok || c.res.status === 304)) return;
     c.res.headers.set("Cache-Control", "no-store");
   });
 
@@ -139,6 +152,7 @@ export async function createApp(deps: CreateAppDeps) {
           "X-Taskboard",
           "X-Taskboard-Client",
           "Idempotency-Key",
+          "X-Filename",
         ],
         allowMethods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"],
         exposeHeaders: ["X-Request-Id"],
@@ -148,26 +162,27 @@ export async function createApp(deps: CreateAppDeps) {
 
   app.use("/api/v1/*", createAuthMiddleware({ db, now, events, secureCookies, trustProxy }));
 
-  // Compress JSON API and static responses. The SSE stream and MCP endpoint must stream untouched.
+  // Compress JSON API and static responses. The SSE stream, files and MCP endpoint must stream untouched.
   const compressResponses: MiddlewareHandler = compress();
   app.use("*", (c, next) => {
     const path = c.req.path;
-    if (isEventStream(path) || path === "/mcp" || path.startsWith("/mcp/")) return next();
+    if (isEventStream(path) || isFileAddress(path) || path === "/mcp" || path.startsWith("/mcp/"))
+      return next();
     return compressResponses(c, next);
   });
 
-  // ETag / 304 for GET /api/v1/*, except the SSE stream. Keep Set-Cookie on 304 responses.
+  // ETag / 304 for GET /api/v1/*, except the SSE stream and files. Keep Set-Cookie on 304 responses.
   const etagResponses: MiddlewareHandler = etag({
     retainedHeaders: [...RETAINED_304_HEADERS, "set-cookie"],
   });
   app.use("/api/v1/*", (c, next) => {
-    if (isEventStream(c.req.path)) return next();
+    if (isEventStream(c.req.path) || isFileAddress(c.req.path)) return next();
     return etagResponses(c, next);
   });
 
   app.get("/healthz", (c) => c.json({ ok: true }));
 
-  app.all("/mcp", (c) => handleMcpRequest(c.req.raw, { db, now, events, trustProxy }));
+  app.all("/mcp", (c) => handleMcpRequest(c.req.raw, { db, now, events, trustProxy, files }));
 
   app.route(
     "/api/v1",
@@ -189,12 +204,14 @@ export async function createApp(deps: CreateAppDeps) {
       trustProxy,
       events,
       publish,
+      files,
     }),
   );
   const account = { db, now, events, publish };
   app.route("/api/v1", ownSettingsRoutes(account));
   app.route("/api/v1", ownWorkspaceRoutes(account));
   app.route("/api/v1", serverRoutes(account));
+  app.route("/api/v1", fileRoutes({ files, corsOrigin: deps.corsOrigin }));
 
   // Everything in a workspace; the sign-in check has found it and made the context for it.
   for (const routes of [
@@ -208,6 +225,7 @@ export async function createApp(deps: CreateAppDeps) {
     labelRoutes,
     propertyRoutes,
     taskRoutes,
+    attachmentRoutes({ files }),
     commentRoutes,
     activityRoutes,
     agentChangeRoutes,
@@ -224,7 +242,7 @@ export async function createApp(deps: CreateAppDeps) {
     return c.json(errorBody({ status: 404, code: "not_found", message: "Not found" }), 404);
   });
 
-  app.onError((err, c) => {
+  app.onError(async (err, c) => {
     const mapping = mapError(err);
     let res: Response;
     if (mapping.status >= 500) {
@@ -232,8 +250,10 @@ export async function createApp(deps: CreateAppDeps) {
       res = c.json(errorBody({ ...mapping, message: withRequestId(mapping.message) }), mapping.status);
     } else {
       res = c.json(errorBody(mapping), mapping.status);
-      if (endsConnection(mapping.status)) res.headers.set("Connection", "close");
     }
+    // The rest of a file may still be on its way.
+    if (c.get("signInAgain")) return await answerEarly(res, c.req.raw);
+    if (endsConnection(mapping.status)) res.headers.set("Connection", "close");
     return res;
   });
 

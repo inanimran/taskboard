@@ -1,13 +1,13 @@
 import type { Db } from "@taskboard/database";
 import { serverIdempotencyKeys } from "@taskboard/database/schema";
 import { useTestDb } from "@taskboard/database/testing";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { onceOnServer, purgeServerIdempotencyKeys } from "./idempotency";
 
 const T0 = new Date("2026-01-02T03:04:05.000Z");
 
 /** A create that counts how often it really ran. */
-function maker(db: Db) {
+function maker(db: Db, during: () => Promise<void> = async () => {}) {
   const made: string[] = [];
   const run = (key: string | undefined, opts: { userId?: string; request?: unknown; gone?: boolean } = {}) =>
     onceOnServer(
@@ -20,8 +20,10 @@ function maker(db: Db) {
         now: T0,
       },
       async () => {
-        made.push(`id-${made.length + 1}`);
-        return { id: made.at(-1) as string };
+        const id = `id-${made.length + 1}`;
+        made.push(id);
+        await during();
+        return { id };
       },
       async (_db, id) => (opts.gone ? null : { id }),
     );
@@ -30,9 +32,19 @@ function maker(db: Db) {
 
 it("runs a create once per person and key, also when both come at once", async () => {
   const { db } = await useTestDb();
-  const { made, run } = maker(db);
-  const both = await Promise.all([run("k"), run("k")]);
-  expect(both).toEqual([{ id: "id-1" }, { id: "id-1" }]);
+  let second: ReturnType<typeof run> | undefined;
+  const { made, run } = maker(db, async () => {
+    if (second !== undefined) return;
+    // The first one is in the middle of it now, and goes on once the other waits for it.
+    second = run("k");
+    second.catch(() => {});
+    await vi.waitFor(async () => {
+      const { rows } = await db.execute("select 1 from pg_locks where locktype = 'advisory' and not granted");
+      expect(rows).toHaveLength(1);
+    });
+  });
+  expect(await run("k")).toEqual({ id: "id-1" });
+  expect(await second).toEqual({ id: "id-1" });
   expect(await run("k")).toEqual({ id: "id-1" });
   await run("k", { userId: "blair" });
   await run(undefined);

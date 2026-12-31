@@ -426,6 +426,8 @@ export const calendarQuerySchema = z
 
 export const moveTaskToDaySchema = z.object({ day: dateStringSchema }).strict();
 
+export const fileAttachSchema = z.object({ fileId: z.string().min(1).max(100) }).strict();
+
 export const trashQuerySchema = z
   .object({
     type: z.enum(TRASH_TYPES).optional(),

@@ -263,7 +263,8 @@ export async function createTestDb(): Promise<TestDb> {
     created = true;
     const url = databaseUrlFor(name);
     const db = await openDb(url, {
-      max: 2,
+      // Like a real server. With fewer, core lets one write run at a time and no test ever sees a race.
+      max: 10,
       idleTimeoutMillis: 50,
       allowExitOnIdle: true,
       connectionTimeoutMillis: 3_000,

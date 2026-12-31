@@ -8,6 +8,7 @@ import { daysBetweenDays, splitDue } from "../time";
 import type { NewRow } from "../workspaceDb";
 import { firstStage } from "./boards";
 import { emitDependencyNeighborUpdates } from "./dependencies";
+import { copyTaskFiles } from "./files";
 import { lockForRemoval, lockFound, lockSubtree, lockTask } from "./locks";
 import { reminderStateFor } from "./reminders";
 import {
@@ -678,6 +679,7 @@ async function spawnNext(ctx: Ctx, taskId: string, nowDate: Date): Promise<Task 
   await insertMany(ctx, schema.taskLabels, labelRows);
   await insertMany(ctx, schema.taskPropertyValues, propertyRows);
   await insertMany(ctx, schema.taskMentions, mentionRows);
+  await copyTaskFiles(ctx, newOf);
   await insertMany(ctx, schema.taskActivity, activityRows);
   for (const change of changes) {
     emitChange(ctx, { entity: "task", id: change.id, boardId: change.boardId, action: "created" });

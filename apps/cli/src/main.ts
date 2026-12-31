@@ -2,11 +2,13 @@
 import { readFileSync } from "node:fs";
 import { printHelp } from "./args";
 import * as add from "./commands/add";
+import * as attach from "./commands/attach";
 import * as boards from "./commands/boards";
 import * as comment from "./commands/comment";
 import * as comments from "./commands/comments";
 import * as done from "./commands/done";
 import * as edit from "./commands/edit";
+import * as files from "./commands/files";
 import * as home from "./commands/home";
 import * as login from "./commands/login";
 import * as ls from "./commands/ls";
@@ -19,6 +21,7 @@ import * as show from "./commands/show";
 import * as users from "./commands/users";
 import * as workspaces from "./commands/workspaces";
 import { describeError, UsageError } from "./errors";
+import { printableText } from "./format";
 
 type Command = {
   run: (args: string[]) => Promise<unknown>;
@@ -39,6 +42,8 @@ const COMMANDS: Record<string, Command> = {
   rm,
   comment,
   comments,
+  attach,
+  files,
   prompt,
   home,
   users,
@@ -62,6 +67,8 @@ Commands:
   rm         Delete a task
   comment    Add a comment
   comments   List comments
+  attach     Attach files to a task
+  files      List, download or remove files
   prompt     Print a ready-to-paste prompt for an agent
   home       Overdue / today / upcoming summary
   users      List people who can be assigned tasks
@@ -170,7 +177,8 @@ async function main(argv: string[]): Promise<number> {
     return typeof result === "number" ? result : 0;
   } catch (err) {
     const { message, exitCode } = describeError(err);
-    process.stderr.write(`error: ${message}\n`);
+    // What the server says may repeat what somebody wrote.
+    process.stderr.write(`error: ${printableText(message)}\n`);
     return exitCode;
   }
 }

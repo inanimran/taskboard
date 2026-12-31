@@ -52,6 +52,7 @@ import type {
   NewPropertyInput,
   NewStageInput,
   NewTask,
+  OpenedFile,
   OwnerCandidate,
   OwnSettings,
   OwnSettingsPatch,
@@ -66,9 +67,11 @@ import type {
   SetupStatus,
   StageDeleteInput,
   StagePatch,
+  StreamedFile,
   SubscribeOptions,
   Task,
   TaskActivityEntry,
+  TaskAttachment,
   TaskBreadcrumbItem,
   TaskBulkInput,
   TaskBulkResult,
@@ -86,6 +89,8 @@ import type {
   TrashListResult,
   TrashQuery,
   UpdateAccountInput,
+  UploadedFile,
+  UploadOptions,
   UserListItem,
   UsernameChangeInput,
   UserRole,
@@ -155,6 +160,21 @@ function commentFromDetails(details: unknown): TaskComment | undefined {
   return typeof (comment as { id?: unknown }).id === "string" ? (comment as TaskComment) : undefined;
 }
 
+/** The error a refused request stands for, from its status and what came with it. */
+function refusalOf(status: number, payload: unknown): TaskboardApiError {
+  const error = (payload as { error?: { code?: unknown; message?: unknown; details?: unknown } } | undefined)
+    ?.error;
+  const code = typeof error?.code === "string" ? error.code : "unknown";
+  const message = typeof error?.message === "string" ? error.message : `Request failed with status ${status}`;
+  const details = error?.details;
+  if (code === "stale_write") {
+    const task = taskFromDetails(details);
+    const comment = commentFromDetails(details);
+    if (task || comment) return new StaleWriteError(status, message, details, task, comment);
+  }
+  return new TaskboardApiError(status, code, message, details);
+}
+
 type QueryValue = string | number | boolean | null | undefined;
 
 function buildQuery(query?: object): string {
@@ -221,24 +241,7 @@ export function createClient(options: ClientOptions) {
           payload = text;
         }
       }
-      if (!response.ok) {
-        const error = (
-          payload as { error?: { code?: unknown; message?: unknown; details?: unknown } } | undefined
-        )?.error;
-        const code = typeof error?.code === "string" ? error.code : "unknown";
-        const message =
-          typeof error?.message === "string"
-            ? error.message
-            : `Request failed with status ${response.status}`;
-        const details = error?.details;
-        if (code === "stale_write") {
-          const task = taskFromDetails(details);
-          const comment = commentFromDetails(details);
-          if (task) throw new StaleWriteError(response.status, message, details, task, comment);
-          if (comment) throw new StaleWriteError(response.status, message, details, undefined, comment);
-        }
-        throw new TaskboardApiError(response.status, code, message, details);
-      }
+      if (!response.ok) throw refusalOf(response.status, payload);
       return payload as T;
     } catch (err) {
       if (err instanceof TaskboardApiError) throw err;
@@ -259,6 +262,106 @@ export function createClient(options: ClientOptions) {
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
+  }
+
+  /**
+   * Sends a file as it is. There is no time limit, because a large one may take hours; `signal` ends
+   * it. Only XMLHttpRequest can tell how far it is, so `onProgress` is not called elsewhere.
+   */
+  async function sendFile(
+    path: string,
+    file: Blob | StreamedFile,
+    opts: UploadOptions,
+  ): Promise<UploadedFile> {
+    const url = `${api}${path}${buildQuery({ attach: opts.attach ?? true })}`;
+    const name = opts.name ?? (file as { name?: string }).name ?? "file";
+    const headers: Record<string, string> = {
+      Accept: "application/json",
+      "X-Taskboard": "1",
+      "X-Filename": encodeURIComponent(name.replace(/\p{Cs}/gu, "")),
+      "Content-Type": "application/octet-stream",
+    };
+    const body = "stream" in file && typeof file.stream !== "function" ? file.stream : (file as Blob);
+    if (!(body instanceof Blob) && file.size !== undefined) headers["Content-Length"] = String(file.size);
+    if (opts.idempotencyKey !== undefined) headers["Idempotency-Key"] = opts.idempotencyKey;
+    if (token) headers.Authorization = `Bearer ${token}`;
+    if (clientId) headers["X-Taskboard-Client"] = clientId;
+    const lost = (message: string) =>
+      new TaskboardApiError(0, "network", message, undefined, undefined, undefined, root);
+    const cancelled = () => new TaskboardApiError(0, "cancelled", "The upload was cancelled");
+    const { signal, onProgress } = opts;
+    if (signal?.aborted) throw cancelled();
+
+    let status: number;
+    let text: string;
+    if (onProgress && body instanceof Blob && typeof XMLHttpRequest !== "undefined") {
+      [status, text] = await new Promise<[number, string]>((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        const abort = () => request.abort();
+        signal?.addEventListener("abort", abort);
+        request.onloadend = () => signal?.removeEventListener("abort", abort);
+        request.onload = () => resolve([request.status, request.responseText]);
+        request.onerror = () => reject(lost("The upload was interrupted"));
+        request.onabort = () => reject(cancelled());
+        request.upload.onprogress = ({ loaded, total }) => onProgress(loaded, total);
+        request.open("POST", url);
+        request.withCredentials = true;
+        for (const [key, value] of Object.entries(headers)) request.setRequestHeader(key, value);
+        request.send(body);
+      });
+    } else {
+      try {
+        const init = { method: "POST", headers, credentials: "include" as const, body, duplex: "half" };
+        const response = await fetchImpl(url, signal ? { ...init, signal } : init);
+        status = response.status;
+        text = await response.text();
+      } catch (err) {
+        if (signal?.aborted) throw cancelled();
+        if (err instanceof TaskboardApiError) throw err;
+        throw lost(err instanceof Error ? err.message : "Network request failed");
+      }
+    }
+    let payload: unknown;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      payload = undefined;
+    }
+    if (status < 200 || status > 299) throw refusalOf(status, payload);
+    return payload as UploadedFile;
+  }
+
+  /** Asks for the contents of a file, which then arrive as fast as they are read. */
+  async function openFile(id: string, signal?: AbortSignal): Promise<OpenedFile> {
+    const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+    const lost = (message: string) =>
+      new TaskboardApiError(0, "network", message, undefined, undefined, undefined, root);
+    let response: Response;
+    try {
+      const init = { headers, credentials: "include" as const };
+      const url = `${api}/files/${enc(id)}?download=true`;
+      response = await fetchImpl(url, signal ? { ...init, signal } : init);
+    } catch (err) {
+      if (signal?.aborted) throw new TaskboardApiError(0, "cancelled", "The download was cancelled");
+      if (err instanceof TaskboardApiError) throw err;
+      throw lost(err instanceof Error ? err.message : "Network request failed");
+    }
+    if (!response.ok) throw refusalOf(response.status, await response.json().catch(() => undefined));
+    const { headers: answer } = response;
+    const encoded = /filename\*=UTF-8''([^;]+)/.exec(answer.get("content-disposition") ?? "")?.[1];
+    let name = "file";
+    try {
+      name = decodeURIComponent(encoded ?? name);
+    } catch {
+      // Something in between changed it; the file is still the right one.
+    }
+    const size = answer.get("content-length");
+    return {
+      name,
+      size: size === null ? null : Number(size),
+      sha256: /"([0-9a-f]{64})"/.exec(answer.get("etag") ?? "")?.[1] ?? null,
+      body: response.body ?? new Blob([]).stream(),
+    };
   }
 
   /**
@@ -681,6 +784,27 @@ export function createClient(options: ClientOptions) {
         get: (query?: HomeQuery) => inside<HomeTaskGroups>("/home", { query }),
       },
 
+      files: {
+        /** Uploads a file for a task; with `attach: false` the caller links to it in a text. */
+        upload: async (taskIdOrKey: string, file: Blob | StreamedFile, opts: UploadOptions = {}) =>
+          await sendFile(`${await base()}/tasks/${enc(taskIdOrKey)}/files`, file, opts),
+        /** The contents of a file of this workspace. */
+        open: async (id: string, signal?: AbortSignal) => {
+          // Says first when the key is for another workspace than the one that is meant.
+          const path = await base();
+          if (path !== `/workspaces/${OWN_WORKSPACE}`) await request(path);
+          return await openFile(id, signal);
+        },
+        /** Attaches a file that is here already, such as one from another task. */
+        attach: (taskIdOrKey: string, fileId: string) =>
+          inside<TaskAttachment>(`/tasks/${enc(taskIdOrKey)}/attachments`, {
+            method: "POST",
+            body: { fileId },
+          }),
+        removeAttachment: (id: string) => inside<void>(`/attachments/${enc(id)}`, { method: "DELETE" }),
+        restoreAttachment: (id: string) =>
+          inside<RestoreResult>(`/attachments/${enc(id)}/restore`, { method: "POST" }),
+      },
       trash: {
         list: (query?: TrashQuery) => inside<TrashListResult>("/trash", { query }),
         restore: (batchId: string) =>

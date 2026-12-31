@@ -3,6 +3,8 @@ export * from "./boardProperties";
 export * from "./boardStages";
 export * from "./boards";
 export { jsonText } from "./columns";
+export * from "./fileRefs";
+export * from "./files";
 export * from "./idempotencyKeys";
 export * from "./labels";
 export * from "./passwordResetLinks";

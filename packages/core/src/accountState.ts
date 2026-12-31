@@ -7,7 +7,7 @@ import {
   type RequestScopeOptions,
   type StoredWorkspace,
 } from "@taskboard/platform/timezone";
-import { eq, sql } from "drizzle-orm";
+import { eq, type SQLWrapper, sql } from "drizzle-orm";
 import type { CtxWorkspace } from "./ctx";
 import { serverDb, workspaceDb } from "./workspaceDb";
 
@@ -48,28 +48,44 @@ export const OWN_WORKSPACE = "_self";
 
 /**
  * SQL columns for an account's own time zone and the workspace a request names, for the sign-in
- * lookup. `ref` is its address or id. A key only ever finds the workspace it is for, and without a
- * `ref` that one.
+ * lookup. `ref` is its address or id, or a file in it. A key only ever finds the workspace it is for,
+ * and without a `ref` that one.
  */
-export function requestScopeSql(ref: string | null): NonNullable<RequestScopeOptions["scopeSql"]> {
+export function requestScopeSql(
+  ref: string | { file: string } | null,
+): NonNullable<RequestScopeOptions["scopeSql"]> {
   return (userId, keyWorkspaceId) => {
+    if (typeof ref === "object" && ref !== null) {
+      const { file } = ref;
+      return scopeColumns(userId, {
+        which: sql`exists (select 1 from files f where f.workspace_id = w.id and f.id = ${file})
+          ${keyWorkspaceId ? sql`and w.id = ${keyWorkspaceId}` : sql``}`,
+      });
+    }
     const named = ref === null ? sql`false` : sql`(w.id = ${ref} or lower(w.slug) = lower(${ref}))`;
     const which = !keyWorkspaceId
       ? named
       : ref === null || ref === OWN_WORKSPACE
         ? sql`w.id = ${keyWorkspaceId}`
         : sql`w.id = ${keyWorkspaceId} and ${named}`;
-    return {
-      personal: sql<string | null>`(select us.timezone from user_settings us where us.user_id = ${userId})`,
-      workspace: sql<StoredWorkspace | null>`(
-        select json_build_object('id', w.id, 'slug', w.slug, 'name', w.name, 'timezone', w.timezone,
-          'role', m.role, 'archived', w.archived_at is not null)
-        from workspace_members m join workspaces w on w.id = m.workspace_id
-        where m.user_id = ${userId} and ${which}
-        order by (w.id = ${ref ?? ""}) desc
-        limit 1
-      )`,
-    };
+    return scopeColumns(userId, { which, first: sql`(w.id = ${ref ?? ""}) desc` });
+  };
+}
+
+function scopeColumns(
+  userId: SQLWrapper,
+  { which, first = sql`w.id` }: { which: SQLWrapper; first?: SQLWrapper },
+) {
+  return {
+    personal: sql<string | null>`(select us.timezone from user_settings us where us.user_id = ${userId})`,
+    workspace: sql<StoredWorkspace | null>`(
+      select json_build_object('id', w.id, 'slug', w.slug, 'name', w.name, 'timezone', w.timezone,
+        'role', m.role, 'archived', w.archived_at is not null)
+      from workspace_members m join workspaces w on w.id = m.workspace_id
+      where m.user_id = ${userId} and ${which}
+      order by ${first}
+      limit 1
+    )`,
   };
 }
 

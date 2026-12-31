@@ -140,3 +140,62 @@ describe("CORS_ORIGIN", () => {
     }
   });
 });
+
+describe("file settings", () => {
+  const S3 = { S3_BUCKET: "files", S3_ACCESS_KEY_ID: "id", S3_SECRET_ACCESS_KEY: "very-secret" };
+  const filesOf = (env: Record<string, string>) => loadConfig({ DATABASE_URL: DB, ...env }).files;
+
+  it("are off, without any limit, unless they are set", () => {
+    const off = { storage: null, local: null, s3: null, maxFileBytes: null, workspaceBytes: null };
+    expect(filesOf({})).toEqual(off);
+    expect(filesOf({ FILE_STORAGE: " ", FILES_DIR: "", MAX_FILE_SIZE_MB: " " })).toEqual(off);
+  });
+
+  it("name what the chosen storage still needs, and never a secret", () => {
+    expect(() => filesOf({ FILE_STORAGE: "local" })).toThrow(/FILES_DIR.*\/data\/files/);
+    expect(() => filesOf({ FILE_STORAGE: "s3" })).toThrow(
+      /S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY/,
+    );
+    expect(() => filesOf({ ...S3, FILE_STORAGE: "s3", S3_ACCESS_KEY_ID: "" })).toThrow(
+      /^(?!.*very-secret).*S3_ACCESS/,
+    );
+    expect(() => filesOf({ FILE_STORAGE: "disk" })).toThrow(/FILE_STORAGE/);
+    expect(() => filesOf({ FILES_DIR: " /data " })).toThrow(/FILES_DIR.*spaces/);
+  });
+
+  it("read both places, so that files stay found after a change", () => {
+    const files = filesOf({ ...S3, FILE_STORAGE: "s3", FILES_DIR: "/data/files" });
+    expect(files).toMatchObject({ storage: "s3", local: { dir: "/data/files" } });
+    expect(files.s3).toMatchObject({
+      endpoint: "https://s3.us-east-1.amazonaws.com",
+      forcePathStyle: false,
+      prefix: "",
+    });
+  });
+
+  it("read another S3 service, with its own way to name buckets", () => {
+    const other = { ...S3, FILE_STORAGE: "s3", S3_ENDPOINT: "http://store:9000/", S3_PREFIX: "/team/files/" };
+    expect(filesOf(other).s3).toMatchObject({
+      endpoint: "http://store:9000",
+      forcePathStyle: true,
+      prefix: "team/files/",
+    });
+    expect(filesOf({ ...other, S3_FORCE_PATH_STYLE: "false" }).s3?.forcePathStyle).toBe(false);
+    for (const S3_ENDPOINT of ["store:9000", "ftp://store", "http://u:p@store", "http://store/path"]) {
+      expect(() => filesOf({ ...other, S3_ENDPOINT })).toThrow(/S3_ENDPOINT/);
+    }
+    for (const S3_PREFIX of ["a b", "a/../b", "ü"]) {
+      expect(() => filesOf({ ...other, S3_PREFIX })).toThrow(/S3_PREFIX/);
+    }
+  });
+
+  it("read limits in megabytes", () => {
+    const limits = filesOf({ MAX_FILE_SIZE_MB: "25", WORKSPACE_STORAGE_MB: "5000" });
+    expect(limits).toMatchObject({ maxFileBytes: 25 * 1024 * 1024, workspaceBytes: 5000 * 1024 * 1024 });
+    for (const value of ["0", "-1", "1.5", "lots"]) {
+      expect(() => filesOf({ MAX_FILE_SIZE_MB: value })).toThrow(
+        /MAX_FILE_SIZE_MB: .*Leave it empty for no limit/,
+      );
+    }
+  });
+});

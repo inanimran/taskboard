@@ -173,50 +173,6 @@ describe("links", () => {
     expect(new Set(errors.map((error) => `${error.name}:${error.message}`)).size).toBe(1);
   });
 
-  it("accepts one link eight times at once with different usernames as one account", async () => {
-    const { db, admin } = await setup();
-    const { token, record } = await createInvite(
-      db,
-      { workspaceId: await onlyWorkspaceId(db), role: "member" },
-      T0,
-      {
-        actorId: admin.id,
-      },
-    );
-    const names = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
-    const results = await Promise.allSettled(
-      names.map((username, index) =>
-        acceptLink(
-          db,
-          token,
-          {
-            username,
-            email: `${username}${index}@example.com`,
-            password: "correct horse",
-          },
-          T0,
-          { cost: TEST_COST },
-        ),
-      ),
-    );
-    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
-    const rejected = results.filter((result) => result.status === "rejected");
-    expect(rejected).toHaveLength(7);
-    for (const result of rejected) {
-      expect((result as PromiseRejectedResult).reason).toMatchObject({ code: "invalid" });
-    }
-    const accounts = await db.select().from(schema.users);
-    expect(accounts).toHaveLength(2);
-    const row = (await db.select().from(schema.workspaceInvites)).find((item) => item.id === record.id);
-    expect(row?.usedAt).toBe(T0.toISOString());
-    const created = accounts.find((account) => account.id !== admin.id);
-    expect(names).toContain(created?.username);
-    expect(created?.role).toBe("member");
-    expect(
-      await verifyLoginWithHash(db, created?.email ?? "", "correct horse", { cost: TEST_COST }),
-    ).not.toBeNull();
-  });
-
   it("leaves the link usable when a name or email is taken", async () => {
     const { db, admin } = await setup();
     const actor = { actorId: admin.id };

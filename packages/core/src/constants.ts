@@ -15,7 +15,7 @@ export const BUILT_IN_DEFAULT_STAGES: readonly DefaultStage[] = DEFAULT_STAGE_NA
   color: null,
 }));
 
-export const TRASH_TYPES = ["board", "stage", "task", "comment"] as const;
+export const TRASH_TYPES = ["board", "stage", "task", "comment", "attachment"] as const;
 export type TrashType = (typeof TRASH_TYPES)[number];
 
 export const PROPERTY_TYPES = [

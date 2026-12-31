@@ -10,6 +10,7 @@ import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import * as agentSeen from "./agentSeen";
 import { accountsDb, type Ctx, createCtx, tx } from "./ctx";
+import { fileLinkOf } from "./fileLinks";
 import * as activity from "./services/activity";
 import * as activityFeed from "./services/activityFeed";
 import * as agentActivity from "./services/agentActivity";
@@ -24,6 +25,8 @@ import * as commentAccess from "./services/commentAccess";
 import * as comments from "./services/comments";
 import * as completion from "./services/completion";
 import * as dependencies from "./services/dependencies";
+import * as fileStore from "./services/fileStore";
+import * as files from "./services/files";
 import * as home from "./services/home";
 import * as idempotency from "./services/idempotency";
 import * as labels from "./services/labels";
@@ -48,6 +51,8 @@ import * as undo from "./services/undo";
 import * as util from "./services/util";
 import * as settings from "./settings";
 import * as sharedSettings from "./sharedSettings";
+import { storageKeyOf } from "./storage";
+import { createTestFiles } from "./testing";
 
 /**
  * Every statement that was sent while this file ran, to see at the end that no raw SQL was missed.
@@ -90,6 +95,8 @@ const MODULES = {
   comments,
   completion,
   dependencies,
+  files,
+  fileStore,
   home,
   mentions,
   queries,
@@ -122,7 +129,7 @@ const MODULES = {
 };
 
 /** Files with a context but no service: the start of the package, and helpers for tests and requests. */
-const OUTSIDE = new Set(["index.ts", "testing.ts", "accountState.ts", "ownSettings.ts"]);
+const OUTSIDE = new Set(["index.ts", "testing.ts", "raceTesting.ts", "accountState.ts", "ownSettings.ts"]);
 
 /** Functions that only work with what they are given and never reach the database. */
 const PURE = new Set([
@@ -132,6 +139,7 @@ const PURE = new Set([
   "reminders.reminderStateAfterEdit",
   "reminders.reminderStateFor",
   "boards.firstStage",
+  "files.toTaskFile",
   "idempotency.idempotencyHash",
   "properties.normalizePropertyValue",
   "properties.propertyChangesOf",
@@ -183,6 +191,9 @@ const refsOf = (of: "a" | "b" | "x") => ({
   batch: `batch-${of}`,
   activity: `activity-${of}`,
   idempotencyKey: `idem-${of}`,
+  file: `00000000-0000-4000-8000-00000000000${of === "x" ? "f" : of}`,
+  attachment: `attachment-${of}`,
+  trashedAttachment: `goneattachment-${of}`,
 });
 type Refs = ReturnType<typeof refsOf>;
 
@@ -319,6 +330,29 @@ async function fill(ctx: Ctx, of: "a" | "b", twin = false): Promise<void> {
     { ...mention, id: `mention-${of}`, sourceTaskId: r.child },
     { ...mention, id: `mention2-${of}`, sourceTaskId: r.dueTask, sourceCommentId: `reply-${of}` },
   ]);
+  await ws.insert(schema.files).values({
+    id: r.file,
+    status: "ready",
+    storage: "local",
+    name: named(`secret ${of}.txt`),
+    size: twin ? 9 : 5,
+    createdBy: "someone",
+    createdByUserId: r.user,
+    createdAt: AT,
+  });
+  const ref = { fileId: r.file, createdBy: "someone", createdByUserId: r.user, createdAt: AT };
+  await ws.insert(schema.fileRefs).values([
+    { ...ref, id: r.attachment, taskId: r.task, place: "task" },
+    { ...ref, id: `noted-${of}`, taskId: twin ? r.doneTask : r.child, place: "notes" },
+    { ...ref, id: `said-${of}`, taskId: r.dueTask, commentId: r.reply, place: "comment" },
+    {
+      ...ref,
+      id: r.trashedAttachment,
+      taskId: r.dueTask,
+      place: "task",
+      ...gone(`attachment:${r.trashedAttachment}`),
+    },
+  ]);
   await ws.insert(schema.taskActivity).values({
     id: r.activity,
     taskId: r.task,
@@ -420,7 +454,6 @@ const rowOf = async (ctx: Ctx, refs: Refs): Promise<shared.TaskRow> => {
 
 const taskChange = { before: [], after: [], added: [], removed: [], changed: true };
 
-/** Calls with something from outside: an id, a key, a name. */
 /** Makes "due-a" an untouched next occurrence of "task-a". */
 async function markAsOccurrence(ctx: Ctx): Promise<void> {
   const details = { from: "task-a", copies: 0 };
@@ -428,6 +461,7 @@ async function markAsOccurrence(ctx: Ctx): Promise<void> {
   await ctx.ws.insert(schema.taskActivity).values({ id: "spawn", ...spawn });
 }
 
+/** Calls with something from outside: an id, a key, a name. */
 const WITH_REFS: Record<string, Case> = {
   "activityFeed.getActivityFeed": async (ctx, r) => [
     await activityFeed.getActivityFeed(ctx, { boardId: r.board }),
@@ -562,6 +596,54 @@ const WITH_REFS: Record<string, Case> = {
     const change = { ...taskChange, after: [r.doneTask], added: [r.doneTask] };
     await dependencies.writeDependencyChange(ctx, await rowOf(ctx, refsOf("a")), change);
     return await dependencies.dependencyIds(ctx, "task-a");
+  },
+  "files.announceFile": async (ctx, r) => {
+    const heard: string[] = [];
+    const quiet = { ...ctx, onChange: (event: { id: string }) => heard.push(event.id) };
+    return [await outsideTx(() => files.announceFile(quiet, r.file)), heard.sort()];
+  },
+  "files.attachFile": async (ctx, r) => [
+    await settled(ctx, (ctx) => files.attachFile(ctx, "done-a", r.file)),
+    await settled(ctx, (ctx) => files.attachFile(ctx, r.doneTask, refsOf("a").file)),
+  ],
+  "files.attachInTx": (ctx, r) => files.attachInTx(ctx, { id: "done-a", boardId: "board-a" }, r.file),
+  "files.attachmentOf": (ctx, r) => files.attachmentOf(ctx, r.file, r.task),
+  "files.copyTaskFiles": async (ctx, r) => {
+    await files.copyTaskFiles(ctx, new Map([[r.task, "done-a"]]));
+    return [...(await files.loadTaskFiles(ctx, ["done-a"]))];
+  },
+  "files.loadCommentFiles": async (ctx, r) => [...(await files.loadCommentFiles(ctx, [r.reply]))],
+  "files.loadTaskFiles": async (ctx, r) => [...(await files.loadTaskFiles(ctx, [r.task, r.child]))],
+  "files.removeAttachment": (ctx, r) => files.removeAttachment(ctx, r.attachment),
+  "files.restoreAttachment": (ctx, r) => files.restoreAttachment(ctx, r.trashedAttachment),
+  "files.syncFileRefs": async (ctx, r) => {
+    await files.syncFileRefs(ctx, "done-a", null, `See [it](${fileLinkOf(r.file)})`);
+    return [...(await files.loadTaskFiles(ctx, ["done-a"]))];
+  },
+  "fileStore.FileStore": async (ctx, r) => {
+    const { store, storage, upload } = createTestFiles({ workspaceBytes: 14 });
+    const row = await store.find(ctx, r.file);
+    // The file of the workspace takes 5 bytes of its room; one of another workspace takes none.
+    const uploads = [
+      await settled(ctx, (ctx) => upload(ctx, r.task, { attach: false })),
+      await settled(ctx, (ctx) => upload(ctx, "task-a", { text: "123456789" })),
+      await settled(ctx, (ctx) => upload(ctx, "task-a", { text: "1234567890" })),
+    ];
+    await ctx.ws.delete(schema.fileRefs);
+    await ctx.ws.update(schema.files).set({ deleteAfter: AT });
+    const left = async () => (await ctx.ws.select().from(schema.files)).length;
+    // In the storage are two files with these ids, one of each workspace.
+    for (const [of, text] of [
+      ["a", "Mine"],
+      ["b", "Secret b"],
+    ] as const) {
+      storage.files.set(storageKeyOf(`ws-${of}`, r.file), new TextEncoder().encode(text));
+    }
+    const read = row && (await store.readText(row, { offset: 1, maxBytes: 3 }));
+    const kept = storage.files.size;
+    await store.cleanUpArchived(ctx);
+    const cleaned = await store.cleanUp(ctx);
+    return [row?.name, uploads, read, kept, cleaned, await left(), storage.files.size];
   },
   "mentions.copyTaskMentions": async (ctx, r) => {
     await mentions.copyTaskMentions(ctx, r.child, "done-a", null, null, AT);
@@ -1209,7 +1291,7 @@ const LOOSE_IDS: Record<string, Call> = {
   },
 };
 /** Name locks have no row to look at; the tests at the end show who waits for whom. */
-const WAITING = new Set(["locks.lockBoardList", "locks.lockIdempotencyKey"]);
+const WAITING = new Set(["locks.lockBoardList", "locks.lockFileStorage", "locks.lockIdempotencyKey"]);
 
 const TABLES = Object.values(schema as Record<string, unknown>)
   .filter((value): value is PgTable => is(value, PgTable))
@@ -1426,7 +1508,7 @@ describe("two workspaces", () => {
         [`other-${of}`, 0, true],
         [`board-${of}`, 2, false],
       ]);
-      expect((await trash.listTrash(ctx)).total).toBe(4);
+      expect((await trash.listTrash(ctx)).total).toBe(5);
     }
   });
 
@@ -1466,8 +1548,9 @@ describe("two workspaces", () => {
     const heldLocks = await keepOpen(a, async (ctx) => {
       await list(ctx);
       await key(ctx);
+      await locks.lockFileStorage(ctx);
     });
-    for (const lock of [list, key]) {
+    for (const lock of [list, key, locks.lockFileStorage]) {
       expect(await quick(inB, lock)).toBe("free");
       expect(await quick(inA, lock)).toBe("55P03");
     }

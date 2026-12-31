@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { type Db, initializeAccount, listAllWorkspaces, type User, users } from "@taskboard/core";
+import {
+  type Db,
+  type FileStore,
+  initializeAccount,
+  listAllWorkspaces,
+  type User,
+  users,
+} from "@taskboard/core";
 import { useTestDb } from "@taskboard/database/testing";
 import {
   addWorkspaceMember,
@@ -28,6 +35,7 @@ export async function setupApp(
     corsOrigin?: string;
     webDist?: string;
     now?: () => Date;
+    files?: FileStore;
   } = {},
 ) {
   const { db } = await useTestDb();
@@ -48,6 +56,7 @@ export async function setupApp(
     corsOrigin: opts.corsOrigin,
     webDist: opts.webDist,
     now: opts.now,
+    ...(opts.files ? { files: opts.files } : {}),
   });
 
   async function login(

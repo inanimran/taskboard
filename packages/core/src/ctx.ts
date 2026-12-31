@@ -88,6 +88,12 @@ export function createCtx({ db, ...input }: Omit<Ctx, "ws" | "server"> & { db: D
   };
 }
 
+/** The server's own work in the same workspace, also when whoever `ctx` is for may no longer write. */
+export function asServer(ctx: Ctx): Ctx {
+  const { keyId: _keyId, idempotencyScope: _scope, ...rest } = ctx;
+  return createCtx({ ...rest, db: plainDbOf(ctx.ws), actor: "system", userId: null, role: null });
+}
+
 /** The plain database, only to hand to @taskboard/platform, which owns accounts, sessions and keys. */
 export function accountsDb(ctx: Ctx): Db {
   return plainDbOf(ctx.ws);

@@ -20,6 +20,7 @@ something new.
 - Only `packages/core` and `packages/platform` use `packages/database`; apps import it only in tests.
 - To change the database, edit the table's file in `packages/database/src/schema` and run
   `pnpm --filter @taskboard/database db:generate`. Never edit a migration that is already on `main`.
+- Contents of files go through `packages/core/src/storage`, and only `services/fileStore.ts` stores or removes them.
 - Support for several users is planned. Don't add code that makes it harder.
 
 ## Before you finish
@@ -37,6 +38,8 @@ something new.
 - Every change to a task can be undone, and undo leaves newer changes by others alone.
 - A write is on disk before it is confirmed. The machine may lose power at any moment.
 - Sending the same create request twice must not make two items; see `Idempotency-Key`.
+- A file is removed only when no row in `file_refs` names it. Whatever saves a text that people can write links in
+  calls `syncFileRefs` in the same transaction.
 - Inside `tx`, use only the `ctx` it hands you and await every database call.
 - Services reach the database through `ctx.ws`, which keeps every query inside the workspace. Raw SQL names the
   workspace on every table. `ctx.server` is for accounts and their own settings only.

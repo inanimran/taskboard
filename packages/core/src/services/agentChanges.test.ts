@@ -18,12 +18,13 @@ import {
   listActivity,
   markAgentChangesSeen,
   moveTask,
+  removeAttachment,
   setDefaultBoard,
   setTaskLabels,
   updateStage,
   updateTask,
 } from "../index";
-import { createTestCtx, testDb } from "../testing";
+import { createTestCtx, createTestFiles, testDb } from "../testing";
 import { isEffectiveAgentActivity, listUnseenAgentActivity, loadAgentChangedTaskIds } from "./agentActivity";
 
 describe("agent changes feed", () => {
@@ -114,6 +115,32 @@ describe("agent changes feed", () => {
     expect(marked.personal.agentSeenAt).toBe(entry.lastChangeAt);
     expect((await getSettings(ctx)).personal.agentSeenAt).toBe(entry.lastChangeAt);
     expect((await getAgentChanges(ctx)).total).toBe(0);
+  });
+
+  it("names the files an agent attached and removed, and none that it took back itself", async () => {
+    const ctx = await createTestCtx();
+    const agent = { ...ctx, actor: "token:Claude" };
+    const task = await createTask(ctx, { title: "Report" });
+    const child = await createTask(ctx, { title: "Part", parentTaskId: task.id });
+    const { upload } = createTestFiles();
+    const { attachment: old } = await upload(ctx, task.id, { name: "old.txt" });
+    await upload(agent, task.id, { name: "new.txt" });
+    await upload(agent, child.id, { name: "part.txt" });
+    const { attachment: mistake } = await upload(agent, task.id, { name: "mistake.txt" });
+    await removeAttachment(agent, mistake?.id ?? "");
+    await removeAttachment(agent, old?.id ?? "");
+    const { entries } = await getAgentChanges(ctx);
+    const named = (name: string) => ({ id: expect.any(String), name });
+    expect(entries.map(({ changes }) => changes.fields)).toEqual([
+      [
+        { field: "attachment", label: "Attachment", from: null, to: named("new.txt") },
+        {
+          ...{ field: "attachment", label: "Attachment", from: null, to: named("part.txt") },
+          subtask: { id: child.id, title: "Part" },
+        },
+        { field: "attachment", label: "Attachment", from: named("old.txt"), to: null },
+      ],
+    ]);
   });
 
   it("leaves out a task whose only unseen agent change is an open question and counts it once in the sidebar", async () => {

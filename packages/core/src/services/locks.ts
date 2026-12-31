@@ -11,7 +11,8 @@ import { resolveTaskId, taskDescendantIds } from "./taskRows";
 
 /**
  * Who waits for whom. Every write locks first and then reads what it decides on, always in this
- * order: the list of boards, boards by id, tasks by id, everything else.
+ * order: the list of boards, boards by id, tasks by id, accounts, the room for files, files by id,
+ * everything else. An Idempotency-Key comes before all of them.
  *
  * Whoever writes to a task holds its board's row too, at one of these strengths:
  * - `share`: edits, moves inside the board, comments. Any number of them run side by side.
@@ -177,6 +178,12 @@ export async function lockSubtree(
   const rows = await lockFound(ctx, async () => [id, ...(await taskDescendantIds(ctx, id))], opts);
   const task = requireLive(rows.get(id));
   return [task, ...[...rows.values()].filter((row) => row.id !== id)];
+}
+
+/** Lets one upload at a time decide whether there is room for it. */
+export async function lockFileStorage(ctx: Ctx): Promise<void> {
+  txLocks(ctx, "lockFileStorage");
+  await lockName(ctx, "file storage");
 }
 
 /** Makes a second request with the same Idempotency-Key wait for the first one. */

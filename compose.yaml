@@ -26,6 +26,12 @@ services:
     # set DATABASE_URL in .env, then remove the postgres service and this depends_on block.
     environment:
       DATABASE_URL: ${DATABASE_URL:-postgres://taskboard:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env (letters and digits)}@postgres:5432/taskboard}
+      # Uploaded files. Set FILE_STORAGE in .env to s3, or to nothing to turn files off.
+      FILE_STORAGE: ${FILE_STORAGE-local}
+      FILES_DIR: /data/files
+    volumes:
+      # To use a folder of your own, write its path instead of `files`; it must belong to user 1000.
+      - files:/data/files
     depends_on:
       postgres:
         condition: service_healthy
@@ -33,3 +39,6 @@ services:
       # Set TASKBOARD_PORT in .env to use another port. Behind a reverse proxy on the same Docker
       # network, remove this and add the service to the proxy's network instead.
       - "${TASKBOARD_PORT:-4820}:4820"
+
+volumes:
+  files:

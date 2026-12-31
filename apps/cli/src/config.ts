@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createClient, OWN_WORKSPACE, type TaskboardClient, type WorkspaceClient } from "@taskboard/client";
 import { CliError } from "./errors";
+import { nodeFetch } from "./nodeFetch";
 
 /** One workspace this computer can use: the server it is on, and a key for it. */
 export type StoredWorkspace = {
@@ -329,12 +330,25 @@ export function resolveConnection(flags: ConnectionFlags = {}): Connection {
   return { url: validateUrl(stored.url), token: stored.token, ref: OWN_WORKSPACE };
 }
 
-export function createClientFor(flags: ConnectionFlags = {}): {
+export function createClientFor(
+  flags: ConnectionFlags = {},
+  fetchImpl?: typeof fetch,
+): {
   server: TaskboardClient;
   client: WorkspaceClient;
   url: string;
 } {
   const { url, token, ref } = resolveConnection(flags);
-  const server = createClient({ baseUrl: url, token });
-  return { server, client: server.workspace(ref), url };
+  const server = createClient({ baseUrl: url, token, ...(fetchImpl ? { fetch: fetchImpl } : {}) });
+  const client = server.workspace(ref);
+  // Files take their own way, which has no time limit.
+  const { files } = createClient({ baseUrl: url, token, fetch: nodeFetch }).workspace(ref);
+  return {
+    server,
+    client: {
+      ...client,
+      files: { ...client.files, upload: files.upload, open: files.open },
+    },
+    url,
+  };
 }

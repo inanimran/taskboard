@@ -9,6 +9,8 @@ export * from "./commentAccess";
 export * from "./comments";
 export * from "./completion";
 export * from "./dependencies";
+export * from "./fileStore";
+export * from "./files";
 export * from "./home";
 export * from "./idempotency";
 export * from "./labels";

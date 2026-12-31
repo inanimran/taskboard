@@ -498,11 +498,11 @@ it("names only places of the workspace in its trash", async () => {
   type Trash = { items: { type: string; identifier: string | null; boardName: string | null }[] };
   const trash = await read<Trash>(cookies.sky, "/workspaces/other/trash?limit=100");
   expect(new Set(trash.items.map((item) => item.type))).toEqual(
-    new Set(["board", "stage", "task", "comment"]),
+    new Set(["board", "stage", "task", "comment", "attachment"]),
   );
   for (const item of trash.items) {
     expect(item.boardName, item.type).toBe(item.type === "board" ? null : "Web other");
-    expect(Boolean(item.identifier), item.type).toBe(item.type === "task" || item.type === "comment");
+    expect(Boolean(item.identifier), item.type).toBe(!["board", "stage"].includes(item.type));
   }
   expect(JSON.stringify(trash)).not.toMatch(/of main|Web main/);
 });

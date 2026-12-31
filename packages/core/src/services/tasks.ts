@@ -24,6 +24,7 @@ import {
   removeCrossBoardDependencies,
   writeDependencyChange,
 } from "./dependencies";
+import { copyTaskFiles, syncFileRefs } from "./files";
 import { setTaskLabels, validateLabelIds } from "./labels";
 import { lockFound, lockSubtree, lockTask, lockTasks } from "./locks";
 import { memberRole } from "./memberRole";
@@ -304,6 +305,7 @@ export async function createTask(ctx: Ctx, input: NewTask): Promise<Task> {
       updatedAt: nowIso,
     });
     await syncMentions(ctx, id, null, notes);
+    await syncFileRefs(ctx, id, null, notes);
     for (const labelId of [...labelIds].sort()) {
       await ctx.ws.insert(schema.taskLabels).values({ taskId: id, labelId });
     }
@@ -794,7 +796,10 @@ export async function updateTaskInTx(
     await writeDependencyChange(ctx, current, change);
     after = await rowById(ctx, id);
   }
-  if (before.notes !== after.notes) await syncMentions(ctx, id, null, after.notes);
+  if (before.notes !== after.notes) {
+    await syncMentions(ctx, id, null, after.notes);
+    await syncFileRefs(ctx, id, null, after.notes);
+  }
   const changes: Record<string, unknown> = diffTaskRows(before, after);
   if (Object.keys(propertyChanges).length) changes.properties = propertyChanges;
   if (Object.keys(changes).length) {
@@ -1400,6 +1405,7 @@ export async function duplicateTask(ctx: Ctx, idOrIdentifier: string): Promise<D
     await insertMany(ctx, schema.taskLabels, labelRows);
     await insertMany(ctx, schema.taskPropertyValues, propertyRows);
     await insertMany(ctx, schema.taskMentions, mentionRows);
+    await copyTaskFiles(ctx, newOf);
     await insertMany(ctx, schema.taskActivity, activityRows);
     for (const change of changes) {
       emitChange(ctx, { entity: "task", id: change.id, boardId: change.boardId, action: "created" });

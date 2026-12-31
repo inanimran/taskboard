@@ -29,6 +29,7 @@ type Case = {
   id?: keyof Refs;
   query?: (r: Refs) => string;
   body?: (r: Refs) => unknown;
+  headers?: Record<string, string>;
   /** Other requests to the same address, for things that do not fit into one. */
   also?: Pick<Case, "query" | "body" | "quiet">[];
   /** Takes things away, where one that is not there is no mistake and gives the same answer. */
@@ -173,6 +174,10 @@ const CASES: Record<string, Case> = {
   "POST /tasks/:idOrKey/reopen": { id: "task", body: (r) => ({ ids: [r.child] }) },
   "POST /tasks/:idOrKey/duplicate": { id: "task" },
   "POST /tasks/:idOrKey/restore": { id: "gone" },
+  "POST /tasks/:idOrKey/files": { id: "task", body: () => "Hi", headers: { "X-Filename": "a.txt" } },
+  "POST /tasks/:idOrKey/attachments": { id: "task2", body: (r) => ({ fileId: r.file }) },
+  "DELETE /attachments/:id": { id: "attachment" },
+  "POST /attachments/:id/restore": { id: "goneAttachment" },
   "GET /tasks/:idOrKey/comments": { id: "task" },
   "POST /tasks/:idOrKey/comments": { id: "task", body: () => ({ body: "Hi" }) },
   "PATCH /comments/:id": own({ id: "ownComment", body: () => ({ body: "Changed" }) }),
@@ -236,6 +241,9 @@ const ACCOUNT: Record<string, "anybody" | "session" | "key"> = {
   "GET /workspaces": "key",
 };
 
+/** In a workspace without saying in which one; `files.test.ts` tries it for everybody. */
+const BY_ID = ["GET /files/:id"];
+
 /** For the server's owner and admins; the body only has to be a valid one. */
 const SERVER: Record<string, (r: { user: string; workspace: string; link: string }) => [string, unknown?]> = {
   "GET /server/accounts": () => [""],
@@ -290,7 +298,7 @@ async function call(
   const query = item.query ? `?${item.query(refs)}` : "";
   const body = item.body?.(refs);
   const init = sessionInit(who && "cookie" in who ? who.cookie : "", method, body);
-  const headers = init.headers as Record<string, string>;
+  const headers = { ...(init.headers as Record<string, string>), ...item.headers };
   if (who && "key" in who) {
     delete headers.Cookie;
     headers.Authorization = `Bearer ${who.key}`;
@@ -358,7 +366,9 @@ describe("the addresses of the API", () => {
   it("all have a case here", async () => {
     const known = [
       ...Object.keys(CASES).map((name) => name.replace(" ", ` ${IN}`)),
-      ...[...Object.keys(ACCOUNT), ...Object.keys(SERVER)].map((name) => name.replace(" ", " /api/v1")),
+      ...[...Object.keys(ACCOUNT), ...Object.keys(SERVER), ...BY_ID].map((name) =>
+        name.replace(" ", " /api/v1"),
+      ),
     ];
     expect((await routes()).sort()).toEqual(known.sort());
   });
@@ -472,12 +482,12 @@ describe("the addresses of the API", () => {
       text + (text.match(/[\w-]{16,}/g) ?? []).map((part) => Buffer.from(part, "base64url")).join(" ");
     await takenBack(async (_, db) => {
       // From here on every such count is a number that is easy to find.
-      for (const table of ["task_activity", "task_comments", "task_mentions"]) {
+      for (const table of ["task_activity", "task_comments", "task_mentions", "file_refs"]) {
         await db.execute(`alter table ${table} alter column seq restart with 77000000001`);
       }
       const { rows } = await db.execute("select sequencename from pg_sequences where schemaname = 'public'");
-      expect(rows).toHaveLength(3);
-      const inside = await createApp({ db, events: new EventHub() });
+      expect(rows).toHaveLength(4);
+      const inside = await createApp({ db, events: new EventHub(), files: world.files });
       const owner = { cookie: cookies.robin };
       for (const body of ["One @WEB-2", "Two"]) {
         const comment = { id: "task", body: () => ({ body, needsAnswer: true }) } as const;

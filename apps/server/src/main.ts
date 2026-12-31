@@ -3,10 +3,19 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { serve } from "@hono/node-server";
 import { loadConfig } from "@taskboard/config";
-import { acquireServerLock, closeDb, type Db, isValidTimezone, openDb, users } from "@taskboard/core";
+import {
+  acquireServerLock,
+  closeDb,
+  type Db,
+  type FileStore,
+  isValidTimezone,
+  openDb,
+  users,
+} from "@taskboard/core";
 import { bootstrapUser, generateSetupCode, resolveScryptCost } from "@taskboard/platform";
 import { createApp } from "./app";
 import { EventHub } from "./events";
+import { openFiles } from "./files";
 import { configureLogging, log, withoutRequest } from "./log";
 import { startReminderLoop } from "./reminders";
 import { planStartupAccount } from "./startupAccount";
@@ -189,6 +198,15 @@ if (config.tz) {
   }
 }
 
+// Before the database, so that nothing is changed when the folder for files is not right.
+let files: FileStore;
+try {
+  files = await openFiles(config.files);
+} catch (err) {
+  log.error({ component: "files" }, errorMessage(err));
+  process.exit(1);
+}
+
 let shutdown: ((signal: string, exitCode: number) => Promise<void>) | undefined;
 let serverLock: Awaited<ReturnType<typeof acquireServerLock>>;
 try {
@@ -289,6 +307,7 @@ const app = await (async () => {
     return await createApp({
       db,
       events,
+      files,
       secureCookies: config.secureCookies,
       trustProxy: config.trustProxy,
       corsOrigin: config.corsOrigin,
@@ -325,8 +344,9 @@ const server = serve(
     },
     port: config.port,
     hostname: config.host,
-    // The routes give a body less time than this; it covers what never gets to one.
-    serverOptions: { headersTimeout: 20_000, requestTimeout: 60_000 },
+    // Node must not end a large upload that is still arriving, so `body.ts` watches every body instead.
+    // A request that is answered without reading its body gets half a second for the rest of it.
+    serverOptions: { headersTimeout: 20_000, requestTimeout: 0 },
   },
   (info) => {
     log.info({ component: "server" }, `taskboard listening on http://${config.host}:${info.port}`);
@@ -358,7 +378,7 @@ server.prependListener("request", (req, res) => {
   res.once("finish", done);
   res.once("close", done);
 });
-const stopReminders = startReminderLoop({ db, now: () => new Date(), events });
+const stopReminders = startReminderLoop({ db, now: () => new Date(), events, files });
 
 const SHUTDOWN_FORCE_CLOSE_MS = 4_000;
 let dbClosed = false;
@@ -387,6 +407,7 @@ async function shutdownServer(signal: string, exitCode: number): Promise<void> {
     server.close(() => done());
   });
   events.closeAll();
+  files.stop();
   closeIdleConnections();
   const forceTimer = setTimeout(() => {
     if ("closeAllConnections" in server) server.closeAllConnections();

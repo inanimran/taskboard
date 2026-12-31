@@ -6,8 +6,10 @@ import {
   type Colors,
   displayActor,
   dueDisplay,
+  formatBytes,
   formatDueAbsolute,
   formatTimestamp,
+  printable,
   toneColor,
   writeJson,
 } from "../format";
@@ -16,7 +18,7 @@ import { createResolver } from "../resolve";
 
 export const help = `Usage: taskboard show KEY-N
 
-Show a task: fields, assignee, labels, mentions, notes, subtasks and the last 5 comments.
+Show a task: fields, assignee, labels, mentions, notes, attachments, subtasks and the last 5 comments.
 
 Write @WEB-12 in notes or comments to link another task.
 
@@ -143,6 +145,14 @@ export async function run(args: string[]): Promise<void> {
     lines.push(`${colors.dim("Notes:")} (none)`);
   }
   lines.push("");
+  const attachments = task.attachments ?? [];
+  if (attachments.length) {
+    lines.push(colors.dim("Attachments:"));
+    for (const { file } of attachments) {
+      lines.push(`  ${printable(file.name)} (${formatBytes(file.size)})  ${colors.dim(printable(file.id))}`);
+    }
+    lines.push("");
+  }
   if (subtasks.length > 0) {
     lines.push(colors.dim("Subtasks:"));
     lines.push(...renderTree(subtasks, colors));

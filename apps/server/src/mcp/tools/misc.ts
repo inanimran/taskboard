@@ -288,11 +288,11 @@ export function registerMiscTools(server: McpServer, ctx: Ctx): void {
     {
       title: "List trash",
       description:
-        "List trashed boards, stages, tasks and comments newest first, with their batch_id. Optionally filter by type.",
+        "List trashed boards, stages, tasks, comments and attachments newest first, with their batch_id. Optionally filter by type.",
       inputSchema: z
         .object({
           type: trashQuerySchema.shape.type.describe(
-            "Only entries of this type (board, stage, task, comment).",
+            "Only entries of this type (board, stage, task, comment, attachment).",
           ),
           limit: trashQuerySchema.shape.limit,
           offset: trashQuerySchema.shape.offset,

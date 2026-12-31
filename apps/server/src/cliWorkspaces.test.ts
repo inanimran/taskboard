@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -39,6 +40,8 @@ afterAll(() => {
   server.close();
   rmSync(home, { recursive: true, force: true });
 });
+
+const cliOf = () => [join(CLI, "node_modules/.bin/tsx"), join(CLI, "src/main.ts")];
 
 /** The command as people run it, in its own process, with what it asked the server. */
 async function taskboard(args: string[], opts: { input?: string; env?: Record<string, string> } = {}) {
@@ -146,3 +149,97 @@ it("needs one request with a key from the environment, and the server checks a w
   const refused = await taskboard(["boards"], { env: { ...env, TASKBOARD_TOKEN: "tb_nothing" } });
   expect([refused.code, refused.err]).toEqual([1, "error: Invalid or revoked API token\n"]);
 }, 40_000);
+
+it("attaches, lists, downloads and removes files, each key only in its own workspace", async () => {
+  const { keys, main, other } = world;
+  const dir = mkdtempSync(join(home, "files-"));
+  const as = (key: string) => ({ env: { TASKBOARD_URL: url, TASKBOARD_TOKEN: key } });
+  const bytes = randomBytes(3_000_000);
+  writeFileSync(join(dir, "data.bin"), bytes);
+  writeFileSync(join(dir, "note.txt"), "Hello");
+
+  const sent = await taskboard(
+    ["attach", "WEB-1", join(dir, "data.bin"), join(dir, "note.txt")],
+    as(keys.other),
+  );
+  expect([sent.code, sent.err]).toEqual([0, ""]);
+  expect(sent.out).toMatch(/^Attached data\.bin \(2\.9 MB\) {2}\S+\nAttached note\.txt \(5 B\) {2}\S+\n$/);
+  const id = /data\.bin .*? {2}(\S+)/.exec(sent.out)?.[1] ?? "";
+  const shown = await taskboard(["show", "WEB-1"], as(keys.other));
+  // In the order they were typed, although the small one arrives first.
+  expect(shown.out).toMatch(/Attachments:\n {2}plan\.txt .*\n {2}data\.bin \(2\.9 MB\).*\n {2}note\.txt/);
+
+  const target = join(dir, "back.bin");
+  expect((await taskboard(["files", "get", id, "-o", target], as(keys.other))).code).toBe(0);
+  expect(readFileSync(target).equals(bytes)).toBe(true);
+  const again = await taskboard(["files", "get", id, "-o", target], as(keys.other));
+  expect([again.code, again.err]).toEqual([1, expect.stringContaining("is there already")]);
+
+  const piped = await taskboard(["attach", "WEB-1", "-", "--name", "in.txt", "--inline"], {
+    ...as(keys.other),
+    input: "From a pipe",
+  });
+  const link = /^\[in\.txt\]\((\/api\/v1\/files\/\S+)\)\n$/.exec(piped.out)?.[1] ?? "";
+  await taskboard(["comment", "WEB-1", `See ${link}`], as(keys.other));
+  expect((await taskboard(["files", "get", link, "-o", "-"], as(keys.other))).out).toBe("From a pipe");
+  // Whoever reads it may stop early.
+  const headed = spawn("sh", ["-c", `"$0" "$1" files get ${id} -o - | head -c 10 | wc -c`, ...cliOf()], {
+    env: { PATH: process.env.PATH, HOME: home, ...as(keys.other).env },
+  });
+  let said = "";
+  headed.stdout.on("data", (chunk) => {
+    said += chunk;
+  });
+  headed.stderr.on("data", (chunk) => {
+    said += chunk;
+  });
+  await new Promise((done) => headed.on("close", done));
+  expect(said.trim()).toBe("10");
+  const none = await taskboard(["attach", "WEB-999", "-", "--name", "a"], as(keys.other));
+  expect(none.err).toBe("error: Task not found\n");
+  const listed = await taskboard(["files", "WEB-1"], as(keys.other));
+  expect(listed.out).toMatch(/plan\.txt +\d+ B +attached/);
+  expect(listed.out).toMatch(/in\.txt +11 B +comment/);
+
+  // The key of the other workspace finds none of it, and changes nothing there.
+  const { rows: before } = await world.db.execute("select id, deleted_at from file_refs order by id");
+  const [got, removed, attached, wrongPlace, mine] = await Promise.all([
+    taskboard(["files", "get", id, "-o", join(dir, "stolen")], as(keys.main)),
+    taskboard(["files", "rm", other.attachment, "--yes"], as(keys.main)),
+    taskboard(["attach", other.task, join(dir, "note.txt")], as(keys.main)),
+    // It says that it is for "other" but has the key for "main", also when the file is there.
+    taskboard(["-w", "other", "files", "get", main.file, "-o", join(dir, "stolen")], as(keys.main)),
+    taskboard(["files", "WEB-1"], as(keys.main)),
+  ]);
+  expect([got.err, removed.err, attached.err, wrongPlace.err]).toEqual([
+    "error: File not found\n",
+    "error: Attachment not found\n",
+    `error: ${join(dir, "note.txt")}: Task not found\n`,
+    "error: Workspace not found\n",
+  ]);
+  expect([got.code, removed.code, attached.code, wrongPlace.code]).toEqual([1, 1, 1, 1]);
+  expect(mine.out).not.toContain("data.bin");
+  expect(readdirSync(dir).sort()).toEqual(["back.bin", "data.bin", "note.txt"]);
+  const { rows: after } = await world.db.execute("select id, deleted_at from file_refs order by id");
+  expect(after).toEqual(before);
+
+  // What other people write cannot reach into the terminal, but scripts get it as it is.
+  const nasty = "Bad \u001b]0;title\u0007\u202e\u009b2J\nnext line";
+  await taskboard(["comment", "WEB-1", nasty], as(keys.other));
+  await taskboard(["edit", "WEB-1", "--notes", nasty], as(keys.other));
+  const read = [
+    ["show", "WEB-1"],
+    ["comments", "WEB-1"],
+    ["prompt", "WEB-1"],
+  ];
+  for (const { out } of await Promise.all(read.map((args) => taskboard(args, as(keys.other))))) {
+    expect(out).toMatch(/Bad .*title.*\n +next line|Bad .*title.*\nnext line/);
+    for (const sign of ["\u001b", "\u0007", "\u202e", "\u009b"]) expect(out).not.toContain(sign);
+  }
+  const raw = await taskboard(["comments", "WEB-1", "--json"], as(keys.other));
+  expect(JSON.parse(raw.out).comments.at(-1).body).toBe(nasty);
+
+  const out = await taskboard(["files", "rm", other.attachment, "--yes"], as(keys.other));
+  expect(out.out).toBe(`Moved attachment ${other.attachment} to the trash\n`);
+  expect((await taskboard(["files", "WEB-1"], as(keys.other))).out).not.toContain("plan.txt");
+}, 60_000);

@@ -18,6 +18,7 @@
   "dependencies": {
     "@taskboard/database": "workspace:*",
     "@taskboard/platform": "workspace:*",
+    "aws4fetch": "^1.0.20",
     "drizzle-orm": "^0.45.4",
     "zod": "^4.6.7"
   },

@@ -49,11 +49,13 @@ import type {
   StagePatch,
   TaskActivityEntry,
   TaskAssigneeRef,
+  TaskAttachment,
   TaskBreadcrumbItem,
   TaskBulkResult,
   TaskCard,
   TaskComment,
   TaskDependencyRef,
+  TaskFile,
   TaskFilters,
   TaskListResult,
   TaskMentionRef,
@@ -62,6 +64,7 @@ import type {
   TaskTreeNode,
   TrashItem,
   TrashType,
+  UploadedFile,
   User,
 } from "@taskboard/core";
 
@@ -227,6 +230,29 @@ export type MeResponse = {
   user: SignedInUser | null;
   token: (Pick<ApiTokenRecord, "id" | "name" | "prefix"> & { userId?: string }) | null;
   workspaces: Workspace[];
+  /** Whether files can be uploaded, and how large one may be in bytes; null for no limit. */
+  files?: { enabled: boolean; maxBytes: number | null };
+};
+/** A file that is read while it is sent. A `fetch` that keeps to `Content-Length` sends its size along. */
+export type StreamedFile = { stream: ReadableStream<Uint8Array>; size?: number; name?: string };
+export type OpenedFile = {
+  name: string;
+  /** In bytes; null when something in between did not pass it on. */
+  size: number | null;
+  /** Of the contents, in hex, to check them with. */
+  sha256: string | null;
+  body: ReadableStream<Uint8Array>;
+};
+export type UploadOptions = {
+  /** What the file is called; a `File` knows it itself. */
+  name?: string;
+  /** False for a file that a text will link to; true, the default, attaches it to the task. */
+  attach?: boolean;
+  /** The same key again gives the same file, also when the first answer was lost. */
+  idempotencyKey?: string;
+  onProgress?: (sent: number, total: number) => void;
+  /** Cancels the upload, which then leaves nothing on the server. */
+  signal?: AbortSignal;
 };
 /** Signing in, setup, links and changes to one's own account all answer who is signed in now. */
 export type LoginResponse = MeResponse;
@@ -299,16 +325,19 @@ export type {
   Task as CoreTask,
   TaskActivityEntry,
   TaskAssigneeRef,
+  TaskAttachment,
   TaskBreadcrumbItem,
   TaskBulkResult,
   TaskCard,
   TaskComment,
   TaskDependencyRef,
+  TaskFile,
   TaskListResult,
   TaskMentionRef,
   TaskMove,
   TaskPatch,
   TaskTreeNode,
   TrashItem,
+  UploadedFile,
   User,
 };

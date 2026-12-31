@@ -92,6 +92,11 @@ export function clearSessionCookie(c: Context, opts: CookieSecurity): void {
   });
 }
 
+/** Files are the only answers a browser keeps. When a session ends they go, before somebody else sits there. */
+export function clearBrowserCache(c: Context): void {
+  c.header("Clear-Site-Data", '"cache"');
+}
+
 export type RequestCtxDeps = {
   db: Db;
   now: () => Date;
@@ -112,6 +117,17 @@ function workspacePathOf(path: string): { ref: string | null; rest: string } | n
   const [, ref = "", rest = ""] = match;
   return { ref: WORKSPACE_REF.test(ref) ? ref : null, rest };
 }
+
+/** A file is asked for without its workspace, since links in texts do not know its address. */
+const FILE_ADDRESS = /^\/api\/v1\/files\/([^/]+)\/?$/;
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+
+/** True for the contents of a file, which are no JSON and have headers of their own. */
+export const isFileAddress = (path: string): boolean => FILE_ADDRESS.test(path);
+
+/** An upload can be far too large to wait for as a whole, so its route takes it as it arrives. */
+const isUpload = (method: string, path: string): boolean =>
+  method === "POST" && /^\/tasks\/[^/]+\/files\/?$/.test(workspacePathOf(path)?.rest ?? "");
 
 /** What still works in an archived workspace: seeing that it is, bringing it back, and leaving. */
 const IN_ARCHIVED = new Set(["GET ", "POST /archive", "POST /unarchive", "POST /leave"]);
@@ -165,15 +181,18 @@ export function createAuthMiddleware({
   trustProxy,
 }: AuthMiddlewareDeps): MiddlewareHandler<AppEnv> {
   const signIn = async (c: Context<AppEnv>): Promise<void> => {
-    const method = c.req.method;
-    const named = workspacePathOf(c.req.path);
+    const { method, path } = c.req;
+    const named = workspacePathOf(path);
+    // Written in any case, like everywhere else an id of this kind is written.
+    const file = FILE_ADDRESS.exec(path)?.[1]?.toLowerCase();
+    const wanted = file === undefined ? (named?.ref ?? null) : { file };
     const authorization = c.req.header("authorization");
     let auth: AuthInfo;
     let actor: string;
     let userId: string | null;
     let scope: RequestScope;
 
-    const scopeOptions = { scopeSql: requestScopeSql(named?.ref ?? null), parseScope: requestScopeOf };
+    const scopeOptions = { scopeSql: requestScopeSql(wanted), parseScope: requestScopeOf };
     if (authorization?.toLowerCase().startsWith("bearer")) {
       const raw = bearerToken(authorization);
       const token = raw ? await verifyApiToken(db, raw, now(), scopeOptions) : null;
@@ -187,7 +206,7 @@ export function createAuthMiddleware({
       const state = sessionToken ? await validateSessionState(db, sessionToken, now(), scopeOptions) : null;
       if (!sessionToken || !state) throw new ApiError(401, "unauthorized", "Authentication required");
 
-      const isWrite = !["GET", "HEAD", "OPTIONS"].includes(c.req.method.toUpperCase());
+      const isWrite = !["GET", "HEAD", "OPTIONS"].includes(method.toUpperCase());
       if (isWrite && c.req.header("x-taskboard") !== "1") {
         throw new ApiError(403, "csrf_failed", "Missing X-Taskboard header");
       }
@@ -204,10 +223,14 @@ export function createAuthMiddleware({
 
     c.set("auth", auth);
     // Accounts, sign-in, own settings and the server itself are in no workspace.
-    if (!named) return;
-    if (!scope.workspace || named.ref === null) throw new ApiError(404, "not_found", "Workspace not found");
+    if (file !== undefined) {
+      if (!scope.workspace || !UUID.test(file)) throw new ApiError(404, "not_found", "File not found");
+    } else if (!named) return;
+    else if (!scope.workspace || named.ref === null) {
+      throw new ApiError(404, "not_found", "Workspace not found");
+    }
     setWorkspace(scope.workspace.id);
-    if (scope.archived && !IN_ARCHIVED.has(`${method} ${named.rest.replace(/\/$/, "")}`)) {
+    if (scope.archived && !IN_ARCHIVED.has(`${method} ${named?.rest.replace(/\/$/, "") ?? path}`)) {
       throw new ApiError(409, "workspace_archived", "This workspace is archived");
     }
     c.set(
@@ -232,6 +255,10 @@ export function createAuthMiddleware({
       return await next();
     }
     await signIn(c);
+    if (isUpload(method, path)) {
+      c.set("signInAgain", () => signIn(c));
+      return await next();
+    }
     const limit = path.startsWith("/api/v1/auth/") ? ACCOUNT_BODY : API_BODY;
     if (await receiveBody(c, limit)) await signIn(c);
     await next();

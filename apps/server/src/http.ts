@@ -1,4 +1,4 @@
-import { type Ctx, dbErrorCode, ServiceError } from "@taskboard/core";
+import { type Ctx, dbErrorCode, ServiceError, type ServiceErrorCode } from "@taskboard/core";
 import type { ApiTokenRecord, User } from "@taskboard/platform";
 import type { Context } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
@@ -13,6 +13,8 @@ export type AppEnv = {
     /** Only below /workspaces/:workspace; elsewhere there is none. */
     ctx: Ctx;
     auth: AuthInfo;
+    /** Looks at the sign-in once more; only for a route that reads its body itself. */
+    signInAgain: () => Promise<void>;
   };
 };
 
@@ -101,22 +103,26 @@ export function databaseErrorInfo(err: unknown): { status: 400 | 503; code: stri
   return null;
 }
 
+const SERVICE_ERROR_STATUS: Partial<Record<ServiceErrorCode, ContentfulStatusCode>> = {
+  invalid_credentials: 401,
+  unauthorized: 401,
+  forbidden: 403,
+  not_found: 404,
+  conflict: 409,
+  workspace_archived: 409,
+  stale_write: 409,
+  idempotency_conflict: 409,
+  idempotency_gone: 409,
+  files_off: 409,
+  too_large: 413,
+  busy: 429,
+  unavailable: 503,
+  storage_full: 507,
+};
+
 export function mapError(err: unknown): ErrorMapping {
   if (err instanceof ServiceError) {
-    const status: ContentfulStatusCode =
-      err.code === "not_found"
-        ? 404
-        : err.code === "invalid_credentials" || err.code === "unauthorized"
-          ? 401
-          : err.code === "conflict" ||
-              err.code === "workspace_archived" ||
-              err.code === "stale_write" ||
-              err.code === "idempotency_conflict" ||
-              err.code === "idempotency_gone"
-            ? 409
-            : err.code === "forbidden"
-              ? 403
-              : 400;
+    const status = SERVICE_ERROR_STATUS[err.code] ?? 400;
     return { status, code: err.code, message: err.message, details: err.details };
   }
   if (err instanceof ApiError) {

@@ -125,6 +125,23 @@ describe("a link being used", () => {
     },
   );
 
+  it("makes one account when two new people use it at once", async () => {
+    const { db, a, owner } = await setup();
+    const { token, record } = await createInvite(db, { workspaceId: a, role: "member" }, T0, as(owner));
+    const other = { username: "late", email: "late@example.com", password: "late password" };
+    const accept = (input: typeof person) => (db: Db) => acceptLink(db, token, input, T0, { cost });
+    expect(await race(db, accept(person), accept(other))).toEqual(invalid);
+    const roles = await checkWorkspace(db, a);
+    expect(roles.new).toBe("member");
+    expect(roles).not.toHaveProperty("late");
+    // The late one has no account either, and the link says whose it was.
+    const accounts = await db.select().from(schema.users);
+    expect(accounts).toHaveLength(6);
+    const [invite] = await db.select().from(schema.workspaceInvites);
+    const id = accounts.find((account) => account.username === "new")?.id;
+    expect(invite).toMatchObject({ id: record.id, usedAt: T0.toISOString(), usedByUserId: id });
+  });
+
   it("lets in one of many who use it at once, and joins somebody with two links once", async () => {
     const { db, a, owner, outsider } = await setup();
     const make = () => createInvite(db, { workspaceId: a, role: "member" }, T0, as(owner));

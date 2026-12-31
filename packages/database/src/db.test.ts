@@ -73,11 +73,11 @@ describe("openDb", () => {
         const tables = await db.execute<{ n: number }>(
           sql`select count(*)::int as n from information_schema.tables where table_schema = 'public'`,
         );
-        expect(tables.rows[0]?.n).toBe(27);
+        expect(tables.rows[0]?.n).toBe(29);
         const migrations = await db.execute<{ n: number }>(
           sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
         );
-        expect(migrations.rows[0]?.n).toBe(6);
+        expect(migrations.rows[0]?.n).toBe(7);
         expect(await db.select().from(schema.boards)).toEqual([]);
       } finally {
         await closeDb(db);
@@ -137,7 +137,7 @@ describe("openDb", () => {
       const migrations = await first.execute<{ n: number }>(
         sql`select count(*)::int as n from drizzle.__drizzle_migrations`,
       );
-      expect(migrations.rows[0]?.n).toBe(6);
+      expect(migrations.rows[0]?.n).toBe(7);
       expect(await first.select().from(schema.boards)).toEqual([]);
     } finally {
       await Promise.all(dbs.map((db) => closeDb(db)));

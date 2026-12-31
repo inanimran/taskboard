@@ -12,6 +12,7 @@ import {
   type Task,
   type TaskActivityEntry,
   type TaskComment,
+  type TaskFile,
   type TaskMentionRef,
   type TrashItem,
 } from "@taskboard/core";
@@ -152,6 +153,7 @@ export async function renderTaskDetail(ctx: Ctx, task: Task, propertyDefs?: Map<
     required_by: renderDependencies(task.requiredBy ?? []),
     board_id: task.boardId,
     notes: task.notes,
+    attachments: (task.attachments ?? []).map(({ id, file }) => ({ attachment_id: id, ...renderFile(file) })),
     assignee_id: task.assigneeId,
     ...(task.assignee?.disabled ? { assignee_disabled: true } : {}),
     parent: parent?.identifier ?? null,
@@ -165,7 +167,7 @@ export async function renderTaskDetail(ctx: Ctx, task: Task, propertyDefs?: Map<
 }
 
 export function renderComment(
-  comment: Omit<TaskComment, "mentions"> & { mentions?: TaskComment["mentions"] },
+  comment: Omit<TaskComment, "mentions" | "files"> & { mentions?: TaskComment["mentions"] },
 ) {
   return {
     id: comment.id,
@@ -175,6 +177,18 @@ export function renderComment(
     needs_answer: comment.needsAnswer,
     ...(comment.suggestedAnswers?.length ? { suggested_answers: comment.suggestedAnswers } : {}),
     mentions: (comment.mentions ?? []).map(renderMentionRef),
+  };
+}
+
+export function renderFile(
+  file: Pick<TaskFile, "id" | "name" | "contentType" | "size" | "width" | "height">,
+) {
+  return {
+    file_id: file.id,
+    name: file.name,
+    type: file.contentType,
+    size: file.size,
+    ...(file.width ? { width: file.width, height: file.height } : {}),
   };
 }
 

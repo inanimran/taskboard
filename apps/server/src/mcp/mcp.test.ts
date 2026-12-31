@@ -1,5 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { createTestFiles } from "@taskboard/core/testing";
 import { describe, expect, it } from "vitest";
 import type { createApp } from "../app";
 import { addAccount, json, sessionInit, setupApp } from "../test-util";
@@ -95,6 +96,7 @@ describe("mcp", () => {
           "create_property",
           "create_stage",
           "create_task",
+          "delete_attachment",
           "delete_board",
           "delete_comment",
           "delete_label",
@@ -104,6 +106,7 @@ describe("mcp", () => {
           "duplicate_task",
           "get_agent_prompt",
           "get_board",
+          "get_file",
           "get_task",
           "home",
           "list_activity",
@@ -127,6 +130,7 @@ describe("mcp", () => {
           "update_property",
           "update_stage",
           "update_task",
+          "upload_file",
         ].sort(),
       );
       expect(client.getServerCapabilities()?.tools?.listChanged).toBe(false);
@@ -755,6 +759,7 @@ describe("mcp", () => {
           now: () => new Date(),
           events,
           trustProxy: 0,
+          files: createTestFiles().store,
         },
       );
       expect(res.status).toBe(503);

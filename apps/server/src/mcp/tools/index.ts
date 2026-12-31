@@ -1,9 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
-import type { Ctx } from "@taskboard/core";
+import type { Ctx, FileStore } from "@taskboard/core";
 import { log } from "../../log";
 import { registerBoardTools } from "./boards";
 import { registerCommentTools } from "./comments";
+import { registerFileTools } from "./files";
 import { registerLabelTools } from "./labels";
 import { registerMiscTools } from "./misc";
 import { registerPropertyTools } from "./properties";
@@ -11,7 +12,7 @@ import { registerStageTools } from "./stages";
 import { registerTaskTools } from "./tasks";
 import { registerUserTools } from "./users";
 
-export function registerTools(server: McpServer, ctx: Ctx): void {
+export function registerTools(server: McpServer, ctx: Ctx, files: FileStore): void {
   const protocol = server.server;
   const setRequestHandler = protocol.setRequestHandler.bind(protocol) as (
     schema: unknown,
@@ -45,6 +46,7 @@ export function registerTools(server: McpServer, ctx: Ctx): void {
   registerPropertyTools(server, ctx);
   registerTaskTools(server, ctx);
   registerCommentTools(server, ctx);
+  registerFileTools(server, ctx, files);
   registerUserTools(server, ctx);
   registerMiscTools(server, ctx);
 }

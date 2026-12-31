@@ -51,6 +51,33 @@ export function createColors(enabled: boolean): Colors {
   };
 }
 
+/** What a terminal would act on: control characters, and those that change the order of the rest. */
+const ACTS = /[\p{Cc}\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu;
+
+/** Text that somebody else wrote, safe to print; its line breaks stay. */
+export function printableText(text: string): string {
+  return text
+    .replace(/\r\n/g, "\n")
+    .replace(ACTS, (sign) => (sign === "\n" || sign === "\t" ? sign : "\ufffd"));
+}
+
+/** The same for what belongs on one line, such as a name. */
+export function printable(text: string): string {
+  return text.replace(ACTS, "\ufffd");
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let value = bytes / 1024;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${value < 10 ? Number(value.toFixed(1)) : Math.round(value)} ${units[unit]}`;
+}
+
 export function visibleLength(text: string): number {
   return Array.from(text).length;
 }

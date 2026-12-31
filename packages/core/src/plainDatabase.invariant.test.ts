@@ -17,6 +17,7 @@ const PLAIN = new Map([
   ["writeSlots.ts", "counts connections"],
   ["index.ts", "only passes names on"],
   ["testing.ts", "is only for tests"],
+  ["raceTesting.ts", "is only for tests"],
 ]);
 
 /** What everybody else may import. For a module with names behind it, only those. */
@@ -35,12 +36,15 @@ const ALLOWED = new Map<string, string[] | undefined>([
   ["@taskboard/platform/timezone", undefined],
   ["@taskboard/platform/roles", undefined],
   ["@taskboard/platform/slugs", undefined],
-  ["ctx", ["type Ctx", "tx", "snapshot", "emitChange", "StartOver", "txLocks", "lockAccounts"]],
+  ["ctx", ["type Ctx", "tx", "snapshot", "emitChange", "StartOver", "txLocks", "lockAccounts", "asServer"]],
   ["workspaceDb", ["type NewRow"]],
 ]);
 
+/** What only `storage/` may import besides: it alone reaches the disk and the bucket. */
+const FOR_STORAGE = new Set(["node:fs/promises", "node:path", "node:stream", "aws4fetch"]);
+
 /** Why a file may not have these imports or this code; empty when it may. */
-function problemsIn(source: string): string[] {
+function problemsIn(source: string, name = ""): string[] {
   const problems: string[] = [];
   const statement = /^(?:import|export)\b([^;"'`]*?)\bfrom\s*["']([^"']+)["']/gm;
   let imports = 0;
@@ -48,6 +52,7 @@ function problemsIn(source: string): string[] {
     imports += 1;
     const own = from.startsWith(".") ? from.replace(/^.*\//, "") : from;
     if (from.startsWith(".") && !ALLOWED.has(own)) continue;
+    if (name.startsWith("storage/") && FOR_STORAGE.has(own)) continue;
     if (!ALLOWED.has(own)) {
       problems.push(`imports ${from}`);
       continue;
@@ -90,9 +95,19 @@ describe("the plain database", () => {
   it("is out of reach for every service", () => {
     const found = [...sources()]
       .filter(([name]) => !PLAIN.has(name))
-      .flatMap(([name, source]) => problemsIn(source).map((problem) => `${name} ${problem}`));
+      .flatMap(([name, source]) => problemsIn(source, name).map((problem) => `${name} ${problem}`));
     expect(found).toEqual([]);
     for (const name of PLAIN.keys()) expect([...sources().keys()]).toContain(name);
+  });
+
+  it("leaves the disk and the network to the storage", () => {
+    for (const module of FOR_STORAGE) {
+      const source = `import { x } from "${module}";`;
+      expect(problemsIn(source, "storage/local.ts")).toEqual([]);
+      for (const name of ["services/files.ts", "files/fileName.ts", "storage.ts"]) {
+        expect(problemsIn(source, name), name).toEqual([`imports ${module}`]);
+      }
+    }
   });
 
   it("cannot be imported some other way", () => {

@@ -6,6 +6,7 @@ import { type Ctx, emitChange, snapshot, tx } from "../ctx";
 import { normalizeSuggestedAnswers } from "../inputs";
 import { logActivity } from "./activity";
 import { canManageComment } from "./commentAccess";
+import { loadCommentFiles, syncFileRefs, type TaskFile } from "./files";
 import { lockTask, lockTasks } from "./locks";
 import { loadCommentMentions, syncMentions, type TaskMentionRef } from "./mentions";
 import { answerOpenQuestions, isHumanActor, reopenQuestionsAnsweredBy } from "./questions";
@@ -15,22 +16,34 @@ import { batchIdOf, restoreBatch, softDelete } from "./trash";
 
 export type TaskComment = Omit<typeof schema.taskComments.$inferSelect, "seq" | "workspaceId"> & {
   mentions: TaskMentionRef[];
+  /** The files the text links to. */
+  files: TaskFile[];
 };
 
-function commentFields(row: typeof schema.taskComments.$inferSelect): Omit<TaskComment, "mentions"> {
+function commentFields(
+  row: typeof schema.taskComments.$inferSelect,
+): Omit<TaskComment, "mentions" | "files"> {
   const { seq: _seq, workspaceId: _workspaceId, ...comment } = row;
   return comment;
 }
 
-async function withMentions(
+async function commentDtos(
   ctx: Ctx,
-  row: typeof schema.taskComments.$inferSelect,
-  map?: Map<string, TaskMentionRef[]>,
-): Promise<TaskComment> {
-  const mentions = map
-    ? (map.get(row.id) ?? [])
-    : ((await loadCommentMentions(ctx, [row.id])).get(row.id) ?? []);
-  return { ...commentFields(row), mentions };
+  rows: (typeof schema.taskComments.$inferSelect)[],
+): Promise<TaskComment[]> {
+  const ids = rows.map((row) => row.id);
+  const mentions = await loadCommentMentions(ctx, ids);
+  const files = await loadCommentFiles(ctx, ids);
+  return rows.map((row) => ({
+    ...commentFields(row),
+    mentions: mentions.get(row.id) ?? [],
+    files: files.get(row.id) ?? [],
+  }));
+}
+
+async function commentDto(ctx: Ctx, row: typeof schema.taskComments.$inferSelect): Promise<TaskComment> {
+  const [comment] = await commentDtos(ctx, [row]);
+  return comment as TaskComment;
 }
 
 const C = schema.taskComments;
@@ -47,13 +60,7 @@ export async function listComments(ctx: Ctx, taskId: string, page?: CommentPage)
       .where(and(eq(C.taskId, id), isNull(C.deletedAt)))
       .orderBy(asc(C.createdAt), asc(C.seq));
     const rows = await (page ? query.limit(page.limit).offset(page.offset) : query);
-    const mentions = await loadCommentMentions(
-      ctx,
-      rows.map((row) => row.id),
-    );
-    const out: TaskComment[] = [];
-    for (const row of rows) out.push(await withMentions(ctx, row, mentions));
-    return out;
+    return await commentDtos(ctx, rows);
   });
 }
 
@@ -68,14 +75,14 @@ export async function countComments(ctx: Ctx, taskId: string): Promise<number> {
   });
 }
 
-/** One live comment with its mentions, or null when it is missing or trashed. */
+/** One live comment with its mentions and files, or null when it is missing or trashed. */
 export async function getComment(ctx: Ctx, id: string): Promise<TaskComment | null> {
   const [row] = await ctx.ws
     .select()
     .from(C)
     .where(and(eq(C.id, id), isNull(C.deletedAt)))
     .limit(1);
-  return row ? await withMentions(ctx, row) : null;
+  return row ? await commentDto(ctx, row) : null;
 }
 
 /** Locks a comment's task and returns the live comment as it is now. */
@@ -126,6 +133,7 @@ export async function createComment(
     // Any later comment by a person answers questions that were open before it.
     if (isHumanActor(ctx.actor)) await answerOpenQuestions(ctx, task.id, nowIso, id);
     await syncMentions(ctx, task.id, id, text);
+    await syncFileRefs(ctx, task.id, id, text);
     const [comment] = await ctx.ws.select().from(C).where(eq(C.id, id)).limit(1);
     if (!comment) throw new ServiceError("not_found", "Comment not found");
     emitChange(ctx, { entity: "comment", id, boardId: task.boardId, action: "created" });
@@ -135,7 +143,7 @@ export async function createComment(
       action: "task_comment.created",
       details: { commentId: id, body: text, ...(needsAnswer ? { needsAnswer: true } : {}) },
     });
-    return await withMentions(ctx, comment);
+    return await commentDto(ctx, comment);
   });
 }
 
@@ -144,8 +152,8 @@ export async function dismissQuestion(ctx: Ctx, id: string): Promise<TaskComment
   return tx(ctx, async (ctx) => {
     const before = await lockComment(ctx, id);
     if (!before.needsAnswer) throw new ServiceError("invalid", "That comment is not a question");
-    if (before.dismissedAt) return await withMentions(ctx, before);
-    if (before.answeredAt) return await withMentions(ctx, before);
+    if (before.dismissedAt) return await commentDto(ctx, before);
+    if (before.answeredAt) return await commentDto(ctx, before);
     const nowIso = ctx.now().toISOString();
     await ctx.ws.update(C).set({ dismissedAt: nowIso, updatedAt: nowIso }).where(eq(C.id, id));
     const [after] = await ctx.ws.select().from(C).where(eq(C.id, id)).limit(1);
@@ -156,7 +164,7 @@ export async function dismissQuestion(ctx: Ctx, id: string): Promise<TaskComment
       .where(eq(schema.tasks.id, after.taskId))
       .limit(1);
     emitChange(ctx, { entity: "comment", id, boardId: task?.boardId ?? null, action: "updated" });
-    return await withMentions(ctx, after);
+    return await commentDto(ctx, after);
   });
 }
 
@@ -165,7 +173,7 @@ export async function undoDismissQuestion(ctx: Ctx, id: string): Promise<TaskCom
   return tx(ctx, async (ctx) => {
     const before = await lockComment(ctx, id);
     if (!before.needsAnswer) throw new ServiceError("invalid", "That comment is not a question");
-    if (!before.dismissedAt || before.answeredAt) return await withMentions(ctx, before);
+    if (!before.dismissedAt || before.answeredAt) return await commentDto(ctx, before);
     const nowIso = ctx.now().toISOString();
     await ctx.ws.update(C).set({ dismissedAt: null, updatedAt: nowIso }).where(eq(C.id, id));
     const [after] = await ctx.ws.select().from(C).where(eq(C.id, id)).limit(1);
@@ -176,7 +184,7 @@ export async function undoDismissQuestion(ctx: Ctx, id: string): Promise<TaskCom
       .where(eq(schema.tasks.id, after.taskId))
       .limit(1);
     emitChange(ctx, { entity: "comment", id, boardId: task?.boardId ?? null, action: "updated" });
-    return await withMentions(ctx, after);
+    return await commentDto(ctx, after);
   });
 }
 
@@ -221,7 +229,10 @@ export async function updateComment(
       });
     }
     await ctx.ws.update(C).set({ body: text, updatedAt: ctx.now().toISOString() }).where(eq(C.id, id));
-    if (before.body !== text) await syncMentions(ctx, before.taskId, id, text);
+    if (before.body !== text) {
+      await syncMentions(ctx, before.taskId, id, text);
+      await syncFileRefs(ctx, before.taskId, id, text);
+    }
     const [after] = await ctx.ws.select().from(C).where(eq(C.id, id)).limit(1);
     if (!after) throw new ServiceError("not_found", "Comment not found");
     const [task] = await ctx.ws
@@ -237,7 +248,7 @@ export async function updateComment(
       action: "task_comment.updated",
       details: { commentId: id, changes: diff(before, after) },
     });
-    return await withMentions(ctx, after);
+    return await commentDto(ctx, after);
   });
 }
 

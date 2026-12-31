@@ -7,6 +7,7 @@ import { taskIdentifierOf } from "../identifiers";
 import { parseRecurrence, reminderInstant } from "../recurrence";
 import { isDateOnly } from "../time";
 import { loadAgentChangedTaskIds } from "./agentActivity";
+import { loadTaskFiles, type TaskAttachment, type TaskFile, type TaskFiles } from "./files";
 import { memberRole } from "./memberRole";
 import { loadTaskMentions, type TaskMentionRef } from "./mentions";
 import { namesOf } from "./names";
@@ -112,6 +113,10 @@ export type Task = {
   requiredBy: TaskDependencyRef[];
   /** Tasks mentioned as `@WEB-12` in the notes; target fixed when first written. */
   mentions?: TaskMentionRef[];
+  /** Files attached to the task, oldest first. */
+  attachments?: TaskAttachment[];
+  /** Files the notes link to. */
+  files?: TaskFile[];
   /** Number of entries in dependsOn that are open (not done). */
   openDependencies: number;
   /** Values keyed by property id; definitions are on the board. */
@@ -225,6 +230,7 @@ export type TaskReadContext = {
   dependsOn: Map<string, TaskDependencyRef[]>;
   requiredBy: Map<string, TaskDependencyRef[]>;
   mentions: Map<string, TaskMentionRef[]>;
+  files: Map<string, TaskFiles>;
   properties: Map<string, Record<string, unknown>>;
   progress: Map<string, TaskProgress>;
   agentChanged: Set<string>;
@@ -412,6 +418,7 @@ export async function loadReadContext(
   const dependencies = await loadTaskDependencies(ctx, ids);
   const labels = await loadLabels(ctx, ids);
   const mentions = await loadTaskMentions(ctx, ids);
+  const files = await loadTaskFiles(ctx, ids);
   const properties = await loadTaskProperties(ctx, ids);
   const progress = await descendantProgress(ctx, ids);
   const agentChanged = rows.length ? await loadAgentChangedTaskIds(ctx) : new Set<string>();
@@ -423,6 +430,7 @@ export async function loadReadContext(
     dependsOn: dependencies.dependsOn,
     requiredBy: dependencies.requiredBy,
     mentions,
+    files,
     properties,
     progress,
     agentChanged,
@@ -470,6 +478,8 @@ export function toTask(ctx: Ctx, row: TaskRow, rc: TaskReadContext): Task {
     dependsOn: rc.dependsOn.get(row.id) ?? [],
     requiredBy: rc.requiredBy.get(row.id) ?? [],
     mentions: rc.mentions.get(row.id) ?? [],
+    attachments: rc.files.get(row.id)?.attachments ?? [],
+    files: rc.files.get(row.id)?.files ?? [],
     openDependencies: (rc.dependsOn.get(row.id) ?? []).filter((dep) => dep.status === "open").length,
     properties: rc.properties.get(row.id) ?? {},
     agentChanged: rc.agentChanged.has(row.id),

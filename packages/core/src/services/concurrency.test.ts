@@ -1,6 +1,5 @@
-import { closeDb, type Db, openDb } from "@taskboard/database";
+import type { Db } from "@taskboard/database";
 import * as schema from "@taskboard/database/schema";
-import { useTestDb } from "@taskboard/database/testing";
 import {
   addWorkspaceMember,
   createApiToken,
@@ -13,8 +12,9 @@ import {
 } from "@taskboard/platform";
 import { ServiceError } from "@taskboard/platform/errors";
 import { eq, isNull, sql } from "drizzle-orm";
-import { describe, expect, it, onTestFinished } from "vitest";
+import { describe, expect, it } from "vitest";
 import { type Ctx, createCtx, emitChange, snapshot, tx } from "../ctx";
+import { hold, type Outcome, race, settle, racingCtx as setup, untilWaiting, waiterOf } from "../raceTesting";
 import { createTestCtx, testDb } from "../testing";
 import {
   archiveBoard,
@@ -50,91 +50,6 @@ import {
 import { lockBoards, lockSubtree, lockTask } from "./locks";
 
 const A = schema.tasks;
-
-const waiters = new WeakMap<Ctx, Ctx>();
-
-/** A context on a pool with enough connections, and a second pool for the one that has to wait. */
-async function setup(overrides: Partial<Ctx> = {}): Promise<Ctx> {
-  const { url } = await useTestDb();
-  const open = async (name: string) => {
-    const db = await openDb(`${url}?application_name=${name}`, {
-      max: 10,
-      skipMigrations: true,
-      allowExitOnIdle: true,
-    });
-    onTestFinished(() => closeDb(db));
-    return db;
-  };
-  const ctx = await createTestCtx({ ...overrides, db: await open("first") });
-  waiters.set(ctx, createCtx({ ...ctx, db: await open("waiter") }));
-  return ctx;
-}
-
-const waiterOf = (ctx: Ctx): Ctx => waiters.get(ctx) ?? ctx;
-
-/** Runs `write` in a transaction and keeps that open, locks and all, until `commit`. */
-async function hold(ctx: Ctx, write: (ctx: Ctx) => Promise<unknown>) {
-  let finish = () => {};
-  const finished = new Promise<void>((resolve) => {
-    finish = resolve;
-  });
-  let done: Promise<void> = Promise.resolve();
-  const pid = await new Promise<number>((written, failed) => {
-    done = tx(ctx, async (ctx) => {
-      await write(ctx);
-      const { rows } = await testDb(ctx).execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
-      written(rows[0]?.pid ?? 0);
-      await finished;
-    });
-    done.catch(failed);
-  });
-  return {
-    pid,
-    commit: async () => {
-      finish();
-      await done;
-    },
-  };
-}
-
-type Outcome = { value?: unknown; error?: unknown };
-
-const settle = (promise: Promise<unknown>): Promise<Outcome> =>
-  promise.then(
-    (value) => ({ value }),
-    (error: unknown) => ({ error }),
-  );
-
-/** Resolves once the waiter waits for a lock of the session `pid`. */
-async function untilWaiting(ctx: Ctx, pid: number): Promise<void> {
-  for (let i = 0; i < 300; i++) {
-    const { rows } = await testDb(ctx).execute(
-      sql`select 1 from pg_stat_activity where datname = current_database()
-        and application_name = 'waiter' and ${pid}::int = any(pg_blocking_pids(pid))`,
-    );
-    if (rows.length) return;
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error("nobody waits for that lock");
-}
-
-/** Starts `second` while the transaction of `first` is open, and commits that once `second` waits. */
-async function race(
-  ctx: Ctx,
-  first: (ctx: Ctx) => Promise<unknown>,
-  second: (ctx: Ctx) => Promise<unknown>,
-  whileWaiting: () => Promise<unknown> = async () => {},
-): Promise<Outcome> {
-  const held = await hold(ctx, first);
-  const outcome = settle(second(waiterOf(ctx)));
-  try {
-    await untilWaiting(ctx, held.pid);
-    await whileWaiting();
-  } finally {
-    await held.commit();
-  }
-  return await outcome;
-}
 
 /** The rows of a table that nobody has locked against `strength`. */
 async function free(

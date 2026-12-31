@@ -1,5 +1,6 @@
 import type { OwnSettings, TaskboardClient, WorkspaceClient } from "@taskboard/client";
 import { type ConnectionFlags, createClientFor } from "./config";
+import { fetchPrintable } from "./fetchPrintable";
 import { type Colors, createColors } from "./format";
 
 export type CommandContext = {
@@ -16,8 +17,8 @@ export type CommandContext = {
 };
 
 export async function createContext(flags: ConnectionFlags & { json?: boolean }): Promise<CommandContext> {
-  const { client, server, url } = createClientFor(flags);
   const json = Boolean(flags.json);
+  const { client, server, url } = createClientFor(flags, json ? undefined : fetchPrintable);
   const noColor = process.env.NO_COLOR !== undefined && process.env.NO_COLOR !== "";
   const color = !json && Boolean(process.stdout.isTTY) && !noColor;
   return {

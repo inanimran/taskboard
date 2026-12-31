@@ -74,6 +74,9 @@ const TOOLS: Record<string, Args> = {
   list_comments: (r) => ({ task: r.task }),
   update_comment: (r) => ({ comment: r.comment, body: "Changed" }),
   delete_comment: (r) => ({ comment: r.comment }),
+  get_file: (r) => ({ file: r.file }),
+  upload_file: (r) => ({ task: r.task, name: "a.txt", content: "Hi" }),
+  delete_attachment: (r) => ({ attachment: r.attachment }),
   list_activity: (r) => ({ task: r.task }),
   list_users: () => ({ include_disabled: true }),
   home: () => ({}),
@@ -101,6 +104,8 @@ const ALSO: [keyof typeof TOOLS, Args][] = [
   ["bulk_update_tasks", (r) => ({ tasks: [r.task2], add_depends_on: [r.task] })],
   ["bulk_update_tasks", (r) => ({ tasks: [r.task], remove_labels: [r.label] })],
   ["list_activity", (r) => ({ board: r.board })],
+  ["get_file", (r) => ({ file: `![](/api/v1/files/${r.file})` })],
+  ["restore_trash", (r) => ({ batch_id: `attachment:${r.goneAttachment}` })],
 ];
 
 /** The tools that take nothing from a workspace; every other case has to name something of it. */

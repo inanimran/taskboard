@@ -124,6 +124,15 @@ function rowsOf(workspace_id: string, user_id: string, suffix: string): Rows {
       target_task_id: `t2${suffix}`,
       text: "WEB-2",
     },
+    files: { ...ws, id: `f${suffix}`, storage: "local", name: "a.txt", size: 1 },
+    file_refs: {
+      ...ws,
+      id: `r${suffix}`,
+      file_id: `f${suffix}`,
+      task_id: `t${suffix}`,
+      comment_id: `c${suffix}`,
+      place: "comment",
+    },
     task_activity: {
       ...ws,
       id: `a${suffix}`,

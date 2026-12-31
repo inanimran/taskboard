@@ -3,6 +3,7 @@ import {
   type CtxWorkspace,
   createCtx,
   type Db,
+  type FileStore,
   fireDueReminders,
   listAllWorkspaces,
   purgeTrash,
@@ -15,13 +16,15 @@ import { log } from "./log";
 const REMINDER_INTERVAL_MS = 60_000;
 const SESSION_PURGE_INTERVAL_MS = 60 * 60_000;
 const TRASH_PURGE_INTERVAL_MS = 24 * 60 * 60_000;
+const FILE_CLEANUP_INTERVAL_MS = 60 * 60_000;
 
 export type ReminderLoopDeps = {
   db: Db;
   now: () => Date;
   events: EventHub;
+  files?: FileStore;
   /** Test hook: override timer intervals in milliseconds. */
-  intervals?: { reminders?: number; sessions?: number; trash?: number };
+  intervals?: { reminders?: number; sessions?: number; trash?: number; files?: number };
 };
 
 /** A context for work in one workspace that nobody asked for. */
@@ -42,12 +45,23 @@ function systemCtx(db: Db, workspace: CtxWorkspace, now: () => Date, events: Eve
   });
 }
 
-type TickName = "reminders" | "sessions" | "trash";
+type TickName = "reminders" | "sessions" | "trash" | "files";
 
-/** Starts the reminder, session-purge and trash-purge timers; returns a stop function. */
-export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDeps): () => Promise<void> {
+/** Starts the timers for reminders, old sessions, the trash and unused files; returns a stop function. */
+export function startReminderLoop({
+  db,
+  now,
+  events,
+  files,
+  intervals,
+}: ReminderLoopDeps): () => Promise<void> {
   let stopped = false;
-  const inFlight: Record<TickName, boolean> = { reminders: false, sessions: false, trash: false };
+  const inFlight: Record<TickName, boolean> = {
+    reminders: false,
+    sessions: false,
+    trash: false,
+    files: false,
+  };
   const running = new Set<Promise<void>>();
 
   const runTick = (component: TickName, fn: () => Promise<void>): void => {
@@ -69,14 +83,20 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
 
   /**
    * Runs `fn` in every workspace, one after the other; one that fails does not stop the rest. An
-   * archived one stays as it is: no reminders, and nothing is removed from its trash.
+   * archived one stays as it is: no reminders, and nothing is removed from its trash. Only for what
+   * changes nothing in it there is `inArchived`.
    */
-  const inEachWorkspace = async (component: TickName, fn: (ctx: Ctx) => Promise<void>): Promise<void> => {
+  const inEachWorkspace = async (
+    component: TickName,
+    fn: (ctx: Ctx) => Promise<void>,
+    inArchived?: (ctx: Ctx) => Promise<void>,
+  ): Promise<void> => {
     for (const { archived, ...workspace } of await listAllWorkspaces(db)) {
       if (stopped) return;
-      if (archived) continue;
+      const run = archived ? inArchived : fn;
+      if (!run) continue;
       try {
-        await fn(systemCtx(db, workspace, now, events));
+        await run(systemCtx(db, workspace, now, events));
       } catch (err) {
         // Archived since the list was read.
         if (err instanceof ServiceError && err.code === "workspace_archived") continue;
@@ -121,7 +141,27 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
       }),
     );
 
+  // Also when files are turned off: those from before still go once nothing uses them.
+  const fileTick = () =>
+    runTick("files", async () => {
+      if (!files) return;
+      await files.removeUnfinished(now());
+      await inEachWorkspace(
+        "files",
+        async (ctx) => {
+          const removed = await files.cleanUp(ctx);
+          if (removed > 0)
+            log.info(
+              { component: "files", workspaceId: ctx.workspace.id },
+              `removed ${removed} unused files`,
+            );
+        },
+        files.cleanUpArchived.bind(files),
+      );
+    });
+
   reminderTick();
+  fileTick();
   sessionTick();
   trashTick();
 
@@ -129,6 +169,7 @@ export function startReminderLoop({ db, now, events, intervals }: ReminderLoopDe
     setInterval(reminderTick, intervals?.reminders ?? REMINDER_INTERVAL_MS),
     setInterval(sessionTick, intervals?.sessions ?? SESSION_PURGE_INTERVAL_MS),
     setInterval(trashTick, intervals?.trash ?? TRASH_PURGE_INTERVAL_MS),
+    setInterval(fileTick, intervals?.files ?? FILE_CLEANUP_INTERVAL_MS),
   ];
 
   return async () => {

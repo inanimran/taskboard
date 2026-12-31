@@ -3,6 +3,7 @@ import { commonFlags, commonOptions, flagString, parseCli, printHelp, readStdinT
 import { configPath, readConfig, serverOf, validateName, validateUrl, writeConfig } from "../config";
 import { confirm } from "../confirm";
 import { CliError, UsageError } from "../errors";
+import { fetchPrintable } from "../fetchPrintable";
 import { writeJson } from "../format";
 import { readSecret } from "../secret";
 
@@ -50,7 +51,11 @@ export async function run(args: string[]): Promise<void> {
   // An unreadable file is reported before anybody types a key.
   const config = readConfig(path);
   const token = await readToken(flags.token);
-  const me = await createClient({ baseUrl: url, token }).auth.me();
+  const me = await createClient({
+    baseUrl: url,
+    token,
+    ...(flags.json ? {} : { fetch: fetchPrintable }),
+  }).auth.me();
   const [workspace] = me.workspaces;
   if (!workspace) throw new CliError("The server did not say which workspace this key is for");
   const name = validateName(wantedName ?? workspace.slug);

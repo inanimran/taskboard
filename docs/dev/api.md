@@ -10,6 +10,7 @@ All addresses start with `/api/v1`. `packages/client` has a function for each; u
 | `/settings` | one's own time zone and time format | the person; a key may read them |
 | `/workspaces` | the workspaces one is in | the person; a key gets the one it is for |
 | `/workspaces/:workspace/…` | everything in one workspace | its members, and keys for it |
+| `/files/:id` | the contents of a file | members of the workspace it is in, and keys for it |
 | `/server/…` | accounts, password links, and which workspaces there are | the server's owner and admins |
 
 `:workspace` is the workspace's address (`acme`) or its id. A key may also write `_self`, which is whichever workspace it
@@ -51,11 +52,46 @@ A request can arrive slowly, so being let in at its start says little about its 
   later ones are refused. A new way to end access has to call `lockAccessChange` before any other lock.
 - A read that had started may finish.
 
+An upload is read as it arrives and may take hours. It ends when nothing arrives for 60 seconds, and the sign-in is
+checked again once all of it is here.
+
+## Files
+
+`GET /auth/me` says under `files` whether uploads are on, and how large one may be.
+
+`POST /workspaces/:workspace/tasks/:id/files` takes the file itself as the body, not a form, with its name
+percent-encoded in `X-Filename`. The answer is `{ file, attachment }`. With `?attach=false` the file is not attached to the
+task, for a link in a text: `/api/v1/files/<id>`, the same in every workspace. A file nothing uses is removed after 30 days, or
+7 days after its last use. Notes, comments, attachments and the trash count as use.
+
+- The server looks at the contents to find out what a file is. The name and the `Content-Type` that came with it do not count.
+- `file.hasPreview` says that `?preview=true` gives a small WebP. PNG, JPEG, WebP, GIF and AVIF get one, up to 50 MB and 60
+  million pixels (16 for AVIF).
+- Only those five are shown inside the browser. Everything else, such as SVG, HTML and PDF, is only saved; `?download=true`
+  does the same for a picture. There are no range requests.
+- One person or key can send 4 files at once; more answer 429 `busy`. A file or a workspace that gets too large answers 413
+  `too_large`, a full disk 507 `storage_full`.
+- Send a `Content-Length`. Without one, a file going to S3 can have 156 GB at most, and only 16 such uploads run at once.
+- With an `Idempotency-Key`, the same upload again gives the file it made. While the first try still runs, the second one takes
+  its place, and the first ends with 409.
+- An upload that is refused is answered at once, and the server then reads on for a moment, so that the answer gets through.
+  A server that keeps no files answers 409 `files_off`.
+
+`POST /tasks/:id/attachments` attaches a file that is here already. `DELETE /attachments/:id` moves an attachment to the trash,
+which leaves links in texts alone, and `POST /attachments/:id/restore` brings it back.
+
 ## Caching
 
-Every answer is `no-store`: signing out cannot empty the browser's own cache, and the next person there could read it.
+Every answer but the contents of a file is `no-store`: signing out cannot empty the browser's own cache, and the next person there could read it.
 Answers still have an `ETag`, for a client that keeps them itself. Page cursors, ids and ETags never hold a number that
 all workspaces count together, such as `seq`; that would show how busy the others are.
+
+Files are the exception. They are too large to send again each time, so they are `private, no-cache`: the browser may keep
+one, but asks before each use, and the answer is 404 for somebody who may not see it any more. An answer that ends the session
+of this browser (signing out, another password, signing in as somebody else) carries `Clear-Site-Data: "cache"`, which
+empties its cache. What remains: browsers follow that only over HTTPS and on `localhost`, and nothing reaches a browser whose session
+ended elsewhere, by a removal, a new password on another device or simply with time. Files it had opened then stay on its
+disk until the cache drops them. taskboard no longer shows them there, but somebody with access to the computer can find them.
 
 ## Live events
 
@@ -98,8 +134,8 @@ reports `nextTaskId` as skipped. Completing the task again makes a new repeat wi
 
 ## The trash
 
-`GET /trash` says where each item belongs: `boardName` for stages, tasks and comments, `identifier` for a task or for the task a
-comment is on, and `taskTitle` for a comment. They are `null` where they do not apply. The names are there also when the
+`GET /trash` says where each item belongs: `boardName` for everything but boards, `identifier` for a task or for the task a
+comment or an attachment is on, and `taskTitle` for a comment or an attachment. They are `null` where they do not apply. The names are there also when the
 board or task is in the trash itself.
 
 ## Whether an account exists

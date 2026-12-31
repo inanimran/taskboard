@@ -1,4 +1,4 @@
-import { type Db, timezoneSchema } from "@taskboard/core";
+import { type Db, type FileStore, timezoneSchema } from "@taskboard/core";
 import {
   acceptLink,
   bootstrapUserWithSession,
@@ -28,7 +28,7 @@ import type { Context } from "hono";
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { z } from "zod";
-import { clearSessionCookie, SESSION_COOKIE, setSessionCookie } from "../auth";
+import { clearBrowserCache, clearSessionCookie, SESSION_COOKIE, setSessionCookie } from "../auth";
 import type { EventHub } from "../events";
 import { ApiError, type AppEnv, errorBody, parseBody, requireSession } from "../http";
 import { clientIp, throttleIp } from "../ip";
@@ -107,6 +107,7 @@ type AuthRouteDeps = {
   trustProxy: number;
   events: EventHub;
   publish: Publisher;
+  files: FileStore;
 };
 
 export function authRoutes({
@@ -127,6 +128,7 @@ export function authRoutes({
   trustProxy,
   events,
   publish,
+  files,
 }: AuthRouteDeps) {
   const app = new Hono<AppEnv>();
   let activeSetupCode = setupCode ?? null;
@@ -135,6 +137,7 @@ export function authRoutes({
   async function endExistingSession(c: Context<AppEnv>, fallbackUserId: string): Promise<void> {
     const oldToken = getCookie(c, SESSION_COOKIE);
     if (!oldToken) return;
+    clearBrowserCache(c);
     const oldUserId = await deleteSession(db, oldToken);
     events.invalidate({
       kind: "session",
@@ -142,6 +145,9 @@ export function authRoutes({
       userId: oldUserId ?? fallbackUserId,
     });
   }
+
+  /** Whether files can be uploaded here, and how large one may be; null for no limit. */
+  const uploads = { enabled: files.enabled, maxBytes: files.maxFileBytes };
 
   /**
    * Who is signed in: the account, and the workspaces they are in with their role there, archived
@@ -152,6 +158,7 @@ export function authRoutes({
       user: { id, username, email, serverRole, createdAt },
       token: null,
       workspaces: await listWorkspacesOf(db, id),
+      files: uploads,
     };
   }
 
@@ -407,6 +414,7 @@ export function authRoutes({
       );
     }
     setSessionCookie(c, changed.sessionToken, { secureCookies, trustProxy });
+    clearBrowserCache(c);
     // Every old session of this account is gone; close their open streams too. Other accounts and
     // API tokens stay valid.
     events.invalidateSessions(auth.user.id);
@@ -589,6 +597,7 @@ export function authRoutes({
       });
     }
     clearSessionCookie(c, { secureCookies, trustProxy });
+    clearBrowserCache(c);
     return c.body(null, 204);
   });
 
@@ -602,6 +611,7 @@ export function authRoutes({
       user: null,
       token: { id, name, prefix, userId },
       workspaces: (await listWorkspacesOf(db, userId)).filter((workspace) => workspace.id === workspaceId),
+      files: uploads,
     });
   });
 
