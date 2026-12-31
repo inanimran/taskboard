@@ -45,11 +45,14 @@ export function decodeEntity(entity: string): string {
   return field.value;
 }
 
-const cleanUrl = (raw: string) =>
-  raw
-    .replace(/^<|>$/g, "")
-    .replace(/\\([!-/:-@[-`{-~])/g, "$1")
-    .replace(/&(?:#\d+|#x[\da-f]+|\w+);/gi, decodeEntity);
+/** Text as it is read, without the backslashes and entities it is written with. */
+export const plainOf = (raw: string) =>
+  raw.replace(
+    /\\([!-/:-@[-`{-~])|&(?:#\d+|#x[\da-f]+|\w+);/gi,
+    (written, sign?: string) => sign ?? decodeEntity(written),
+  );
+
+const cleanUrl = (raw: string) => plainOf(raw.replace(/^<|>$/g, ""));
 
 export type LinkParts = {
   /** The address as written, not checked yet. */

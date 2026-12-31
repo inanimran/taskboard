@@ -1,6 +1,6 @@
 import type { AgentChangeEntry, AgentFieldChange } from "@taskboard/client";
 import type { TimeFormat } from "../../lib/date";
-import { type Change, describeChange, type HistoryNames, type Phrase } from "../task-pane/history";
+import { type Change, describeChange, type HistoryNames, joinFiles, type Phrase } from "../task-pane/history";
 
 /** The feed's field names, as the History sentences call them. */
 const KEYS: Record<string, string> = {
@@ -37,9 +37,14 @@ export function describeEntry(
   if (changes.created) {
     parts.push(task.boardName ? ["added this task to ", { strong: task.boardName }] : ["added this task"]);
   }
-  for (const field of changes.fields) {
-    const phrase = describeChange(toChange(field), names);
+  const isFile = ({ field, subtask }: AgentFieldChange) => field === "attachment" && !subtask;
+  for (const field of changes.fields.filter((field) => !isFile(field))) {
+    const [change = toChange(field)] = joinFiles([toChange(field)]);
+    const phrase = describeChange(change, names);
     parts.push(field.subtask ? [...phrase, " in ", { strong: field.subtask.title ?? "a subtask" }] : phrase);
+  }
+  for (const change of joinFiles(changes.fields.filter(isFile).map(toChange))) {
+    parts.push(describeChange(change, names));
   }
   for (const title of changes.subtasks.completed) parts.push(["completed ", { strong: title }]);
   for (const title of changes.subtasks.reopened) parts.push(["reopened ", { strong: title }]);

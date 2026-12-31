@@ -17,7 +17,10 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { createPortal } from "react-dom";
 import { stagesQuery } from "../../../api/queries";
+import { filesToPaste } from "../../../lib/files";
+import { anchorAt, findAnchor } from "../../../lib/linkPlace";
 import {
   getPickedMentions,
   lookupCachedMentionRef,
@@ -31,12 +34,18 @@ import {
   resolveMentionRef,
   shouldCloseOnSpace,
 } from "../../../lib/mentions";
+import { useScope } from "../../../lib/workspace";
 import { MentionMenu, useMentionCandidates } from "../../mentions/MentionMenu";
 import type { CaretAnchorRect } from "../../mentions/textareaCaret";
 import { changedPart } from "../draftState";
+import { InlineFile } from "../files/InlineFile";
+import { usePaneFiles, useUploadsAt } from "../files/paneFiles";
+import { UploadRow } from "../files/UploadRow";
+import { registerNotes, uploads } from "../files/uploads";
 import { mapMarkedLines, type NoteMarks } from "../notesText";
 import { livePreview } from "./livePreview";
 import { noteKeymap } from "./noteCommands";
+import { changeUploads, placeUpload, SlotHost, slotHost, uploadMarks } from "./noteFiles";
 import { applyToSource, toDocument } from "./noteSource";
 import {
   holdRaw,
@@ -48,6 +57,20 @@ import {
 } from "./noteState";
 import { noteTheme } from "./noteTheme";
 import { codePosition, tablePosition } from "./noteWidgets";
+
+/** Draws what the editor made room for. */
+function Slots({ host, onDrawn }: { host: SlotHost; onDrawn: () => void }) {
+  const slots = useSyncExternalStore(host.subscribe, host.all);
+  const list = useUploadsAt("notes");
+  // Its size is only known now. Pictures say theirs beforehand, so nothing moves when they arrive.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: whenever something else is drawn
+  useLayoutEffect(onDrawn, [slots, list]);
+  return slots.map(({ key, element, file }) => {
+    if (file.kind === "file") return createPortal(<InlineFile {...file} />, element, key);
+    const upload = list.find(({ id }) => id === file.id);
+    return upload && createPortal(<UploadRow upload={upload} />, element, key);
+  });
+}
 
 const setMentionAria = StateEffect.define<Record<string, string>>();
 const mentionAria = StateField.define<Record<string, string>>({
@@ -116,6 +139,14 @@ export default function NotesEditor(props: NotesEditorProps) {
   const sourceRef = useRef(props.text);
   const latest = useRef(props);
   latest.current = props;
+  const [slots] = useState(() => new SlotHost());
+  const { key: scope } = useScope();
+  const files = usePaneFiles();
+  const filesRef = useRef(files);
+  filesRef.current = files;
+  const waiting = useUploadsAt("notes");
+  /** Their link is in the text, while the list may still hold them for a moment. */
+  const placed = useRef(new Set<string>());
 
   const pickedVersion = useSyncExternalStore(
     subscribeNotePicked,
@@ -344,6 +375,8 @@ export default function NotesEditor(props: NotesEditorProps) {
           markdown,
           livePreview,
           mentionAria,
+          slotHost.of(slots),
+          uploadMarks,
           noteTheme,
           history(),
           EditorView.lineWrapping,
@@ -372,6 +405,14 @@ export default function NotesEditor(props: NotesEditorProps) {
               leave(true);
               return true;
             },
+            paste: (event) => {
+              const { canAttach, add } = filesRef.current;
+              const pasted = canAttach && event.clipboardData ? filesToPaste(event.clipboardData) : [];
+              if (pasted.length === 0) return false;
+              event.preventDefault();
+              add("notes", pasted);
+              return true;
+            },
             compositionend: () => {
               syncMentionTrigger(view);
               return false;
@@ -385,6 +426,13 @@ export default function NotesEditor(props: NotesEditorProps) {
               }
               setMentionTrigger(null);
               setDismissedAt(null);
+              if (
+                event.relatedTarget instanceof HTMLElement &&
+                event.relatedTarget.closest("[data-notes-attach]")
+              ) {
+                latest.current.onCommit();
+                return false;
+              }
               // Switching to another window leaves the field focused in this one.
               if (document.activeElement === view.contentDOM || !isEditing(view.state)) return false;
               latest.current.onCommit();
@@ -395,6 +443,14 @@ export default function NotesEditor(props: NotesEditorProps) {
             },
           }),
           EditorView.updateListener.of((update) => {
+            const { list } = update.state.field(uploadMarks);
+            if (
+              list.length > 0 &&
+              (update.docChanged || list !== update.startState.field(uploadMarks).list)
+            ) {
+              const doc = update.state.doc.toString();
+              for (const { id, at } of list) uploads.setAnchor(id, anchorAt(doc, at));
+            }
             if (
               (update.docChanged || update.selectionSet) &&
               !update.transactions.some((tr) => tr.annotation(Transaction.remote))
@@ -405,8 +461,10 @@ export default function NotesEditor(props: NotesEditorProps) {
               return;
             sourceRef.current = applyToSource(sourceRef.current, update.changes);
             latest.current.onChange(sourceRef.current);
-            // A checkbox is a whole edit in one click.
-            if (update.transactions.some((tr) => tr.isUserEvent("input.checkbox"))) latest.current.onCommit();
+            // A checkbox is a whole edit in one click, and a file is one by itself.
+            const isWhole = (tr: Transaction) =>
+              tr.isUserEvent("input.checkbox") || tr.isUserEvent("input.file");
+            if (update.transactions.some(isWhole)) latest.current.onCommit();
           }),
           keymap.of([
             ...noteKeymap.map((binding) => ({
@@ -442,13 +500,15 @@ export default function NotesEditor(props: NotesEditorProps) {
       if (isMouse && event.button === 1 && !isEdited) return event.stopPropagation();
       if (isMouse && event.button === 0 && isEdited) {
         // A link or mention opens; the cursor stays where it is.
-        if (closest(event, "a[href], [data-mention-link]")) event.preventDefault();
+        if (closest(event, "a[href], [data-mention-link], [data-file]")) event.preventDefault();
         else view.dispatch({ effects: holdRaw.of(true) });
       }
       if (isMouse && closest(event, "[role=checkbox]")) event.preventDefault();
       if (!isEdited) event.stopPropagation();
     };
     const openLink = (event: MouseEvent) => {
+      // A file is opened or saved by what draws it.
+      if (closest(event, "[data-file]")) return;
       const mention = event.button === 0 ? closest(event, "[data-mention-link]") : null;
       if (mention) {
         const identifier = mention.dataset.mentionLink;
@@ -502,7 +562,53 @@ export default function NotesEditor(props: NotesEditorProps) {
       viewRef.current = null;
       view.destroy();
     };
-  }, [syncMentionTrigger]);
+  }, [syncMentionTrigger, slots]);
+
+  const { setNotesAnchor } = files;
+  const { taskId } = props;
+  useEffect(() => {
+    if (!taskId) return;
+    setNotesAnchor((point) => {
+      const view = viewRef.current;
+      if (!view) return anchorAt("", 0);
+      const { doc, selection } = view.state;
+      const at = point
+        ? view.posAtCoords(point, false)
+        : isEditing(view.state)
+          ? selection.main.head
+          : doc.length;
+      return anchorAt(doc.toString(), at);
+    });
+    const stop = registerNotes(scope, taskId, (uploadId, link) => {
+      const view = viewRef.current;
+      const upload = uploads.find(uploadId);
+      if (!view || !upload) return false;
+      placed.current.add(uploadId);
+      view.dispatch(placeUpload(view.state, upload, link));
+      return true;
+    });
+    return () => {
+      stop();
+      setNotesAnchor(null);
+    };
+  }, [scope, taskId, setNotesAnchor]);
+
+  // Uploads that began, ended or were there before the notes were opened.
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    const { list } = view.state.field(uploadMarks);
+    const doc = view.state.doc.toString();
+    const wanted = waiting.filter(({ id }) => !placed.current.has(id));
+    const set = wanted
+      .filter(({ id }) => !list.some((mark) => mark.id === id))
+      .map(({ id, anchor }) => ({ id, at: anchor ? findAnchor(doc, anchor) : doc.length }));
+    const gone = list.filter(({ id }) => !wanted.some((upload) => upload.id === id));
+    if (set.length + gone.length === 0) return;
+    view.dispatch({
+      effects: [changeUploads.of({ set }), ...gone.map(({ id }) => changeUploads.of({ drop: id }))],
+    });
+  }, [waiting]);
 
   // Text that changed elsewhere: only the part that differs is replaced, so the cursor, the selection and
   // the undo history stay with the text around it. What was typed here is already in the editor.
@@ -617,6 +723,7 @@ export default function NotesEditor(props: NotesEditorProps) {
   return (
     <>
       <div ref={hostRef} />
+      <Slots host={slots} onDrawn={() => viewRef.current?.requestMeasure()} />
       <MentionMenu
         open={menuOpen}
         listId={listId}

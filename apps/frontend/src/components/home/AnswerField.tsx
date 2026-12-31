@@ -3,11 +3,13 @@ import type { TaskComment } from "@taskboard/client";
 import { SendHorizontal } from "lucide-react";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
 import { errorMessage, isApiError, onAccountChange, onSignOut } from "../../api/client";
-import { useCreateComment, useDeleteComment } from "../../api/hooks";
+import { useBoard, useCreateComment, useDeleteComment, useMe } from "../../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { randomId } from "../../api/ownEvents";
 import { apiOf, scopeOf } from "../../api/scope";
 import { cn } from "../../lib/cn";
+import { filesToPaste, hasFiles } from "../../lib/files";
+import { useOpenTask } from "../../lib/useOpenTask";
 import { Button, Kbd, useToast } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
 import { useTextareaMentions } from "../mentions/useTextareaMentions";
@@ -215,6 +217,9 @@ export function AnswerField({
   const qc = useQueryClient();
   const { sendField } = useSendComments();
   const { toast } = useToast();
+  const { openTask } = useOpenTask();
+  const { data: me } = useMe();
+  const { data: board } = useBoard(boardId ?? "");
   const field = useCommentField(taskId);
   const isSending = field.sending.length > 0;
   const suggestion = useSendSuggestedAnswer(taskId, questionId);
@@ -229,6 +234,18 @@ export function AnswerField({
     currentBoardId: boardId,
     currentTaskId: taskId,
   });
+
+  const refuseFiles = () => {
+    if (board?.archivedAt) {
+      toast({ title: "Files can't be added here", description: "The board is archived." });
+    } else if (me?.files?.enabled) {
+      toast({
+        title: "Files can't be added here",
+        description: "Open the task and add them to your comment there. Your text comes along.",
+        action: { label: "Open", onClick: () => openTask(taskId) },
+      });
+    } else toast({ title: "Files are turned off on this server" });
+  };
 
   const send = async () => {
     if (suggestion.sending) return;
@@ -300,6 +317,20 @@ export function AnswerField({
                 event.stopPropagation();
                 event.currentTarget.blur();
               }
+            }}
+            onPaste={(event) => {
+              if (filesToPaste(event.clipboardData).length === 0) return;
+              event.preventDefault();
+              refuseFiles();
+            }}
+            onDragOver={(event) => {
+              // Taken only to say why not; the page would refuse it without a word.
+              if (hasFiles(event.dataTransfer)) event.preventDefault();
+            }}
+            onDrop={(event) => {
+              if (!hasFiles(event.dataTransfer)) return;
+              event.preventDefault();
+              refuseFiles();
             }}
             {...mentions.textareaProps}
             className="block max-h-40 min-h-[30px] min-w-0 flex-1 resize-none bg-transparent px-2 py-[5px] text-sm text-ink outline-none [field-sizing:content] placeholder:text-ink-muted pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:px-3 pointer-coarse:py-2.5 pointer-coarse:text-[length:var(--tb-text-input)] pointer-coarse:leading-6"

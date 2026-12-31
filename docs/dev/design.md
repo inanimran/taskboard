@@ -252,6 +252,26 @@ Steps: 2, 4, 6, 8, 12, 16, 20, 24, 32px (`0.5 1 1.5 2 3 4 5 6 8`). Not 10 or 14p
   what was typed since.
 - Save states ("Saving…", "Saved", "Unsaved") are in the pane header, so nothing in the text moves.
 
+## Files
+
+- Attachments are a section of their own between notes and subtasks, only there when something is in it: 44px rows (56px on
+  touch) with a 32px picture or icon, name, and type and size in 11px. Download and Remove show on hover, always on touch.
+- In a text, a picture has a 1px border on `surface-subtle`, so transparent ones stay visible, and is at most 220px
+  high, 160px in comments. Its room is kept before it arrives. Files have the space of a paragraph (12px) around them,
+  also without a blank line in the text. Any other file is a card where it has a line to itself, and
+  a link with a paperclip inside a sentence or a table. A file that is gone says so in a small quiet chip.
+- An upload row (`UploadRow`) is the same everywhere. Its two action columns stand at the right edge in every state,
+  also when there is only one action; on touch (88px each) in a second line, with the status text on its left. Quiet while it runs, `danger` for a refusal, `warning` when it waits for a connection or a file.
+- An upload is never part of the text. In the description its row stands in front of the next line, beside the text and
+  not in it; a comment's rows are above its field. The link comes when the file is there.
+- While files are dragged over a task, a 2px dashed `accent` line shows where they will go: the whole pane, or only the
+  description or comment under the pointer. Nothing moves.
+- `ImageViewer` shows the original, with the small one below it until it is there. A click switches between fitting and
+  every pixel. Full screen on phones, with Previous and Next at the bottom.
+- With files off nothing can be added. What is there shows as usual while it can still be read, without Remove, otherwise as a
+  quiet chip that leads nowhere. A file of another workspace is "File removed" for everybody.
+- The pane header shows one state: a save that failed, or else "Uploading…", or else the latest.
+
 ## Mentions
 
 - `@` at the start of a word opens one shared list at the cursor in the description editor, comment fields (new

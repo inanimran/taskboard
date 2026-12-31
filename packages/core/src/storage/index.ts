@@ -34,6 +34,11 @@ export class Storages {
     this.active = storage ? (this.places.get(storage) ?? null) : null;
   }
 
+  /** Whether files can be read from anywhere at all. */
+  get isEmpty(): boolean {
+    return this.places.size === 0;
+  }
+
   has(kind: StorageKind): boolean {
     return this.places.has(kind);
   }

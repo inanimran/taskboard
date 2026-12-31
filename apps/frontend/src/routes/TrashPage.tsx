@@ -111,7 +111,7 @@ export function TrashPage() {
         )}
       </div>
 
-      <fieldset className="m-0 inline-flex h-7 max-w-full shrink-0 self-start overflow-x-auto rounded-[var(--radius-md)] border border-border-strong/80 bg-surface p-px [scrollbar-width:none] pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:border-0 pointer-coarse:p-0 pointer-coarse:ring-1 pointer-coarse:ring-inset pointer-coarse:ring-border-strong/80">
+      <fieldset className="m-0 inline-flex h-7 min-w-0 max-w-full shrink-0 self-start overflow-x-auto rounded-[var(--radius-md)] border border-border-strong/80 bg-surface p-px [scrollbar-width:none] pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:border-0 pointer-coarse:p-0 pointer-coarse:ring-1 pointer-coarse:ring-inset pointer-coarse:ring-border-strong/80">
         <legend className="sr-only">Filter trash by type</legend>
         {(
           [
@@ -120,6 +120,7 @@ export function TrashPage() {
             { value: "board", label: "Boards" },
             { value: "stage", label: "Stages" },
             { value: "comment", label: "Comments" },
+            { value: "attachment", label: "Attachments" },
           ] as const
         ).map((tab) => {
           const active = typeFilter === tab.value;

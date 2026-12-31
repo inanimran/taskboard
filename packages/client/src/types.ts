@@ -231,7 +231,8 @@ export type MeResponse = {
   token: (Pick<ApiTokenRecord, "id" | "name" | "prefix"> & { userId?: string }) | null;
   workspaces: Workspace[];
   /** Whether files can be uploaded, and how large one may be in bytes; null for no limit. */
-  files?: { enabled: boolean; maxBytes: number | null };
+  /** `enabled` for new files; `canOpen` when those that are there can be read, which may be so without it. */
+  files?: { enabled: boolean; maxBytes: number | null; canOpen: boolean };
 };
 /** A file that is read while it is sent. A `fetch` that keeps to `Content-Length` sends its size along. */
 export type StreamedFile = { stream: ReadableStream<Uint8Array>; size?: number; name?: string };

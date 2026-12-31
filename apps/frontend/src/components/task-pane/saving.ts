@@ -12,6 +12,23 @@ import { moveCaret, titleUndoFrom } from "./draftState";
 import { pruneExpiredDraft, useDraftKey } from "./drafts";
 import { useTaskGone } from "./taskGone";
 
+export type SaveFailure = { task: string; name: string; message: string; conflict: boolean };
+
+/** What to tell about a text that could not be saved while nobody sees its field. */
+export function saveFailureToast({ task, name, message, conflict }: SaveFailure) {
+  const title = conflict
+    ? `The ${name} of ${task} changed elsewhere`
+    : `Could not save the ${name} of ${task}`;
+  return {
+    title,
+    description: conflict
+      ? "Open the task to choose which text to keep."
+      : `${message.replace(/\.?$/, ".")} Your text is kept.`,
+    variant: "danger" as const,
+    group: { key: `failed:save:${name}:${task}`, title: () => title },
+  };
+}
+
 export interface TaskTextOptions {
   task: Task;
   field: "title" | "notes";
@@ -233,20 +250,7 @@ export function useTaskText({ task, field, fieldRef, pauseMs }: TaskTextOptions)
       onFailed: ({ message, conflict, missing, visible }) => {
         // On screen, the field asks which text to keep, and the pane says that the task is gone.
         if ((conflict || missing) && visible) return;
-        const title = conflict
-          ? `The ${name} of ${task.identifier} changed elsewhere`
-          : `Could not save the ${name} of ${task.identifier}`;
-        toast({
-          title,
-          description: conflict
-            ? "Open the task to choose which text to keep."
-            : `${message.replace(/\.?$/, ".")} Your text is kept.`,
-          variant: "danger",
-          group: {
-            key: `failed:save:${field}:${task.id}`,
-            title: () => title,
-          },
-        });
+        toast(saveFailureToast({ task: task.identifier, name, message, conflict }));
       },
     };
   });

@@ -1,5 +1,6 @@
 import type { Text } from "@codemirror/state";
 import type { SyntaxNode, Tree } from "@lezer/common";
+import { FILE_PATH } from "@taskboard/core/browser";
 
 /** How far lists and quotes set their text in. */
 export const LIST_INDENT = 20;
@@ -36,6 +37,9 @@ export type LineLook = {
 };
 
 type Inset = Pick<LineLook, "indent" | "quotes" | "quotesAt">;
+
+const FILE_LINE =
+  /^[\s>]*(?:(?:[-+*]|\d{1,9}[.)])\s+)?(?:\[[ xX]\]\s+)?!?\[(?:\\.|[^\]\\])*\]\([^()\s]+\)\s*$/;
 
 const TEXT: LineLook = {
   kind: "text",
@@ -92,6 +96,12 @@ export function layoutNotes(doc: Text, tree: Tree, editing: boolean, open: numbe
     return line.from === node.to && node.to > node.from ? line.number - 1 : line.number;
   };
 
+  /** Whether a line holds nothing but a file, which is as much a block as a paragraph is. */
+  const isFile = (line: number) => {
+    const { text } = doc.line(line);
+    return text.includes(FILE_PATH) && FILE_LINE.test(text);
+  };
+
   /** Shares `gap` out over the blank lines between two others. Without any, the lower one gets it. */
   const separate = (above: number, below: number, gap: number) => {
     const blanks = below - above - 1;
@@ -111,7 +121,12 @@ export function layoutNotes(doc: Text, tree: Tree, editing: boolean, open: numbe
     inList: boolean,
   ) => {
     const gap = (upper: typeof above, lower: typeof above) =>
-      gapBetween(upper.name, lower.name, inList, lower.line - upper.line > 1);
+      gapBetween(
+        upper.name,
+        lower.name,
+        inList && !isFile(upper.line) && !isFile(lower.line),
+        lower.line - upper.line > 1,
+      );
     if (open === null || open <= above.line || open >= below.line) {
       separate(above.line, below.line, gap(above, below));
       return;
@@ -152,6 +167,10 @@ export function layoutNotes(doc: Text, tree: Tree, editing: boolean, open: numbe
       change(first, { kind: "rule", height: RULE_HEIGHT });
     } else if (name === "LinkReference") {
       for (let line = first; line <= last; line += 1) change(line, { kind: "reference" });
+    } else if (name === "Paragraph") {
+      for (let line = first + 1; line <= last; line += 1) {
+        if (isFile(line) || isFile(line - 1)) change(line, { gap: GAP });
+      }
     } else if (name === "Blockquote" || name === "ListItem") {
       const inner: Inset =
         name === "ListItem"

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
-import { request as httpRequest } from "node:http";
+import { request as httpRequest, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,7 +10,7 @@ import { type Db, FileStore, type FileStoreOptions, Storages } from "@taskboard/
 import { createTestFiles, MemoryStorage, storageFull } from "@taskboard/core/testing";
 import { removeWorkspaceMember, revokeAnyApiToken, updateUserAdmin } from "@taskboard/platform";
 import sharp from "sharp";
-import { beforeAll, describe, expect, it, onTestFinished } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createApp } from "./app";
 import { streamBody } from "./body";
 import { EventHub } from "./events";
@@ -30,6 +30,9 @@ beforeAll(async () => {
 }, 30_000);
 
 const MAIN = "/api/v1/workspaces/main";
+/** For what has to happen soon, also on a machine that is busy with other things. */
+const PATIENCE_MS = 15_000;
+vi.setConfig({ testTimeout: 2 * PATIENCE_MS });
 
 async function start(
   options: Partial<Omit<FileStoreOptions, "storages">> & { corsOrigin?: string; storages?: Storages } = {},
@@ -42,11 +45,21 @@ async function start(
   const events = new EventHub();
   const app = await createApp({ db: world.db, events, files, ...(corsOrigin ? { corsOrigin } : {}) });
   let server: ReturnType<typeof serve> | undefined;
+  let hangUp = () => {};
+  /** Resolves when a sender has gone, after the server has heard of it. */
+  const hungUp = new Promise<void>((resolve) => {
+    hangUp = resolve;
+  });
   const port = await new Promise<number>((ready) => {
     server = serve(
       { fetch: app.fetch, port: 0, hostname: "127.0.0.1", serverOptions: { requestTimeout: 0 } },
       (info: AddressInfo) => ready(info.port),
     );
+    server.on("request", (_req: unknown, res: ServerResponse) => {
+      res.once("close", () => {
+        if (!res.writableFinished) hangUp();
+      });
+    });
   });
   onTestFinished(() => {
     if (server && "closeAllConnections" in server) server.closeAllConnections();
@@ -57,7 +70,7 @@ async function start(
     readdirSync(dir, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile())
       .map((entry) => entry.name);
-  return { app, events, files, dir, stored, port, url: `http://127.0.0.1:${port}` };
+  return { app, events, files, dir, stored, hungUp, port, url: `http://127.0.0.1:${port}` };
 }
 type Started = Awaited<ReturnType<typeof start>>;
 
@@ -91,8 +104,14 @@ const get = async ({ url }: Started, path: string, headers: Record<string, strin
   await fetch(`${url}/api/v1/files/${path}`, { method, headers: { Cookie: world.cookies.alex, ...headers } });
 const codeOf = async (res: Response) => ((await res.json()) as { error: { code: string } }).error.code;
 
-/** Sends the first part of an upload; the returned functions send the rest, or give up. */
-async function hold(port: number, path: string, headers: Record<string, string>, size = 6, start = "abc") {
+/** Sends the first part of an upload until it is stored; the returned functions send the rest, or give up. */
+async function hold(
+  { port, stored }: Started,
+  path: string,
+  headers: Record<string, string>,
+  size = 6,
+  start = "abc",
+) {
   const req = httpRequest({
     port,
     method: "POST",
@@ -113,7 +132,7 @@ async function hold(port: number, path: string, headers: Record<string, string>,
   });
   answer.catch(() => {});
   req.write(start);
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  await expect.poll(() => stored().length, { timeout: PATIENCE_MS }).toBe(1);
   return { answer, finish: (rest = "def") => req.end(rest), giveUp: () => req.destroy() };
 }
 
@@ -214,17 +233,22 @@ describe("a file that is asked for", () => {
     const bearer = (key: string) => ({ Cookie: "", Authorization: `Bearer ${key}` });
     for (const headers of [{ Cookie: world.cookies.robin }, bearer(world.keys.other)]) {
       const answers = await Promise.all(
-        [file.id, nowhere, "nonsense", `${file.id}?preview=true`].map(async (path) => {
-          const res = await get(server, path, headers);
-          return `${res.status} ${await res.text()}`;
-        }),
+        [file.id, nowhere, "nonsense", `${file.id}?preview=true`, `${file.id}?info=true`].map(
+          async (path) => {
+            const res = await get(server, path, headers);
+            return `${res.status} ${await res.text()}`;
+          },
+        ),
       );
       expect(new Set(answers).size).toBe(1);
       expect(answers[0]).toContain("404");
     }
-    expect((await get(server, file.id, { Cookie: "" })).status).toBe(401);
+    for (const path of [file.id, `${file.id}?info=true`]) {
+      expect((await get(server, path, { Cookie: "" })).status).toBe(401);
+    }
     for (const headers of [{ Cookie: world.cookies.kim }, bearer(world.keys.main)]) {
       expect(await (await get(server, file.id, headers)).text()).toBe("secret");
+      expect(await (await get(server, `${file.id}?info=true`, headers)).json()).toMatchObject(file);
     }
   });
 
@@ -249,7 +273,7 @@ describe("an upload", () => {
     const server = await start();
     const client = createClient({ baseUrl: server.url, token: world.keys.main });
     const me = await client.auth.me();
-    expect(me.files).toEqual({ enabled: true, maxBytes: null });
+    expect(me.files).toEqual({ enabled: true, maxBytes: null, canOpen: true });
     const files = client.workspace("_self").files;
     const text = new Blob(["Hello"]);
     const one = await files.upload(world.main.task, text, { name: "Grüße 😀.txt", idempotencyKey: "one" });
@@ -257,6 +281,7 @@ describe("an upload", () => {
     expect(
       await files.upload(world.main.task, text, { name: "Grüße 😀.txt", idempotencyKey: "one" }),
     ).toEqual(one);
+    expect(await files.info(one.file.id)).toEqual({ ...one.file, workspaceId: world.ids.main });
     const two = await files.upload(world.main.task2, text, { attach: false });
     expect(two.attachment).toBeNull();
     const attachment = await files.attach(world.main.task2, two.file.id);
@@ -306,7 +331,7 @@ describe("an upload", () => {
     const refused = await upload(off, "abc");
     expect([refused.status, await codeOf(refused)]).toEqual([409, "files_off"]);
     const me = await fetch(`${off.url}/api/v1/auth/me`, { headers: { Cookie: world.cookies.alex } });
-    expect(await me.json()).toMatchObject({ files: { enabled: false, maxBytes: null } });
+    expect(await me.json()).toMatchObject({ files: { enabled: false, maxBytes: null, canOpen: false } });
   });
 
   it("says that the disk is full, and ends the connection the rest would come over", async () => {
@@ -354,15 +379,14 @@ describe("an upload", () => {
     configureLogging({ level: "info", format: "json", write: (line) => lines.push(line) });
     onTestFinished(() => configureLogging({ level: "error", format: "text", write: () => {} }));
     const headers = { Cookie: world.cookies.alex, "X-Taskboard": "1" };
-    const held = await hold(server.port, `${MAIN}/tasks/${world.main.task}/files`, headers);
-    expect(server.stored()).toHaveLength(1);
+    const held = await hold(server, `${MAIN}/tasks/${world.main.task}/files`, headers);
     held.giveUp();
-    await expect.poll(() => server.stored()).toEqual([]);
+    // That somebody cancels is nothing for whoever runs the server to look into. By then all is removed.
+    await expect.poll(() => lines.join(), { timeout: PATIENCE_MS }).toContain('"status":400');
+    expect(lines.join()).not.toContain('"level":"error"');
+    expect(server.stored()).toEqual([]);
     const left = await world.db.execute("select 1 from files where name = 'held.txt'");
     expect(left.rows).toEqual([]);
-    // That somebody cancels is nothing for whoever runs the server to look into.
-    await expect.poll(() => lines.join()).toContain('"status":400');
-    expect(lines.join()).not.toContain('"level":"error"');
   });
 
   it("is no failure of the server when the sender goes away while it makes the preview", async () => {
@@ -370,19 +394,18 @@ describe("an upload", () => {
     configureLogging({ level: "info", format: "json", write: (line) => lines.push(line) });
     onTestFinished(() => configureLogging({ level: "error", format: "text", write: () => {} }));
     let leave = () => {};
-    const server = await start({
+    const server: Started = await start({
       makePreview: async () => {
         leave();
-        // Until the server has noticed.
-        await new Promise((resolve) => setTimeout(resolve, 200));
+        await server.hungUp;
         return null;
       },
     });
     const headers = { Cookie: world.cookies.alex, "X-Taskboard": "1" };
-    const held = await hold(server.port, `${MAIN}/tasks/${world.main.task}/files`, headers, 6, "GIF");
+    const held = await hold(server, `${MAIN}/tasks/${world.main.task}/files`, headers, 6, "GIF");
     leave = held.giveUp;
     held.finish("89a");
-    await expect.poll(() => lines.join()).toContain('"status":400');
+    await expect.poll(() => lines.join(), { timeout: PATIENCE_MS }).toContain('"status":400');
     expect(lines.join()).not.toContain('"level":"error"');
     expect(server.stored()).toEqual([]);
   });
@@ -432,7 +455,7 @@ describe("an upload", () => {
     const headers: Record<string, string> =
       by === "key" ? { Authorization: `Bearer ${token}` } : { Cookie: cookieOfSky, "X-Taskboard": "1" };
     const path = `/api/v1/workspaces/other/tasks/${world.other.task}/files`;
-    const held = await hold(server.port, path, headers);
+    const held = await hold(server, path, headers);
     await change()(world.db, record);
     held.finish();
     const answer = await held.answer;

@@ -113,6 +113,14 @@ function entryChanges({ action, details }: TaskActivityEntry): Change[] {
       return [{ key: `comment:${String(d.commentId)}`, from: true, to: false }];
     case "task_comment.restored":
       return [{ key: `comment:${String(d.commentId)}`, from: false, to: true }];
+    case "task.attachment_added":
+    case "task.attachment_removed":
+    case "task.attachment_restored": {
+      const file = { id: String(d.attachmentId), name: String(d.name ?? "") };
+      const key = `attachment:${file.id}`;
+      if (action === "task.attachment_removed") return [{ key, from: file, to: null }];
+      return [{ key, from: null, to: { ...file, isBack: action === "task.attachment_restored" } }];
+    }
     case "task.labels_set":
       return [fromTo("labels", d)];
     case "task.depends_on_set":
@@ -460,6 +468,30 @@ function valueChange(label: string, change: Change, tz: string, timeFormat: Time
   ];
 }
 
+/** Files that were attached together make one change, as do those removed or put back; the first says where. */
+export function joinFiles(changes: readonly Change[]): Change[] {
+  const joined: Change[] = [];
+  const lists = new Map<string, Change[]>();
+  for (const change of changes) {
+    if (!change.key.startsWith("attachment")) {
+      joined.push(change);
+      continue;
+    }
+    const verb = verbOf(change);
+    const list = lists.get(verb);
+    if (list) list.push(change);
+    else {
+      const files = [change];
+      lists.set(verb, files);
+      joined.push({ key: `files:${verb}`, from: null, to: files });
+    }
+  }
+  return joined;
+}
+
+const verbOf = ({ to }: Change) =>
+  !to ? "removed" : (to as { isBack?: boolean }).isBack ? "restored" : "attached";
+
 /** What happened, in words that follow the actor's name: "changed Effort from 5 to 8". */
 export function describeChange(change: Change, names: HistoryNames): Phrase {
   const { key, from, to } = change;
@@ -534,6 +566,15 @@ export function describeChange(change: Change, names: HistoryNames): Phrase {
     }
     default: {
       if (key.startsWith("said:")) return [String(to)];
+      if (key.startsWith("files:")) {
+        const files = to as Change[];
+        return files.flatMap(({ from, to }, index): Phrase => {
+          const { name } = (to ?? from) as { name?: string };
+          const before =
+            index === 0 ? `${key.slice("files:".length)} ` : index === files.length - 1 ? " and " : ", ";
+          return [before, { strong: shorten(name || "a file") }];
+        });
+      }
       if (key.startsWith("comment:")) {
         const count = change.count ?? 1;
         if (count > 1) return [to ? `restored ${count} comments` : `deleted ${count} comments`];

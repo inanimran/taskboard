@@ -1,6 +1,8 @@
 import { useQueryClient } from "@tanstack/react-query";
-import type { TaskMentionRef } from "@taskboard/client";
+import type { TaskFile, TaskMentionRef } from "@taskboard/client";
+import { FILE_PATH } from "@taskboard/core/browser";
 import {
+  Children,
   createContext,
   memo,
   type ReactElement,
@@ -13,11 +15,14 @@ import {
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { cn } from "../../lib/cn";
+import { fileIdOf } from "../../lib/files";
 import { getPickedMentions, lookupCachedMentionRef, subscribePickedMentions } from "../../lib/mentionStore";
 import { resolveMentionRef } from "../../lib/mentions";
 import { focusWhileScrollable } from "../../lib/scrollFocus";
 import { MentionLink } from "../mentions/MentionLink";
+import { InlineFile, TextFilesContext } from "./files/InlineFile";
 import { sanitizeMarkdownUrl } from "./markdownUrl";
+import { remarkFileLines } from "./remarkFileLines";
 import { createRemarkMentions } from "./remarkMentions";
 
 type MentionRenderContextValue = {
@@ -98,16 +103,31 @@ const Cell = ({ children }: { children?: ReactNode }) => (
   </div>
 );
 
+const textOf = (children: ReactNode): string =>
+  Children.toArray(children)
+    .map((child) => (typeof child === "string" ? child : ""))
+    .join("");
+
 const COMPONENTS: Components = {
-  a: ({ href, children, node: _node, ...props }) =>
-    href ? (
+  a: ({ href, children, node, ...props }) => {
+    const id = href ? fileIdOf(href) : null;
+    if (id) {
+      const isAlone = "dataFileAlone" in (node?.properties ?? {});
+      return <InlineFile id={id} name={textOf(children)} isPicture={false} isAlone={isAlone} />;
+    }
+    return href ? (
       <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
         {children}
       </a>
     ) : (
       children
-    ),
-  img: ({ src, alt }) => <DeferredMarkdownImage src={typeof src === "string" ? src : undefined} alt={alt} />,
+    );
+  },
+  img: ({ src, alt }) => {
+    const id = typeof src === "string" ? fileIdOf(src) : null;
+    if (id) return <InlineFile id={id} name={alt ?? ""} isPicture isAlone />;
+    return <DeferredMarkdownImage src={typeof src === "string" ? src : undefined} alt={alt} />;
+  },
   pre: ({ node: _node, className, ...props }) => (
     <pre ref={codeBox} className={cn("tb-scroll-thin", className)} {...props} />
   ),
@@ -156,6 +176,8 @@ const PROSE = cn(
 export interface MarkdownContentProps {
   value: string;
   mentions?: readonly TaskMentionRef[];
+  /** The files the text links to; without them each is asked for. */
+  files?: readonly TaskFile[];
   sourceTaskId?: string;
   className?: string;
 }
@@ -163,14 +185,22 @@ export interface MarkdownContentProps {
 export const MarkdownContent = memo(function MarkdownContent({
   value,
   mentions,
+  files,
   sourceTaskId,
   className,
 }: MarkdownContentProps) {
   const content = useMemo(() => render(value), [value]);
   const mentionCtx = useMemo(() => ({ mentions, sourceTaskId }), [mentions, sourceTaskId]);
+  const around = useContext(TextFilesContext);
+  const textFiles = useMemo(
+    () => (files?.length ? { files: [...files, ...around.files], images: around.images } : around),
+    [files, around],
+  );
   return (
     <MentionRenderContext.Provider value={mentionCtx}>
-      <div className={cn(PROSE, className)}>{content}</div>
+      <TextFilesContext value={textFiles}>
+        <div className={cn(PROSE, className)}>{content}</div>
+      </TextFilesContext>
     </MentionRenderContext.Provider>
   );
 });
@@ -185,7 +215,11 @@ function render(value: string): ReactElement {
     // Called rather than rendered: it has no state, and this way its result can be kept.
     Markdown({
       children: value,
-      remarkPlugins: value.includes("@") ? [remarkGfm, createRemarkMentions(value)] : [remarkGfm],
+      remarkPlugins: [
+        remarkGfm,
+        ...(value.includes("@") ? [createRemarkMentions(value)] : []),
+        ...(value.includes(FILE_PATH) ? [remarkFileLines] : []),
+      ],
       urlTransform: (url) => sanitizeMarkdownUrl(url, true),
       components: COMPONENTS,
     });

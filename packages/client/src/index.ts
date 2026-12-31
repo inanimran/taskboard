@@ -77,6 +77,7 @@ import type {
   TaskBulkResult,
   TaskboardEvent,
   TaskComment,
+  TaskFile,
   TaskListResult,
   TaskMove,
   TaskPatch,
@@ -795,6 +796,9 @@ export function createClient(options: ClientOptions) {
           if (path !== `/workspaces/${OWN_WORKSPACE}`) await request(path);
           return await openFile(id, signal);
         },
+        /** What a file is, without its contents, and which workspace it is in; any that one may see. */
+        info: (id: string) =>
+          request<TaskFile & { workspaceId: string }>(`/files/${enc(id)}`, { query: { info: true } }),
         /** Attaches a file that is here already, such as one from another task. */
         attach: (taskIdOrKey: string, fileId: string) =>
           inside<TaskAttachment>(`/tasks/${enc(taskIdOrKey)}/attachments`, {

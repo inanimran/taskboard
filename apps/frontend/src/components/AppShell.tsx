@@ -26,6 +26,9 @@ import { TaskPaneSlot } from "./TaskPaneSlot";
 import { TopBarContext, type TopBarMeta } from "./TopBar";
 import { KeyHints } from "./task-keys/KeyHints";
 import { TaskKeys } from "./task-keys/TaskKeys";
+import { ImageViewer } from "./task-pane/files/ImageViewer";
+import { useDropGuard } from "./task-pane/files/paneFiles";
+import { UploadNotices } from "./task-pane/files/UploadNotices";
 import { UndoHotkey } from "./UndoHotkey";
 import { TopBarSwitcher } from "./WorkspaceSwitcher";
 
@@ -132,6 +135,7 @@ export function AppShell({ lost }: { lost: boolean }) {
     });
   }, [meta, openTaskData, taskParam, workspace.name, several]);
 
+  useDropGuard();
   const streamStatus = useEventStream(isAuthed && !lost);
   const isOffline = useOffline(streamStatus) && isAuthed;
 
@@ -528,6 +532,8 @@ export function AppShell({ lost }: { lost: boolean }) {
           <div data-tb-overlay="true" data-state="open" aria-hidden="true" className="hidden" />
         )}
         {isAuthed && <UndoHotkey />}
+        <ImageViewer />
+        {isAuthed && !lost && <UploadNotices openTask={taskParam} />}
         {isAuthed && <TaskKeys paneTask={taskParam} />}
         {isAuthed && <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />}
       </div>

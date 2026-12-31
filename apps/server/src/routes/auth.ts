@@ -147,7 +147,7 @@ export function authRoutes({
   }
 
   /** Whether files can be uploaded here, and how large one may be; null for no limit. */
-  const uploads = { enabled: files.enabled, maxBytes: files.maxFileBytes };
+  const uploads = { enabled: files.enabled, maxBytes: files.maxFileBytes, canOpen: files.canOpen };
 
   /**
    * Who is signed in: the account, and the workspaces they are in with their role there, archived

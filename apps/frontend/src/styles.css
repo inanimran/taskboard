@@ -901,3 +901,207 @@
     --tb-gutter: 4px;
   }
 }
+
+/*
+ * Uploaded files in texts, drawn the same in the description and in comments. Written here because the
+ * description's editor draws them into its own elements.
+ */
+.tb-file-image {
+  --max-h: 220px;
+  position: relative;
+  display: block;
+  /* As wide as the picture will be, so its place is kept before it is there. */
+  width: min(var(--w, 100%), var(--max-h) * var(--ratio, 100));
+  max-width: 100%;
+  margin: 12px 0;
+  cursor: zoom-in;
+}
+
+.tb-file-image > img {
+  display: block;
+  width: 100%;
+  max-height: var(--max-h);
+  aspect-ratio: var(--ratio, auto);
+  object-fit: contain;
+  object-position: left;
+  border: 1px solid var(--tb-border);
+  border-radius: var(--radius-md);
+  background: var(--tb-surface-subtle);
+}
+
+.tb-file-image:hover > img {
+  border-color: var(--tb-border-strong);
+}
+
+.tb-file-room {
+  --max-h: 220px;
+  display: block;
+  height: var(--max-h);
+  margin: 12px 0;
+  border: 1px solid var(--tb-border);
+  border-radius: var(--radius-md);
+  background: var(--tb-surface-subtle);
+}
+
+.tb-in-comment :is(.tb-file-image, .tb-file-room) {
+  --max-h: 160px;
+}
+
+.tb-file-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: calc(var(--spacing) * 9);
+  margin: 12px 0;
+  padding: 6px 8px;
+  border: 1px solid var(--tb-border);
+  border-radius: var(--radius-md);
+  background: var(--tb-surface-subtle);
+  color: var(--tb-ink);
+  cursor: pointer;
+  transition:
+    background-color 100ms,
+    border-color 100ms;
+}
+
+.tb-file-card:hover {
+  border-color: var(--tb-border-strong);
+  background: var(--tb-surface-hover);
+  text-decoration: none;
+}
+
+.tb-file-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  color: var(--tb-ink-muted);
+}
+
+.tb-file-text {
+  display: flex;
+  flex: 1;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.tb-file-name {
+  overflow: hidden;
+  color: var(--tb-ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: var(--text-sm--line-height);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tb-file-meta {
+  flex-shrink: 0;
+  color: var(--tb-ink-muted);
+  font-size: var(--text-xs);
+  line-height: var(--text-xs--line-height);
+  font-variant-numeric: tabular-nums;
+}
+
+.tb-file-link {
+  color: var(--tb-accent);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.tb-file-link:hover {
+  text-decoration: underline;
+}
+
+.tb-file-link > svg {
+  display: inline;
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+  vertical-align: -1px;
+}
+
+.tb-file-gone {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 0 8px;
+  border: 1px solid var(--tb-border);
+  border-radius: var(--radius-sm);
+  background: var(--tb-surface-subtle);
+  color: var(--tb-ink-muted);
+  font-size: var(--text-xs);
+  line-height: var(--text-sm--line-height);
+  vertical-align: bottom;
+}
+
+/* In a line of the description, whose blank lines already make the space around it. */
+[data-slot="block"] {
+  display: inline-block;
+  width: 100%;
+  vertical-align: top;
+}
+
+[data-slot="block"] > :is(.tb-file-image, .tb-file-room, .tb-file-card) {
+  margin: 0;
+}
+
+.tb-note-upload {
+  /* The space its file will have, so nothing moves when that is there. */
+  padding: 12px 0 0;
+  /* Not the notes' own, which breaks words anywhere. */
+  white-space: normal;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+.tb-note-blank + .tb-note-upload {
+  padding-top: 4px;
+}
+.tb-note-upload:has(+ .cm-line:not(.tb-note-blank)) {
+  padding-bottom: 12px;
+}
+
+/*
+ * The title, the description and uploads all report here. One shows: a save that failed, or else uploads, or
+ * else what came last.
+ */
+.tb-save-status > * {
+  display: none;
+}
+.tb-save-status > :is(:last-child, [data-uploading], [data-failed]) {
+  display: inline;
+}
+.tb-save-status:has(> [data-uploading]) > :not([data-uploading], [data-failed]),
+.tb-save-status:has(> [data-failed]) > :not([data-failed]),
+.tb-save-status > [data-failed] ~ [data-failed] {
+  display: none;
+}
+
+.tb-drop-overlay {
+  background: color-mix(in srgb, var(--tb-surface) 90%, var(--tb-accent-soft));
+}
+
+@media (pointer: coarse) {
+  .tb-file-card {
+    min-height: var(--tb-control-h);
+  }
+  .tb-file-icon {
+    width: var(--tb-icon-sm);
+    height: var(--tb-icon-sm);
+  }
+  .tb-file-text {
+    flex-direction: column;
+    gap: 0;
+  }
+  .tb-file-name {
+    max-width: 100%;
+    font-size: var(--tb-text-body);
+  }
+  .tb-file-meta,
+  .tb-file-gone {
+    font-size: var(--tb-text-secondary);
+  }
+}

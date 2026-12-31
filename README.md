@@ -87,6 +87,7 @@ claude mcp add --scope user --transport http taskboard http://<your-server>:4820
 - [Install and settings](docs/user/install.md)
 - [People, workspaces and accounts](docs/user/people.md)
 - [Assigning tasks](docs/user/assigning.md)
+- [Files](docs/user/files.md)
 - [Connect an agent (MCP)](docs/user/mcp.md)
 - [Set up taskboard with an agent](docs/user/agents.md)
 - [Command line](docs/user/cli.md)

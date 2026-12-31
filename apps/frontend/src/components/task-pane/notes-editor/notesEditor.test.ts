@@ -175,3 +175,18 @@ it("leaves Tab and Shift+Tab to the browser where no list level changes", () => 
     expect(run(true)).toBe(false);
   }
 });
+
+it("gives a file on its own line the space of a paragraph, with and without blank lines, also in a list", () => {
+  const file = "![a \\[1\\].png](/api/v1/files/0f8fad5b-d9cb-469f-a165-708677289501)";
+  /** The space above each line; a blank line is all space. */
+  const spaces = (doc: string) => {
+    const state = stateOf(doc);
+    return layoutNotes(state.doc, state.field(notePreview).tree, false, null).map(({ kind, gap, height }) =>
+      kind === "blank" ? height : gap,
+    );
+  };
+  expect(spaces(`One\n${file}\n${file}\nTwo\nThree`)).toEqual([0, 12, 12, 12, 0]);
+  expect(spaces(`One\n\n${file}\nTwo`)).toEqual([0, 12, 0, 12]);
+  expect(spaces(`- one\n${file}\n- two\n- three`)).toEqual([0, 12, 12, 0]);
+  expect(spaces(`One\nsee ${file} here\nTwo`)).toEqual([0, 0, 0]);
+});

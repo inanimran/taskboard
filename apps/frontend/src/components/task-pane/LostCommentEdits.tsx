@@ -5,8 +5,10 @@ import { copyText } from "../../lib/clipboard";
 import { Button, useToast } from "../../ui";
 import { orphanCommentEditDrafts } from "./commentEdit";
 import { useDraftKey, useTaskDrafts, writeDraftRecord } from "./drafts";
+import { useUploadsAt } from "./files/paneFiles";
+import { UploadRows } from "./files/UploadRow";
 
-/** Unsaved edits of comments that are gone. `comments` must be every comment the task has. */
+/** Unsaved edits of comments that are gone, and the files chosen for them. `comments` must be every comment the task has. */
 export function LostCommentEdits({ taskId, comments }: { taskId: string; comments: readonly TaskComment[] }) {
   const { toast } = useToast();
   const taskKey = useDraftKey(taskId);
@@ -14,7 +16,10 @@ export function LostCommentEdits({ taskId, comments }: { taskId: string; comment
     useTaskDrafts(taskId),
     comments.map((comment) => comment.id),
   );
-  if (orphanEdits.length === 0) return null;
+  const files = useUploadsAt().filter(
+    ({ place }) => place.startsWith("edit:") && !comments.some(({ id }) => place === `edit:${id}`),
+  );
+  if (orphanEdits.length === 0) return <UploadRows list={files} />;
 
   const copyTextToClipboard = async (text: string) => {
     try {
@@ -61,6 +66,7 @@ export function LostCommentEdits({ taskId, comments }: { taskId: string; comment
           </p>
         </div>
       ))}
+      <UploadRows list={files} />
     </div>
   );
 }

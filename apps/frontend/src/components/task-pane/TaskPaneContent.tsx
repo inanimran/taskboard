@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { Task } from "@taskboard/client";
-import { type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useBulkTasks } from "../../api/board-hooks";
 import { errorMessage } from "../../api/client";
 import {
@@ -33,11 +33,15 @@ import {
   keepKnownDuplicateVersion,
   sameDuplicateTaskVersion,
 } from "./duplicateTaskAction";
+import { AttachmentsSection } from "./files/AttachmentsSection";
+import { DropBox } from "./files/DropBox";
+import { PaneFilesProvider } from "./files/paneFiles";
 import { HistorySection } from "./HistorySection";
 import { MoveTaskDialog } from "./MoveTaskDialog";
+import { UploadStatus } from "./SaveStatus";
 import { SubtasksSection } from "./SubtasksSection";
 import { TaskFields, type TaskFieldsHandle } from "./TaskFields";
-import { TaskNotes } from "./TaskNotes";
+import { NotesHeading, TaskNotes } from "./TaskNotes";
 import { TaskPaneHeader } from "./TaskPaneHeader";
 import { TaskTitleEditor } from "./TaskTitleEditor";
 import { TaskGoneContext } from "./taskGone";
@@ -80,6 +84,11 @@ export function TaskPaneContent({
   const [targetBoardId, setTargetBoardId] = useState("");
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [pane, setPane] = useState<HTMLElement | null>(null);
+  const setScroller = useCallback((element: HTMLDivElement | null) => {
+    scrollRef.current = element;
+    setPane(element?.closest<HTMLElement>("[data-task-pane]") ?? null);
+  }, []);
   const titleInputRef = useRef<HTMLTextAreaElement | null>(null);
   const fieldsRef = useRef<TaskFieldsHandle>(null);
   const duplicateAttemptRef = useRef<
@@ -228,74 +237,76 @@ export function TaskPaneContent({
 
   return (
     <TaskGoneContext value={gone}>
-      <TaskPaneHeader
-        task={task}
-        boardName={board?.name}
-        breadcrumb={breadcrumb}
-        canMoveBoard={!task.parentTaskId && otherBoards.length > 0}
-        onOpenTask={openTask}
-        onDuplicate={() => void handleDuplicate()}
-        onOpenMove={openMoveDialog}
-        onDelete={handleDelete}
-        onClose={onClose}
-      />
+      <PaneFilesProvider task={task} pane={pane}>
+        <TaskPaneHeader
+          task={task}
+          boardName={board?.name}
+          breadcrumb={breadcrumb}
+          canMoveBoard={!task.parentTaskId && otherBoards.length > 0}
+          onOpenTask={openTask}
+          onDuplicate={() => void handleDuplicate()}
+          onOpenMove={openMoveDialog}
+          onDelete={handleDelete}
+          onClose={onClose}
+        />
 
-      {notice}
-      <DeletedNotice task={task} parents={breadcrumb} />
+        {notice}
+        <DeletedNotice task={task} parents={breadcrumb} />
 
-      <div
-        ref={scrollRef}
-        data-pane-scroll=""
-        onScroll={(e) => {
-          const pane = e.currentTarget.parentElement;
-          if (pane) pane.dataset.scrolled = String(e.currentTarget.scrollTop > 0);
-        }}
-        className="tb-scroll-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain pl-[max(20px,env(safe-area-inset-left))] pr-[max(calc(20px-var(--tb-gutter)),env(safe-area-inset-right))] pt-2 [scrollbar-gutter:stable] pb-6"
-      >
-        <div key={task.id} className="tb-pane-switch">
-          <TaskTitleEditor
-            task={task}
-            titleInputRef={titleInputRef}
-            onToggleStatus={() => actions.toggleDone(task, task.status !== "done")}
-            onClose={onClose}
-          />
-          <div className="mt-4">
-            <TaskFields task={task} ref={fieldsRef} />
-          </div>
-          <div className="mt-6">
-            <h3 className="mb-1 flex h-6 items-center text-base font-semibold text-ink pointer-coarse:h-auto pointer-coarse:min-h-7 pointer-coarse:text-[length:var(--tb-text-heading)]">
-              Description
-            </h3>
-            <TaskNotes task={task} isPlaceholderData={isPlaceholderData} />
-          </div>
-          <div className="mt-6">
-            <SubtasksSection task={task} onOpenTask={openTask} />
-          </div>
-          <div className="mt-8">
-            <HistorySection task={task} commentId={commentId} isPlaceholderData={isPlaceholderData} />
+        <div
+          ref={setScroller}
+          data-pane-scroll=""
+          onScroll={(e) => {
+            const pane = e.currentTarget.parentElement;
+            if (pane) pane.dataset.scrolled = String(e.currentTarget.scrollTop > 0);
+          }}
+          className="tb-scroll-thin relative min-h-0 flex-1 overflow-y-auto overscroll-contain pl-[max(20px,env(safe-area-inset-left))] pr-[max(calc(20px-var(--tb-gutter)),env(safe-area-inset-right))] pt-2 [scrollbar-gutter:stable] pb-6"
+        >
+          <div key={task.id} className="tb-pane-switch">
+            <TaskTitleEditor
+              task={task}
+              titleInputRef={titleInputRef}
+              onToggleStatus={() => actions.toggleDone(task, task.status !== "done")}
+              onClose={onClose}
+            />
+            <div className="mt-4">
+              <TaskFields task={task} ref={fieldsRef} />
+            </div>
+            <DropBox place="notes" className="mt-6">
+              <NotesHeading />
+              <TaskNotes task={task} isPlaceholderData={isPlaceholderData} />
+            </DropBox>
+            <AttachmentsSection task={task} />
+            <div className="mt-6">
+              <SubtasksSection task={task} onOpenTask={openTask} />
+            </div>
+            <div className="mt-8">
+              <HistorySection task={task} commentId={commentId} isPlaceholderData={isPlaceholderData} />
+            </div>
           </div>
         </div>
-      </div>
 
-      <CommentComposer
-        task={task}
-        boardArchived={Boolean(board?.archivedAt)}
-        onPosted={() => {
-          const scroller = scrollRef.current;
-          if (scroller) scroller.scrollTop = scroller.scrollHeight;
-        }}
-      />
+        <CommentComposer
+          task={task}
+          boardArchived={Boolean(board?.archivedAt)}
+          onPosted={() => {
+            const scroller = scrollRef.current;
+            if (scroller) scroller.scrollTop = scroller.scrollHeight;
+          }}
+        />
 
-      <MoveTaskDialog
-        task={task}
-        open={moveOpen && !gone}
-        onOpenChange={setMoveOpen}
-        otherBoards={otherBoards}
-        targetBoardId={targetBoardId}
-        onTargetBoardChange={setTargetBoardId}
-        isPending={bulk.isPending}
-        onSubmit={handleMoveToBoard}
-      />
+        <MoveTaskDialog
+          task={task}
+          open={moveOpen && !gone}
+          onOpenChange={setMoveOpen}
+          otherBoards={otherBoards}
+          targetBoardId={targetBoardId}
+          onTargetBoardChange={setTargetBoardId}
+          isPending={bulk.isPending}
+          onSubmit={handleMoveToBoard}
+        />
+        <UploadStatus />
+      </PaneFilesProvider>
     </TaskGoneContext>
   );
 }

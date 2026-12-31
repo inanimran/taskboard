@@ -1,5 +1,5 @@
 import type { PropertyType, Task } from "@taskboard/client";
-import { Bell, Calendar, Flag, Link2, Repeat, Tag } from "lucide-react";
+import { Bell, Calendar, Flag, Link2, Paperclip, Repeat, Tag } from "lucide-react";
 import { type ReactNode, type Ref, useImperativeHandle, useRef, useState } from "react";
 import { useBoardProperties, useMultiUser, useSettings, useStages } from "../../api/hooks";
 import { PROPERTY_TYPE_META } from "../../api/hooks/properties";
@@ -19,6 +19,7 @@ import { hasPropertyValue, PropertyChip } from "./fields/PropertyChip";
 import { ReminderChip } from "./fields/ReminderChip";
 import { RepeatChip } from "./fields/RepeatChip";
 import { StageChip } from "./fields/StageChip";
+import { usePaneFiles } from "./files/paneFiles";
 import { useTaskGone } from "./taskGone";
 
 export type TaskFieldsHandle = { open: (kind: TaskMenuKind) => void };
@@ -43,6 +44,7 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
   const timeFormat = timeFormatOf(settings?.personal.timeFormat);
   const drafts = useTaskDrafts(task.id);
   const gone = useTaskGone();
+  const { canAttach, pick } = usePaneFiles();
 
   const actions = useTaskActions();
   const addRef = useRef<HTMLButtonElement | null>(null);
@@ -91,6 +93,7 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
       : []),
     { key: "labels", label: "Labels", icon: Tag, shortcut: keyOf("labels") },
     { key: "dependsOn", label: "Depends on", icon: Link2 },
+    ...(canAttach ? [{ key: "files", label: "Attach file", icon: Paperclip, tick: () => pick("task") }] : []),
     ...properties.map((property) => ({
       key: property.id,
       label: property.name,
@@ -228,6 +231,7 @@ export function TaskFields({ task, ref }: { task: Task; ref?: Ref<TaskFieldsHand
           boardId={task.boardId}
           fields={addable}
           propertyCount={properties.length}
+          canAttach={canAttach}
           buttonRef={addRef}
         />
       </WhileThere>

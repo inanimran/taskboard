@@ -6,6 +6,7 @@ import {
   removeAttachment,
   restoreAttachment,
   ServiceError,
+  toTaskFile,
 } from "@taskboard/core";
 import type { Context } from "hono";
 import { Hono } from "hono";
@@ -21,7 +22,9 @@ export type FileRouteDeps = {
 
 const flag = z.enum(["true", "false"]).transform((value) => value === "true");
 const uploadQuery = z.object({ attach: flag.default(true) }).strict();
-const downloadQuery = z.object({ preview: flag.default(false), download: flag.default(false) }).strict();
+const downloadQuery = z
+  .object({ preview: flag.default(false), download: flag.default(false), info: flag.default(false) })
+  .strict();
 
 /** The name from `X-Filename`, percent-encoded because a header cannot hold every character. */
 function fileNameOf(c: Context<AppEnv>): string {
@@ -107,11 +110,15 @@ export function fileRoutes({ files, corsOrigin }: FileRouteDeps) {
   const routes = new Hono<AppEnv>();
 
   routes.get("/files/:id", async (c) => {
-    const { preview, download } = parseQuery(c, downloadQuery);
+    const { preview, download, info } = parseQuery(c, downloadQuery);
     const row = await files.find(c.get("ctx"), c.req.param("id").toLowerCase());
     if (!row || (preview && row.previewSize === null)) {
       throw new ServiceError("not_found", "File not found");
     }
+    if (info)
+      return c.json({ ...toTaskFile(row), workspaceId: row.workspaceId }, 200, {
+        "Cache-Control": "no-store",
+      });
     const type = preview ? "image/webp" : row.contentType;
     const inline = !download && isSafeImage(type);
     const etag = `"${row.sha256}${preview ? "-preview" : ""}"`;

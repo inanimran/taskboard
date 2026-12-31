@@ -4,6 +4,7 @@ import {
   buildHistory,
   describeChange,
   type HistoryNames,
+  joinFiles,
   mentionPreposition,
   notesRestoreAction,
   summarizeEvents,
@@ -37,7 +38,7 @@ const lines = (entries: TaskActivityEntry[], comments: TaskComment[] = [], hasEa
       ? "comment"
       : item.kind === "mention"
         ? `${item.actor}: mentioned in ${item.sourceKind} on ${item.identifier}`
-        : `${item.actor}: ${item.changes
+        : `${item.actor}: ${joinFiles(item.changes)
             .map((change) =>
               describeChange(change, names)
                 .map((part) => (typeof part === "string" ? part : part.strong))
@@ -358,4 +359,23 @@ it("describes assignment changes with snapshotted or looked-up names", () => {
       }),
     ]),
   ).toEqual(["token:Claude: assigned this to carol"]);
+});
+
+it("names the files that were attached, removed and put back", () => {
+  const file = (at: string, action: string, id: string, name: string) =>
+    entry(at, `task.attachment_${action}`, { attachmentId: id, name });
+  expect(
+    lines([
+      file("08:00:00", "added", "f1", "plan.pdf"),
+      file("08:00:01", "added", "f2", "photo.png"),
+      effort("08:00:02", 5, 8),
+      file("08:00:03", "added", "f3", "notes.txt"),
+      file("10:00:00", "removed", "f1", "plan.pdf"),
+      file("12:00:00", "restored", "f1", "plan.pdf"),
+    ]),
+  ).toEqual([
+    "token:Claude: attached plan.pdf, photo.png and notes.txt, changed Effort from 5 to 8",
+    "token:Claude: removed plan.pdf",
+    "token:Claude: restored plan.pdf",
+  ]);
 });

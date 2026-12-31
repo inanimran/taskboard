@@ -3,6 +3,7 @@ import type { TaskComment } from "@taskboard/client";
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import { randomId } from "../../api/ownEvents";
 import { onScopeLost, scopeOf } from "../../api/scope";
+import { withLinkAtEnd } from "../../lib/linkPlace";
 import {
   type DraftRecord,
   draftKeyIn,
@@ -16,6 +17,7 @@ import {
   subscribeDrafts,
   writeDraftRecord,
 } from "./drafts";
+import { keepCaret } from "./keepCaret";
 
 /**
  * The comment field of a task and the comments on their way from it. The field is one draft, which the pane
@@ -473,6 +475,15 @@ export function takeAbandoned(scope: string, now = Date.now()): { found: Abandon
   if (found.length > 0) renew();
   emit();
   return { found: found.sort((a, b) => (a.message.id < b.message.id ? -1 : 1)), later };
+}
+
+/** Adds the link to an uploaded file to a comment field, whether it is on screen or not. */
+export function addToComment(key: string, link: string): void {
+  const state = stateOf(key);
+  keepCaret(key);
+  store(key, state, { returned: [], ...state.field, value: withLinkAtEnd(state.field?.value ?? "", link) });
+  release(key);
+  emit();
 }
 
 /** The comment field of a task, and what is on its way from it in this tab. */

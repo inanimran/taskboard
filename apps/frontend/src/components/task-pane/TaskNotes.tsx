@@ -1,12 +1,15 @@
 import type { Task } from "@taskboard/client";
+import { Paperclip } from "lucide-react";
 import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useActivity, useSettings } from "../../api/hooks";
 import { backgroundModule, useBackgroundModule } from "../../lib/backgroundModule";
 import { cn } from "../../lib/cn";
 import { useOpenTask } from "../../lib/useOpenTask";
 import { useScope } from "../../lib/workspace";
-import { Skeleton, useToast } from "../../ui";
+import { Button, Skeleton, useToast } from "../../ui";
 import { ConflictNotice, SaveError } from "./DraftNotices";
+import { usePaneFiles, useUploadsAt } from "./files/paneFiles";
 import { HISTORY_PAGE } from "./HistorySection";
 import { MarkdownView } from "./MarkdownView";
 import type { EditStart } from "./notes-editor/NotesEditor";
@@ -39,6 +42,55 @@ export function TaskNotes({ task, isPlaceholderData = false }: TaskNotesProps) {
   // Never mount the editor or autosave hook while task data is a card placeholder (cards omit notes).
   if (isPlaceholderData) return task.hasNotes === false ? <EmptyNotes /> : <NotesSkeleton />;
   return <NotesField task={task} />;
+}
+
+const ACTIONS_ID = "task-notes-actions";
+
+/** The heading of the description, with room at its end for what only shows while it is edited. */
+export function NotesHeading() {
+  return (
+    <div className="mb-1 flex h-6 items-center justify-between gap-2 pointer-coarse:h-auto pointer-coarse:min-h-7">
+      <h3 className="text-base font-semibold text-ink pointer-coarse:text-[length:var(--tb-text-heading)]">
+        Description
+      </h3>
+      <span id={ACTIONS_ID} className="contents" />
+    </div>
+  );
+}
+
+/** Reached with Shift+Tab from the text, which stays open while the focus is on it. */
+function AttachToNotes({ onLeave }: { onLeave: (byKey: boolean) => void }) {
+  const { canAttach, pick } = usePaneFiles();
+  const [slot, setSlot] = useState<HTMLElement | null>(null);
+  useEffect(() => setSlot(document.getElementById(ACTIONS_ID)), []);
+  if (!slot || !canAttach) return null;
+  return createPortal(
+    <Button
+      size="sm"
+      variant="ghost"
+      aria-label="Insert file into description"
+      title="Insert file into description"
+      // The cursor stays in the text, which is where the file goes.
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={() => pick("notes")}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        onLeave(true);
+      }}
+      onBlur={({ currentTarget, relatedTarget }) => {
+        const isInText = relatedTarget?.closest("[data-notes-box]");
+        // Choosing a file, or switching to another window, leaves the focus where it is.
+        if (!isInText && document.activeElement !== currentTarget) onLeave(false);
+      }}
+      data-notes-attach=""
+      className="tb-hit-40 -mr-2 pointer-coarse:h-7! pointer-coarse:before:h-[var(--tb-control-h)]!"
+    >
+      <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+      Attach
+    </Button>,
+    slot,
+  );
 }
 
 function NotesSkeleton() {
@@ -96,6 +148,7 @@ function NotesField({ task }: { task: Task }) {
   const notes = useTaskText({ task, field: "notes", pauseMs: 1500 });
   const newLines = useNewNoteLines(task.id);
   const editor = useBackgroundModule(notesEditor);
+  const waiting = useUploadsAt("notes");
   const [editing, setEditing] = useState<EditStart | null>(null);
   const isEditing = editing !== null;
   const gone = useTaskGone();
@@ -123,14 +176,17 @@ function NotesField({ task }: { task: Task }) {
   };
 
   const handleClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (isEditing || (event.target as Element).closest("a, img, [role=checkbox], [data-mention-link]"))
+    if (
+      isEditing ||
+      (event.target as Element).closest("a, img, [role=checkbox], [data-mention-link], [data-file]")
+    )
       return;
     // Selecting text to copy it is not a wish to edit it.
     if (!window.getSelection()?.isCollapsed) return;
     edit({ x: event.clientX, y: event.clientY });
   };
 
-  const isEmpty = !notes.text.trim() && !notes.error && notes.theirs === null;
+  const isEmpty = !notes.text.trim() && !notes.error && notes.theirs === null && waiting.length === 0;
   if (!isEditing && isEmpty) return <EmptyNotes onEdit={() => edit("end")} />;
 
   // Text an earlier visit could not save, with nothing under way that will.
@@ -139,10 +195,12 @@ function NotesField({ task }: { task: Task }) {
   return (
     <section aria-label="Description" data-draft-key={`${task.id}:notes`} className="space-y-2">
       <SaveStatus field={notes} />
+      {isEditing && <AttachToNotes onLeave={leave} />}
 
       {/* biome-ignore lint/a11y/useSemanticElements: a button can't hold the links and lists of the notes */}
       <div
         ref={viewRef}
+        data-notes-box=""
         role="group"
         tabIndex={isEditing ? -1 : 0}
         aria-label={isEditing ? "Description" : "Description. Press Enter to edit."}
@@ -177,6 +235,7 @@ function NotesField({ task }: { task: Task }) {
           <MarkdownView
             value={notes.text}
             mentions={task.mentions}
+            files={task.files}
             sourceTaskId={task.id}
             className="tb-notes"
           />

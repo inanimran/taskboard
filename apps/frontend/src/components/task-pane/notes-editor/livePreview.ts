@@ -8,8 +8,10 @@ import {
   WidgetType,
 } from "@codemirror/view";
 import type { SyntaxNode, SyntaxNodeRef, Tree } from "@lezer/common";
+import { fileIdOf } from "../../../lib/files";
+import { fileWidget } from "./noteFiles";
 import { LIST_INDENT, type LineLook, QUOTE_INDENT } from "./noteLayout";
-import { decodeEntity, readLink, safeLinkUrl } from "./noteLinks";
+import { decodeEntity, type LinkParts, plainOf, readLink, safeLinkUrl } from "./noteLinks";
 import { notePreview } from "./noteState";
 import { codeTop } from "./noteTheme";
 import {
@@ -213,6 +215,25 @@ function buildLines(view: EditorView): DecorationSet {
   const codeStarts = new Map<number, number>();
   const numbers = new Map<number, string>();
 
+  /** A link to an uploaded file shows the file. Its line stays readable as text with the file below it. */
+  const drawFile = ({ from, to }: SyntaxNodeRef, link: LinkParts, isPicture: boolean): boolean => {
+    const id = fileIdOf(link.url);
+    if (!id || !isOneLine(from, to)) return false;
+    const line = doc.lineAt(from);
+    const isAlone =
+      /^[\s>]*(?:(?:[-+*]|\d{1,9}[.)])\s+)?(?:\[[ xX]\]\s+)?$/.test(line.text.slice(0, from - line.from)) &&
+      !line.text.slice(to - line.from).trim();
+    const name = plainOf(state.sliceDoc(link.from, link.to));
+    const widget = fileWidget({ id, name, isPicture, isAlone });
+    if (rawAt(from)) {
+      ranges.push(SYNTAX.range(from, to), Decoration.widget({ widget, side: 1 }).range(line.to));
+    } else {
+      ranges.push(Decoration.replace({ widget }).range(from, to));
+      replacedSpans.push({ from, to });
+    }
+    return true;
+  };
+
   const enter = (node: SyntaxNodeRef): boolean => {
     const { name, from, to } = node;
     if (name === "Table") return false;
@@ -295,6 +316,7 @@ function buildLines(view: EditorView): DecorationSet {
     if (name === "Image") {
       const image = readLink(state, node.node, references);
       if (!image) return false;
+      if (drawFile(node, image, true)) return false;
       if (rawAt(from) || !isOneLine(from, to)) ranges.push(SYNTAX.range(from, to));
       else {
         const widget = new ImageWidget(image.url, state.sliceDoc(image.from, image.to));
@@ -306,6 +328,7 @@ function buildLines(view: EditorView): DecorationSet {
     if (name === "Link" || name === "Autolink" || name === "URL") {
       const link = readLink(state, node.node, references);
       if (!link) return name === "Link";
+      if (name === "Link" && !rawAt(from) && drawFile(node, link, false)) return false;
       hide(from, link.from);
       const url = safeLinkUrl(link.url);
       if (url && link.to > link.from) {

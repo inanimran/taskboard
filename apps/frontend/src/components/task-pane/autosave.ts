@@ -113,6 +113,11 @@ export class AutosaveSession {
     this.unsubscribeStorage = onDraftStorage(key, () => this.syncFromStorage());
   }
 
+  /** Whether a field on screen holds it. */
+  get isMounted(): boolean {
+    return this.mounted > 0;
+  }
+
   get isActive(): boolean {
     return !this.discarded && (this.mounted > 0 || this.state.sending !== null);
   }

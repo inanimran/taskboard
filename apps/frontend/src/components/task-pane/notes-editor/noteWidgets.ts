@@ -2,10 +2,12 @@ import type { EditorState } from "@codemirror/state";
 import { type EditorView, WidgetType } from "@codemirror/view";
 import type { SyntaxNode } from "@lezer/common";
 import { findMentions } from "@taskboard/core/browser";
+import { fileIdOf } from "../../../lib/files";
 import { shortenMentionTitle } from "../../../lib/mentions";
 import { focusWhileScrollable } from "../../../lib/scrollFocus";
 import { stageFraction } from "../../../lib/stageFraction";
-import { decodeEntity, type References, readLink, safeImageUrl, safeLinkUrl } from "./noteLinks";
+import { fileWidget, leaveSlots } from "./noteFiles";
+import { decodeEntity, plainOf, type References, readLink, safeImageUrl, safeLinkUrl } from "./noteLinks";
 import { isEditing, type ResolvedNoteMention, toggleCheckbox } from "./noteState";
 
 /** How to stop watching the size of a drawn block. */
@@ -339,6 +341,12 @@ function appendTextWithMentions(
   if (cursor < text.length) parent.append(text.slice(cursor));
 }
 
+/** In a cell every file is a short link: a picture would make the whole table as high as itself. */
+const fileElement = (view: EditorView, id: string, { from, to }: { from: number; to: number }) =>
+  fileWidget({ id, name: plainOf(view.state.sliceDoc(from, to)), isPicture: false, isAlone: false }).toDOM(
+    view,
+  );
+
 /** Draws the text of a table cell the way it looks in the lines around the table. */
 function renderInline(
   view: EditorView,
@@ -376,7 +384,10 @@ function renderInline(
       parent.append(el);
     } else if (name === "Link" || name === "Autolink" || name === "URL") {
       const link = readLink(state, child, references);
-      if (!link) {
+      const file = link && name === "Link" ? fileIdOf(link.url) : null;
+      if (link && file) {
+        parent.append(fileElement(view, file, link));
+      } else if (!link) {
         parent.append(state.sliceDoc(child.from, child.to));
       } else {
         const url = safeLinkUrl(link.url);
@@ -390,10 +401,13 @@ function renderInline(
     } else if (name === "Image") {
       const image = readLink(state, child, references);
       const { from: start, to: end } = child;
+      const file = image && fileIdOf(image.url);
       parent.append(
-        image
-          ? imageElement(view, image.url, state.sliceDoc(image.from, image.to))
-          : state.sliceDoc(start, end),
+        image && file
+          ? fileElement(view, file, image)
+          : image
+            ? imageElement(view, image.url, state.sliceDoc(image.from, image.to))
+            : state.sliceDoc(start, end),
       );
     } else if (name === "Escape") {
       parent.append(state.sliceDoc(child.from + 1, child.to));
@@ -527,6 +541,7 @@ export class TableWidget extends WidgetType {
   }
   destroy(dom: HTMLElement) {
     stops.get(dom)?.();
+    leaveSlots(dom);
   }
   ignoreEvent() {
     return true;

@@ -1,7 +1,18 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import type { Task, TaskBreadcrumbItem } from "@taskboard/client";
-import { ArrowRightLeft, Bot, Check, Copy, CopyPlus, Link2, MoreHorizontal, Trash2, X } from "lucide-react";
+import {
+  ArrowRightLeft,
+  Bot,
+  Check,
+  Copy,
+  CopyPlus,
+  Link2,
+  MoreHorizontal,
+  Paperclip,
+  Trash2,
+  X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { errorMessage } from "../../api/client";
 import { useCopyForAgent, warmAgentPrompt } from "../../lib/agentPrompt";
@@ -19,6 +30,7 @@ import {
   Tooltip,
   useToast,
 } from "../../ui";
+import { usePaneFiles } from "./files/paneFiles";
 import { SaveStatusSlot } from "./SaveStatus";
 import { useTaskGone } from "./taskGone";
 
@@ -46,6 +58,7 @@ export function TaskPaneHeader({
   onClose,
 }: TaskPaneHeaderProps) {
   const gone = useTaskGone();
+  const { canAttach, pick } = usePaneFiles();
   const { toast } = useToast();
   const qc = useQueryClient();
   const copyForAgent = useCopyForAgent();
@@ -157,6 +170,12 @@ export function TaskPaneHeader({
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-52">
+            {canAttach && (
+              <DropdownMenuItem onSelect={() => pick("task")}>
+                <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Attach file</span>
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem disabled={gone} onSelect={onDuplicate}>
               <CopyPlus className="h-3.5 w-3.5" aria-hidden="true" />
               <span>Duplicate</span>

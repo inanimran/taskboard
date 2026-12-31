@@ -57,7 +57,8 @@ checked again once all of it is here.
 
 ## Files
 
-`GET /auth/me` says under `files` whether uploads are on, and how large one may be.
+`GET /auth/me` says under `files` whether uploads are on (`enabled`), how large one may be, and whether files that are there
+can be read (`canOpen`), which can be so without uploads.
 
 `POST /workspaces/:workspace/tasks/:id/files` takes the file itself as the body, not a form, with its name
 percent-encoded in `X-Filename`. The answer is `{ file, attachment }`. With `?attach=false` the file is not attached to the
@@ -67,6 +68,8 @@ task, for a link in a text: `/api/v1/files/<id>`, the same in every workspace. A
 - The server looks at the contents to find out what a file is. The name and the `Content-Type` that came with it do not count.
 - `file.hasPreview` says that `?preview=true` gives a small WebP. PNG, JPEG, WebP, GIF and AVIF get one, up to 50 MB and 60
   million pixels (16 for AVIF).
+- `GET /files/:id?info=true` answers with what `file` holds and its `workspaceId`, without the contents. Like the contents, it answers 404 to
+  whoever may not see the file, the same as for one that does not exist.
 - Only those five are shown inside the browser. Everything else, such as SVG, HTML and PDF, is only saved; `?download=true`
   does the same for a picture. There are no range requests.
 - One person or key can send 4 files at once; more answer 429 `busy`. A file or a workspace that gets too large answers 413

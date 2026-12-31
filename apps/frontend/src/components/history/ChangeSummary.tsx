@@ -2,7 +2,7 @@ import { Bot } from "lucide-react";
 import { type ReactNode, useMemo, useState } from "react";
 import { cn } from "../../lib/cn";
 import { Button } from "../../ui";
-import { type Change, describeChange, type HistoryNames, type Phrase } from "../task-pane/history";
+import { type Change, describeChange, type HistoryNames, joinFiles, type Phrase } from "../task-pane/history";
 import { changedLines } from "../task-pane/notesText";
 import { RestoreNotes } from "./RestoreNotes";
 
@@ -31,7 +31,7 @@ export type OpenedParts = { changes?: boolean; notes?: boolean; comment?: boolea
  */
 export function ChangeSummary({
   name,
-  changes,
+  changes: all,
   names,
   aside,
   opened = {},
@@ -47,6 +47,7 @@ export function ChangeSummary({
   taskId?: string;
   taskDeleted?: boolean;
 }) {
+  const changes = useMemo(() => joinFiles(all), [all]);
   const [showAll, setShowAll] = useState(opened.changes ?? false);
   const [showNotes, setShowNotes] = useState(opened.notes ?? false);
   opened.changes = showAll;

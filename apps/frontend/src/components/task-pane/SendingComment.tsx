@@ -19,7 +19,7 @@ export function SendingComment({ taskId, message }: { taskId: string; message: M
         <MarkdownView
           value={message.text}
           sourceTaskId={taskId}
-          className="text-sm text-ink-secondary pointer-coarse:text-[length:var(--tb-text-body)] [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
+          className="tb-in-comment text-sm text-ink-secondary pointer-coarse:text-[length:var(--tb-text-body)] [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
         />
         {/* Where its buttons will be, so nothing moves when it arrives. */}
         <div className="hidden h-[var(--tb-hit-sm)] pointer-coarse:block" />

@@ -8,7 +8,7 @@ export const fileLinkOf = (id: string): string => `${FILE_PATH}${id}`;
 
 /** The link to write into a text; one to a picture shows it there. */
 export function markdownLinkOf({ id, name, hasPreview }: { id: string; name: string; hasPreview: boolean }) {
-  return `${hasPreview ? "!" : ""}[${name.replace(/[\\[\]`*_<>]/g, "\\$&")}](${fileLinkOf(id)})`;
+  return `${hasPreview ? "!" : ""}[${name.replace(/[\\[\]`*_<>~&]/g, "\\$&")}](${fileLinkOf(id)})`;
 }
 
 const LINK = /\/api\/v1\/files\/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})(?![0-9a-zA-Z-])/g;

@@ -114,6 +114,11 @@ export class FileStore {
     return this.options.storages.active !== null;
   }
 
+  /** Whether files that are here can be read, which may be so without a place for new ones. */
+  get canOpen(): boolean {
+    return !this.options.storages.isEmpty;
+  }
+
   get maxFileBytes(): number | null {
     return this.options.maxFileBytes;
   }

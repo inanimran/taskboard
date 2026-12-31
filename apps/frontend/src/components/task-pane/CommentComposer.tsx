@@ -1,14 +1,19 @@
 import type { Task } from "@taskboard/client";
-import { CircleQuestionMark } from "lucide-react";
+import { CircleQuestionMark, Paperclip } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { isOpenQuestion, useLatestComments } from "../../api/hooks";
+import { cn } from "../../lib/cn";
 import { plainText } from "../../lib/plainText";
 import { formatKeys } from "../../lib/platform";
+import { useCoarsePointer } from "../../lib/useMediaQuery";
 import { Button, Kbd, useToast } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
 import { SuggestedAnswers, useSendSuggestedAnswer } from "../home/AnswerField";
 import { useTextareaMentions } from "../mentions/useTextareaMentions";
 import { useCommentField } from "./commentSends";
+import { useDropTarget, usePaneFiles, usePasteFiles, useUploadsAt } from "./files/paneFiles";
+import { UploadRows } from "./files/UploadRow";
+import { useKeepCaret } from "./keepCaret";
 import { useTaskGone } from "./taskGone";
 import { useAutosize } from "./useAutosize";
 import { commentFailure, useSendComments } from "./useSendComments";
@@ -25,6 +30,7 @@ export function CommentComposer({
 }) {
   const { sendField } = useSendComments();
   const gone = useTaskGone();
+  const isCoarse = useCoarsePointer();
   const { toast } = useToast();
   const field = useCommentField(task.id);
   const isSending = field.sending.length > 0;
@@ -38,6 +44,11 @@ export function CommentComposer({
   const label = asker ? `Answer ${asker}` : "Write a comment";
   const fieldRef = useRef<HTMLTextAreaElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
+  const { canAttach, pick } = usePaneFiles();
+  const target = useDropTarget();
+  const waiting = useUploadsAt("comment");
+  const pasteFiles = usePasteFiles("comment");
+  useKeepCaret(fieldRef, field.key, field.text);
   const [questionInView, setQuestionInView] = useState(false);
   const latestQuestionId = latestQuestion?.id;
   useAutosize(fieldRef, field.text);
@@ -95,7 +106,7 @@ export function CommentComposer({
 
   const submitNew = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (gone || suggestion.sending) return;
+    if (gone || suggestion.sending || waiting.length > 0) return;
     const sends = sendField(field.key, task.id);
     if (sends.length === 0) return;
     setWasSent(false);
@@ -122,6 +133,7 @@ export function CommentComposer({
       ref={formRef}
       onSubmit={submitNew}
       aria-label="New comment"
+      data-drop="comment"
       className="shrink-0 border-t border-border px-5 pt-2 pb-[max(16px,env(safe-area-inset-bottom))] pointer-coarse:pr-[max(16px,env(safe-area-inset-right))] pointer-coarse:pl-[max(16px,env(safe-area-inset-left))]"
     >
       {asker && !questionInView && (
@@ -144,37 +156,64 @@ export function CommentComposer({
         }}
         className="mb-2"
       />
-      <div className="flex items-end rounded-[var(--radius-md)] border border-border-strong/80 bg-surface-subtle transition-colors duration-100 focus-within:border-accent hover:border-border-strong focus-within:hover:border-accent">
-        <textarea
-          ref={fieldRef}
-          data-draft-key={`${task.id}:comment`}
-          aria-label={label}
-          rows={1}
-          placeholder={label}
-          value={field.text}
-          onChange={(e) => field.setText(e.target.value)}
-          onKeyDown={handleComposerKeyDown}
-          {...mentions.textareaProps}
-          className="block max-h-[158px] min-h-[34px] min-w-0 flex-1 resize-none bg-transparent px-3 py-[7px] text-sm text-ink outline-none [field-sizing:content] placeholder:text-ink-muted pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:py-2.5 pointer-coarse:text-[length:var(--tb-text-input)] pointer-coarse:leading-6"
+      <div
+        className={cn(
+          "rounded-[var(--radius-md)] border bg-surface-subtle transition-colors duration-100",
+          target === "comment"
+            ? "border-dashed border-accent ring-2 ring-accent/30"
+            : "border-border-strong/80 focus-within:border-accent hover:border-border-strong focus-within:hover:border-accent",
+        )}
+      >
+        <UploadRows
+          list={waiting}
+          // Ends in the middle of a row, so it shows that there are more.
+          className="tb-scroll-thin max-h-60 overflow-y-auto pointer-coarse:max-h-66 rounded-t-[var(--radius-md)] border-b border-border bg-surface p-2"
         />
-        <span className="flex h-[34px] shrink-0 items-center gap-1 pr-1.5 pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:pr-0">
-          {field.text.trim() ? (
-            <Button
-              type="submit"
-              size="sm"
-              variant="primary"
-              disabled={gone || suggestion.sending}
-              title={formatKeys("mod+enter")}
-              className="pointer-coarse:rounded-l-none"
-            >
-              {asker ? "Answer" : "Comment"}
-            </Button>
-          ) : (
-            <Kbd variant="plain" className="pr-1.5 pointer-coarse:hidden">
-              mod+enter
-            </Kbd>
-          )}
-        </span>
+        <div className="flex items-end">
+          <textarea
+            ref={fieldRef}
+            data-draft-key={`${task.id}:comment`}
+            aria-label={label}
+            rows={1}
+            placeholder={label}
+            value={field.text}
+            onChange={(e) => field.setText(e.target.value)}
+            onKeyDown={handleComposerKeyDown}
+            onPaste={pasteFiles}
+            {...mentions.textareaProps}
+            className="block max-h-[158px] min-h-[34px] min-w-0 flex-1 resize-none bg-transparent px-3 py-[7px] text-sm text-ink outline-none [field-sizing:content] placeholder:text-ink-muted pointer-coarse:min-h-[var(--tb-control-h)] pointer-coarse:py-2.5 pointer-coarse:text-[length:var(--tb-text-input)] pointer-coarse:leading-6"
+          />
+          <span className="flex h-[34px] shrink-0 items-center gap-1 pr-1.5 pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:pr-0">
+            {canAttach && (
+              <Button
+                size="sm"
+                variant="ghost"
+                iconOnly
+                aria-label={isCoarse ? "Attach photo or file" : "Attach file"}
+                title="Attach file"
+                onClick={() => pick("comment")}
+              >
+                <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            )}
+            {field.text.trim() || waiting.length > 0 ? (
+              <Button
+                type="submit"
+                size="sm"
+                variant="primary"
+                disabled={gone || suggestion.sending || waiting.length > 0}
+                title={waiting.length > 0 ? "Waiting for uploads to finish" : formatKeys("mod+enter")}
+                className="pointer-coarse:rounded-l-none"
+              >
+                {asker ? "Answer" : "Comment"}
+              </Button>
+            ) : (
+              <Kbd variant="plain" className="pr-1.5 pointer-coarse:hidden">
+                mod+enter
+              </Kbd>
+            )}
+          </span>
+        </div>
       </div>
       {mentions.menu}
       <p role="status" className="sr-only">

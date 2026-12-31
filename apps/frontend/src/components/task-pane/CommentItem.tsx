@@ -6,7 +6,7 @@ import {
   type UserRole,
 } from "@taskboard/client";
 import { canManageMember } from "@taskboard/core/browser";
-import { CircleQuestionMark, Link2, Pencil, Trash2 } from "lucide-react";
+import { CircleQuestionMark, Link2, Paperclip, Pencil, Trash2 } from "lucide-react";
 import { type FormEvent, memo, useEffect, useRef, useState } from "react";
 import { errorMessage, isApiError } from "../../api/client";
 import {
@@ -19,6 +19,7 @@ import {
 import { questionWaitsFor } from "../../lib/assigning";
 import { copyText } from "../../lib/clipboard";
 import { cn } from "../../lib/cn";
+import type { UploadPlace } from "../../lib/uploadQueue";
 import { Button, Textarea, useToast } from "../../ui";
 import { describeActor } from "../board/TaskMeta";
 import { ActorIcon } from "../history/ChangeSummary";
@@ -27,6 +28,10 @@ import { canSaveCommentEdit, commentEditEscapeAction } from "./commentEdit";
 import { ConflictNotice } from "./DraftNotices";
 import { isDirty, openDraft } from "./draftState";
 import { readDraft, useDraftKey, useStoredDraftRecord, writeDraftRecord } from "./drafts";
+import { usePaneFiles, usePasteFiles, useUploadsAt } from "./files/paneFiles";
+import { UploadRows } from "./files/UploadRow";
+import { uploads } from "./files/uploads";
+import { useKeepCaret } from "./keepCaret";
 import { MarkdownView } from "./MarkdownView";
 import { useTaskGone } from "./taskGone";
 
@@ -106,6 +111,7 @@ export const CommentItem = memo(function CommentItem({
     currentTaskId: taskId,
   });
   const closeEdit = () => {
+    for (const { id } of waiting) uploads.remove(id);
     writeDraftRecord(draftKey, null);
     setEditing(false);
   };
@@ -115,6 +121,11 @@ export const CommentItem = memo(function CommentItem({
     setEditing(true);
   };
 
+  const place: UploadPlace = `edit:${comment.id}`;
+  const { canAttach, pick, scope } = usePaneFiles();
+  const waiting = useUploadsAt(place);
+  const pasteFiles = usePasteFiles(place);
+  useKeepCaret(editFieldRef, draftKey, edit?.text ?? "");
   const sameUser = ownUserId !== undefined && comment.authorUserId === ownUserId;
   const isOwn = !comment.authorLabel?.startsWith("token:") && sameUser;
   const canDelete =
@@ -126,14 +137,18 @@ export const CommentItem = memo(function CommentItem({
     e?.preventDefault();
     const body = (edit?.text ?? "").trim();
     if (!edit || edit.base === null || !canSaveCommentEdit(edit) || gone || updateComment.isPending) return;
+    if (waiting.length > 0) return;
     try {
       const updated = await updateComment.mutateAsync({
         id: comment.id,
         patch: { body, expected: { body: edit.base } },
       });
       const latest = readDraft(draftKey);
-      if (latest === null || latest.trim() === body) closeEdit();
-      else setEdit(latest, updated.body);
+      // A file that was chosen while this was being saved still goes into the text.
+      const isDone = latest === null || latest.trim() === body;
+      if (isDone && !uploads.all().some((upload) => upload.scope === scope && upload.place === place))
+        closeEdit();
+      else setEdit(latest ?? updated.body, updated.body);
     } catch (err) {
       if (err instanceof StaleWriteError) return;
       toast({
@@ -229,7 +244,7 @@ export const CommentItem = memo(function CommentItem({
     >
       <ActorIcon agent={actor.agent} />
       <div className="min-w-0 flex-1">
-        <div className="relative flex h-5 items-center gap-2 text-sm pointer-coarse:h-auto pointer-coarse:min-h-6 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:leading-6">
+        <div className="group/head relative flex h-5 items-center gap-2 text-sm pointer-coarse:h-auto pointer-coarse:min-h-6 pointer-coarse:text-[length:var(--tb-text-body)] pointer-coarse:leading-6">
           <span className="min-w-0 truncate font-medium text-ink">{authorLabel}</span>
           {!editing && hasDraft && (
             <span
@@ -240,7 +255,11 @@ export const CommentItem = memo(function CommentItem({
             </span>
           )}
           <span
-            className="ml-auto shrink-0 text-xs text-ink-muted tabular-nums pointer-coarse:text-[length:var(--tb-text-secondary)]"
+            className={cn(
+              "ml-auto shrink-0 text-xs text-ink-muted tabular-nums transition-opacity duration-100 pointer-coarse:text-[length:var(--tb-text-secondary)]",
+              !edit &&
+                "group-hover/comment:opacity-0 group-has-[button:focus]/head:opacity-0 pointer-coarse:opacity-100!",
+            )}
             title={timeTitle ?? new Date(comment.createdAt).toLocaleString()}
           >
             {/* Answering or dismissing a question touches it as well, so that says nothing about its text. */}
@@ -248,8 +267,8 @@ export const CommentItem = memo(function CommentItem({
             {time}
           </span>
           {!edit && (
-            // Over the time, which matters less once the pointer is here.
-            <span className="absolute inset-y-0 right-0 flex items-center bg-surface pl-2 opacity-0 transition-opacity duration-100 group-hover/comment:opacity-100 focus-within:opacity-100 pointer-coarse:hidden">
+            // In place of the time, which matters less once the pointer is here.
+            <span className="absolute inset-y-0 right-0 flex items-center pl-2 opacity-0 transition-opacity duration-100 group-hover/comment:opacity-100 focus-within:opacity-100 pointer-coarse:hidden">
               <button
                 type="button"
                 aria-label="Copy link"
@@ -286,7 +305,7 @@ export const CommentItem = memo(function CommentItem({
         </div>
 
         {edit ? (
-          <form onSubmit={saveEdit} className="mt-1.5 space-y-2">
+          <form onSubmit={saveEdit} data-drop={place} className="mt-1.5 space-y-2">
             {edit.theirs !== null && (
               <ConflictNotice
                 label="comment"
@@ -295,8 +314,10 @@ export const CommentItem = memo(function CommentItem({
                 onTakeTheirs={() => setEdit(comment.body, comment.body)}
               />
             )}
+            <UploadRows list={waiting} />
             <Textarea
               ref={editFieldRef}
+              onPaste={pasteFiles}
               data-draft-key={draftName}
               rows={2}
               aria-label="Edit comment"
@@ -325,7 +346,8 @@ export const CommentItem = memo(function CommentItem({
                 type="submit"
                 size="sm"
                 variant="primary"
-                disabled={gone || !canSaveCommentEdit(edit)}
+                disabled={gone || !canSaveCommentEdit(edit) || waiting.length > 0}
+                title={waiting.length > 0 ? "Waiting for uploads to finish" : undefined}
                 loading={updateComment.isPending}
               >
                 Save
@@ -333,6 +355,18 @@ export const CommentItem = memo(function CommentItem({
               <Button type="button" size="sm" variant="ghost" onClick={() => closeEdit()}>
                 Cancel
               </Button>
+              {canAttach && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="ml-auto"
+                  onClick={() => pick(place)}
+                >
+                  <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+                  Attach
+                </Button>
+              )}
             </div>
           </form>
         ) : (
@@ -340,9 +374,12 @@ export const CommentItem = memo(function CommentItem({
             <MarkdownView
               value={comment.body}
               mentions={comment.mentions}
+              files={comment.files}
               sourceTaskId={taskId}
-              className="text-sm text-ink pointer-coarse:text-[length:var(--tb-text-body)] [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
+              className="tb-in-comment text-sm text-ink pointer-coarse:text-[length:var(--tb-text-body)] [&_:is(p,ul,ol,pre,blockquote)]:my-1.5"
             />
+            {/* Trying again opens the comment, whose text the file goes into. */}
+            <UploadRows list={waiting} onRetry={startEdit} className="my-1.5" />
             {!boardArchived && (
               <QuestionState
                 comment={comment}

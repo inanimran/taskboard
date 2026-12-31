@@ -38,11 +38,14 @@ export function AddChip({
   boardId,
   fields,
   propertyCount,
+  canAttach,
   buttonRef,
 }: {
   boardId: string;
   fields: AddableField[];
   propertyCount: number;
+  /** Whether attaching a file is one of `fields`. */
+  canAttach: boolean;
   buttonRef: RefObject<HTMLButtonElement | null>;
 }) {
   const [creating, setCreating] = useState(false);
@@ -67,7 +70,12 @@ export function AddChip({
         <PopoverAnchor virtualRef={buttonRef as RefObject<HTMLButtonElement>} />
         <DropdownMenu modal={false}>
           <DropdownMenuTrigger asChild>
-            <button ref={buttonRef} type="button" aria-label="Add a property" className={FIELD_ADD_ROW_CLS}>
+            <button
+              ref={buttonRef}
+              type="button"
+              aria-label={canAttach ? "Add property or file" : "Add a property"}
+              className={FIELD_ADD_ROW_CLS}
+            >
               <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
               <span>Add</span>
             </button>
