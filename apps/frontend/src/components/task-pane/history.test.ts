@@ -48,6 +48,8 @@ const lines = (entries: TaskActivityEntry[], comments: TaskComment[] = [], hasEa
   );
 
 it("says what changed, from what to what", () => {
+  // The year is only shown for dates outside the current one.
+  const due = `${new Date().getFullYear()}-12-24`;
   expect(
     lines([
       effort("08:00:00", 5, 8),
@@ -58,7 +60,7 @@ it("says what changed, from what to what", () => {
         "alex",
       ),
       entry("10:00:00", "task.labels_set", { from: ["l1"], to: ["l2"] }),
-      entry("11:00:00", "task.updated", { changes: { dueAt: { from: null, to: "2026-12-24" } } }),
+      entry("11:00:00", "task.updated", { changes: { dueAt: { from: null, to: due } } }),
     ]),
   ).toEqual([
     "token:Claude: changed Effort from 5 to 8",

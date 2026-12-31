@@ -7,7 +7,11 @@ async function ask(typed: string): Promise<[boolean, string]> {
   const output = new PassThrough();
   const answer = confirm("Replace it?", { input, output });
   input.end(typed);
-  return [await answer, String(output.read())];
+  const yes = await answer;
+  // Each read may return only one of the pieces written.
+  let shown = "";
+  for (let piece = output.read(); piece !== null; piece = output.read()) shown += String(piece);
+  return [yes, shown];
 }
 
 it("takes only yes for yes", async () => {
