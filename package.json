@@ -1,6 +1,6 @@
 {
   "name": "taskboard",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "description": "Self-hosted task manager for people and their AI agents, with a web UI, REST API, MCP endpoint and CLI.",
   "license": "AGPL-3.0-only",

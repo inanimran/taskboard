@@ -99,7 +99,7 @@ Tell the user:
 - the address, the folder and the time zone you set
 - to update: `docker compose pull && docker compose up -d` in that folder
 - that all data is in Postgres and to back it up before updating (see [install.md](install.md#update))
-- that versions up to 0.0.7 used SQLite and cannot be upgraded in place
+- that versions before 0.2.0 cannot be updated in place: 0.2.0 needs a new, empty database
 
 ## Working with taskboard later
 

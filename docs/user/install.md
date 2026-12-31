@@ -23,9 +23,9 @@ To update, run:
 docker compose pull && docker compose up -d
 ```
 
-Versions up to 0.0.7 used SQLite. Coming from 0.0.7 or older, the new `compose.yaml` and `POSTGRES_PASSWORD` in
-`.env` are needed, and old data is not carried over. To stay on one version, replace `latest` in `compose.yaml` with a
-version number.
+Data from before 0.2.0 is not carried over. 0.2.0 needs a new, empty database and the new `compose.yaml`; on a 0.1
+database with data it does not start and changes nothing. To stay on one version, replace `latest` in `compose.yaml` with
+a version number.
 
 ## Postgres
 
