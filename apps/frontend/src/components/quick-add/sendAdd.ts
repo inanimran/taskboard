@@ -49,8 +49,14 @@ export function changeBetween(before: Input, after: Input): TaskPatch | null {
   if (before.stageId && (moves || patch.stageId)) expected.stageId = before.stageId;
   const [had, wants] = [before.labelIds ?? [], after.labelIds ?? []];
   // Labels belong to a board, so none come along to another one.
-  if (moves || !same(had, wants)) {
+  if (moves) {
     patch.labelIds = wants;
+    expected.labelIds = had;
+  } else if (!same(had, wants)) {
+    const added = wants.filter((id) => !had.includes(id));
+    const removed = had.filter((id) => !wants.includes(id));
+    if (added.length) patch.addLabelIds = added;
+    if (removed.length) patch.removeLabelIds = removed;
     expected.labelIds = had;
   }
   return Object.keys(patch).length > 0 ? { ...patch, expected } : null;
@@ -58,19 +64,32 @@ export function changeBetween(before: Input, after: Input): TaskPatch | null {
 
 /** Takes such a change back, as long as nobody has changed one of its fields since. */
 export function changeBack({ expected: _, ...patch }: TaskPatch, before: Task, after: Task): TaskPatch {
+  const labelKeys = new Set(["labelIds", "addLabelIds", "removeLabelIds"]);
   const fieldsOf = (task: Task) => ({ ...task, labelIds: task.labels.map(({ id }) => id) });
   const [old, now] = [fieldsOf(before), fieldsOf(after)];
-  const fields = Object.keys(patch) as (keyof typeof old)[];
+  const fields = Object.keys(patch).filter((key) => !labelKeys.has(key)) as (keyof typeof old)[];
   // Whichever way it goes, one side without a date has neither of these.
   if (patch.dueAt !== undefined && !(before.dueAt && after.dueAt)) fields.push("remindOffset", "recurrence");
   if (patch.boardId !== undefined) fields.push("stageId");
   const pick = (task: typeof old) => Object.fromEntries(fields.map((field) => [field, task[field]]));
-  return {
+  const back: TaskPatch = {
     ...pick(old),
     expected: pick(now),
     // Tells the server which change this takes back, so it may put back a person turned off since.
     ...(patch.assigneeId !== undefined ? { undo: { assigneeId: after.assigneeId } } : {}),
   };
+  const [had, has] = [old.labelIds, now.labelIds];
+  if (patch.labelIds !== undefined) {
+    back.labelIds = had;
+    back.expected = { ...back.expected, labelIds: has };
+  } else if (patch.addLabelIds !== undefined || patch.removeLabelIds !== undefined) {
+    const added = has.filter((id) => !had.includes(id));
+    const removed = had.filter((id) => !has.includes(id));
+    if (added.length) back.removeLabelIds = added;
+    if (removed.length) back.addLabelIds = removed;
+    back.expected = { ...back.expected, labelIds: has };
+  }
+  return back;
 }
 
 /** An edit that became a change of the task an earlier request had made. */

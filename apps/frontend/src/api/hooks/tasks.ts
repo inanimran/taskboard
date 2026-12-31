@@ -228,10 +228,23 @@ export function useMoveTaskToDay() {
   );
 }
 
-export function useSetTaskLabels() {
+/**
+ * Adds or removes labels with `addLabelIds` / `removeLabelIds`, so somebody else's concurrent
+ * change to the same list is never overwritten. `optimisticLabels` is what the caches show at once.
+ */
+export function useUpdateLabels() {
   return useTaskWrite(
-    ({ idOrKey, labelIds }: { idOrKey: string; labelIds: string[]; optimisticLabels?: Task["labels"] }, qc) =>
-      apiOf(qc).tasks.setLabels(idOrKey, labelIds),
+    (
+      {
+        idOrKey,
+        patch,
+      }: {
+        idOrKey: string;
+        patch: Pick<TaskPatch, "addLabelIds" | "removeLabelIds">;
+        optimisticLabels?: Task["labels"];
+      },
+      qc,
+    ) => apiOf(qc).tasks.update(idOrKey, patch),
     (t, { optimisticLabels }) => ({ ...t, labels: optimisticLabels ?? t.labels }),
   );
 }

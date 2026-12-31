@@ -261,15 +261,17 @@ export function rollBackTaskWrite(qc: QueryClient, write: TaskWrite | undefined,
  */
 export function commitTask(qc: QueryClient, task: Task, write: TaskWrite): boolean {
   if (deferTo(overlapping(qc, write), task, write)) return true;
+  // A newer answer that arrived while this one was still on its way stays the one to show.
+  const newest = write.confirmed && write.confirmed.updatedAt > task.updatedAt ? write.confirmed : task;
   if (write.raced) {
     // Neither what the write found nor what it predicted, so fetched since: don't step back from it.
-    const cached = findTaskInCaches(qc, task.id);
+    const cached = findTaskInCaches(qc, newest.id);
     const known = [write.before?.updatedAt, write.predicted?.updatedAt];
-    if (cached && !known.includes(cached.updatedAt) && cached.updatedAt > task.updatedAt) return false;
+    if (cached && !known.includes(cached.updatedAt) && cached.updatedAt > newest.updatedAt) return false;
   }
-  const resolved = refreshTaskDependencyRefs(qc, task);
-  qc.setQueryData(queryKeys.task(task.id), resolved);
-  qc.setQueryData(queryKeys.task(task.identifier), resolved);
+  const resolved = refreshTaskDependencyRefs(qc, newest);
+  qc.setQueryData(queryKeys.task(newest.id), resolved);
+  qc.setQueryData(queryKeys.task(newest.identifier), resolved);
   const { before } = write;
   placeTask(qc, resolved, { before: write.predicted ?? before });
   updateDependencyNeighbors(qc, resolved, { predicted: true });

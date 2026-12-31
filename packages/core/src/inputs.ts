@@ -189,6 +189,8 @@ export const taskPatchSchema = z
     assigneeId: idSchema.nullish(),
     position: z.number().int().optional(),
     labelIds: z.array(idSchema).max(200).optional(),
+    addLabelIds: z.array(idSchema).max(200).optional(),
+    removeLabelIds: z.array(idSchema).max(200).optional(),
     properties: propertyMapSchema.optional(),
     dependsOn: z.array(idSchema).max(200).optional(),
     addDependsOn: z.array(idSchema).max(200).optional(),

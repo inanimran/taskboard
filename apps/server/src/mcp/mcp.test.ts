@@ -334,6 +334,64 @@ describe("mcp", () => {
     }
   });
 
+  it("adds and removes labels through update_task, while labels still replaces them", async () => {
+    const { app, login } = await setupApp();
+    const { cookie } = await login();
+    const token = await createToken(app, cookie, "labels-agent");
+    const client = await connect(app, token);
+    try {
+      const board = await client.callTool({
+        name: "create_board",
+        arguments: { name: "Labels", key: "LBL" },
+      });
+      expect(board.isError).toBeFalsy();
+      for (const name of ["one", "two", "three"]) {
+        const made = await client.callTool({
+          name: "create_label",
+          arguments: { board: "LBL", name },
+        });
+        expect(made.isError).toBeFalsy();
+      }
+      const created = await client.callTool({
+        name: "create_task",
+        arguments: { title: "Ship", board: "LBL", labels: ["one"] },
+      });
+      expect(created.isError).toBeFalsy();
+      const labelsOf = (result: Awaited<ReturnType<Client["callTool"]>>) =>
+        (JSON.parse(toolText(result)) as { task: { labels: string[] } }).task.labels.slice().sort();
+
+      const added = await client.callTool({
+        name: "update_task",
+        arguments: { task: "LBL-1", add_labels: ["two"] },
+      });
+      expect(added.isError).toBeFalsy();
+      expect(labelsOf(added)).toEqual(["one", "two"]);
+
+      const removed = await client.callTool({
+        name: "update_task",
+        arguments: { task: "LBL-1", remove_labels: ["one"] },
+      });
+      expect(removed.isError).toBeFalsy();
+      expect(labelsOf(removed)).toEqual(["two"]);
+
+      const replaced = await client.callTool({
+        name: "update_task",
+        arguments: { task: "LBL-1", labels: ["three"] },
+      });
+      expect(replaced.isError).toBeFalsy();
+      expect(labelsOf(replaced)).toEqual(["three"]);
+
+      const missing = await client.callTool({
+        name: "update_task",
+        arguments: { task: "LBL-1", add_labels: ["missing"] },
+      });
+      expect(missing.isError).toBe(true);
+      expect(toolText(missing)).toContain("create_label");
+    } finally {
+      await client.close();
+    }
+  });
+
   it("refuses a notes update when expected_notes is stale and returns the current notes", async () => {
     const { app, login } = await setupApp();
     const { cookie } = await login();

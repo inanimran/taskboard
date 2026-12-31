@@ -33,6 +33,7 @@ import {
   ensureDefaultBoard,
   fireDueReminders,
   getTask,
+  listActivity,
   listBoards,
   listStages,
   moveTask,
@@ -216,6 +217,68 @@ it("never leaves a new subtask behind when its parent is deleted, completed or m
   const children = await ctx.ws.select().from(A).where(eq(A.parentTaskId, c.id));
   expect(children).toHaveLength(3);
   expect(children.every((child) => child.boardId === b.boardId)).toBe(true);
+});
+
+it("keeps two labels added to one task at the same time, with both in history", async () => {
+  const ctx = await setup();
+  const { board, a } = await boardWithTasks(ctx, 1);
+  const [one, two] = [
+    await createLabel(ctx, board.id, { name: "One" }),
+    await createLabel(ctx, board.id, { name: "Two" }),
+  ];
+  const outcome = await race(
+    ctx,
+    (ctx) => updateTask(ctx, a.id, { addLabelIds: [one.id] }),
+    (ctx) => updateTask(ctx, a.id, { addLabelIds: [two.id] }),
+  );
+  expect(outcome.error).toBeUndefined();
+  expect((await getTask(ctx, a.id))?.labels.map((label) => label.id).sort()).toEqual([one.id, two.id].sort());
+  const entries = (await listActivity(ctx, { taskId: a.id, limit: 50 }))
+    .filter((entry) => entry.action === "task.labels_set")
+    .reverse();
+  expect(entries.map(({ actor, details }) => [actor, details?.from, details?.to])).toEqual([
+    [ctx.actor, [], [one.id]],
+    [ctx.actor, [one.id], [one.id, two.id].sort()],
+  ]);
+});
+
+it("lets the later add or remove of the same label win, with both in history", async () => {
+  const ctx = await setup();
+  const { board, a, b } = await boardWithTasks(ctx, 2);
+  const label = await createLabel(ctx, board.id, { name: "Same" });
+  await updateTask(ctx, a.id, { addLabelIds: [label.id] });
+
+  const laterAdd = await race(
+    ctx,
+    (ctx) => updateTask(ctx, a.id, { removeLabelIds: [label.id] }),
+    (ctx) => updateTask(ctx, a.id, { addLabelIds: [label.id] }),
+  );
+  expect(laterAdd.error).toBeUndefined();
+  expect((await getTask(ctx, a.id))?.labels.map(({ id }) => id)).toEqual([label.id]);
+
+  const laterRemove = await race(
+    ctx,
+    (ctx) => updateTask(ctx, b.id, { addLabelIds: [label.id] }),
+    (ctx) => updateTask(ctx, b.id, { removeLabelIds: [label.id] }),
+  );
+  expect(laterRemove.error).toBeUndefined();
+  expect((await getTask(ctx, b.id))?.labels).toEqual([]);
+
+  const onA = (await listActivity(ctx, { taskId: a.id, limit: 50 }))
+    .filter((entry) => entry.action === "task.labels_set")
+    .reverse();
+  expect(onA.map(({ actor, details }) => [actor, details?.from, details?.to])).toEqual([
+    [ctx.actor, [], [label.id]],
+    [ctx.actor, [label.id], []],
+    [ctx.actor, [], [label.id]],
+  ]);
+  const onB = (await listActivity(ctx, { taskId: b.id, limit: 50 }))
+    .filter((entry) => entry.action === "task.labels_set")
+    .reverse();
+  expect(onB.map(({ actor, details }) => [actor, details?.from, details?.to])).toEqual([
+    [ctx.actor, [], [label.id]],
+    [ctx.actor, [label.id], []],
+  ]);
 });
 
 it("does not let two dependencies or two moves close a circle", async () => {

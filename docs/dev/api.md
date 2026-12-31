@@ -125,6 +125,10 @@ once, it replaces the first link.
 else by now, and not what the change wants either, nothing is changed and the answer is 409 `stale_write` with the task as
 it is. It works for the title, notes, priority, dates, board, stage, assignee and labels.
 
+`PATCH /tasks/:id` takes `addLabelIds` and `removeLabelIds` to change only those labels, keeping labels that others add or
+remove meanwhile. `labelIds` still replaces the whole list. When both are sent, `labelIds` applies first, additions beside
+it are ignored, and removals apply last; a label in both `addLabelIds` and `removeLabelIds` is removed.
+
 ## Undoing a completion
 
 `POST /tasks/:id/reopen` with `undoCompletion` takes back the next repeat that the completion made, with its subtasks. They

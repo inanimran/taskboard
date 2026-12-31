@@ -25,7 +25,7 @@ import {
   writeDependencyChange,
 } from "./dependencies";
 import { copyTaskFiles, syncFileRefs } from "./files";
-import { setTaskLabels, validateLabelIds } from "./labels";
+import { taskLabelIds, validateLabelIds } from "./labels";
 import { lockFound, lockSubtree, lockTask, lockTasks } from "./locks";
 import { memberRole } from "./memberRole";
 import { syncMentions } from "./mentions";
@@ -382,6 +382,10 @@ export type TaskPatch = {
   removeDependsOn?: string[];
   /** Full replacement list of labels, of the board the task is on afterwards. */
   labelIds?: string[];
+  /** Labels to add without touching the others. */
+  addLabelIds?: string[];
+  /** Labels to remove without touching the others. */
+  removeLabelIds?: string[];
   /**
    * Values the change started from. When one was changed since, and not to what this patch wants, all of it
    * fails with `stale_write` before any change.
@@ -400,10 +404,7 @@ export type TaskPatch = {
  * `moveTask`; completion stays in `completeTask`/`reopenTask` so descendants and recurrence stay right.
  */
 export async function updateTask(ctx: Ctx, idOrIdentifier: string, patch: TaskPatch): Promise<Task> {
-  return await tx(ctx, async (ctx) => {
-    const row = await updateTaskInTx(ctx, idOrIdentifier, patch);
-    return patch.labelIds ? await setTaskLabels(ctx, row.id, patch.labelIds) : await taskDto(ctx, row);
-  });
+  return await tx(ctx, async (ctx) => await taskDto(ctx, await updateTaskInTx(ctx, idOrIdentifier, patch)));
 }
 
 /** The fields besides the texts that are not what the patch started from, nor what it wants. */
@@ -442,11 +443,80 @@ async function changedSince(ctx: Ctx, before: TaskRow, patch: TaskPatch): Promis
       .where(eq(schema.taskLabels.taskId, before.id));
     const sorted = (ids: string[] | undefined) => ids && [...new Set(ids)].sort().join();
     const stored = sorted(rows.map(({ id }) => id));
-    pairs.push(["labelIds", stored, sorted(expected.labelIds), sorted(patch.labelIds)]);
+    let next: string | undefined;
+    if (patch.labelIds !== undefined) {
+      next = sorted(patch.labelIds);
+    } else if (patch.addLabelIds !== undefined || patch.removeLabelIds !== undefined) {
+      const wanted = new Set(expected.labelIds);
+      for (const id of patch.addLabelIds ?? []) wanted.add(id);
+      for (const id of patch.removeLabelIds ?? []) wanted.delete(id);
+      next = sorted([...wanted]);
+    }
+    pairs.push(["labelIds", stored, sorted(expected.labelIds), next]);
   }
   return pairs.flatMap(([field, stored, started, next]) =>
     started !== undefined && stored !== started && stored !== next ? [field] : [],
   );
+}
+
+const MAX_LABELS_PER_TASK = 200;
+
+type LabelChange = { before: string[]; after: string[]; changed: boolean };
+
+/**
+ * Plans a locked task's labels after a replacement, additions and removals. As with dependencies, a
+ * replacement ignores additions sent beside it, and removals apply last, so removing wins.
+ */
+async function planLabelChange(
+  ctx: Ctx,
+  task: { id: string; boardId: string },
+  patch: Pick<TaskPatch, "labelIds" | "addLabelIds" | "removeLabelIds">,
+): Promise<LabelChange> {
+  const before = await taskLabelIds(ctx, task.id);
+  let afterSet = new Set(before);
+  if (patch.labelIds !== undefined) {
+    afterSet = new Set(await validateLabelIds(ctx, task.boardId, patch.labelIds));
+  } else if (patch.addLabelIds !== undefined) {
+    for (const id of await validateLabelIds(ctx, task.boardId, patch.addLabelIds)) afterSet.add(id);
+  }
+  if (patch.removeLabelIds !== undefined) {
+    for (const id of patch.removeLabelIds) afterSet.delete(id);
+  }
+  if (afterSet.size > MAX_LABELS_PER_TASK) {
+    throw new ServiceError("invalid", `labels: a task can have at most ${MAX_LABELS_PER_TASK} labels`);
+  }
+  const after = [...afterSet].sort();
+  return {
+    before,
+    after,
+    changed: before.length !== after.length || before.some((id, index) => id !== after[index]),
+  };
+}
+
+/** Applies a planned label change to a locked task, with history and one event when it changed. */
+async function applyLabelChange(
+  ctx: Ctx,
+  task: { id: string; boardId: string },
+  patch: Pick<TaskPatch, "labelIds" | "addLabelIds" | "removeLabelIds">,
+): Promise<boolean> {
+  const change = await planLabelChange(ctx, task, patch);
+  if (!change.changed) return false;
+  await ctx.ws.delete(schema.taskLabels).where(eq(schema.taskLabels.taskId, task.id));
+  await insertMany(
+    ctx,
+    schema.taskLabels,
+    change.after.map((labelId) => ({ taskId: task.id, labelId })),
+  );
+  const nowIso = ctx.now().toISOString();
+  await ctx.ws.update(A).set({ updatedAt: nowIso }).where(eq(A.id, task.id));
+  emitChange(ctx, { entity: "task", id: task.id, boardId: task.boardId, action: "updated" });
+  await logActivity(ctx, {
+    taskId: task.id,
+    boardId: task.boardId,
+    action: "task.labels_set",
+    details: { from: change.before, to: change.after },
+  });
+  return true;
 }
 
 type TaskPlacement = { parentTaskId?: string | null; boardId?: string | null };
@@ -509,6 +579,9 @@ const READS_AGAIN = [
   "stageId",
   "parentTaskId",
   "position",
+  "labelIds",
+  "addLabelIds",
+  "removeLabelIds",
   "dependsOn",
   "addDependsOn",
   "removeDependsOn",
@@ -839,6 +912,11 @@ export async function updateTaskInTx(
   }
   if (before.title !== after.title || before.status !== after.status || before.stageId !== after.stageId) {
     await emitDependencyNeighborUpdates(ctx, [id]);
+  }
+  if (patch.labelIds !== undefined || patch.addLabelIds !== undefined || patch.removeLabelIds !== undefined) {
+    if (await applyLabelChange(ctx, { id, boardId: after.boardId }, patch)) {
+      after = await rowById(ctx, id);
+    }
   }
   return after;
 }

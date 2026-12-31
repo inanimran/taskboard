@@ -6,6 +6,7 @@ import {
   rankBoards,
   rankTask,
   rankTasks,
+  themeToggleMatchesQuery,
   topBoards,
 } from "./paletteRanking";
 
@@ -93,5 +94,24 @@ describe("palette board matching", () => {
       { start: 0, end: 3 },
       { start: 4, end: 7 },
     ]);
+  });
+
+  it("finds Toggle theme by theme words once three letters are typed", () => {
+    expect(themeToggleMatchesQuery("dark")).toBe(true);
+    expect(themeToggleMatchesQuery("dar")).toBe(true);
+    expect(themeToggleMatchesQuery("light")).toBe(true);
+    expect(themeToggleMatchesQuery("appearance")).toBe(true);
+    expect(themeToggleMatchesQuery("mode")).toBe(true);
+    expect(themeToggleMatchesQuery("toggle")).toBe(true);
+    expect(themeToggleMatchesQuery("theme")).toBe(true);
+    expect(themeToggleMatchesQuery("toggle theme")).toBe(true);
+    expect(themeToggleMatchesQuery("dark mode")).toBe(true);
+    expect(themeToggleMatchesQuery("light mode")).toBe(true);
+    expect(themeToggleMatchesQuery("toggle dark")).toBe(true);
+    expect(themeToggleMatchesQuery("dark theme")).toBe(true);
+    expect(themeToggleMatchesQuery("da")).toBe(false);
+    expect(themeToggleMatchesQuery("li")).toBe(false);
+    expect(themeToggleMatchesQuery("d a r")).toBe(false);
+    expect(themeToggleMatchesQuery("dark invoice")).toBe(false);
   });
 });

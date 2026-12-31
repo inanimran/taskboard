@@ -24,6 +24,11 @@ let adding: "fails" | "hangs" | "is lost" | "works";
 let tasks: (Record<string, unknown> & { id: string; title: string })[];
 let usedKeys: Map<string, { request: string; id: string }>;
 let added: { title: string; dueAt?: string; key: string | null }[];
+/** The boards the server lists, and the bodies of the boards created in this test. */
+let boards: unknown[];
+let boardCreates: Record<string, unknown>[];
+/** The stages the workspace gives new boards. */
+let defaultStages: { name: string; color: string | null }[];
 let root: Root | undefined;
 let closeStreams: () => void;
 /** Requests the server has not answered yet. */
@@ -64,7 +69,14 @@ function answer(method: string, path: string): [number, unknown] {
   if (/\/(invites|tokens\?all=true)$/.test(path))
     return [403, { error: { code: "forbidden", message: "No" } }];
   if (path.endsWith("/settings"))
-    return [200, { personal: { timezone: "UTC", timeFormat: "24h" }, workspace: {} }];
+    return [
+      200,
+      {
+        personal: { timezone: "UTC", timeFormat: "24h" },
+        shared: { timezone: "UTC", defaultStages },
+        workspace: {},
+      },
+    ];
   if (path.includes("/home")) {
     const groups = ["overdue", "today", "upcoming", "noDate", "doneToday", "assignedToYou"];
     return [
@@ -78,9 +90,7 @@ function answer(method: string, path: string): [number, unknown] {
     ];
   }
   if (/\/tasks(\?|$)/.test(path)) return [200, { tasks: [], total: 0 }];
-  if (path.endsWith("/boards")) {
-    return [200, [{ id: "b1", key: "WEB", name: "Website", isDefault: true, position: 1, openTasks: 0 }]];
-  }
+  if (path.endsWith("/boards")) return [200, boards];
   return method === "GET" ? [200, []] : [200, {}];
 }
 
@@ -140,6 +150,13 @@ beforeEach(() => {
   added = [];
   tasks = [];
   usedKeys = new Map();
+  boards = [{ id: "b1", key: "WEB", name: "Website", isDefault: true, position: 1, openTasks: 0 }];
+  boardCreates = [];
+  defaultStages = [
+    { name: "Backlog", color: null },
+    { name: "Doing", color: null },
+    { name: "Done", color: null },
+  ];
   const streams = new Set<ReadableStreamDefaultController>();
   closeStreams = () => {
     for (const stream of streams) stream.close();
@@ -167,6 +184,18 @@ beforeEach(() => {
       // It arrived, but nobody hears of it.
       if (adding === "is lost") throw new TypeError("Failed to fetch");
       return answered;
+    }
+    if (method === "POST" && path.endsWith("/boards")) {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      boardCreates.push(body);
+      calls.push({ method, path, status: 201 });
+      unanswered += 1;
+      await new Promise((resolve) => realSetTimeout(resolve, 0));
+      unanswered -= 1;
+      return new Response(
+        JSON.stringify({ id: "b2", key: "NEW", name: String(body.name ?? ""), stages: [] }),
+        { status: 201 },
+      );
     }
     const patched = method === "PATCH" ? tasks.find(({ id }) => path.endsWith(`/tasks/${id}`)) : undefined;
     if (patched) {
@@ -527,6 +556,53 @@ test("shows no text on the sign-in page after signing out in another tab, but gi
   await type("#login-password", "long password");
   await click(/^Sign in$/);
   await until(() => expect(dialog()?.textContent).toContain("Night shift"));
+});
+
+test("creates the first board with the workspace's default stages", async () => {
+  session = signedIn();
+  boards = [];
+  defaultStages = [
+    { name: "Ideas", color: null },
+    { name: "Building", color: "#3b82d6" },
+    { name: "Shipped", color: null },
+  ];
+  await open("/work");
+  await until(() =>
+    expect(text()).toContain("Its stages will be Ideas, Building, Shipped. You can rename them later."),
+  );
+  await type("#first-run-board-name", "Roadmap");
+  await click(/^Create board$/);
+  expect(boardCreates).toEqual([{ name: "Roadmap" }]);
+});
+
+test("moves focus to main from the skip link without changing the address", async () => {
+  session = signedIn();
+  await open("/work/settings/account");
+  const link = [...document.querySelectorAll<HTMLElement>("a[href], button")].find(
+    (item) => item.textContent?.trim() === "Skip to content",
+  );
+  expect(link).toBeDefined();
+  const focusable = [
+    ...document.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, [tabindex]"),
+  ].filter(
+    (item) =>
+      item.tabIndex >= 0 &&
+      !item.hasAttribute("disabled") &&
+      !item.closest("[inert]") &&
+      item.getAttribute("aria-hidden") !== "true",
+  );
+  expect(focusable[0]).toBe(link);
+  const main = document.querySelector("main") as HTMLElement;
+  const before = window.location.href;
+  expect(main.hasAttribute("tabindex")).toBe(false);
+  main.scrollTop = 40;
+  await act(async () => link?.click());
+  expect(document.activeElement).toBe(main);
+  expect(main.getAttribute("tabindex")).toBe("-1");
+  expect(window.location.href).toBe(before);
+  expect(main.scrollTop).toBe(40);
+  await act(async () => main.blur());
+  expect(main.hasAttribute("tabindex")).toBe(false);
 });
 
 test("does not carry out later what somebody did as the session was over, but still saves their text", async () => {

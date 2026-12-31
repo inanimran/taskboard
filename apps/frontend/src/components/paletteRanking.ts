@@ -1,5 +1,33 @@
 /** Pure ranking and match highlighting for the command palette. */
 
+export function labelMatchesQuery(label: string, query: string): boolean {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return false;
+  const lower = label.toLowerCase();
+  const words = lower.split(/[\s\-_/.,:;()[\]{}]+/).filter(Boolean);
+  return terms.every(
+    (term) => lower.includes(term) && (words.some((w) => w.startsWith(term)) || lower.includes(term)),
+  );
+}
+
+const THEME_TOGGLE_WORDS = ["dark", "light", "appearance", "mode"] as const;
+const THEME_LABEL_WORDS = ["toggle", "theme"] as const;
+
+/** Toggle theme also matches when every word starts a theme word or a label word, with a 3-letter theme word. */
+export function themeToggleMatchesQuery(query: string): boolean {
+  if (labelMatchesQuery("Toggle theme", query)) return true;
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return false;
+  let longThemeWord = false;
+  for (const word of words) {
+    const theme = THEME_TOGGLE_WORDS.some((candidate) => candidate.startsWith(word));
+    const label = THEME_LABEL_WORDS.some((candidate) => candidate.startsWith(word));
+    if (!theme && !label) return false;
+    if (theme && word.length >= 3) longThemeWord = true;
+  }
+  return longThemeWord;
+}
+
 export type PaletteRankable = {
   identifier: string;
   title: string | null;

@@ -788,6 +788,7 @@ const WITH_REFS: Record<string, Case> = {
     const patches: tasks.TaskPatch[] = [
       { assigneeId: r.user },
       { properties: { [r.property]: null } },
+      { addLabelIds: [r.label], removeLabelIds: [r.label] },
       { addDependsOn: [r.doneTask] },
       { notes: `See @${r.key}-7` },
     ];

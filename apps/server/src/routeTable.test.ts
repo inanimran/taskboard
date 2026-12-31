@@ -152,6 +152,8 @@ const CASES: Record<string, Case> = {
       { body: (r) => ({ parentTaskId: null, boardId: r.board, stageId: r.stage2 }) },
       { body: (r) => ({ assigneeId: null, undo: { assigneeId: r.member } }) },
       { body: (r) => ({ labelIds: [r.label] }) },
+      { body: (r) => ({ addLabelIds: [r.label] }) },
+      { body: (r) => ({ removeLabelIds: [r.label] }), quiet: true },
       { body: (r) => ({ title: "Renamed", expected: { boardId: r.board, assigneeId: r.member } }) },
     ],
   },

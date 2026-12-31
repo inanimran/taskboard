@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { errorMessage } from "../../api/client";
+import { useSettings } from "../../api/hooks";
 import { IDEMPOTENCY_GONE_MESSAGE, sendIdempotent } from "../../api/idempotency";
 import { randomId } from "../../api/ownEvents";
 import { APP_NAME } from "../../lib/appName";
@@ -10,11 +11,9 @@ import { useCoarsePointer } from "../../lib/useMediaQuery";
 import { useWorkspaceParams } from "../../lib/workspace";
 import { Button, Input } from "../../ui";
 
-export const FIRST_RUN_STAGES = ["To do", "Doing", "Done"] as const;
-
 export interface FirstRunProps {
-  /** Creates the workspace's first board with these starter stages. Rejecting shows the error. */
-  onCreateBoard: (input: { name: string; stages: string[]; idempotencyKey?: string }) => Promise<unknown>;
+  /** Creates the workspace's first board with the workspace's default stages. Rejecting shows the error. */
+  onCreateBoard: (input: { name: string; idempotencyKey?: string }) => Promise<unknown>;
   /** Called after the board was created; the board prompt hides immediately. */
   onCreated?: () => void;
   /** Whether an agent still needs connecting. Hidden when false; defaults to true. */
@@ -35,6 +34,8 @@ export function FirstRun({ onCreateBoard, onCreated, showConnectAgent = true, cl
   const inputRef = useRef<HTMLInputElement>(null);
   const coarse = useCoarsePointer();
   const params = useWorkspaceParams();
+  const { data: settings } = useSettings();
+  const stageNames = settings?.shared.defaultStages.map((stage) => stage.name).join(", ");
   useTypedText("New board", boardCreated ? "" : name);
 
   useEffect(() => {
@@ -58,7 +59,7 @@ export function FirstRun({ onCreateBoard, onCreated, showConnectAgent = true, cl
         (next) => {
           requestKeyRef.current = next;
         },
-        (idempotencyKey) => onCreateBoard({ name: trimmed, stages: [...FIRST_RUN_STAGES], idempotencyKey }),
+        (idempotencyKey) => onCreateBoard({ name: trimmed, idempotencyKey }),
       );
       if (!result.ok) {
         setError(
@@ -84,8 +85,12 @@ export function FirstRun({ onCreateBoard, onCreated, showConnectAgent = true, cl
       {!boardCreated && (
         <div className="w-full">
           <h2 className="text-base font-semibold text-ink">Start with a board</h2>
-          <p className="mt-1 text-sm text-ink-secondary">
-            Its stages will be {FIRST_RUN_STAGES.join(", ")}. You can rename them later.
+          <p className="mt-1 min-h-10 text-sm text-ink-secondary sm:min-h-5">
+            {stageNames ? (
+              <>Its stages will be {stageNames}. You can rename them later.</>
+            ) : (
+              <>You can rename the stages later.</>
+            )}
           </p>
           <form onSubmit={handleSubmit} className="mt-3 flex max-w-md flex-wrap items-center gap-2">
             <label htmlFor="first-run-board-name" className="sr-only">

@@ -42,20 +42,47 @@ function fakeServer() {
     if (!found) throw new TaskboardApiError(409, "idempotency_gone", "deleted since");
     return found as unknown as Task;
   };
-  const change = (id: string, patch: object) => {
-    const task = tasks.find((item) => item.id === id);
+  const change = (id: string, patch: TaskPatch) => {
+    const task = (tasks.find((item) => item.id === id) ?? {}) as Record<string, unknown>;
     log.push(JSON.stringify(patch));
-    return Object.assign(task ?? {}, patch) as unknown as Task;
+    const { addLabelIds, removeLabelIds, ...rest } = patch;
+    Object.assign(task, rest);
+    if (addLabelIds || removeLabelIds) {
+      const current = ((task.labelIds as string[] | undefined) ?? []).slice();
+      const next = new Set(current);
+      for (const labelId of addLabelIds ?? []) next.add(labelId);
+      for (const labelId of removeLabelIds ?? []) next.delete(labelId);
+      task.labelIds = [...next];
+    }
+    return task as unknown as Task;
   };
+  const sorted = (ids: readonly string[] | null | undefined) => [...new Set(ids ?? [])].sort().join();
   const api = {
     create: create as never,
     update: async (id: string, { expected = {}, ...patch }: TaskPatch) => {
       const task = tasks.find((item) => item.id === id) ?? {};
-      const stale = Object.entries(expected).some(
-        ([field, value]) =>
-          JSON.stringify((task as Record<string, unknown>)[field] ?? unset[field] ?? null) !==
-          JSON.stringify(value),
-      );
+      const stale = Object.entries(expected).some(([field, value]) => {
+        if (field === "labelIds") {
+          const stored = sorted((task as Record<string, unknown>).labelIds as string[] | undefined);
+          const started = sorted(value as string[] | null | undefined);
+          let wants: string | undefined;
+          if (patch.labelIds !== undefined) {
+            wants = sorted(patch.labelIds);
+          } else if (patch.addLabelIds !== undefined || patch.removeLabelIds !== undefined) {
+            const next = new Set((value as string[] | null | undefined) ?? []);
+            for (const labelId of patch.addLabelIds ?? []) next.add(labelId);
+            for (const labelId of patch.removeLabelIds ?? []) next.delete(labelId);
+            wants = sorted([...next]);
+          }
+          return stored !== started && stored !== wants;
+        }
+        const stored = (task as Record<string, unknown>)[field] ?? unset[field] ?? null;
+        const next = (patch as Record<string, unknown>)[field];
+        return (
+          JSON.stringify(stored) !== JSON.stringify(value) &&
+          (next === undefined || JSON.stringify(stored) !== JSON.stringify(next))
+        );
+      });
       if (stale) throw new StaleWriteError(409, "The task was changed since", {}, task as Task);
       return change(id, patch);
     },
@@ -102,6 +129,15 @@ it("changes nothing when somebody has changed one of those fields since", async 
     expect(tasks).toEqual(before);
     expect(changes).toEqual([]);
   }
+});
+
+it("retries a quick add whose changed label was saved before its answer was lost", async () => {
+  const { tasks, send, create } = fakeServer();
+  await create(first.input, { idempotencyKey: "k1" });
+  expect(await send(edited, [first])).toMatchObject({ ok: true, value: { id: "t1", labelIds: ["l1"] } });
+  const saved = structuredClone(tasks);
+  expect(await send(edited, [first])).toMatchObject({ ok: true, value: { id: "t1", labelIds: ["l1"] } });
+  expect(tasks).toEqual(saved);
 });
 
 it("says what it changed, only when it changed a task that was there", async () => {

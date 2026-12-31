@@ -12,9 +12,9 @@ import {
   useDeleteTask,
   useMoveTask,
   useRestoreTask,
-  useSetTaskLabels,
   useSettings,
   useUpdateDependencies,
+  useUpdateLabels,
   useUpdateTask,
 } from "../api/hooks";
 import { formatPropertyValue } from "../api/hooks/properties";
@@ -47,7 +47,7 @@ export function useTaskActions() {
   const toDay = useMoveToDay(tz);
   const update = useUpdateTask();
   const move = useMoveTask();
-  const setLabels = useSetTaskLabels();
+  const updateLabels = useUpdateLabels();
   const updateDependencies = useUpdateDependencies();
   const remove = useDeleteTask();
   const restore = useRestoreTask();
@@ -274,19 +274,35 @@ export function useTaskActions() {
     },
     setLabel: (task: Named & Pick<Task, "labels">, label: Task["labels"][number], on: boolean) => {
       const { id } = task;
-      const write = (labels: Task["labels"]) =>
-        setLabels.mutateAsync({ idOrKey: id, labelIds: labels.map((l) => l.id), optimisticLabels: labels });
-      const next = undoItem((findTaskInCaches(qc, id) ?? task).labels, label, !on);
+      const current = findTaskInCaches(qc, id) ?? task;
+      const next = undoItem(current.labels, label, !on);
       if (!next) return;
+      const had = new Set(current.labels.map(({ id: labelId }) => labelId));
+      const has = new Set(next.map(({ id: labelId }) => labelId));
+      const added = next.filter(({ id: labelId }) => !had.has(labelId)).map(({ id: labelId }) => labelId);
+      const removed = current.labels
+        .filter(({ id: labelId }) => !has.has(labelId))
+        .map(({ id: labelId }) => labelId);
+      if (!added.length && !removed.length) return;
+      const send = (
+        patch: Pick<TaskPatch, "addLabelIds" | "removeLabelIds">,
+        optimisticLabels: Task["labels"],
+      ) => updateLabels.mutateAsync({ idOrKey: id, patch, optimisticLabels });
       run(
-        write(next),
+        send(
+          {
+            ...(added.length ? { addLabelIds: added } : {}),
+            ...(removed.length ? { removeLabelIds: removed } : {}),
+          },
+          next,
+        ),
         on
           ? `Added the label ${label.name} to ${nameOf(task)}`
           : `Removed the label ${label.name} from ${nameOf(task)}`,
         async () => {
           const back = await takeBack(id, ({ labels }) => undoItem(labels, label, on));
           if (!back) return false;
-          await write(back);
+          await send(on ? { removeLabelIds: [label.id] } : { addLabelIds: [label.id] }, back);
         },
         "Could not update the labels",
         `Restored the labels of ${nameOf(task)}`,

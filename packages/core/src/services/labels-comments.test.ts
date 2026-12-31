@@ -10,6 +10,7 @@ import {
   createTask,
   deleteComment,
   deleteLabel,
+  getTask,
   homeTaskGroups,
   listActivity,
   listComments,
@@ -21,8 +22,10 @@ import {
   restoreComment,
   ServiceError,
   setTaskLabels,
+  taskLabelIds,
   updateComment,
   updateLabel,
+  updateTask,
   validateLabelIds,
 } from "../index";
 import { createTestCtx, testDb } from "../testing";
@@ -103,6 +106,175 @@ describe("labels", () => {
       sql`select count(*)::int as n from task_labels where label_id = ${label.id}`,
     );
     expect(remaining.rows[0]?.n).toBe(0);
+  });
+
+  it("adds and removes labels without replacing the others, logging from and to", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Label changes" });
+    const [one, two] = [
+      await createLabel(ctx, board.id, { name: "One" }),
+      await createLabel(ctx, board.id, { name: "Two" }),
+    ];
+    const task = await createTask(ctx, { boardId: board.id, title: "Task", labelIds: [one.id] });
+    const activityBefore = (await listActivity(ctx, { taskId: task.id, limit: 50 })).length;
+
+    await updateTask(ctx, task.id, { addLabelIds: [two.id] });
+    expect(await taskLabelIds(ctx, task.id)).toEqual([one.id, two.id].sort());
+    await updateTask(ctx, task.id, { removeLabelIds: [one.id] });
+    expect(await taskLabelIds(ctx, task.id)).toEqual([two.id]);
+
+    const entries = (await listActivity(ctx, { taskId: task.id, limit: 50 })).slice(0, 2).reverse();
+    expect(entries.map(({ action, details }) => [action, details?.from, details?.to])).toEqual([
+      ["task.labels_set", [one.id], [one.id, two.id].sort()],
+      ["task.labels_set", [one.id, two.id].sort(), [two.id]],
+    ]);
+    expect((await listActivity(ctx, { taskId: task.id, limit: 50 })).length).toBe(activityBefore + 2);
+  });
+
+  it("treats labelIds as replacement, ignores additions beside it, and applies removals last", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Label combinations" });
+    const [one, two, three] = [
+      await createLabel(ctx, board.id, { name: "One" }),
+      await createLabel(ctx, board.id, { name: "Two" }),
+      await createLabel(ctx, board.id, { name: "Three" }),
+    ];
+    const task = await createTask(ctx, { boardId: board.id, title: "Task", labelIds: [one.id] });
+
+    await updateTask(ctx, task.id, { labelIds: [one.id, two.id], addLabelIds: [three.id] });
+    expect(await taskLabelIds(ctx, task.id)).toEqual([one.id, two.id].sort());
+
+    await updateTask(ctx, task.id, {
+      labelIds: [one.id, two.id, three.id],
+      removeLabelIds: [two.id],
+    });
+    expect(await taskLabelIds(ctx, task.id)).toEqual([one.id, three.id].sort());
+
+    const activityBefore = (await listActivity(ctx, { taskId: task.id, limit: 50 })).length;
+    await updateTask(ctx, task.id, { addLabelIds: [two.id], removeLabelIds: [two.id] });
+    expect(await taskLabelIds(ctx, task.id)).toEqual([one.id, three.id].sort());
+    expect((await listActivity(ctx, { taskId: task.id, limit: 50 })).length).toBe(activityBefore);
+  });
+
+  it("accepts the same add or remove patch again after its answer was lost", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Retried labels" });
+    const label = await createLabel(ctx, board.id, { name: "One" });
+    const task = await createTask(ctx, { boardId: board.id, title: "Task" });
+    const entries = async () =>
+      (await listActivity(ctx, { taskId: task.id, limit: 50 })).filter(
+        (entry) => entry.action === "task.labels_set",
+      );
+
+    const add = { addLabelIds: [label.id], expected: { labelIds: [] } };
+    await updateTask(ctx, task.id, add);
+    await updateTask(ctx, task.id, add);
+    expect(await taskLabelIds(ctx, task.id)).toEqual([label.id]);
+    expect(await entries()).toHaveLength(1);
+
+    const remove = { removeLabelIds: [label.id], expected: { labelIds: [label.id] } };
+    await updateTask(ctx, task.id, remove);
+    await updateTask(ctx, task.id, remove);
+    expect(await taskLabelIds(ctx, task.id)).toEqual([]);
+    expect(await entries()).toHaveLength(2);
+  });
+
+  it("still refuses a retried label change when somebody changed labels since", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Changed labels" });
+    const [one, two] = [
+      await createLabel(ctx, board.id, { name: "One" }),
+      await createLabel(ctx, board.id, { name: "Two" }),
+    ];
+
+    const adding = await createTask(ctx, { boardId: board.id, title: "Adding" });
+    const add = { addLabelIds: [one.id], expected: { labelIds: [] } };
+    await updateTask(ctx, adding.id, add);
+    await updateTask(ctx, adding.id, { addLabelIds: [two.id] });
+    await expectError(async () => await updateTask(ctx, adding.id, add), "stale_write");
+    expect(await taskLabelIds(ctx, adding.id)).toEqual([one.id, two.id].sort());
+
+    const removing = await createTask(ctx, { boardId: board.id, title: "Removing", labelIds: [one.id] });
+    const remove = { removeLabelIds: [one.id], expected: { labelIds: [one.id] } };
+    await updateTask(ctx, removing.id, remove);
+    await updateTask(ctx, removing.id, { addLabelIds: [two.id] });
+    await expectError(async () => await updateTask(ctx, removing.id, remove), "stale_write");
+    expect(await taskLabelIds(ctx, removing.id)).toEqual([two.id]);
+  });
+
+  it("changes nothing and logs nothing when labels are already there or absent", async () => {
+    const events: unknown[] = [];
+    const ctx = await createTestCtx({ onChange: (event) => events.push(event) });
+    const board = await createBoard(ctx, { name: "No label changes" });
+    const [label, gone] = [
+      await createLabel(ctx, board.id, { name: "There" }),
+      await createLabel(ctx, board.id, { name: "Gone" }),
+    ];
+    const task = await createTask(ctx, { boardId: board.id, title: "Task", labelIds: [label.id] });
+    await deleteLabel(ctx, gone.id);
+    const before = await taskLabelIds(ctx, task.id);
+    const view = (await listActivity(ctx, { taskId: task.id, limit: 50 })).length;
+    events.length = 0;
+
+    await updateTask(ctx, task.id, { addLabelIds: [label.id] });
+    await updateTask(ctx, task.id, { removeLabelIds: [gone.id] });
+    await updateTask(ctx, task.id, { removeLabelIds: ["never-there"] });
+
+    expect(await taskLabelIds(ctx, task.id)).toEqual(before);
+    expect(events).toEqual([]);
+    expect((await listActivity(ctx, { taskId: task.id, limit: 50 })).length).toBe(view);
+  });
+
+  it("refuses a label from another board and saves nothing with it", async () => {
+    const events: unknown[] = [];
+    const ctx = await createTestCtx({ onChange: (event) => events.push(event) });
+    const [board, other] = [
+      await createBoard(ctx, { name: "Own" }),
+      await createBoard(ctx, { name: "Other" }),
+    ];
+    const [own, foreign] = [
+      await createLabel(ctx, board.id, { name: "Own" }),
+      await createLabel(ctx, other.id, { name: "Foreign" }),
+    ];
+    const task = await createTask(ctx, { boardId: board.id, title: "Task", labelIds: [own.id] });
+    const activityBefore = (await listActivity(ctx, { taskId: task.id, limit: 50 })).length;
+    events.length = 0;
+
+    await expectError(
+      async () => await updateTask(ctx, task.id, { title: "Changed", addLabelIds: [foreign.id] }),
+      "invalid",
+    );
+    expect((await getTask(ctx, task.id))?.title).toBe("Task");
+    expect(await taskLabelIds(ctx, task.id)).toEqual([own.id]);
+    expect(events).toEqual([]);
+    expect((await listActivity(ctx, { taskId: task.id, limit: 50 })).length).toBe(activityBefore);
+  });
+
+  it("refuses a result with more labels than a task can have", async () => {
+    const ctx = await createTestCtx();
+    const board = await createBoard(ctx, { name: "Too many labels" });
+    const ids = Array.from({ length: 201 }, (_, index) => `limit-label-${index + 1}`);
+    const nowIso = ctx.now().toISOString();
+    await ctx.ws.insert(schema.labels).values(
+      ids.map((id, index) => ({
+        id,
+        boardId: board.id,
+        name: `Label ${index + 1}`,
+        position: index + 1,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      })),
+    );
+    const task = await createTask(ctx, {
+      boardId: board.id,
+      title: "Full",
+      labelIds: ids.slice(0, 200),
+    });
+    await expectError(
+      async () => await updateTask(ctx, task.id, { addLabelIds: [ids[200] as string] }),
+      "invalid",
+    );
+    expect(await taskLabelIds(ctx, task.id)).toHaveLength(200);
   });
 
   it("deletes a label from tasks in creation order", async () => {

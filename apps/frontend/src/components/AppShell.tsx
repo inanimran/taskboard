@@ -399,6 +399,22 @@ export function AppShell({ lost }: { lost: boolean }) {
   return (
     <TopBarContext.Provider value={topBarValue}>
       <div className="flex h-dvh w-full overflow-hidden bg-bg text-ink" inert={mobileOpen}>
+        <div className="pointer-events-none fixed left-4 top-4 z-50 focus-within:pointer-events-auto">
+          <button
+            type="button"
+            onClick={() => {
+              const main = mainRef.current;
+              if (!main) return;
+              main.setAttribute("tabindex", "-1");
+              main.focus({ preventScroll: true });
+            }}
+            className="group sr-only focus:not-sr-only"
+          >
+            <span className="inline-flex h-6 items-center rounded-[var(--radius-md)] border border-border-strong bg-surface px-2 text-xs font-medium text-ink shadow-[var(--tb-shadow-pop)] group-hover:bg-surface-hover group-active:bg-surface-active pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:px-3 pointer-coarse:text-[length:var(--tb-text-body)]">
+              Skip to content
+            </span>
+          </button>
+        </div>
         <Sidebar
           collapsed={collapsed}
           onToggleCollapse={toggleCollapsed}
@@ -479,8 +495,12 @@ export function AppShell({ lost }: { lost: boolean }) {
               <div ref={setRowContainer} inert={restInert} />
               <main
                 ref={mainRef}
+                id="main-content"
                 inert={restInert}
-                className="min-h-0 flex-1 overflow-y-auto p-5 pointer-coarse:pr-[max(20px,env(safe-area-inset-right))] pointer-coarse:pb-[max(20px,env(safe-area-inset-bottom))] pointer-coarse:pl-[max(20px,env(safe-area-inset-left))]"
+                onBlur={(event) => {
+                  if (event.target === event.currentTarget) event.currentTarget.removeAttribute("tabindex");
+                }}
+                className="min-h-0 flex-1 overflow-y-auto p-5 outline-none pointer-coarse:pr-[max(20px,env(safe-area-inset-right))] pointer-coarse:pb-[max(20px,env(safe-area-inset-bottom))] pointer-coarse:pl-[max(20px,env(safe-area-inset-left))]"
               >
                 <div key={page} className="h-full tb-page-in">
                   <Outlet />

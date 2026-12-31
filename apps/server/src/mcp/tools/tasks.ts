@@ -27,7 +27,6 @@ import {
   requireBoard,
   restoreTask,
   ServiceError,
-  setTaskLabels,
   snapshot,
   type Task,
   taskCompleteSchema,
@@ -430,7 +429,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
     {
       title: "Update task",
       description:
-        "Edit a task's fields, assign it, move it between boards/stages/parents, or replace its labels. Only send the fields you mean to change; null clears nullable fields. When changing notes, pass the notes you started from as expected_notes: if they changed since, nothing is saved and the current notes are returned. Use add_depends_on/remove_depends_on to change dependencies without overwriting someone else's change, or depends_on to replace the full list.",
+        "Edit a task's fields, assign it, move it between boards/stages/parents, or change its labels and dependencies. Only send the fields you mean to change; null clears nullable fields. When changing notes, pass the notes you started from as expected_notes: if they changed since, nothing is saved and the current notes are returned. Use add_labels/remove_labels to change labels without overwriting someone else's change, or labels to replace the full list. Use add_depends_on/remove_depends_on to change dependencies without overwriting someone else's change, or depends_on to replace the full list.",
       inputSchema: z
         .object({
           task: taskRef,
@@ -469,7 +468,19 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           labels: z
             .array(labelRef)
             .max(200)
-            .describe("Replace the task's labels, by id or name on its target board; [] clears them.")
+            .describe(
+              "Replace the task's labels, by id or name on its target board; [] clears them. Use add_labels/remove_labels to avoid overwriting someone else's change.",
+            )
+            .optional(),
+          add_labels: z
+            .array(labelRef)
+            .max(200)
+            .describe("Labels to add without touching the others, by id or name on the target board.")
+            .optional(),
+          remove_labels: z
+            .array(labelRef)
+            .max(200)
+            .describe("Labels to remove without touching the others, by id or name on the target board.")
             .optional(),
           properties: propertyMapSchema
             .describe(
@@ -507,6 +518,14 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           args.labels !== undefined
             ? await resolveLabelIds(ctx, target.targetBoardId, args.labels)
             : undefined;
+        const addLabelIds =
+          args.add_labels !== undefined
+            ? await resolveLabelIds(ctx, target.targetBoardId, args.add_labels)
+            : undefined;
+        const removeLabelIds =
+          args.remove_labels !== undefined
+            ? await resolveLabelIds(ctx, target.targetBoardId, args.remove_labels)
+            : undefined;
         const assigneeId = await resolveAssigneeId(ctx, args.assignee);
         const patch = taskPatchSchema.parse({
           title: args.title,
@@ -526,6 +545,9 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
           stageId: target.stageId,
           position: args.position,
           properties: args.properties,
+          labelIds,
+          addLabelIds,
+          removeLabelIds,
           dependsOn: args.depends_on,
           addDependsOn: args.add_depends_on,
           removeDependsOn: args.remove_depends_on,
@@ -533,8 +555,7 @@ export function registerTaskTools(server: McpServer, ctx: Ctx): void {
         });
         const updated = await tx(ctx, async (ctx) => {
           try {
-            const next = await updateTask(ctx, current.id, patch);
-            return labelIds !== undefined ? await setTaskLabels(ctx, current.id, labelIds) : next;
+            return await updateTask(ctx, current.id, patch);
           } catch (err) {
             if (err instanceof ServiceError && err.code === "stale_write") {
               const task = err.details?.task as { notes?: string | null } | undefined;

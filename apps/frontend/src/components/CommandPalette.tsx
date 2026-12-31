@@ -31,6 +31,7 @@ import {
   SunMoon,
   Trash2,
   User,
+  X,
 } from "lucide-react";
 import {
   Fragment,
@@ -80,7 +81,14 @@ import { useScope, useWorkspace, useWorkspaceParams } from "../lib/workspace";
 import { filterWorkspaces, sameNamed, sortWorkspaces } from "../lib/workspaceLogic";
 import { Dialog, DialogContent, DialogDescription, DialogTitle, Kbd, useToast } from "../ui";
 import { Avatar, UnassignedIcon } from "./Avatar";
-import { matchRanges, rankBoards, rankTasks, topBoards } from "./paletteRanking";
+import {
+  labelMatchesQuery,
+  matchRanges,
+  rankBoards,
+  rankTasks,
+  themeToggleMatchesQuery,
+  topBoards,
+} from "./paletteRanking";
 import { retryVars, useFailedAddStore } from "./quick-add/failedAdds";
 import { archivedReason, listState, quickAddProblem } from "./quick-add/quickAddProblem";
 import { StageIcon } from "./StageIcon";
@@ -277,16 +285,6 @@ function paletteTaskFact(task: PaletteTask, tz: string, timeFormat: TimeFormat, 
   }
   if (task.dueAt) return formatDue(task.dueAt, { tz, timeFormat }) ?? "";
   return boardName ?? "";
-}
-
-function labelMatchesQuery(label: string, query: string): boolean {
-  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return false;
-  const lower = label.toLowerCase();
-  const words = lower.split(/[\s\-_/.,:;()[\]{}]+/).filter(Boolean);
-  return terms.every(
-    (term) => lower.includes(term) && (words.some((w) => w.startsWith(term)) || lower.includes(term)),
-  );
 }
 
 function PaletteItem({
@@ -863,7 +861,7 @@ export function CommandPalette({
       if (managesServer && labelMatchesQuery("New workspace", trimmedQuery)) {
         matchingActions.push("action:new-workspace");
       }
-      if (labelMatchesQuery("Toggle theme", trimmedQuery)) matchingActions.push("action:theme");
+      if (themeToggleMatchesQuery(trimmedQuery)) matchingActions.push("action:theme");
       if (matchingActions.length > 0) rootGroups.push({ title: "Actions", ids: matchingActions });
       const goToEntries: Array<{ id: string; label: string }> = [
         { id: "goto:home", label: "Go to Home" },
@@ -1436,6 +1434,17 @@ export function CommandPalette({
             <Kbd variant="plain" className="pointer-coarse:hidden">
               Esc
             </Kbd>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => onOpenChange(false)}
+              className="hidden h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[var(--radius-sm)] text-ink-muted hover:bg-surface-hover hover:text-ink pointer-coarse:inline-flex pointer-coarse:h-[var(--tb-control-h)] pointer-coarse:w-[var(--tb-control-h)]"
+            >
+              <X
+                className="h-3.5 w-3.5 pointer-coarse:h-[var(--tb-icon)] pointer-coarse:w-[var(--tb-icon)]"
+                aria-hidden="true"
+              />
+            </button>
           </div>
 
           <div
